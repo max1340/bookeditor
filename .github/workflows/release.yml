@@ -84,8 +84,8 @@ jobs:
         run: |
           $exe = Join-Path $PWD "studio_v2/${{ steps.version.outputs.exe_name }}/${{ steps.version.outputs.exe_name }}.exe"
           $report = Join-Path $env:RUNNER_TEMP "fb2-self-test.json"
-          & $exe --self-test $report
-          if ($LASTEXITCODE -ne 0) { throw "Self-test завершился с кодом $LASTEXITCODE" }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--self-test", $report -Wait -PassThru -WindowStyle Hidden
+          if ($proc.ExitCode -ne 0) { throw "Self-test завершился с кодом $($proc.ExitCode)" }
           Get-Content $report
 
       - name: Package portable ZIP and SHA-256
