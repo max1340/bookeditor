@@ -454,3 +454,84 @@
 - `studio_v2\tests\run_proofread_regression.py`: 54 абзаца, `ОШИБОЧНЫХ автопринятых: 0`.
 - `node --check studio_v2\web_assets\app.js`: код выхода `0`.
 - Headless Edge: `verify_cloud_and_cost_ui.py` (`Book Stats modal`) и `verify_library_ui.py` (`1280×820` и `1040×680`) — все проверки пройдены.
+
+
+---
+
+## Улучшение #24 — Полировка и редизайн карточки прогресса, экрана завершения и окна настроек
+
+**Дата:** 2026-12-13  
+**Компонент:** `studio_v2` (`web_assets/index.html`, `web_assets/styles.css`, `web_assets/app.js`, `tests/test_studio_v2.py`)
+
+**Симптомы / запрос:**
+- В карточке прогресса «Подробнее» дублировались данные верхней строки пульса («Текущий запрос», «Порция X из Y»), ссылка `Лайв →` могла переноситься при длинных главах, а 7 шагов пайплайна переносились на 2 строки.
+- На экране завершения встречались ошибки русских склонений (`304 спорных мест`, `451 мест`), 5-я карточка падала на вторую строку, «На проверку» имела яркую жёлтую заливку, а технические данные запуска занимали крупные плитки.
+- В окне настроек прыгала высота при смене вкладок, кнопка «Проверить» стояла в общем футере с зелёной плашкой во всю ширину, выбор модели был разбит на 4 блока, а словарь имён удлинял вкладку вычитки.
+
+**Реализованное решение:**
+1. **Карточка обработки книги**:
+   - В свёрнутом состоянии к строке пульса и всем счётчикам применён `tabular-nums`.
+   - Раскрытый блок «Подробнее» переведён в плоскую 3-колоночную полосу (`Глава и абзацы`, `Правки`, `Токены`) с разделителями `1px` без серых карточек и дубля «Текущий запрос»; ссылка `Лайв →` зафиксирована на одной строке (`white-space: nowrap; flex-shrink: 0`); нижний степпер из 7 этапов сделан строго однострочным (`flex-wrap: nowrap`) с соединительными линиями.
+2. **Экран завершения**:
+   - Реализован `pluralRu(n, one, few, many)` (формы `1 / 2–4 / 5–20` с учётом `11–14`) для заголовка и подзаголовка.
+   - Отдельные плитки заменены симметричной горизонтальной полосой сводки из 3–4 колонок (`Типографика и разметка`, `Текст и пунктуация`, `Найдено глав`, кликабельная колонка `На проверку` со спокойной янтарной точкой без жёлтого фона).
+   - Время и расход ИИ вынесены в приглушённую строку под сводкой (`Обработка заняла … · Расход ИИ: …`; без расхода в офлайн/локальном режиме). Нижний ряд кнопок выровнен по единой высоте `36px`.
+3. **Окно настроек (`820×560px`)**:
+   - Введён двухколоночный каркас с левым сайдбаром на 5 разделов (**Подключение**, **Вычитка**, **Словарь**, **Файлы**, **Расширенные**) и закреплённым правым футером (`Отмена`, `Сохранить`).
+   - Все опции переведены на плоские строки с едиными монохромными тумблерами `.switch-track.switch-sm`.
+   - Выбор модели объединён в поисковый комбобокс `#set-model-combo` + компактную иконку обновления `#btn-refresh-models`; кнопка «Проверить подключение» и inline-статус перенесены в раздел «Подключение».
+   - Словарь вынесен в отдельный раздел с добавлением/удалением тегов вручную и скроллируемым контейнером авто-терминов (с дедупликацией и поиском). Технические поля вынесены в «Расширенные».
+
+**Проверка:**
+- `node --check studio_v2\web_assets\app.js` — код выхода `0`.
+- `studio_v2\run_tests_v2.py` — `Ran 42 tests in 11.687s -> OK`, `web_ui.py --self-test` пройден.
+- `studio_v2\tests\run_proofread_regression.py` — `54 абзаца, ОШИБОЧНЫХ автопринятых: 0`.
+- Headless Edge: `verify_ui_redesign.py` (`ALL UI REDESIGN CHECKS PASSED`), `verify_cloud_and_cost_ui.py` (`ALL CLOUD & COST UI CHECKS PASSED`), `verify_library_ui.py` (`ALL LIBRARY UI CHECKS PASSED`), визуальная проверка скриншотов в `1280×820`.
+
+
+---
+
+## Проблема #25 — Утечка памяти (4.1+ ГБ ОЗУ) и 100% загрузка ядра ЦП в WebView2 при быстрой вычитке через облачное API
+
+**Дата:** 2026-12-13  
+**Статус:** Исправлено  
+**Компонент:** `studio_v2` (`backend_core.py`, `web_ui.py`, `web_assets/app.js`, `tests/test_studio_v2.py`)
+
+**Симптомы:**
+- Во время вычитки книги через быструю облачную модель (~500+ ток/с) процесс рендерера WebView2 линейно раздувался до 4.1+ ГБ оперативной памяти и нагружал одно ядро ЦП на 100% (длительные паузы GC, лаги интерфейса).
+
+**Первопричины:**
+1. **Главная причина — лавина полноразмерных событий `"preview"` в `on_preview` (`studio_v2/web_ui.py`) и `applyPreviewPayload()` (`studio_v2/web_assets/app.js`):**
+   - `FB2RepairEngineV2` (`backend_core.py`) вызывал `self._emit_preview()` на каждом завершённом батче вычитки.
+   - Обработчик `on_preview` в `web_ui.py` на каждый батч повторно запускал `strip_binaries_for_editor()` и `_build_preview_payload(it, live_light=True)` — сериализуя и отправляя по IPC-очереди всю книгу (`editor_xml`, `reader_html`, `compare_html`, `diff_lines`, `structure`, растущий массив всех `edits` $O(N^2)$ и base64 `cover_url`).
+   - Фронтенд в `pollEvents()` синхронно вызывал `applyPreviewPayload(ev.preview)` на каждое такое событие даже при скрытом экране просмотра, перестраивая 3 полных DOM-дерева книги (`#book-reader-content`, `#book-compare-grid`, `#xml-right-book`), десятки тысяч `<span>` в `#xml-highlight` и замеры переноса строк в `_xmlWrapMirror`.
+2. **Вторичные множители:**
+   - Событие `"stats"` в `web_ui.py` на каждом батче заново отправляло `_serialize_queue_item(it)` вместе с base64-обложкой `cover_url`, провоцируя перестройку `#queue-list` (`renderQueue()`), а `batch` ставил лишний `needQueueRender = true`.
+   - `WebBridge._push_event()` и `poll_events()` не коалесцировали высокочастотные тики (`stream`, `progress`, `usage`, `stats`, `ai_phase`).
+   - `state.logLines` / `state.logEntries` (и `it["logs"]` / `it["log_entries"]`) росли без ограничения, `renderLogs()` пересобирал DOM на каждое событие `log`, `renderProcTelemetry()` переписывал `#proc-last-edit.innerHTML` на каждый `stream`-тик и заново пробегал весь массив `edits`, а скрытый `_xmlWrapMirror` в `syncXmlGutter()` не очищал дочерние `<div>` после измерения высот строк.
+
+**Решение:**
+1. **Канал передачи данных и троттлинг (`backend_core.py`, `web_ui.py`):**
+   - В `backend_core.py` интервал стриминга увеличен с `0.12` до `0.15` с (`_emit_preview` внутри движка сохранён для прямой совместимости API).
+   - В `web_ui.py` введены `MAX_LOG_ENTRIES = 200`, `STREAM_COALESCE_INTERVAL_SEC = 0.15`, `COALESCED_EVENT_TYPES = frozenset({"stream", "progress", "usage", "stats", "ai_phase"})`; в `WebBridge._push_event` / `poll_events` добавлена потокобезопасная коалесциация последних снимков и троттлинг `stream`.
+   - Из `on_preview` полностью убраны сборка `_build_preview_payload`, `strip_binaries_for_editor` и отправка промежуточных `"preview"`-событий во время обработки (сохраняется лишь строковая ссылка `current_full_xml`; полный `preview` строится один раз на `file_done`, включая сценарий досрочной остановки).
+   - В событии `"stats"` удалён полный `item` (`cover_url`), отправляется только компактная скалярная дельта (`item_id`, `status`, `pending_review_count`, `totals`, `item_stats`).
+   - Введены `_append_item_log` и `_append_item_log_entry` с жёстким лимитом в 200 записей.
+2. **Оптимизация фронтенда и устранение утечек (`web_assets/app.js`):**
+   - Интервал `setPollRate` при активной работе выровнен до `150` мс; добавлены `requestAnimationFrame`-планировщики `scheduleProcTelemetryRender()`, `scheduleLivePreviewRender()`, `scheduleLogsRender()` и `cancelScheduledRenders()`.
+   - В `renderProcTelemetry()` счётчики правок заменены на инкрементальные (`acceptedCount`, `reviewCount`, `liveGroupCounts` — $O(1)$ вместо обхода массива), а `#proc-last-edit.innerHTML` обновляется только при смене `lastRenderedEditId`.
+   - Во время `state.running` заблокированы пересборка скрытого `#edits-feed`, обработка `"preview"` и синхронный `renderLogs()` внутри цикла событий; на `file_start` очищается `#edits-feed`, а для вкладок `XML` и `Журнал` сделана ленивая гидрация (`hydrateXmlTabFromPreview`, `state.xmlDirty`, `state.logDirty`) с ограничением лога в `200` строк и немедленной очисткой `_xmlWrapMirror.innerHTML = ""` в `syncXmlGutter()` и `clearPreview()`.
+
+**Проверка и замеры:**
+- **Unit & Integration (`studio_v2/run_tests_v2.py`):** `Ran 44 tests in 12.392s -> OK` (включая новый класс `StudioV2MemoryLeakAndChannelTests`: `test_event_queue_coalescing_and_compact_ticks` и `test_processing_does_not_flood_full_preview_and_caps_logs`) + `web_ui.py --self-test` пройден.
+- **Синтаксис и регрессия ИИ-корректуры:** `node --check studio_v2\web_assets\app.js` — `0`; `studio_v2\tests\run_proofread_regression.py` — 54 абзаца, `ОШИБОЧНЫХ автопринятых: 0`.
+- **Стресс-бенчмарк в headless Edge (CDP `Performance.getMetrics`, 150 батчей, 1 200 `stream`-тиков, 1 500 `edit`-карточек, 600 лог-записей):**
+  - Память V8 (`JSHeapUsedSize`): базово `0.68 МБ` → батч 15: `0.85 МБ` → батч 50: `1.03 МБ` → батч 100: `1.22 МБ` → батч 150: `1.35 МБ` → после `file_done` + `XML` + `Журнал`: `1.80 МБ` (без линейного роста).
+  - Узлы DOM (`Nodes`): с батча 15 по батч 150 стабильно `3362` (`+0` узлов, `editsFeedCards=0`, `liveFeedCards=16`, `xmlHiLen=0`), `JSEventListeners` стабильно `165` (`+0`), `logRowsAfter=200`, ошибок консоли JS — `0`.
+- **UI-регрессия (headless Edge):** `verify_ui_redesign.py`, `verify_cloud_and_cost_ui.py`, `verify_library_ui.py` — все проверки пройдены.
+
+## 2026-12-13 — OTA, арбитр, «Принять всё», быстрые массовые решения
+- Добавлено: OTA через GitHub Releases (updater.py, бейдж, модалка, настройки), confidence + автопринятие очевидных правок, пакетный ИИ-арбитр, кнопка «Принять всё (N)» с отменой, быстрые batch-эндпоинты (600 правок < 50 мс, тест).
+- Тесты: 50/50 OK, регрессия корректора: ошибочных автопринятых 0.
+- Не сделано: ленивый рендер свёрнутых категорий и делегирование кликов в renderEditsFeed; Edge-CDP проверка нового UI; сквозная проверка OTA на реальном релизе.
+

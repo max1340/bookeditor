@@ -80,6 +80,8 @@ DEFAULT_SETTINGS_V2 = {
     "save_mode": "library",
     "library_dir": str(lib_store.get_default_library_output_dir()),
     "backup_source": True,
+    "check_updates_on_start": True,
+    "ai_arbiter_enabled": True,
 }
 
 
@@ -283,6 +285,10 @@ class SettingsStoreV2:
             out["library_dir"] = ld if ld else str(lib_store.get_default_library_output_dir())
         if "backup_source" in raw:
             out["backup_source"] = bool(raw.get("backup_source"))
+        if "check_updates_on_start" in raw:
+            out["check_updates_on_start"] = bool(raw.get("check_updates_on_start"))
+        if "ai_arbiter_enabled" in raw:
+            out["ai_arbiter_enabled"] = bool(raw.get("ai_arbiter_enabled"))
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))
             out["ai_concurrency"] = max(1, min(4, c_val))
@@ -1872,7 +1878,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         ):
                             raise _LLMRunawayError("Обнаружено зацикливание генерации")
 
-                    if chunks_n and (now - last_emit) >= 0.12:
+                    if chunks_n and (now - last_emit) >= 0.15:
                         last_emit = now
                         dt = max(now - t0, 0.001)
                         gen_dt = (
@@ -2783,6 +2789,84 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             for para, ed in items
         ]
 
+    @staticmethod
+    def _build_arbiter_context(para: str, before: str, radius: int = 75) -> str:
+        pos = para.find(before)
+        if pos < 0:
+            return para[: (2 * radius) + len(before)]
+        left = max(0, pos - radius)
+        right = min(len(para), pos + len(before) + radius)
+        frag = para[left:right]
+        if left > 0:
+            frag = "… " + frag
+        if right < len(para):
+            frag = frag + " …"
+        return frag
+
+    def _arbitrate_pending_edits_with_llm(
+        self,
+        client,
+        model: str,
+        items: list[dict],
+        *,
+        batch_size: int = 45,
+        no_think: bool = True,
+    ) -> list[tuple[str, str]]:
+        """Пакетный ИИ-арбитр для спорных правок: возвращает список (decision, reason)."""
+        if not items or client is None:
+            return [("review", str(it.get("reason") or "")) for it in (items or [])]
+
+        chunk_sz = max(10, min(50, int(batch_size or 45)))
+        system = (
+            "Ты — главный редактор (ИИ-арбитр) художественных книг на русском языке.\n"
+            "Для каждой предложенной правки id вынеси точное решение:\n"
+            "- \"accept\" — правка бесспорно верна (явная опечатка, обязательная запятая, типографика), не меняет смысл, падеж и диалог.\n"
+            "- \"reject\" — гиперкоррекция, вмешательство в авторский стиль/прямую речь/архаизмы или спорная/лишняя замена.\n"
+            "- \"review\" — действительно неоднозначный случай, который должен проверить человек.\n"
+            "Ответь СТРОГО JSON {\"results\": [{\"id\": int, \"decision\": \"accept\"|\"reject\"|\"review\", \"reason\": str}]}."
+        )
+        out: list[tuple[str, str]] = [("review", str(it.get("reason") or "")) for it in items]
+        total = len(items)
+
+        for start in range(0, total, chunk_sz):
+            self._check_stop()
+            end = min(total, start + chunk_sz)
+            chunk = items[start:end]
+            rows: list[str] = []
+            for local_id, it in enumerate(chunk):
+                ctx = self._build_arbiter_context(
+                    str(it.get("base_para") or ""),
+                    str(it.get("span_b") or ""),
+                    radius=75,
+                )
+                rows.append(
+                    f"{local_id}|[{it.get('category', '')}] «{it.get('span_b', '')}» → «{it.get('span_a', '')}» | Контекст: {ctx}"
+                )
+            self._emit_event({
+                "type": "ai_phase",
+                "phase": "verify",
+                "stage": f"ИИ-арбитр ({start + 1}–{end}/{total})",
+                "detail": f"ИИ-арбитр разбирает спорные правки ({start + 1}–{end} из {total})…",
+            })
+            res = self._ask_llm(
+                client,
+                model,
+                system,
+                "\n".join(rows),
+                stage_label=f"ИИ-арбитр ({start + 1}–{end}/{total})",
+                no_think=bool(no_think),
+                json_schema=pg.PROOFREAD_ARBITER_JSON_SCHEMA,
+                temperature=0.0,
+                max_attempts=2,
+                max_tokens=max(512, min(2400, len(chunk) * 32 + 160)),
+            )
+            parsed = pg.parse_arbiter_response(res, len(chunk))
+            for local_id, (dec, arb_reason) in parsed.items():
+                fallback_r = str(chunk[local_id].get("reason") or "")
+                out[start + local_id] = (dec, arb_reason or fallback_r)
+
+        return out
+
     def proofread_text(
         self,
         root,
@@ -2800,6 +2884,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         checkpoint_dir: Path | None = None,
         user_dictionary: list[str] | None = None,
         verify_review_edits: bool = True,
+        ai_arbiter_enabled: bool = True,
+        arbiter_threshold: int = 15,
         concurrency: int = 1,
     ) -> int:
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
@@ -2978,6 +3064,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "- в полях before и after указывай ТОЛЬКО короткий фрагмент (1–5 слов вокруг ошибки), НИКОГДА не копируй весь абзац и не повторяй одинаковые правки.\n"
             "Исправляй ТОЛЬКО очевидную орфографию, слитно-раздельное написание, явные опечатки и бесспорную пунктуацию.\n"
             "Категории: \"пунктуация\" | \"слитно-раздельно\" | \"опечатка\" | \"типографика\".\n"
+            "Уровень уверенности confidence: \"high\" | \"medium\" | \"low\".\n"
+            "- Ставь \"high\" для бесспорных опечаток, типографики, слитно-раздельного написания и однозначной пунктуации;\n"
+            "- Ставь \"medium\" или \"low\" ТОЛЬКО при сомнении в авторском стиле, диалоге или смысле.\n"
             "Поле before должно встречаться в абзаце ровно 1 раз. Поле reason — коротко по-русски (2–4 слова).\n\n"
             "Примеры:\n"
             "1) Абзац: «На замечание Велеса о неизбежности смерти старик промолчал.»\n"
@@ -2986,12 +3075,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "   Ответ: {\"edits\": []} (диалог и авторская пунктуация — не трогать!)\n"
             "3) Абзац: «Он пришёл что бы помочь, и в последствии вспомнил и лес и поле и реку.»\n"
             "   Ответ: {\"edits\": [\n"
-            "     {\"paragraph_id\": 0, \"before\": \"что бы\", \"after\": \"чтобы\", \"category\": \"слитно-раздельно\", \"reason\": \"Слитно\"},\n"
-            "     {\"paragraph_id\": 0, \"before\": \"в последствии\", \"after\": \"впоследствии\", \"category\": \"слитно-раздельно\", \"reason\": \"Слитно\"},\n"
-            "     {\"paragraph_id\": 0, \"before\": \"поле и реку\", \"after\": \"поле, и реку\", \"category\": \"пунктуация\", \"reason\": \"Запятая при повторе «и»\"}\n"
+            "     {\"paragraph_id\": 0, \"before\": \"что бы\", \"after\": \"чтобы\", \"category\": \"слитно-раздельно\", \"reason\": \"Слитно\", \"confidence\": \"high\"},\n"
+            "     {\"paragraph_id\": 0, \"before\": \"в последствии\", \"after\": \"впоследствии\", \"category\": \"слитно-раздельно\", \"reason\": \"Слитно\", \"confidence\": \"high\"},\n"
+            "     {\"paragraph_id\": 0, \"before\": \"поле и реку\", \"after\": \"поле, и реку\", \"category\": \"пунктуация\", \"reason\": \"Запятая при повторе «и»\", \"confidence\": \"high\"}\n"
             "   ]}\n\n"
             "Ответь СТРОГО JSON {\"edits\": [{\"paragraph_id\": int, \"before\": str, \"after\": str, "
-            "\"category\": str, \"reason\": str}]} без дополнительного текста."
+            "\"category\": str, \"reason\": str, \"confidence\": str}]} без дополнительного текста."
         )
 
         total_batches = len(batches)
@@ -3016,6 +3105,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         completed_batches = 0
         applied_map: dict[str, dict] = {}
         pending_records: list[dict] = []
+        deferred_pending: list[dict] = []
         cands_by_p_idx = {info["p_idx"]: (el, txt, info) for el, txt, info in all_cands}
 
         if (
@@ -3213,7 +3303,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     confident_list: list[dict] = []
                     raw_review_list: list[dict] = []
                     for ed in guarded_edits:
-                        if pg.classify_edit_confidence(base_para, ed) == "confident":
+                        if pg.classify_edit_confidence(base_para, ed, protected_forms=protected_forms) == "confident":
                             confident_list.append(ed)
                         else:
                             r_idx = len(raw_review_list)
@@ -3297,9 +3387,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         prop_txt = cur_txt.replace(sp_b, sp_a, 1)
                         reason_s = str(ed.get("reason") or "").strip() or "Проверьте правку"
                         cat_s = str(ed.get("category") or "опечатка")
-                        batch_emitted_any = True
-                        if stats is not None:
-                            stats["review_pending"] = stats.get("review_pending", 0) + 1
                         pending_records.append({
                             "p_idx": info["p_idx"],
                             "span_before": sp_b,
@@ -3307,17 +3394,31 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             "category": cat_s,
                             "reason": reason_s,
                         })
-                        _emit_proofread_card(
-                            el_info=info,
-                            b_para=cur_txt,
-                            a_para=prop_txt,
-                            span_b=sp_b,
-                            span_a=sp_a,
-                            category=cat_s,
-                            reason=reason_s,
-                            confidence="review",
-                            decision="pending",
-                        )
+                        if bool(ai_arbiter_enabled) and client is not None:
+                            deferred_pending.append({
+                                "el": el,
+                                "info": info,
+                                "base_para": cur_txt,
+                                "span_b": sp_b,
+                                "span_a": sp_a,
+                                "category": cat_s,
+                                "reason": reason_s,
+                            })
+                        else:
+                            batch_emitted_any = True
+                            if stats is not None:
+                                stats["review_pending"] = stats.get("review_pending", 0) + 1
+                            _emit_proofread_card(
+                                el_info=info,
+                                b_para=cur_txt,
+                                a_para=prop_txt,
+                                span_b=sp_b,
+                                span_a=sp_a,
+                                category=cat_s,
+                                reason=reason_s,
+                                confidence="review",
+                                decision="pending",
+                            )
 
                 if source_path is not None:
                     cur_frac = b_idx / max(total_batches, 1)
@@ -3360,6 +3461,85 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 if progress_range is not None:
                     p0, p1 = progress_range
                     self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
+
+        if deferred_pending:
+            thresh = max(0, int(arbiter_threshold or 0))
+            if bool(ai_arbiter_enabled) and client is not None and len(deferred_pending) > thresh:
+                decisions = self._arbitrate_pending_edits_with_llm(
+                    client,
+                    model,
+                    deferred_pending,
+                    batch_size=45,
+                    no_think=True,
+                )
+            else:
+                decisions = [("review", str(it.get("reason") or "")) for it in deferred_pending]
+
+            arb_acc = 0
+            arb_rej = 0
+            arb_rev = 0
+            last_arb_txt = ""
+            for dp, (dec, arb_reason) in zip(deferred_pending, decisions):
+                el = dp["el"]
+                info = dp["info"]
+                sp_b = dp["span_b"]
+                sp_a = dp["span_a"]
+                cat_s = dp["category"]
+                reason_s = str(arb_reason or dp["reason"] or "Проверьте правку")
+                cur_para = " ".join((el.text or "").split()).strip()
+                if dec == "accept" and sp_b and cur_para.count(sp_b) == 1 and sp_b != sp_a:
+                    next_txt = cur_para.replace(sp_b, sp_a, 1)
+                    el.text = next_txt
+                    arb_acc += 1
+                    total_fixed += 1
+                    last_arb_txt = next_txt
+                    if stats is not None:
+                        stats["text_corrected"] = stats.get("text_corrected", 0) + 1
+                        stats["paragraphs_fixed"] = stats.get("paragraphs_fixed", 0) + 1
+                        stats["arbiter_accepted"] = stats.get("arbiter_accepted", 0) + 1
+                    _emit_proofread_card(
+                        el_info=info,
+                        b_para=cur_para,
+                        a_para=next_txt,
+                        span_b=sp_b,
+                        span_a=sp_a,
+                        category=cat_s,
+                        reason=reason_s,
+                        confidence="confident",
+                        decision="accepted",
+                    )
+                elif dec == "reject":
+                    arb_rej += 1
+                    if stats is not None:
+                        stats["arbiter_rejected"] = stats.get("arbiter_rejected", 0) + 1
+                else:
+                    if not sp_b or cur_para.count(sp_b) != 1 or sp_b == sp_a:
+                        continue
+                    prop_txt = cur_para.replace(sp_b, sp_a, 1)
+                    arb_rev += 1
+                    if stats is not None:
+                        stats["review_pending"] = stats.get("review_pending", 0) + 1
+                    _emit_proofread_card(
+                        el_info=info,
+                        b_para=cur_para,
+                        a_para=prop_txt,
+                        span_b=sp_b,
+                        span_a=sp_a,
+                        category=cat_s,
+                        reason=reason_s,
+                        confidence="review",
+                        decision="pending",
+                    )
+
+            if len(deferred_pending) > thresh and bool(ai_arbiter_enabled) and client is not None:
+                self.info(
+                    f"ИИ-арбитр разобрал спорных правок: {len(deferred_pending)} "
+                    f"(принято: {arb_acc}, отклонено: {arb_rej}, осталось: {arb_rev})"
+                )
+            if stats is not None and (arb_acc or arb_rej or arb_rev):
+                self._emit_event({"type": "stats", "stats": dict(stats)})
+            if apply_live and tree is not None and stats is not None and last_arb_txt:
+                self._emit_preview("В работе: ИИ-арбитр", tree, stats, highlight_text=last_arb_txt)
 
         if source_path is not None:
             clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir)
@@ -3413,6 +3593,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         checkpoint_dir: Path | None = None,
         custom_dictionary: list[str] | None = None,
         verify_review_edits: bool = True,
+        ai_arbiter_enabled: bool = True,
         concurrency: int = 1,
         library_dir: Path | str | None = None,
         backup_source: bool = True,
@@ -3622,6 +3803,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             checkpoint_dir=checkpoint_dir,
                             user_dictionary=custom_dictionary,
                             verify_review_edits=verify_review_edits,
+                            ai_arbiter_enabled=ai_arbiter_enabled,
                             concurrency=concurrency,
                         )
                         self._emit_event({"type": "stage", "stage_id": "proofread", "state": "done"})
@@ -3750,6 +3932,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         checkpoint_dir: Path | None = None,
         custom_dictionary: list[str] | None = None,
         verify_review_edits: bool = True,
+        ai_arbiter_enabled: bool = True,
         concurrency: int = 1,
         library_dir: Path | str | None = None,
         backup_source: bool = True,
@@ -3823,6 +4006,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             checkpoint_dir=checkpoint_dir,
             custom_dictionary=custom_dictionary,
             verify_review_edits=verify_review_edits,
+            ai_arbiter_enabled=ai_arbiter_enabled,
             concurrency=concurrency,
             library_dir=library_dir,
             backup_source=backup_source,

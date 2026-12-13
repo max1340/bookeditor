@@ -202,6 +202,7 @@ class _MockLLMServer:
                                     {
                                         "paragraph_id": 0,
                                         "before": "дваре",
+                                        "confidence": "low",
                                         "after": "дворе",
                                         "category": "опечатка",
                                         "reason": "Опечатка в слове «дворе»",
@@ -216,6 +217,7 @@ class _MockLLMServer:
                                     {
                                         "paragraph_id": 0,
                                         "before": "фанарь.",
+                                        "confidence": "low",
                                         "after": "фонарь.",
                                         "category": "опечатка",
                                         "reason": "Опечатка в слове «фонарь»",
@@ -709,6 +711,11 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             "proc-view-switch",
             "res-review-cnt",
             "guide-tabs",
+            "settings-panel-providers",
+            "settings-panel-proofread",
+            "settings-panel-dictionary",
+            "settings-panel-library",
+            "settings-panel-advanced",
         ):
             self.assertIn(req_html_id, ids_html)
         for req_id in (
@@ -723,9 +730,13 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             "btn-back-to-review",
             "btn-accept-confident",
             "btn-toggle-meta",
-            "btn-settings-adv",
-            "settings-advanced",
             "set-custom-dict",
+            "set-dict-add-input",
+            "btn-dict-add",
+            "set-custom-dict-tags",
+            "set-dict-auto-search",
+            "set-dict-auto-count",
+            "btn-dict-auto-reset",
             "btn-expand-all",
             "btn-collapse-all",
             "xml-gutter",
@@ -745,8 +756,8 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             "proc-det-batch",
             "proc-det-chapter",
             "proc-det-edits",
-            "proc-det-request",
             "proc-last-edit",
+            "res-meta-line",
             "btn-open-library",
             "header-lib-count",
             "library-shelf-section",
@@ -755,11 +766,11 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             "lib-search",
             "lib-grid",
             "btn-open-lib-root",
-                "save-library",
-                        "set-library-dir",
+            "save-library",
+            "save-mode-hint",
+            "set-library-dir",
             "btn-set-pick-lib",
             "btn-set-open-lib",
-            "set-backup-source",
             "model-switcher-popover",
             "quick-provider-tabs",
             "quick-model-search",
@@ -770,13 +781,14 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             "proc-det-cost-cell",
             "proc-det-cost",
             "settings-tabs",
-            "settings-panel-providers",
-            "settings-panel-proofread",
-            "settings-panel-library",
             "provider-selector",
             "settings-local-presets-wrap",
             "set-key-hint",
+            "set-model-combo",
+            "set-model-trigger",
+            "set-model-dropdown",
             "set-model-search",
+            "set-model-list",
             "set-model-price",
         ):
             self.assertIn(req_id, ids_html)
@@ -1727,7 +1739,7 @@ class StudioV2PartAStage3Tests(unittest.TestCase):
             "review",
         )
         self.assertEqual(
-            pg.classify_edit_confidence("Старый фанарь горел.", {"before": "фанарь", "after": "фонарь", "category": "опечатка", "reason": "Опечатка"}),
+            pg.classify_edit_confidence("Старый фанарь горел.", {"before": "фанарь", "after": "фонарь", "category": "опечатка", "reason": "Опечатка", "confidence": "low"}),
             "review",
         )
 
@@ -1760,8 +1772,8 @@ class StudioV2PartAStage3Tests(unittest.TestCase):
             return {
                 "edits": [
                     {"paragraph_id": 0, "before": "что бы", "after": "чтобы", "category": "слитно-раздельно", "reason": "Союз «чтобы» слитно"},
-                    {"paragraph_id": 0, "before": "фанарь", "after": "фонарь", "category": "опечатка", "reason": "Опечатка в слове «фонарь»"},
-                    {"paragraph_id": 0, "before": "сомненый", "after": "сонный", "category": "опечатка", "reason": "Сомнительная замена"},
+                    {"paragraph_id": 0, "before": "фанарь", "after": "фонарь", "category": "опечатка", "reason": "Опечатка в слове «фонарь»", "confidence": "low"},
+                    {"paragraph_id": 0, "before": "сомненый", "after": "сонный", "category": "опечатка", "reason": "Сомнительная замена", "confidence": "low"},
                 ]
             }
 
@@ -1895,8 +1907,8 @@ class StudioV2SpeedupTests(unittest.TestCase):
             seen_proofread_prompts.append(user_msg)
             return {
                 "edits": [
-                    {"paragraph_id": 1, "before": "фанарь", "after": "фонарь", "category": "опечатка", "reason": "Опечатка"},
-                    {"paragraph_id": 1, "before": "сомненый", "after": "сонный", "category": "опечатка", "reason": "Сомнительно"},
+                    {"paragraph_id": 1, "before": "фанарь", "after": "фонарь", "category": "опечатка", "reason": "Опечатка", "confidence": "low"},
+                    {"paragraph_id": 1, "before": "сомненый", "after": "сонный", "category": "опечатка", "reason": "Сомнительно", "confidence": "low"},
                 ]
             }
 
@@ -1977,6 +1989,7 @@ class StudioV2SpeedupTests(unittest.TestCase):
                     edits.append({
                         "paragraph_id": int(m.group(1)),
                         "before": "крта",
+                        "confidence": "low",
                         "after": "карта",
                         "category": "опечатка",
                         "reason": "Опечатка",
@@ -2052,6 +2065,7 @@ class StudioV2TelemetryTests(unittest.TestCase):
                     edits.append({
                         "paragraph_id": pid,
                         "before": "фанарь",
+                        "confidence": "low",
                         "after": "фонарь",
                         "category": "опечатка",
                         "reason": "Опечатка",
@@ -2068,6 +2082,7 @@ class StudioV2TelemetryTests(unittest.TestCase):
                     edits.append({
                         "paragraph_id": pid,
                         "before": "крта",
+                        "confidence": "low",
                         "after": "карту",
                         "category": "опечатка",
                         "reason": "Опечатка",
@@ -2385,6 +2400,7 @@ class StudioV2LibraryTests(unittest.TestCase):
                     {
                         "paragraph_id": 0,
                         "before": "фанарь",
+                        "confidence": "low",
                         "after": "фонарь",
                         "category": "опечатка",
                         "reason": "Опечатка",
@@ -3125,6 +3141,191 @@ class StudioV2PersistentStatsTests(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class StudioV2MemoryLeakAndChannelTests(unittest.TestCase):
+    def test_event_queue_coalescing_and_compact_ticks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
+            for i in range(600):
+                bridge._push_event({
+                    "type": "stream",
+                    "item_id": "item_1",
+                    "phase": "generating",
+                    "tokens": i + 1,
+                    "tok_per_sec": 520.5,
+                    "elapsed": 1.2,
+                })
+            for i in range(200):
+                bridge._push_event({
+                    "type": "progress",
+                    "item_id": "item_1",
+                    "frac": i / 200.0,
+                    "pct": int(round((i / 200.0) * 100)),
+                    "pct_exact": round((i / 200.0) * 100.0, 1),
+                    "elapsed_sec": 3,
+                    "eta_sec": 12,
+                    "eta_text": "~12 сек",
+                })
+            for i in range(150):
+                bridge._push_event({
+                    "type": "usage",
+                    "item_id": "item_1",
+                    "total_tokens": (i + 1) * 100,
+                    "prompt_tokens": (i + 1) * 70,
+                    "completion_tokens": (i + 1) * 30,
+                })
+            for i in range(100):
+                bridge._push_event({
+                    "type": "stats",
+                    "item_id": "item_1",
+                    "status": "running",
+                    "pending_review_count": i % 5,
+                    "totals": {"text_corrected": i + 1},
+                    "item_stats": {"text_corrected": i + 1},
+                })
+            for i in range(300):
+                bridge._push_event({"type": "log", "item_id": "item_1", "message": f"[INFO] строка {i}"})
+
+            # Сбросим таймер последнего стрима, чтобы первый poll_events сразу отдал последний stream-снимок
+            bridge._last_stream_emit_ts = 0.0
+            first_drain: list[dict] = []
+            for _ in range(5):
+                chunk = bridge.poll_events()
+                if not chunk:
+                    break
+                first_drain.extend(chunk)
+
+            stream_evs = [e for e in first_drain if e.get("type") == "stream"]
+            prog_evs = [e for e in first_drain if e.get("type") == "progress"]
+            usage_evs = [e for e in first_drain if e.get("type") == "usage"]
+            stats_evs = [e for e in first_drain if e.get("type") == "stats"]
+            log_evs = [e for e in first_drain if e.get("type") == "log"]
+
+            self.assertEqual(len(stream_evs), 1)
+            self.assertEqual(stream_evs[0]["tokens"], 600)
+            self.assertEqual(len(prog_evs), 1)
+            self.assertEqual(prog_evs[0]["pct"], 100)
+            self.assertEqual(len(usage_evs), 1)
+            self.assertEqual(usage_evs[0]["total_tokens"], 15000)
+            self.assertEqual(len(stats_evs), 1)
+            self.assertEqual(len(log_evs), 300)
+
+            # Быстрый повторный stream (<150 мс) удерживается до окончания интервала троттлинга
+            bridge._push_event({"type": "stream", "item_id": "item_1", "tokens": 601, "tok_per_sec": 530.0})
+            too_soon = bridge.poll_events()
+            self.assertFalse(any(e.get("type") == "stream" for e in too_soon))
+            time.sleep(0.17)
+            after_wait = bridge.poll_events()
+            self.assertEqual(len([e for e in after_wait if e.get("type") == "stream"]), 1)
+
+    def test_processing_does_not_flood_full_preview_and_caps_logs(self):
+        paras = [
+            f"    <p>Абзац номер {i} в котором надо что бы текст исправился аккуратно и без потерь.</p>"
+            for i in range(18)
+        ]
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">\n'
+            '  <description><title-info><book-title>Стрим и память</book-title>'
+            '<author><first-name>Антон</first-name><last-name>Тестов</last-name></author>'
+            '<coverpage><image l:href="#cover.jpg"/></coverpage></title-info></description>\n'
+            '  <body><section><title><p>Глава 1</p></title>\n'
+            + "\n".join(paras)
+            + '\n  </section></body>\n'
+            f'  <binary id="cover.jpg" content-type="image/jpeg">{base64.b64encode(b"\\xff\\xd8\\xff\\xe0MOCK").decode("ascii")}</binary>\n'
+            '</FictionBook>\n'
+        )
+
+        def pr_handler(user_msg, _payload):
+            ids = [int(m) for m in re.findall(r"^(\d+)\|", user_msg, re.MULTILINE)]
+            edits = []
+            for pid in ids:
+                edits.append({
+                    "paragraph_id": pid,
+                    "before": "что бы текст",
+                    "after": "чтобы текст",
+                    "category": "слитно-раздельно",
+                    "reason": "Союз «чтобы» слитно",
+                })
+            return {"edits": edits}
+
+        with _MockLLMServer(expected_key="k", proofread_handler=pr_handler) as srv, tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.json"
+            fp = Path(tmp) / "mem_book.fb2"
+            fp.write_text(fb2, encoding="utf-8")
+
+            bridge = wu.WebBridge(config_path=cfg)
+            bridge.save_settings({"base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 3})
+            bridge.test_connection(srv.base_url, "k", 5)
+            add_r = bridge.add_paths([str(fp)])
+            item_id = add_r["active_id"]
+
+            bridge.start_processing({
+                "use_ai": True,
+                "fix_encoding": True,
+                "fix_structure": False,
+                "fix_typography": False,
+                "ai_metadata": False,
+                "ai_headings": False,
+                "ai_ocr": False,
+                "ai_proofread": True,
+                "proofread_mode": "full",
+                "batch_size": 3,
+                "fast_no_think": True,
+                "verify_review_edits": False,
+                "save_mode": "library",
+            })
+
+            events: list[dict] = []
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                evs = bridge.poll_events()
+                events.extend(evs)
+                if any(e.get("type") == "run_done" for e in evs):
+                    break
+                time.sleep(0.02)
+            self.assertTrue(any(e.get("type") == "run_done" for e in events))
+
+            # Главная проверка: 0 тяжёлых "preview" событий в канале во время вычитки
+            mid_previews = [e for e in events if e.get("type") == "preview"]
+            self.assertEqual(mid_previews, [])
+
+            # Никакие тики прогресса/статистики/стрима не тащат тяжёлые поля книги
+            heavy_keys = {"editor_xml", "reader_html", "compare_html", "diff_lines", "cover_url", "models", "models_meta"}
+            for ev in events:
+                if ev.get("type") in ("progress", "stream", "usage", "stats", "batch", "ai_phase"):
+                    self.assertFalse(heavy_keys.intersection(ev.keys()), f"Heavy key in {ev.get('type')}: {ev.keys()}")
+                    if ev.get("type") == "stats":
+                        self.assertNotIn("item", ev)
+
+            # На file_done и при select_item возвращается полный корректный preview
+            fd_evs = [e for e in events if e.get("type") == "file_done"]
+            self.assertEqual(len(fd_evs), 1)
+            fd_pv = fd_evs[0]["preview"]
+            self.assertIsNotNone(fd_pv)
+            self.assertTrue(fd_pv["ok"])
+            self.assertEqual(len(fd_pv["edits"]), 18)
+            self.assertIn("чтобы текст", fd_pv["editor_xml"])
+
+            # Проверяем, что ручной стрим перед run_done не приходит ПОСЛЕ завершения run_done
+            bridge._push_event({"type": "stream", "item_id": item_id, "tokens": 999, "tok_per_sec": 999.0})
+            bridge._push_event({"type": "run_done", "stopped": False, "pct": 100})
+            tail_evs = bridge.poll_events()
+            self.assertEqual(tail_evs[-1]["type"], "run_done")
+            stream_idx = next((idx for idx, e in enumerate(tail_evs) if e.get("type") == "stream"), -1)
+            done_idx = next(idx for idx, e in enumerate(tail_evs) if e.get("type") == "run_done")
+            if stream_idx >= 0:
+                self.assertLess(stream_idx, done_idx)
+
+            # Буфер логов на item жёстко ограничен (<= 200)
+            item_obj = bridge._items_by_id[item_id]
+            for i in range(260):
+                wu.WebBridge._append_item_log(item_obj, f"[INFO] extra {i}")
+                wu.WebBridge._append_item_log_entry(item_obj, {"level": "info", "text": f"extra {i}", "detail": ""})
+            self.assertEqual(len(item_obj["logs"]), wu.MAX_LOG_ENTRIES)
+            self.assertEqual(len(item_obj["log_entries"]), wu.MAX_LOG_ENTRIES)
+            self.assertIn("extra 259", item_obj["logs"][-1])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@
   const SVG_PLAY = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
   const SVG_SPINNER = '<svg class="spin-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
 
+  const MAX_LOG_ENTRIES = 200;
+
   const state = {
     settings: {
       active_provider: "local",
@@ -43,6 +45,10 @@
     quickProvider: "local",
     quickModelQuery: "",
     settingsModelQuery: "",
+    settingsModelDropdownOpen: false,
+    settingsDictAutoNames: [],
+    settingsDictAutoQuery: "",
+    settingsCustomDictTerms: [],
     connection: { connected: false, kind: "idle", message: "Не проверено", model: "", provider_id: "local" },
     queue: [],
     library: [],
@@ -86,6 +92,11 @@
     etaAnchorMs: 0,
     etaText: "расчёт…",
     xmlDebounce: null,
+    xmlDirty: false,
+    logDirty: false,
+    rafProcTelemetry: 0,
+    rafLivePreview: 0,
+    rafLogs: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -145,7 +156,7 @@
         $("proc-top-eta").textContent = `Осталось: ${state.etaText || "расчёт…"}`;
       }
     }
-    renderProcTelemetry();
+    scheduleProcTelemetryRender();
   }
 
   function startRunClock() {
@@ -160,6 +171,55 @@
       clearInterval(state.clockTimer);
       state.clockTimer = null;
     }
+  }
+
+  function trimLogBuffers() {
+    if (state.logLines.length > MAX_LOG_ENTRIES) {
+      state.logLines = state.logLines.slice(-MAX_LOG_ENTRIES);
+    }
+    if (state.logEntries.length > MAX_LOG_ENTRIES) {
+      state.logEntries = state.logEntries.slice(-MAX_LOG_ENTRIES);
+    }
+  }
+
+  function cancelScheduledRenders() {
+    if (state.rafProcTelemetry) {
+      cancelAnimationFrame(state.rafProcTelemetry);
+      state.rafProcTelemetry = 0;
+    }
+    if (state.rafLivePreview) {
+      cancelAnimationFrame(state.rafLivePreview);
+      state.rafLivePreview = 0;
+    }
+    if (state.rafLogs) {
+      cancelAnimationFrame(state.rafLogs);
+      state.rafLogs = 0;
+    }
+  }
+
+  function scheduleProcTelemetryRender() {
+    if (state.rafProcTelemetry) return;
+    state.rafProcTelemetry = requestAnimationFrame(() => {
+      state.rafProcTelemetry = 0;
+      renderProcTelemetry();
+    });
+  }
+
+  function scheduleLivePreviewRender() {
+    if (state.rafLivePreview) return;
+    state.rafLivePreview = requestAnimationFrame(() => {
+      state.rafLivePreview = 0;
+      if (state.procView === "live") renderProcLivePreview();
+    });
+  }
+
+  function scheduleLogsRender() {
+    if (state.rafLogs) return;
+    state.rafLogs = requestAnimationFrame(() => {
+      state.rafLogs = 0;
+      state.logDirty = false;
+      renderLogs();
+    });
   }
 
   function createEmptyProcTelemetry() {
@@ -183,6 +243,10 @@
       displayPctExact: 0,
       guardRejected: 0,
       lastEdit: null,
+      lastRenderedEditId: "",
+      acceptedCount: 0,
+      reviewCount: 0,
+      liveGroupCounts: Object.create(null),
       usage: null,
     };
   }
@@ -347,25 +411,24 @@
       $("proc-detail-grid").classList.toggle("is-running", Boolean(state.running));
     }
 
+    if ($("proc-det-chapter")) {
+      const ch = t.chapter || (t.stageId === "proofread" ? "Основной текст" : humanStagePhrase(t.stageId));
+      $("proc-det-chapter").textContent = ch || "—";
+      $("proc-det-chapter").title = ch || "";
+    }
+
     if ($("proc-det-batch")) {
-      if (t.batchTotal > 0) {
-        const paraPart = t.parasTotal > 0
-          ? ` · ${formatSpacedInt(t.parasDone)} / ${formatSpacedInt(t.parasTotal)} абз.`
-          : "";
-        $("proc-det-batch").textContent = `${t.batchIdx} из ${t.batchTotal}${paraPart}`;
+      if (t.parasTotal > 0) {
+        $("proc-det-batch").textContent = `${formatSpacedInt(t.parasDone)} / ${formatSpacedInt(t.parasTotal)} абз.`;
       } else {
         $("proc-det-batch").textContent = humanStagePhrase(t.stageId) || "Подготовка";
       }
     }
 
-    if ($("proc-det-chapter")) {
-      const ch = t.chapter || (t.stageId === "proofread" ? "Основной текст" : humanStagePhrase(t.stageId));
-      $("proc-det-chapter").textContent = ch;
-      $("proc-det-chapter").title = ch;
-    }
-
     if ($("proc-det-edits")) {
-      const cnt = getLiveEditCounts();
+      const cnt = state.running
+        ? { accepted: Number(t.acceptedCount || 0), review: Number(t.reviewCount || 0) }
+        : getLiveEditCounts();
       if (cnt.accepted > 0 || cnt.review > 0 || t.guardRejected > 0) {
         const parts = [`Применено: ${cnt.accepted}`];
         if (cnt.review > 0) parts.push(`Проверьте: ${cnt.review}`);
@@ -374,11 +437,6 @@
       } else {
         $("proc-det-edits").textContent = "Пока нет";
       }
-    }
-
-    if ($("proc-det-request")) {
-      $("proc-det-request").textContent = reqCellText;
-      $("proc-det-request").title = reqCellText;
     }
 
     const u = t.usage;
@@ -392,33 +450,44 @@
       }
     }
     if ($("proc-det-cost-cell") && $("proc-det-cost")) {
-      const detTxt = formatUsageDetailedRu(u);
-      $("proc-det-cost").textContent = detTxt;
-      $("proc-det-cost").title = detTxt;
-      $("proc-det-cost-cell").classList.toggle("hidden", !state.running && !(u && u.total_tokens > 0));
+      const hasTok = Boolean(u && Number(u.total_tokens || 0) > 0);
+      if (hasTok) {
+        $("proc-det-cost").textContent = `Вход ${formatTokensCompact(u.prompt_tokens || 0)} · Выход ${formatTokensCompact(u.completion_tokens || 0)}`;
+        $("proc-det-cost").title = formatUsageDetailedRu(u);
+      } else {
+        $("proc-det-cost").textContent = "Ожидание…";
+        $("proc-det-cost").title = "";
+      }
+      $("proc-det-cost-cell").classList.toggle("hidden", !state.running && !hasTok);
     }
 
     const lastBtn = $("proc-last-edit");
     if (lastBtn) {
       const ed = t.lastEdit;
-      if (ed && (ed.span_before || ed.before || ed.after)) {
-        const sb = String(ed.span_before || ed.before || "").replace(/\s+/g, " ").trim();
-        const sa = String(ed.span_after || ed.after || "").replace(/\s+/g, " ").trim();
-        const meta = [ed.chapter, ed.reason || ed.summary].filter(Boolean).join(" · ");
-        lastBtn.classList.remove("hidden");
-        lastBtn.innerHTML = `
-          <div class="proc-last-edit-top">
-            <span><strong>Последняя находка</strong>${meta ? ` · ${escapeHtml(meta)}` : ""}</span>
-            <span>Лайв →</span>
-          </div>
-          <div class="proc-last-edit-diff">
-            <span class="proc-last-before" title="${escapeHtml(sb)}">${escapeHtml(sb)}</span>
-            <span class="proc-last-arrow" aria-hidden="true">→</span>
-            <span class="proc-last-after" title="${escapeHtml(sa)}">${escapeHtml(sa)}</span>
-          </div>`;
-      } else {
-        lastBtn.classList.add("hidden");
-        lastBtn.innerHTML = "";
+      const edKey = ed
+        ? String(ed.id || `${ed.p_idx ?? ""}|${ed.span_before || ed.before || ""}=>${ed.span_after || ed.after || ""}`)
+        : "";
+      if (edKey !== t.lastRenderedEditId || (!edKey && !lastBtn.classList.contains("hidden"))) {
+        t.lastRenderedEditId = edKey;
+        if (ed && (ed.span_before || ed.before || ed.after)) {
+          const sb = String(ed.span_before || ed.before || "").replace(/\s+/g, " ").trim();
+          const sa = String(ed.span_after || ed.after || "").replace(/\s+/g, " ").trim();
+          const meta = [ed.chapter, ed.reason || ed.summary].filter(Boolean).join(" · ");
+          lastBtn.classList.remove("hidden");
+          lastBtn.innerHTML = `
+            <div class="proc-last-edit-top">
+              <span class="proc-last-meta" title="${escapeHtml(meta)}"><strong>Последняя находка</strong>${meta ? ` · ${escapeHtml(meta)}` : ""}</span>
+              <span class="proc-last-live-link">Лайв →</span>
+            </div>
+            <div class="proc-last-edit-diff">
+              <span class="proc-last-before" title="${escapeHtml(sb)}">${escapeHtml(sb)}</span>
+              <span class="proc-last-arrow" aria-hidden="true">→</span>
+              <span class="proc-last-after" title="${escapeHtml(sa)}">${escapeHtml(sa)}</span>
+            </div>`;
+        } else {
+          lastBtn.classList.add("hidden");
+          lastBtn.innerHTML = "";
+        }
       }
     }
   }
@@ -517,12 +586,19 @@
       return;
     }
 
-    const counts = new Map();
-    for (const c of cards) {
-      const lbl = c.group_label || KIND_LABELS[c.kind] || "Правка";
-      counts.set(lbl, (counts.get(lbl) || 0) + 1);
+    const t = state.procTelemetry;
+    let countEntries = [];
+    if (state.running && t && t.liveGroupCounts && Object.keys(t.liveGroupCounts).length > 0) {
+      countEntries = Object.entries(t.liveGroupCounts);
+    } else {
+      const counts = new Map();
+      for (const c of cards) {
+        const lbl = c.group_label || KIND_LABELS[c.kind] || "Правка";
+        counts.set(lbl, (counts.get(lbl) || 0) + 1);
+      }
+      countEntries = Array.from(counts.entries());
     }
-    chipsBox.innerHTML = Array.from(counts.entries())
+    chipsBox.innerHTML = countEntries
       .map(([lbl, cnt]) => `<span class="proc-live-chip tabular">${escapeHtml(lbl)}: <strong>${cnt}</strong></span>`)
       .join("");
 
@@ -548,6 +624,16 @@
     }).join("");
   }
 
+  function pluralRu(n, one, few, many) {
+    const abs = Math.abs(Math.trunc(Number(n) || 0));
+    const mod100 = abs % 100;
+    const mod10 = abs % 10;
+    if (mod100 >= 11 && mod100 <= 14) return many;
+    if (mod10 === 1) return one;
+    if (mod10 >= 2 && mod10 <= 4) return few;
+    return many;
+  }
+
   function renderResultScreen() {
     const activeQ = state.queue.find((x) => x.id === state.activeId) || state.queue[0];
     const pv = state.activePreview;
@@ -555,53 +641,88 @@
     const t = res.totals || (activeQ && activeQ.stats) || {};
     const bookName = (activeQ && (activeQ.book_title || activeQ.name)) || res.bookName || "Книга";
     const cards = (pv && pv.edits) ? pv.edits : [];
-    const totalEdits = cards.length || Number(res.editsTotal || 0) || (
-      Number(t.paragraphs_fixed || 0) + Number(t.headings_found || 0) + Number(t.ocr_merged || 0) + Number(t.broken_links_removed || 0)
-    );
+
+    const cardTypoStruct = cards.filter((c) => ["typography", "ocr", "link", "metadata", "structure"].includes(c.kind)).length;
+    const statTypoStruct = Number(t.typography_fixed || 0) + Number(t.ocr_merged || 0) + Number(t.broken_links_removed || 0) + Number(t.metadata_restored || 0);
+    const typoLayout = Math.max(statTypoStruct, cardTypoStruct);
+    const textPunct = Math.max(Number(t.text_corrected || 0), cards.filter((c) => c.kind === "proofread").length);
+    const headingsN = Math.max(Number(t.headings_found || 0), cards.filter((c) => c.kind === "heading").length);
     const pendingReview = cards.filter((c) => c.decision === "pending").length || Number((activeQ && activeQ.pending_review_count) || 0);
 
+    const sumCols = typoLayout + textPunct + headingsN;
+    const totalEdits = sumCols > 0
+      ? sumCols
+      : (cards.length || Number(res.editsTotal || 0) || Number(t.paragraphs_fixed || 0));
+
     $("res-book-name").textContent = bookName;
-    $("res-headline").textContent = totalEdits > 0
-      ? `Готово, исправлено ${totalEdits} мест`
+    const headEl = $("res-headline");
+    headEl.textContent = totalEdits > 0
+      ? `Готово, исправлено ${totalEdits} ${pluralRu(totalEdits, "место", "места", "мест")}`
       : "Готово, книга проверена";
+    const breakParts = [];
+    if (typoLayout > 0) breakParts.push(`Типографика и разметка: ${typoLayout}`);
+    if (textPunct > 0) breakParts.push(`Текст и пунктуация: ${textPunct}`);
+    if (headingsN > 0) breakParts.push(`Глав: ${headingsN}`);
+    headEl.title = breakParts.join(" · ");
+
     $("res-subline").textContent = pendingReview > 0
-      ? `Ещё ${pendingReview} спорных мест ждут вашего решения`
+      ? `Ещё ${pendingReview} ${pluralRu(pendingReview, "спорное место ждёт", "спорных места ждут", "спорных мест ждут")} вашего решения`
       : (res.usedAi === false ? "Выполнена базовая очистка разметки и типографики" : "Все уверенные правки аккуратно применены к книге");
 
     const revBadge = $("res-review-cnt");
     revBadge.textContent = String(pendingReview);
     revBadge.classList.toggle("hidden", pendingReview === 0);
 
-    const tileDefs = [
-      ["В тексте и пунктуации", Number(t.paragraphs_fixed || 0), false],
-      ["Найдено глав", Number(t.headings_found || 0), false],
-      ["Склеено строк", Number(t.ocr_merged || 0), false],
-      ["Удалено битых ссылок", Number(t.broken_links_removed || 0), false],
-      ["Нужно проверить", pendingReview, true],
+    const colDefs = [
+      ["Типографика и разметка", typoLayout, false],
+      ["Текст и пунктуация", textPunct, false],
+      ["Найдено глав", headingsN, false],
+      ["На проверку", pendingReview, true],
     ].filter(([, val]) => val > 0);
 
-    const resUsage = res.aiUsage || (activeQ && activeQ.ai_usage) || null;
-    if (resUsage && Number(resUsage.total_tokens || 0) > 0) {
-      const costDisp = resUsage.is_local
-        ? `${formatTokensCompact(resUsage.total_tokens)} ток · $0`
-        : (formatCostUsdShort(resUsage.cost_usd, false) || `${formatTokensCompact(resUsage.total_tokens)} ток`);
-      tileDefs.push(["Расход ИИ", costDisp, false]);
+    if (!colDefs.length && totalEdits > 0) {
+      colDefs.push(["Всего исправлений", totalEdits, false]);
     }
+    const tilesEl = $("res-tiles");
+    tilesEl.classList.toggle("hidden", colDefs.length === 0);
+    tilesEl.innerHTML = colDefs.map(([lbl, val, isRev]) => {
+      if (isRev) {
+        return `
+          <button class="res-stat-col is-review is-clickable" type="button" data-res-action="review" title="Показать спорные правки в списке">
+            <span class="res-tile-val tabular">${val}</span>
+            <span class="res-tile-lbl"><span class="res-warn-dot" aria-hidden="true"></span><span>${escapeHtml(lbl)}</span></span>
+          </button>`;
+      }
+      return `
+        <div class="res-stat-col">
+          <span class="res-tile-val tabular">${val}</span>
+          <span class="res-tile-lbl">${escapeHtml(lbl)}</span>
+        </div>`;
+    }).join("");
+
+    const resUsage = res.aiUsage || (activeQ && activeQ.ai_usage) || null;
     const resRunStats = (activeQ && activeQ.run_stats) || (pv && pv.run_stats) || null;
     const elapsedSec = Number((resRunStats && resRunStats.elapsed_sec) || res.elapsedSec || 0);
+    const usedAiFlag = Boolean(res.usedAi || (resRunStats && resRunStats.used_ai));
+    const metaParts = [];
     if (elapsedSec > 0) {
-      tileDefs.push(["Время", formatDurationHuman(elapsedSec), false]);
+      metaParts.push(`Обработка заняла ${formatDurationHuman(elapsedSec)}`);
     }
-
-    if (!tileDefs.length && totalEdits > 0) {
-      tileDefs.push(["Всего улучшений", totalEdits, false]);
+    if (
+      usedAiFlag
+      && resUsage
+      && !resUsage.is_local
+      && resUsage.cost_usd != null
+      && Number(resUsage.cost_usd) > 0
+    ) {
+      const costText = formatCostUsdShort(resUsage.cost_usd, false);
+      if (costText) metaParts.push(`Расход ИИ: ${costText}`);
     }
-    $("res-tiles").innerHTML = tileDefs.map(([lbl, val, warn]) => `
-      <div class="res-tile ${warn ? "is-warn" : ""}">
-        <span class="res-tile-val tabular">${val}</span>
-        <span class="res-tile-lbl">${escapeHtml(lbl)}</span>
-      </div>
-    `).join("");
+    const metaEl = $("res-meta-line");
+    if (metaEl) {
+      metaEl.textContent = metaParts.join(" · ");
+      metaEl.classList.toggle("hidden", metaParts.length === 0);
+    }
 
     // Мягкий перезапуск SVG-анимации галочки
     const ring = document.querySelector(".res-check-ring");
@@ -691,6 +812,15 @@
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-checked", String(active));
     });
+    const hintEl = $("save-mode-hint");
+    if (hintEl) {
+      const hints = {
+        library: "Готовая книга сохранится в папку библиотеки (Автор / Название), оригинал скопируется в backup.",
+        sidecar: "Новый файл сохранится рядом с исходной книгой с суффиксом _fixed.fb2.",
+        overwrite: "Исходный файл будет обновлён на месте, а старая версия сохранится в копию .bak.",
+      };
+      hintEl.textContent = hints[clean] || "";
+    }
     if (persist && api()) {
       api().save_settings({ save_mode: clean });
     }
@@ -1495,11 +1625,17 @@
   }
 
   function clearPreview(isLoading = false) {
+    cancelScheduledRenders();
     state.activePreview = null;
     state.collapsedChapters.clear();
     state.editsVisibleLimit = 50;
     state.logLines = [];
     state.logEntries = [];
+    state.xmlDirty = false;
+    state.logDirty = false;
+    if (typeof _xmlWrapMirror !== "undefined" && _xmlWrapMirror) {
+      _xmlWrapMirror.innerHTML = "";
+    }
     updateWorkspaceVisibility();
     syncActiveBookHeader();
     $("tab-edits-badge").textContent = "0";
@@ -1583,6 +1719,7 @@
       if (badge) badge.textContent = String(cnt);
       pill.classList.toggle("is-zero", kind !== "all" && kind !== "review" && cnt === 0);
     });
+    updateAcceptAllButton(list);
     const accConfBtn = $("btn-accept-confident");
     if (accConfBtn) {
       const unacceptedConf = list.filter((c) => c.confidence === "confident" && c.decision !== "accepted" && c.revertible !== false).length;
@@ -1644,6 +1781,32 @@
     }
   }
 
+  async function handleFastBatch(ids) {
+    if (!api() || !state.activeId || state.running || !ids.length) return;
+    const itemId = state.activeId;
+    const res = await api().accept_edits_batch(itemId, ids, "accepted");
+    if (!res || !res.ok) return;
+    const prev = res.prev_decisions || {};
+    requestAnimationFrame(() => {
+      applyLocalDecisions(Object.keys(prev), "accepted");
+      state.bookCompareDirty = true;
+      renderEditsFeed();
+    });
+    refreshLibraryQuiet();
+    showToast(`Принято: ${Object.keys(prev).length}`, "ok", {
+      label: "Отменить",
+      onClick: async () => {
+        const r = await api().restore_decisions_batch(itemId, prev);
+        if (r && r.ok) {
+          for (const c of (state.activePreview && state.activePreview.edits) || []) {
+            if (prev[c.id]) c.decision = prev[c.id];
+          }
+          renderEditsFeed();
+        }
+      },
+    });
+  }
+
   async function handleAcceptConfident() {
     if (!api() || !state.activeId || state.running) return;
     const feed = $("edits-feed");
@@ -1657,6 +1820,170 @@
       refreshLibraryQuiet();
       showToast(res.updated ? `Принято уверенных правок: ${res.updated}` : "Все уверенные правки уже приняты", "ok");
     }
+  }
+
+  // ---- Принять всё + Undo -------------------------------------------------
+  function ruPlural(n, one, few, many) {
+    const m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+  }
+
+  function updateAcceptAllButton(list) {
+    const btn = $("btn-accept-all");
+    if (!btn) return;
+    const n = (list || []).filter((c) => c.decision !== "accepted" && c.revertible !== false).length;
+    btn.textContent = n > 0 ? `Принять всё (${n})` : "Всё принято";
+    btn.disabled = n === 0;
+  }
+
+  function applyLocalDecisions(ids, decision) {
+    const pv = state.activePreview;
+    if (!pv || !pv.edits) return;
+    const set = new Set(ids);
+    for (const c of pv.edits) {
+      if (set.has(c.id)) c.decision = decision;
+    }
+  }
+
+  async function handleAcceptAll() {
+    if (!api() || !state.activeId || state.running) return;
+    const itemId = state.activeId;
+    const res = await api().accept_all_pending(itemId, state.editFilter || "all", state.editQuery || "");
+    if (!res || !res.ok) {
+      if (res && res.message) showToast(res.message, "warn");
+      return;
+    }
+    const prev = res.prev_decisions || {};
+    const ids = Object.keys(prev);
+    requestAnimationFrame(() => {
+      applyLocalDecisions(ids, "accepted");
+      state.bookCompareDirty = true;
+      renderEditsFeed();
+    });
+    refreshLibraryQuiet();
+    if (!ids.length) {
+      showToast("Все правки уже приняты", "ok");
+      return;
+    }
+    showToast(`Принято ${ids.length} ${ruPlural(ids.length, "правка", "правки", "правок")}`, "ok", {
+      label: "Отменить",
+      onClick: async () => {
+        const r = await api().restore_decisions_batch(itemId, prev);
+        if (r && r.ok) {
+          for (const c of (state.activePreview && state.activePreview.edits) || []) {
+            if (prev[c.id]) c.decision = prev[c.id];
+          }
+          renderEditsFeed();
+        }
+      },
+    });
+  }
+
+  // ---- OTA ----------------------------------------------------------------
+  const updateUi = { info: {}, version: "" };
+
+  function mergeUpdateInfo(src) {
+    if (!src) return;
+    Object.assign(updateUi.info, src);
+    if (src.current_version) updateUi.version = src.current_version;
+    renderUpdateBadge();
+    renderSettingsUpdateBlock();
+    renderUpdateModal();
+  }
+
+  function renderUpdateBadge() {
+    const b = $("btn-update-badge");
+    if (!b) return;
+    const i = updateUi.info;
+    const show = Boolean(i.update_available && i.latest_version);
+    b.classList.toggle("hidden", !show);
+    if (show) b.textContent = `Доступно обновление v${i.latest_version}`;
+  }
+
+  function renderSettingsUpdateBlock() {
+    const v = $("settings-app-version");
+    const s = $("settings-update-status");
+    const i = updateUi.info;
+    if (v) v.textContent = updateUi.version || "—";
+    if (s) {
+      s.textContent = i.checking ? "проверяем…"
+        : i.update_available ? `доступна v${i.latest_version}`
+        : i.error ? "нет связи с GitHub"
+        : i.latest_version ? "у вас последняя версия" : "не проверялось";
+    }
+  }
+
+  function renderUpdateModal() {
+    const i = updateUi.info;
+    const ver = $("update-versions");
+    if (!ver) return;
+    ver.textContent = `v${updateUi.version || "?"} → v${i.latest_version || "?"}`;
+    $("update-notes").textContent = i.release_notes || "Список изменений не указан.";
+    const pct = Math.max(0, Math.min(100, Number(i.progress_pct || 0)));
+    $("update-progress-wrap").classList.toggle("hidden", !i.downloading && !i.ready_to_install);
+    $("update-progress-bar").style.width = `${pct}%`;
+    $("update-progress-text").textContent = `${Math.round(pct)}%`;
+    const primary = $("btn-update-primary");
+    const frozen = Boolean(i.is_frozen !== undefined ? i.is_frozen : updateUi.frozen);
+    primary.textContent = !frozen ? "Открыть на GitHub"
+      : i.ready_to_install ? "Обновить и перезапустить"
+      : i.downloading ? "Загрузка…" : "Скачать и обновить";
+    primary.disabled = Boolean(i.downloading);
+  }
+
+  function handleUpdateEvent(ev) {
+    mergeUpdateInfo(ev);
+    if (ev.manual && ev.type === "update_status" && !ev.checking) {
+      showToast(ev.update_available ? `Доступна версия v${ev.latest_version}`
+        : (ev.error ? "Не удалось проверить обновления" : "Установлена последняя версия"), "info");
+    }
+  }
+
+  async function handleCheckUpdates() {
+    if (!api() || !api().check_for_updates) return;
+    updateUi.info.checking = true;
+    renderSettingsUpdateBlock();
+    const res = await api().check_for_updates(true);
+    updateUi.info.checking = false;
+    mergeUpdateInfo(res);
+  }
+
+  async function handleUpdatePrimaryAction() {
+    const i = updateUi.info;
+    if (!updateUi.frozen) {
+      if (api()) api().open_release_page(i.release_url || "");
+      return;
+    }
+    if (i.ready_to_install) {
+      await api().install_update_and_restart();
+    } else {
+      await api().start_update_download();
+    }
+  }
+
+  function initUpdateUi() {
+    const open = () => { renderUpdateModal(); $("modal-update").classList.remove("hidden"); };
+    const close = () => $("modal-update").classList.add("hidden");
+    $("btn-update-badge").addEventListener("click", open);
+    $("btn-close-update").addEventListener("click", close);
+    $("btn-update-later").addEventListener("click", close);
+    $("btn-update-primary").addEventListener("click", handleUpdatePrimaryAction);
+    $("btn-check-updates").addEventListener("click", handleCheckUpdates);
+    setTimeout(async () => {
+      try {
+        if (api() && api().get_update_state) {
+          const st = await api().get_update_state();
+          mergeUpdateInfo(st);
+          if (api().get_initial_state) {
+            const init = await api().get_initial_state();
+            updateUi.frozen = Boolean(init && init.is_frozen);
+            if (init && init.app_version) { updateUi.version = init.app_version; renderSettingsUpdateBlock(); }
+          }
+        }
+      } catch (_e) { /* офлайн: молча */ }
+    }, 1500);
   }
 
   async function handleGroupDecision(chapter, decision) {
@@ -1963,7 +2290,7 @@
     feed.querySelectorAll(".js-accept-type-group").forEach((btn) => {
       btn.addEventListener("click", () => {
         const ids = (btn.dataset.gids || "").split(",").filter(Boolean);
-        handleBulkDecision(ids, "accepted", "группа");
+        handleFastBatch(ids);
       });
     });
 
@@ -2107,6 +2434,18 @@
     if ($("meta-summary-line")) $("meta-summary-line").textContent = line;
   }
 
+  function hydrateXmlTabFromPreview(pv, highlightText = "") {
+    if (!pv || !pv.ok) return;
+    $("xml-right-book").innerHTML = pv.reader_html || "";
+    const ed = $("xml-editor");
+    if (document.activeElement !== ed || highlightText) {
+      ed.value = pv.editor_xml || "";
+      syncXmlHighlight();
+    }
+    renderDiffLines(pv.diff_lines || [], pv.diff_added || 0, pv.diff_removed || 0);
+    state.xmlDirty = false;
+  }
+
   // Применение payload превью ко всем вкладкам
   function applyPreviewPayload(pv, highlightText = "") {
     if (!pv || !pv.ok) return;
@@ -2142,16 +2481,9 @@
     state.activeChangePos = -1;
     updateBookEditableState();
 
-    $("xml-right-book").innerHTML = pv.reader_html || "";
-
-    // XML редактор (не сбиваем курсор, если пользователь печатает сам)
-    const ed = $("xml-editor");
-    if (document.activeElement !== ed || highlightText) {
-      ed.value = pv.editor_xml || "";
-      syncXmlHighlight();
-    }
-    const lineCount = (pv.editor_xml || "").split("\n").length;
-    $("xml-cursor-info").textContent = `${lineCount} строк · ${(pv.editor_xml || "").length} симв.`;
+    const xmlText = pv.editor_xml || "";
+    const lineCount = xmlText ? xmlText.split("\n").length : 0;
+    $("xml-cursor-info").textContent = `${lineCount} строк · ${xmlText.length} симв.`;
 
     // Валидация
     const v = pv.validation || { ok: true, message: "XML валиден" };
@@ -2162,24 +2494,39 @@
     dot.textContent = v.ok ? "✓" : "!";
     dot.title = v.message || (v.ok ? "XML валиден" : "Ошибка структуры XML");
 
-    // Дифф
-    renderDiffLines(pv.diff_lines || [], pv.diff_added || 0, pv.diff_removed || 0);
+    // Ленивая гидрация вкладки XML / Diff (только если открыта, иначе при переключении)
+    if (state.activeTab === "xml") {
+      hydrateXmlTabFromPreview(pv, highlightText);
+    } else {
+      state.xmlDirty = true;
+      $("xml-editor").value = "";
+      $("xml-highlight").innerHTML = "";
+      $("xml-gutter").textContent = "1";
+      $("xml-right-book").innerHTML = "";
+      $("xml-right-diff").innerHTML = "";
+    }
 
     // Правки Было -> Стало
     renderEditsFeed();
 
-    // Журнал
+    // Журнал (ограничен MAX_LOG_ENTRIES и рендерится лениво при скрытой вкладке)
     if (Array.isArray(pv.log_entries)) {
-      state.logEntries = pv.log_entries.slice();
+      state.logEntries = pv.log_entries.slice(-MAX_LOG_ENTRIES);
     } else if (Array.isArray(pv.logs)) {
-      state.logEntries = pv.logs.map((line) => {
+      state.logEntries = pv.logs.slice(-MAX_LOG_ENTRIES).map((line) => {
         const p = classifyLogLine(line);
         return { level: p.lvl, text: p.msg, detail: "" };
       });
     }
     if (Array.isArray(pv.logs)) {
-      state.logLines = pv.logs.slice();
+      state.logLines = pv.logs.slice(-MAX_LOG_ENTRIES);
+    }
+    trimLogBuffers();
+    if (state.activeTab === "log") {
+      state.logDirty = false;
       renderLogs();
+    } else {
+      state.logDirty = true;
     }
 
     if (highlightText && state.activeTab === "reader" && $("chk-book-follow").checked) {
@@ -2246,8 +2593,8 @@
     const box = $("log-output");
     if (!box) return;
     const f = state.logFilter || "all";
-    const allEntries = getNormalizedLogEntries();
-    const visible = allEntries.filter((entry) => f === "all" || entry.lvl === f);
+    const allEntries = getNormalizedLogEntries().slice(-MAX_LOG_ENTRIES);
+    const visible = allEntries.filter((entry) => f === "all" || entry.lvl === f).slice(-MAX_LOG_ENTRIES);
     if (!visible.length) {
       box.innerHTML = `
         <div class="log-output-inner">
@@ -2326,6 +2673,7 @@
         const rows = Math.max(1, Math.round(h / lineH));
         for (let k = 1; k < rows; k += 1) out.push("");
       }
+      _xmlWrapMirror.innerHTML = "";
       gutter.textContent = out.join("\n");
       gutter.scrollTop = ed.scrollTop;
       return;
@@ -2359,6 +2707,12 @@
   // Переключение вкладок и XML-режимов
   function switchTab(tabName) {
     state.activeTab = tabName;
+    if ((tabName === "reader" || tabName === "xml") && state.bookCompareDirty && state.activeId && api() && api().refresh_item_preview) {
+      state.bookCompareDirty = false;
+      api().refresh_item_preview(state.activeId).then((r) => {
+        if (r && r.ok && r.preview && r.preview.ok) applyPreviewPayload(r.preview);
+      }).catch(() => {});
+    }
     document.querySelectorAll(".tab-btn").forEach((b) => {
       const isAct = b.dataset.tab === tabName;
       b.classList.toggle("is-active", isAct);
@@ -2367,6 +2721,16 @@
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("is-active", p.id === `panel-${tabName}`);
     });
+    if (tabName === "xml") {
+      if (state.xmlDirty && state.activePreview) {
+        hydrateXmlTabFromPreview(state.activePreview);
+      }
+    } else if (tabName === "log") {
+      if (state.logDirty) {
+        state.logDirty = false;
+        renderLogs();
+      }
+    }
     requestAnimationFrame(() => {
       updateTabIndicator();
       if (tabName === "xml") syncXmlGutter();
@@ -2461,13 +2825,20 @@
     const box = $("proc-stepper-list");
     if (!box) return;
     const pills = Array.from(document.querySelectorAll("#stepper .step-pill"));
-    box.innerHTML = pills.map((p) => {
+    const itemsHtml = [];
+    pills.forEach((p, idx) => {
+      if (idx > 0) {
+        itemsHtml.push('<span class="proc-step-line" aria-hidden="true"></span>');
+      }
       const lbl = p.querySelector(".step-text") ? p.querySelector(".step-text").textContent : "";
+      const isDone = p.classList.contains("is-done");
       const cls = p.classList.contains("is-active") ? "is-active"
-        : p.classList.contains("is-done") ? "is-done"
+        : isDone ? "is-done"
         : p.classList.contains("is-skipped") ? "is-skipped" : "";
-      return `<span class="proc-step-pill ${cls}">${p.classList.contains("is-done") ? SVG_CHECK_XS : ""}<span>${escapeHtml(lbl)}</span></span>`;
-    }).join("");
+      const marker = isDone ? SVG_CHECK_XS : '<span class="proc-step-dot" aria-hidden="true"></span>';
+      itemsHtml.push(`<span class="proc-step-item ${cls}">${marker}<span>${escapeHtml(lbl)}</span></span>`);
+    });
+    box.innerHTML = itemsHtml.join("");
   }
 
   function resetStepper(enabledList) {
@@ -2541,7 +2912,7 @@
     updateBookEditableState();
     updateWorkspaceVisibility();
     if (!isRunning) syncActiveBookHeader();
-    setPollRate(isRunning ? 100 : 750);
+    setPollRate(isRunning ? 150 : 750);
   }
 
   // Поллинг событий от Python-движка
@@ -2568,6 +2939,10 @@
     let needEditsRender = false;
 
     for (const ev of events) {
+      if (ev.type === "update_status" || ev.type === "update_progress" || ev.type === "update_ready") {
+        handleUpdateEvent(ev);
+        continue;
+      }
       if (ev.type === "queue_dropped") {
         state.libraryOpen = false;
         state.lastRunResult = null;
@@ -2579,6 +2954,7 @@
         else clearPreview(false);
         showToast(`Добавлено книг: ${ev.added}`, "ok");
       } else if (ev.type === "run_start") {
+        cancelScheduledRenders();
         state.libraryOpen = false;
         hideAlert();
         state.workspaceForceReview = false;
@@ -2588,6 +2964,13 @@
         state.etaAnchorSec = null;
         state.etaAnchorMs = 0;
         state.etaText = "расчёт…";
+        state.xmlDirty = false;
+        state.logDirty = false;
+        if (typeof _xmlWrapMirror !== "undefined" && _xmlWrapMirror) _xmlWrapMirror.innerHTML = "";
+        $("xml-editor").value = "";
+        $("xml-highlight").innerHTML = "";
+        $("xml-right-book").innerHTML = "";
+        $("xml-right-diff").innerHTML = "";
         resetProcTelemetry(false);
         state.procTelemetry.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
         setRunningUI(true);
@@ -2613,6 +2996,7 @@
         state.logEntries = [];
         renderLogs();
       } else if (ev.type === "file_start") {
+        cancelScheduledRenders();
         const it = ev.item;
         const idx = state.queue.findIndex((x) => x.id === it.id);
         if (idx >= 0) state.queue[idx] = it;
@@ -2634,7 +3018,7 @@
           state.activePreview = { ok: true, id: it.id, edits: [], metadata: {} };
         }
         if ($("proc-live-badge")) $("proc-live-badge").textContent = "0";
-        needEditsRender = true;
+        $("edits-feed").innerHTML = "";
       } else if (ev.type === "stage") {
         setStageState(ev.stage_id, ev.state);
         if (ev.state === "active") {
@@ -2653,13 +3037,12 @@
           $("proc-human-phrase").dataset.phrase = phrase;
           const cur = state.queue.find((x) => x.id === ev.item_id);
           $("tel-title").textContent = `${cur ? (cur.book_title || cur.name) + " · " : ""}${phrase}`;
-          renderProcTelemetry();
+          scheduleProcTelemetryRender();
         }
       } else if (ev.type === "batch") {
         const cur = state.queue.find((x) => x.id === ev.item_id);
         if (cur) {
           cur.stage_detail = `${ev.stage_label}: батч ${ev.batch_idx}/${ev.batch_total}`;
-          needQueueRender = true;
         }
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         t.stageId = ev.stage_id || t.stageId;
@@ -2687,7 +3070,7 @@
         $("proc-human-phrase").textContent = `${phrase} · ${formatPctDisplay(t.displayPctExact, state.lastPct || 0)}`;
         $("tel-title").textContent = `${cur ? (cur.book_title || cur.name) + " · " : ""}${phrase}`;
         $("live-batch-text").textContent = `${ev.stage_label}: ${ev.batch_idx} из ${ev.batch_total}${ev.detail ? ` — ${ev.detail}` : ""}`;
-        renderProcTelemetry();
+        scheduleProcTelemetryRender();
       } else if (ev.type === "batch_done") {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         if (ev.paragraphs_done != null) t.parasDone = Number(ev.paragraphs_done);
@@ -2698,7 +3081,7 @@
         t.phase = "idle";
         t.phaseDetail = "Обрабатываю результаты…";
         t.phaseStartedAtMs = Date.now();
-        renderProcTelemetry();
+        scheduleProcTelemetryRender();
       } else if (ev.type === "ai_phase") {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         t.phase = String(ev.phase || "prefill");
@@ -2707,7 +3090,7 @@
         t.tokens = 0;
         t.tokPerSec = 0;
         t.reqElapsedSec = 0;
-        renderProcTelemetry();
+        scheduleProcTelemetryRender();
       } else if (ev.type === "stream") {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         t.phase = ev.phase || (ev.thinking ? "thinking" : "generating");
@@ -2737,7 +3120,7 @@
             $("tel-pct").textContent = pctStr;
           }
         }
-        renderProcTelemetry();
+        scheduleProcTelemetryRender();
       } else if (ev.type === "progress") {
         const pct = ev.pct || 0;
         const exact = ev.pct_exact != null ? Number(ev.pct_exact) : Number(pct);
@@ -2779,34 +3162,65 @@
         const qRunTxt = document.querySelector(".q-status.is-running span:last-child");
         if (qRunTxt && state.lastPct > 0) qRunTxt.textContent = `Обработка · ${state.lastPct}%`;
       } else if (ev.type === "edit") {
+        if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
+        const t = state.procTelemetry;
+        const card = ev.card || null;
+        if (card) {
+          if (card.decision === "pending") t.reviewCount = Number(t.reviewCount || 0) + 1;
+          else if (card.decision !== "rejected") t.acceptedCount = Number(t.acceptedCount || 0) + 1;
+          const lbl = card.group_label || KIND_LABELS[card.kind] || "Правка";
+          t.liveGroupCounts[lbl] = (t.liveGroupCounts[lbl] || 0) + 1;
+        }
         if (ev.item_id === state.activeId) {
           if (!state.activePreview || state.activePreview.id !== ev.item_id) {
             state.activePreview = { ok: true, id: ev.item_id, edits: [], metadata: {} };
           }
-          state.activePreview.edits.push(ev.card);
+          if (card) state.activePreview.edits.push(card);
           if ($("proc-live-badge")) {
             $("proc-live-badge").textContent = String(state.activePreview.edits.length);
           }
-          needEditsRender = true;
-          if (state.procView === "live") renderProcLivePreview();
+          if (!state.running) needEditsRender = true;
+          if (state.procView === "live") scheduleLivePreviewRender();
         }
-        if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
-        state.procTelemetry.lastEdit = ev.card || null;
-        renderProcTelemetry();
+        t.lastEdit = card;
+        scheduleProcTelemetryRender();
       } else if (ev.type === "stats") {
         updateCounters(ev.totals || {});
-        if (ev.item) {
-          const idx = state.queue.findIndex((x) => x.id === ev.item.id);
-          if (idx >= 0) state.queue[idx] = ev.item;
-          needQueueRender = true;
+        const targetId = ev.item_id || (ev.item && ev.item.id);
+        if (targetId) {
+          const idx = state.queue.findIndex((x) => x.id === targetId);
+          if (idx >= 0) {
+            const curItem = state.queue[idx];
+            const prevStatus = curItem.status;
+            const prevPending = Number(curItem.pending_review_count || 0);
+            if (ev.item && typeof ev.item === "object") {
+              state.queue[idx] = {
+                ...curItem,
+                ...ev.item,
+                cover_url: ev.item.cover_url || curItem.cover_url || "",
+              };
+            } else {
+              if (ev.status) curItem.status = ev.status;
+              if (ev.pending_review_count != null) {
+                curItem.pending_review_count = Number(ev.pending_review_count || 0);
+              }
+            }
+            const nextItem = state.queue[idx];
+            if (
+              nextItem.status !== prevStatus
+              || Number(nextItem.pending_review_count || 0) !== prevPending
+            ) {
+              needQueueRender = true;
+            }
+          }
         }
         if (ev.item_stats && typeof ev.item_stats === "object") {
           if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
           state.procTelemetry.guardRejected = Number(ev.item_stats.guard_rejected || 0);
-          renderProcTelemetry();
+          scheduleProcTelemetryRender();
         }
       } else if (ev.type === "preview") {
-        if (ev.preview && ev.preview.ok && ev.item_id === state.activeId) {
+        if (!state.running && ev.preview && ev.preview.ok && ev.item_id === state.activeId) {
           applyPreviewPayload(ev.preview, ev.highlight_text || "");
         }
       } else if (ev.type === "log") {
@@ -2817,7 +3231,26 @@
           const p = classifyLogLine(ev.message);
           state.logEntries.push({ level: p.lvl, text: p.msg, detail: "" });
         }
-        renderLogs();
+        trimLogBuffers();
+        state.logDirty = true;
+        if (state.activeTab === "log" && !state.running) {
+          scheduleLogsRender();
+        }
+      } else if (ev.type === "log_entry") {
+        if (ev.entry && typeof ev.entry === "object") {
+          const e = ev.entry;
+          const tail = state.logEntries.length ? state.logEntries[state.logEntries.length - 1] : null;
+          if (tail && tail.text === e.text && !tail.detail && e.detail) {
+            tail.detail = e.detail;
+          } else if (!tail || tail.text !== e.text || tail.detail !== e.detail) {
+            state.logEntries.push(e);
+            trimLogBuffers();
+          }
+          state.logDirty = true;
+          if (state.activeTab === "log" && !state.running) {
+            scheduleLogsRender();
+          }
+        }
       } else if (ev.type === "usage") {
         if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
         state.procTelemetry.usage = {
@@ -2832,7 +3265,7 @@
           input_per_1m: ev.input_per_1m,
           output_per_1m: ev.output_per_1m,
         };
-        renderProcTelemetry();
+        scheduleProcTelemetryRender();
       } else if (ev.type === "ai_degraded") {
         showAlert(`ИИ отключился: ${ev.message}. Обработка завершена базовым методом.`, true);
       } else if (ev.type === "file_done") {
@@ -2843,6 +3276,7 @@
         updateCounters(ev.totals || {});
         if (ev.preview && ev.preview.ok && it.id === state.activeId) {
           applyPreviewPayload(ev.preview);
+          needEditsRender = false;
         }
         if (Array.isArray(ev.library)) {
           state.library = ev.library;
@@ -2876,10 +3310,15 @@
           state.workspaceForceReview = true;
         }
         setRunningUI(false);
+        cancelScheduledRenders();
         if (state.procTelemetry) {
           state.procTelemetry.phase = "idle";
           state.procTelemetry.tokPerSec = 0;
           renderProcTelemetry();
+        }
+        if (state.logDirty && state.activeTab === "log") {
+          state.logDirty = false;
+          renderLogs();
         }
         $("tel-dot").className = `tel-dot ${ev.stopped ? "is-stopped" : "is-done"}`;
         $("tel-progress-bar").style.width = ev.stopped ? `${pctNow}%` : "100%";
@@ -2918,8 +3357,10 @@
   }
 
   function setSettingsTab(tabId) {
-    const clean = (tabId === "proofread" || tabId === "library") ? tabId : "providers";
+    const valid = ["providers", "proofread", "dictionary", "library", "advanced"];
+    const clean = valid.includes(tabId) ? tabId : "providers";
     state.settingsTab = clean;
+    toggleSettingsModelDropdown(false);
     if ($("settings-tabs")) {
       $("settings-tabs").querySelectorAll("[data-settings-tab]").forEach((btn) => {
         const active = btn.dataset.settingsTab === clean;
@@ -2927,17 +3368,10 @@
         btn.setAttribute("aria-selected", String(active));
       });
     }
-    const panels = {
-      providers: $("settings-panel-providers"),
-      proofread: $("settings-panel-proofread"),
-      library: $("settings-panel-library"),
-    };
-    Object.entries(panels).forEach(([id, panel]) => {
+    valid.forEach((id) => {
+      const panel = $(`settings-panel-${id}`);
       if (panel) panel.classList.toggle("hidden", id !== clean);
     });
-    if ($("btn-test-conn")) {
-      $("btn-test-conn").classList.toggle("hidden", clean !== "providers");
-    }
   }
 
   function flushCurrentProviderDraft() {
@@ -2985,7 +3419,7 @@
             <span class="provider-card-title">${escapeHtml(p.label)}</span>
             <span class="provider-card-badge ${ready ? "is-ready" : ""}">${escapeHtml(badge)}</span>
           </div>
-          <span class="provider-card-desc">${escapeHtml(p.description || "")}</span>
+          <span class="provider-card-desc" title="${escapeHtml(p.description || "")}">${escapeHtml(p.description || "")}</span>
         </button>
       `;
     }).join("");
@@ -2994,9 +3428,23 @@
   function renderSettingsModelPrice() {
     const bar = $("set-model-price");
     const sel = $("set-model");
-    if (!bar) return;
     const pid = String(state.editingProvider || "local").toLowerCase();
     const mid = sel ? (sel.value || "") : "";
+    const pdef = getProviderDef(pid);
+    const d = getEditingProviderDraft(pid);
+    const trigName = $("set-model-trigger-name");
+    const trigRate = $("set-model-trigger-rate");
+    if (trigName) {
+      trigName.textContent = mid || "— выберите или загрузите модель —";
+      trigName.title = mid;
+    }
+    if (trigRate) {
+      const metaItem = (Array.isArray(d.models_cache) ? d.models_cache : []).find((m) => m.id === mid) || { id: mid };
+      const prTag = mid ? formatCompactPriceTag(metaItem, pdef.is_local) : { text: "", free: false };
+      trigRate.textContent = prTag.text || "";
+      trigRate.classList.toggle("hidden", !prTag.text);
+    }
+    if (!bar) return;
     if (!mid) {
       bar.textContent = "Выберите или загрузите модель, чтобы увидеть тариф за 1M токенов.";
       return;
@@ -3005,9 +3453,57 @@
     bar.textContent = formatPriceRateRu(pricing);
   }
 
+  function positionSettingsModelDropdown() {
+    const trig = $("set-model-trigger");
+    const dd = $("set-model-dropdown");
+    if (!trig || !dd || dd.classList.contains("hidden")) return;
+    const rect = trig.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 14;
+    const ddH = Math.min(260, dd.scrollHeight || 240);
+    const openUp = spaceBelow < 170 && rect.top > spaceBelow;
+    dd.style.width = `${Math.max(240, rect.width)}px`;
+    dd.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`;
+    if (openUp) {
+      dd.style.top = `${Math.max(8, rect.top - ddH - 4)}px`;
+    } else {
+      dd.style.top = `${Math.min(window.innerHeight - ddH - 8, rect.bottom + 4)}px`;
+    }
+  }
+
+  function toggleSettingsModelDropdown(forceOpen = null) {
+    const trig = $("set-model-trigger");
+    const dd = $("set-model-dropdown");
+    if (!trig || !dd) return;
+    const next = forceOpen !== null ? Boolean(forceOpen) : !state.settingsModelDropdownOpen;
+    state.settingsModelDropdownOpen = next;
+    dd.classList.toggle("hidden", !next);
+    trig.setAttribute("aria-expanded", String(next));
+    if (next) {
+      renderSettingsModelOptions();
+      positionSettingsModelDropdown();
+      if ($("set-model-search")) {
+        setTimeout(() => $("set-model-search") && $("set-model-search").focus(), 20);
+      }
+    }
+  }
+
+  function selectSettingsModel(modelId) {
+    const sel = $("set-model");
+    if (sel) sel.value = modelId || "";
+    const pid = String(state.editingProvider || "local").toLowerCase();
+    state.draftProviders[pid] = {
+      ...getProviderSlot(pid),
+      ...(state.draftProviders[pid] || {}),
+      model: modelId || "",
+    };
+    renderSettingsModelPrice();
+    renderSettingsModelOptions();
+    toggleSettingsModelDropdown(false);
+  }
+
   function renderSettingsModelOptions() {
     const sel = $("set-model");
-    if (!sel) return;
+    const listEl = $("set-model-list");
     const pid = String(state.editingProvider || "local").toLowerCase();
     const d = getEditingProviderDraft(pid);
     const cache = Array.isArray(d.models_cache) ? d.models_cache : [];
@@ -3020,25 +3516,112 @@
     if (selectedId && !query && !list.some((m) => m.id === selectedId)) {
       list.unshift({ id: selectedId, name: selectedId });
     }
-    if (!list.length) {
-      sel.innerHTML = query
-        ? '<option value="">— по фильтру ничего не найдено —</option>'
-        : '<option value="">— нажмите «Обновить список» —</option>';
-      renderSettingsModelPrice();
-      return;
-    }
-    const pdef = getProviderDef(pid);
-    sel.innerHTML = list.slice(0, 350).map((m) => {
-      const price = formatCompactPriceTag(m, pdef.is_local);
-      const lbl = price.text && !pdef.is_local ? `${m.id} (${price.text})` : m.id;
-      return `<option value="${escapeHtml(m.id)}">${escapeHtml(lbl)}</option>`;
-    }).join("");
-    if (selectedId && list.some((m) => m.id === selectedId)) {
-      sel.value = selectedId;
-    } else if (list[0]) {
-      sel.value = list[0].id;
+    const effSel = (selectedId && list.some((m) => m.id === selectedId))
+      ? selectedId
+      : (list[0] ? list[0].id : (selectedId || ""));
+    if (sel) sel.value = effSel;
+
+    if (listEl) {
+      if (!list.length) {
+        const msg = query ? "По запросу модели не найдены." : "Список пуст — нажмите кнопку обновления справа.";
+        listEl.innerHTML = `<div class="qm-empty">${escapeHtml(msg)}</div>`;
+      } else {
+        const pdef = getProviderDef(pid);
+        listEl.innerHTML = list.slice(0, 300).map((m) => {
+          const isSel = m.id === effSel;
+          const price = formatCompactPriceTag(m, pdef.is_local);
+          const subParts = [];
+          if (m.name && m.name !== m.id) subParts.push(m.name);
+          if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
+          return `<button class="qm-item ${isSel ? "is-selected" : ""}" type="button" role="option" aria-selected="${String(isSel)}" data-set-model="${escapeHtml(m.id)}">
+            <span class="qm-item-main">
+              <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
+              ${subParts.length ? `<span class="qm-item-sub">${escapeHtml(subParts.join(" · "))}</span>` : ""}
+            </span>
+            ${price.text ? `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>` : ""}
+          </button>`;
+        }).join("");
+      }
     }
     renderSettingsModelPrice();
+    if (state.settingsModelDropdownOpen) positionSettingsModelDropdown();
+  }
+
+  function syncCustomDictHiddenField() {
+    if ($("set-custom-dict")) {
+      $("set-custom-dict").value = (state.settingsCustomDictTerms || []).join(", ");
+    }
+  }
+
+  function renderCustomDictTags() {
+    const box = $("set-custom-dict-tags");
+    const clrBtn = $("btn-dict-custom-clear");
+    const terms = Array.isArray(state.settingsCustomDictTerms) ? state.settingsCustomDictTerms : [];
+    syncCustomDictHiddenField();
+    if (clrBtn) clrBtn.classList.toggle("hidden", terms.length === 0);
+    if (!box) return;
+    if (!terms.length) {
+      box.innerHTML = '<span class="field-hint">Пока не добавлено ни одного слова.</span>';
+      return;
+    }
+    box.innerHTML = terms.map((w, idx) => `
+      <span class="dict-tag">
+        <span>${escapeHtml(w)}</span>
+        <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="Удалить слово ${escapeHtml(w)}" title="Удалить">×</button>
+      </span>
+    `).join("");
+  }
+
+  function addCustomDictTerms(rawStr) {
+    const pieces = String(rawStr || "").split(/[,;\n\r]+/).map((s) => s.trim()).filter(Boolean);
+    if (!pieces.length) return;
+    const cur = Array.isArray(state.settingsCustomDictTerms) ? state.settingsCustomDictTerms.slice() : [];
+    const seen = new Set(cur.map((x) => x.toLowerCase()));
+    let added = 0;
+    for (const p of pieces) {
+      if (!seen.has(p.toLowerCase())) {
+        seen.add(p.toLowerCase());
+        cur.push(p);
+        added += 1;
+      }
+    }
+    state.settingsCustomDictTerms = cur;
+    renderCustomDictTags();
+    if ($("set-dict-add-input")) $("set-dict-add-input").value = "";
+    if (!added && pieces.length) showToast("Слово уже есть в словаре", "info");
+  }
+
+  function renderAutoDictPills() {
+    const autoBox = $("set-dict-auto");
+    const cntEl = $("set-dict-auto-count");
+    const resetBtn = $("btn-dict-auto-reset");
+    const rawNames = Array.isArray(state.settingsDictAutoNames) ? state.settingsDictAutoNames : [];
+    const dedup = [];
+    const seen = new Set();
+    for (const n of rawNames) {
+      const clean = String(n || "").trim();
+      const key = clean.toLowerCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        dedup.push(clean);
+      }
+    }
+    const q = String(state.settingsDictAutoQuery || "").trim().toLowerCase();
+    const filtered = q ? dedup.filter((n) => n.toLowerCase().includes(q)) : dedup;
+    if (cntEl) cntEl.textContent = q ? `${filtered.length}/${dedup.length}` : String(dedup.length);
+    if (resetBtn) resetBtn.classList.toggle("hidden", !q);
+    if (!autoBox) return;
+    if (!dedup.length) {
+      autoBox.innerHTML = '<span class="field-hint">Имена из открытой книги определяются автоматически после загрузки.</span>';
+      return;
+    }
+    if (!filtered.length) {
+      autoBox.innerHTML = '<span class="field-hint">По запросу совпадений нет.</span>';
+      return;
+    }
+    autoBox.innerHTML = filtered
+      .map((n) => `<span class="dict-pill" title="Защищено автоматически по тексту книги">${escapeHtml(n)}</span>`)
+      .join("");
   }
 
   function selectSettingsProvider(pid, flushPrev = true) {
@@ -3047,6 +3630,7 @@
     }
     const clean = String(pid || "local").toLowerCase();
     state.editingProvider = clean;
+    toggleSettingsModelDropdown(false);
     const pdef = getProviderDef(clean);
     const d = getEditingProviderDraft(clean);
 
@@ -3090,13 +3674,13 @@
     if (clean === activePid) {
       renderModalConnStatus(state.connection);
     } else if (d.requires_key && !d.api_key) {
-      renderModalConnStatus({ connected: false, kind: "idle", message: "Вставьте API-ключ и нажмите «Проверить»" });
+      renderModalConnStatus({ connected: false, kind: "idle", message: "Вставьте API-ключ и проверьте подключение" });
     } else {
-      renderModalConnStatus({ connected: false, kind: "idle", message: "Нажмите «Проверить», чтобы загрузить модели" });
+      renderModalConnStatus({ connected: false, kind: "idle", message: "Нажмите «Проверить подключение»" });
     }
   }
 
-  // Модалка раздельных настроек (Провайдеры и API / Вычитка и словарь / Библиотека)
+  // Модалка настроек (фиксированный двухколоночный макет, 5 разделов)
   function populateSettingsModal() {
     const s = state.settings;
     state.draftProviders = {};
@@ -3109,15 +3693,21 @@
     $("set-autoconnect").checked = Boolean(s.auto_connect !== false);
     $("set-fast-nothink").checked = Boolean(s.fast_no_think !== false);
     $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);
+    if ($("set-ai-arbiter")) $("set-ai-arbiter").checked = s.ai_arbiter_enabled !== false;
+    if ($("set-check-updates")) $("set-check-updates").checked = s.check_updates_on_start !== false;
+    renderSettingsUpdateBlock();
     if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
     if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
+    setSaveMode(state.saveMode || s.save_mode || "library", false);
 
     selectSettingsProvider(activePid, false);
 
     const terms = Array.isArray(s.custom_dictionary) ? s.custom_dictionary : [];
-    if ($("set-custom-dict") && document.activeElement !== $("set-custom-dict")) {
-      $("set-custom-dict").value = terms.join(", ");
-    }
+    state.settingsCustomDictTerms = terms.map((x) => String(x || "").trim()).filter(Boolean);
+    state.settingsDictAutoQuery = "";
+    if ($("set-dict-auto-search")) $("set-dict-auto-search").value = "";
+    renderCustomDictTags();
+    renderAutoDictPills();
   }
 
   async function refreshSettingsDictionary() {
@@ -3125,15 +3715,11 @@
     try {
       const res = await api().get_book_dictionary(state.activeId || "");
       if (!res || !res.ok) return;
-      const autoBox = $("set-dict-auto");
-      const names = res.auto_names || [];
-      if (autoBox) {
-        autoBox.innerHTML = names.length
-          ? names.map((n) => `<span class="dict-pill" title="Защищено автоматически по тексту книги">${escapeHtml(n)}</span>`).join("")
-          : '<span class="field-hint">Имена из открытой книги определяются автоматически после загрузки.</span>';
-      }
-      if ($("set-custom-dict") && Array.isArray(res.custom_terms)) {
-        $("set-custom-dict").value = res.custom_terms.join(", ");
+      state.settingsDictAutoNames = Array.isArray(res.auto_names) ? res.auto_names : [];
+      renderAutoDictPills();
+      if (Array.isArray(res.custom_terms)) {
+        state.settingsCustomDictTerms = res.custom_terms.map((x) => String(x || "").trim()).filter(Boolean);
+        renderCustomDictTags();
       }
     } catch (_e) {
       // Игнорируем ошибку загрузки словаря в автономном окружении
@@ -3143,7 +3729,8 @@
   function renderModalConnStatus(c) {
     const box = $("settings-conn-status");
     const txt = $("settings-conn-text");
-    box.className = "conn-box";
+    if (!box || !txt) return;
+    box.className = "conn-inline-status";
     if (!c) return;
     const latStr = c.latency_ms != null ? ` (${c.latency_ms} мс)` : "";
     box.title = (c.message || "") + latStr;
@@ -3157,21 +3744,21 @@
       box.classList.add("is-warn");
       txt.textContent = "Не подключено";
     } else {
-      txt.textContent = c.message || "Нажмите «Проверить»";
+      txt.textContent = c.message || "Нажмите «Проверить подключение»";
     }
   }
 
   function openSettingsModal(tabId = "providers") {
     toggleModelSwitcher(false);
+    toggleSettingsModelDropdown(false);
     populateSettingsModal();
     setSettingsTab(typeof tabId === "string" ? tabId : "providers");
-    $("settings-advanced").classList.add("hidden");
-    $("btn-settings-adv").setAttribute("aria-expanded", "false");
     $("modal-settings").classList.remove("hidden");
     refreshSettingsDictionary();
   }
 
   function closeSettingsModal() {
+    toggleSettingsModelDropdown(false);
     $("modal-settings").classList.add("hidden");
   }
 
@@ -3470,10 +4057,13 @@
     const pid = String(state.editingProvider || "local").toLowerCase();
     const btn = $("btn-test-conn");
     const refBtn = $("btn-refresh-models");
-    btn.disabled = true;
-    refBtn.disabled = true;
-    $("settings-conn-status").className = "conn-box";
-    $("settings-conn-text").textContent = "Проверка подключения и загрузка моделей…";
+    if (btn) btn.disabled = true;
+    if (refBtn) {
+      refBtn.disabled = true;
+      refBtn.classList.add("is-spin");
+    }
+    if ($("settings-conn-status")) $("settings-conn-status").className = "conn-inline-status";
+    if ($("settings-conn-text")) $("settings-conn-text").textContent = "Проверка и загрузка моделей…";
 
     const res = await api().test_connection(
       $("set-url").value.trim(),
@@ -3481,8 +4071,11 @@
       Number($("set-timeout").value || 120),
       pid
     );
-    btn.disabled = false;
-    refBtn.disabled = false;
+    if (btn) btn.disabled = false;
+    if (refBtn) {
+      refBtn.disabled = false;
+      refBtn.classList.remove("is-spin");
+    }
 
     state.connection = res;
     if (res.ok) {
@@ -3521,6 +4114,9 @@
       };
     }
 
+    if ($("set-dict-add-input") && $("set-dict-add-input").value.trim()) {
+      addCustomDictTerms($("set-dict-add-input").value);
+    }
     const rawDict = ($("set-custom-dict") ? $("set-custom-dict").value : "") || "";
     const terms = rawDict.split(/[,;\n\r]+/).map((s) => s.trim()).filter(Boolean);
     const patch = {
@@ -3535,6 +4131,8 @@
       auto_connect: $("set-autoconnect").checked,
       fast_no_think: $("set-fast-nothink").checked,
       verify_review_edits: $("set-verify-review").checked,
+      ai_arbiter_enabled: $("set-ai-arbiter") ? $("set-ai-arbiter").checked : true,
+      check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
       backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
       save_mode: state.saveMode,
       use_ai: $("chk-use-ai").checked,
@@ -3576,6 +4174,7 @@
       proofread_mode: state.settings.proofread_mode || "smart",
       fast_no_think: state.settings.fast_no_think !== false,
       verify_review_edits: state.settings.verify_review_edits !== false,
+      ai_arbiter_enabled: state.settings.ai_arbiter_enabled !== false,
       ai_concurrency: Number(state.settings.ai_concurrency || 1),
       save_mode: state.saveMode,
     };
@@ -3871,16 +4470,82 @@
         if (card) selectSettingsProvider(card.dataset.providerId, true);
       });
     }
+    if ($("set-model-trigger")) {
+      $("set-model-trigger").addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleSettingsModelDropdown();
+      });
+    }
+    if ($("set-model-dropdown")) {
+      $("set-model-dropdown").addEventListener("click", (e) => e.stopPropagation());
+    }
+    if ($("set-model-list")) {
+      $("set-model-list").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-set-model]");
+        if (btn) selectSettingsModel(btn.dataset.setModel || "");
+      });
+    }
     if ($("set-model-search")) {
       $("set-model-search").addEventListener("input", (e) => {
         state.settingsModelQuery = e.target.value || "";
         renderSettingsModelOptions();
       });
     }
-    if ($("set-model")) {
-      $("set-model").addEventListener("change", () => {
-        flushCurrentProviderDraft();
-        renderSettingsModelPrice();
+    const setContentEl = document.querySelector("#modal-settings .settings-content");
+    if (setContentEl) {
+      setContentEl.addEventListener("scroll", () => {
+        if (state.settingsModelDropdownOpen) toggleSettingsModelDropdown(false);
+      });
+    }
+    document.addEventListener("click", (e) => {
+      if (!state.settingsModelDropdownOpen) return;
+      const combo = $("set-model-combo");
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      if (combo && !combo.contains(e.target) && !path.includes(combo)) {
+        toggleSettingsModelDropdown(false);
+      }
+    });
+    if ($("btn-dict-add")) {
+      $("btn-dict-add").addEventListener("click", () => {
+        if ($("set-dict-add-input")) addCustomDictTerms($("set-dict-add-input").value);
+      });
+    }
+    if ($("set-dict-add-input")) {
+      $("set-dict-add-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addCustomDictTerms($("set-dict-add-input").value);
+        }
+      });
+    }
+    if ($("set-custom-dict-tags")) {
+      $("set-custom-dict-tags").addEventListener("click", (e) => {
+        const rm = e.target.closest("[data-dict-rm]");
+        if (!rm) return;
+        const idx = Number(rm.dataset.dictRm);
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.settingsCustomDictTerms.length) {
+          state.settingsCustomDictTerms.splice(idx, 1);
+          renderCustomDictTags();
+        }
+      });
+    }
+    if ($("btn-dict-custom-clear")) {
+      $("btn-dict-custom-clear").addEventListener("click", () => {
+        state.settingsCustomDictTerms = [];
+        renderCustomDictTags();
+      });
+    }
+    if ($("set-dict-auto-search")) {
+      $("set-dict-auto-search").addEventListener("input", (e) => {
+        state.settingsDictAutoQuery = e.target.value || "";
+        renderAutoDictPills();
+      });
+    }
+    if ($("btn-dict-auto-reset")) {
+      $("btn-dict-auto-reset").addEventListener("click", () => {
+        state.settingsDictAutoQuery = "";
+        if ($("set-dict-auto-search")) $("set-dict-auto-search").value = "";
+        renderAutoDictPills();
       });
     }
     $("btn-close-settings").addEventListener("click", closeSettingsModal);
@@ -3888,11 +4553,6 @@
     $("btn-save-settings").addEventListener("click", saveSettingsFromModal);
     $("btn-test-conn").addEventListener("click", testSettingsConnection);
     $("btn-refresh-models").addEventListener("click", testSettingsConnection);
-    $("btn-settings-adv").addEventListener("click", () => {
-      const adv = $("settings-advanced");
-      const open = adv.classList.toggle("hidden") === false;
-      $("btn-settings-adv").setAttribute("aria-expanded", String(open));
-    });
 
     $("btn-toggle-key").addEventListener("click", () => {
       state.keyVisible = !state.keyVisible;
@@ -3959,6 +4619,21 @@
     });
     $("btn-tel-save").addEventListener("click", () => $("btn-save-book").click());
 
+    if ($("res-tiles")) {
+      $("res-tiles").addEventListener("click", (e) => {
+        const btn = e.target.closest('[data-res-action="review"]');
+        if (!btn) return;
+        state.workspaceForceReview = true;
+        state.editFilter = "review";
+        state.editsVisibleLimit = 50;
+        document.querySelectorAll("#edit-filters .filter-pill").forEach((p) => {
+          p.classList.toggle("is-active", p.dataset.kind === "review");
+        });
+        updateWorkspaceVisibility();
+        switchTab("edits");
+        renderEditsFeed();
+      });
+    }
     $("btn-res-review").addEventListener("click", () => {
       state.workspaceForceReview = true;
       updateWorkspaceVisibility();
@@ -4050,6 +4725,10 @@
           toggleModelSwitcher(false);
           return;
         }
+        if (state.settingsModelDropdownOpen) {
+          toggleSettingsModelDropdown(false);
+          return;
+        }
         closeSettingsModal();
         closeGuideModal();
         closeBookStatsModal();
@@ -4109,6 +4788,8 @@
       $("btn-toggle-meta").setAttribute("aria-expanded", String(open));
     });
     $("btn-accept-confident").addEventListener("click", handleAcceptConfident);
+    $("btn-accept-all").addEventListener("click", handleAcceptAll);
+    initUpdateUi();
     document.querySelectorAll("#edits-grouping-modes .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.editsGrouping = btn.dataset.grouping === "chapter" ? "chapter" : "type";
@@ -4543,6 +5224,7 @@
     closeBookStatsModal,
     getActiveBookStats,
     pollEvents,
+    pluralRu,
     formatShortModelName,
     formatFileSize,
     formatEtaRu,

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
 from lxml import etree
@@ -26,13 +27,19 @@ for p in (str(STUDIO_DIR), str(ROOT_DIR)):
         sys.path.insert(0, p)
 
 import ai_providers as aip  # noqa: E402
+import app_meta  # noqa: E402
 import backend_core as bc  # noqa: E402
 import fb2_preview as pv  # noqa: E402
 import fb2_repair_app as core  # noqa: E402
 import library_store as lib_store  # noqa: E402
 import proofread_guard as pg  # noqa: E402
+import updater  # noqa: E402
 
-APP_VERSION = "2.1.0"
+APP_VERSION = app_meta.APP_VERSION
+GITHUB_REPO = app_meta.GITHUB_REPO
+MAX_LOG_ENTRIES = 200
+STREAM_COALESCE_INTERVAL_SEC = 0.15
+COALESCED_EVENT_TYPES = frozenset({"stream", "progress", "usage", "stats", "ai_phase", "update_progress"})
 
 
 def get_assets_dir() -> Path:
@@ -103,6 +110,34 @@ class WebBridge:
             "model": self._settings.get("model", ""),
         }
         self._event_q: "queue.Queue[dict]" = queue.Queue()
+        self._event_lock = threading.Lock()
+        self._coalesced_events: dict[tuple[str, str], dict] = {}
+        self._last_stream_emit_ts: float = 0.0
+        self._edits_lock = threading.Lock()
+        self._lib_sync_timers: dict[str, threading.Timer] = {}
+        self._update_lock = threading.Lock()
+        self._update_stop_event = threading.Event()
+        self._update_state: dict = {
+            "checking": False,
+            "downloading": False,
+            "update_available": False,
+            "ready_to_install": False,
+            "downloaded_path": "",
+            "progress_pct": 0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "current_version": app_meta.APP_VERSION,
+            "latest_version": "",
+            "tag_name": "",
+            "release_name": "",
+            "release_notes": "",
+            "release_url": f"https://github.com/{app_meta.GITHUB_REPO}/releases",
+            "asset": None,
+            "error": "",
+            "message": "",
+            "is_frozen": bool(getattr(sys, "frozen", False)),
+            "repo": app_meta.GITHUB_REPO,
+        }
         self._window = None
 
     def _current_provider_id(self) -> str:
@@ -140,18 +175,70 @@ class WebBridge:
     def attach_window(self, window) -> None:
         self._window = window
 
+    @staticmethod
+    def _append_item_log(it: dict, msg: str) -> None:
+        logs = it.setdefault("logs", [])
+        logs.append(msg)
+        if len(logs) > MAX_LOG_ENTRIES:
+            del logs[:-MAX_LOG_ENTRIES]
+
+    @staticmethod
+    def _append_item_log_entry(it: dict, entry: dict) -> None:
+        entries = it.setdefault("log_entries", [])
+        entries.append(entry)
+        if len(entries) > MAX_LOG_ENTRIES:
+            del entries[:-MAX_LOG_ENTRIES]
+
+    def _clear_coalesced_events(self) -> None:
+        with self._event_lock:
+            self._coalesced_events.clear()
+            self._last_stream_emit_ts = 0.0
+
     def _push_event(self, ev: dict) -> None:
+        etype = str(ev.get("type") or "")
+        if etype in COALESCED_EVENT_TYPES:
+            key = (etype, str(ev.get("item_id") or ""))
+            with self._event_lock:
+                self._coalesced_events[key] = ev
+            return
         self._event_q.put(ev)
 
     def poll_events(self) -> list[dict]:
-        """Забирает накопленные события из очереди без блокировки."""
-        items: list[dict] = []
-        for _ in range(100):
+        """Забирает накопленные дискретные события и коалесцированные метрики без блокировки."""
+        discrete: list[dict] = []
+        for _ in range(250):
             try:
-                items.append(self._event_q.get_nowait())
+                discrete.append(self._event_q.get_nowait())
             except queue.Empty:
                 break
-        return items
+
+        has_batch_done = any(e.get("type") == "batch_done" for e in discrete)
+        has_terminal = any(e.get("type") in ("file_done", "run_done") for e in discrete)
+        now = time.monotonic()
+
+        coalesced: list[dict] = []
+        with self._event_lock:
+            if self._coalesced_events:
+                for k in list(self._coalesced_events):
+                    etype = k[0]
+                    if etype == "stream":
+                        if not (has_batch_done or has_terminal) and (now - self._last_stream_emit_ts) < STREAM_COALESCE_INTERVAL_SEC:
+                            continue
+                        self._last_stream_emit_ts = now
+                    ev_snap = self._coalesced_events.pop(k, None)
+                    if ev_snap is not None:
+                        coalesced.append(ev_snap)
+
+        if not coalesced:
+            return discrete
+        if not discrete:
+            return coalesced
+
+        term_idx = next(
+            (i for i, ev in enumerate(discrete) if ev.get("type") in ("file_done", "run_done")),
+            len(discrete),
+        )
+        return discrete[:term_idx] + coalesced + discrete[term_idx:]
 
     # -- настройки и подключение к ИИ ---------------------------------------
 
@@ -161,7 +248,13 @@ class WebBridge:
     def get_initial_state(self) -> dict:
         pid = self._current_provider_id()
         meta = self._current_provider_models_meta(pid)
+        with self._update_lock:
+            upd_snap = dict(self._update_state)
         return {
+            "app_version": app_meta.APP_VERSION,
+            "github_repo": app_meta.GITHUB_REPO,
+            "is_frozen": bool(getattr(sys, "frozen", False)),
+            "update_state": upd_snap,
             "settings": dict(self._settings),
             "presets": list(bc.SERVER_PRESETS),
             "provider_defs": aip.list_provider_defs(),
@@ -175,6 +268,166 @@ class WebBridge:
             "supported_exts": sorted(bc.ALL_EXTS),
             "library": self._list_library(),
         }
+
+    # -- OTA-обновления через GitHub Releases -------------------------------
+
+    def get_update_state(self) -> dict:
+        with self._update_lock:
+            return {"ok": True, **dict(self._update_state)}
+
+    def check_for_updates(self, manual: bool = False, api_url: str | None = None) -> dict:
+        with self._update_lock:
+            if self._update_state.get("checking"):
+                return {"ok": True, **dict(self._update_state)}
+            self._update_state["checking"] = True
+            self._update_state["error"] = ""
+            if manual:
+                self._update_state["message"] = "Проверяем обновления на GitHub…"
+
+        try:
+            res = updater.check_for_update(
+                current_version=app_meta.APP_VERSION,
+                repo=app_meta.GITHUB_REPO,
+                timeout=8.0,
+                api_url=api_url,
+            )
+            with self._update_lock:
+                self._update_state["checking"] = False
+                self._update_state["current_version"] = res.get("current_version", app_meta.APP_VERSION)
+                self._update_state["latest_version"] = res.get("latest_version", "")
+                self._update_state["tag_name"] = res.get("tag_name", "")
+                self._update_state["release_name"] = res.get("release_name", "")
+                self._update_state["release_notes"] = res.get("release_notes", "")
+                self._update_state["release_url"] = res.get("release_url", self._update_state["release_url"])
+                self._update_state["asset"] = res.get("asset")
+                self._update_state["update_available"] = bool(res.get("update_available"))
+                self._update_state["error"] = str(res.get("error") or "")
+                self._update_state["message"] = str(res.get("message") or "")
+                snap = dict(self._update_state)
+            self._push_event({"type": "update_status", "manual": bool(manual), **snap})
+            return {"ok": bool(res.get("ok")), **snap}
+        except Exception as exc:
+            with self._update_lock:
+                self._update_state["checking"] = False
+                self._update_state["error"] = str(exc)
+                self._update_state["message"] = "Не удалось проверить обновления"
+                snap = dict(self._update_state)
+            if manual:
+                self._push_event({"type": "update_status", "manual": True, **snap})
+            return {"ok": False, **snap}
+
+    def start_update_download(self) -> dict:
+        with self._update_lock:
+            if self._update_state.get("downloading"):
+                return {"ok": False, "message": "Загрузка обновления уже идёт"}
+            asset = self._update_state.get("asset")
+            if not isinstance(asset, dict) or not asset.get("browser_download_url"):
+                return {
+                    "ok": False,
+                    "message": "В релизе не найден подходящий файл для Windows — откройте страницу на GitHub.",
+                }
+            if self._update_state.get("ready_to_install") and self._update_state.get("downloaded_path"):
+                dl_p = Path(self._update_state["downloaded_path"])
+                if dl_p.is_file():
+                    return {"ok": True, "already_downloaded": True, **dict(self._update_state)}
+            self._update_state["downloading"] = True
+            self._update_state["ready_to_install"] = False
+            self._update_state["progress_pct"] = 0
+            self._update_state["downloaded_bytes"] = 0
+            self._update_state["total_bytes"] = int(asset.get("size") or 0)
+            self._update_state["error"] = ""
+            self._update_state["message"] = "Загружаем обновление…"
+            self._update_stop_event.clear()
+            asset_copy = dict(asset)
+
+        def dl_worker():
+            try:
+                tmp_dir = updater.make_temp_update_dir()
+
+                def on_prog(dl_b: int, tot_b: int, pct: int):
+                    with self._update_lock:
+                        self._update_state["downloaded_bytes"] = int(dl_b)
+                        self._update_state["total_bytes"] = int(tot_b)
+                        self._update_state["progress_pct"] = int(pct)
+                    self._push_event({
+                        "type": "update_progress",
+                        "item_id": "ota",
+                        "downloaded_bytes": int(dl_b),
+                        "total_bytes": int(tot_b),
+                        "progress_pct": int(pct),
+                    })
+
+                target_path = updater.download_update_asset(
+                    asset_copy,
+                    tmp_dir,
+                    on_progress=on_prog,
+                    stop_event=self._update_stop_event,
+                )
+                with self._update_lock:
+                    self._update_state["downloading"] = False
+                    self._update_state["ready_to_install"] = True
+                    self._update_state["downloaded_path"] = str(target_path)
+                    self._update_state["progress_pct"] = 100
+                    self._update_state["message"] = "Обновление загружено и готово к установке"
+                    snap = dict(self._update_state)
+                self._push_event({"type": "update_ready", **snap})
+            except Exception as exc:
+                with self._update_lock:
+                    self._update_state["downloading"] = False
+                    self._update_state["ready_to_install"] = False
+                    self._update_state["error"] = str(exc)
+                    self._update_state["message"] = f"Ошибка загрузки обновления: {exc}"
+                    snap = dict(self._update_state)
+                self._push_event({"type": "update_status", "manual": True, **snap})
+
+        threading.Thread(target=dl_worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def install_update_and_restart(self) -> dict:
+        with self._update_lock:
+            dl_path_s = str(self._update_state.get("downloaded_path") or "")
+            rel_url = str(self._update_state.get("release_url") or "")
+        if not getattr(sys, "frozen", False):
+            if rel_url:
+                try:
+                    webbrowser.open(rel_url)
+                except Exception:
+                    pass
+            return {
+                "ok": False,
+                "dev_mode": True,
+                "release_url": rel_url,
+                "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
+            }
+        if not dl_path_s or not Path(dl_path_s).is_file():
+            return {"ok": False, "message": "Сначала скачайте обновление"}
+        try:
+            self._cancel_all_lib_sync_timers(flush=True)
+            self.save_settings({})
+        except Exception:
+            pass
+        res = updater.apply_windows_update(Path(dl_path_s))
+        if res.get("ok") and self._window is not None:
+            def _close_for_update():
+                try:
+                    self._window.destroy()
+                except Exception:
+                    pass
+                os._exit(0)
+
+            t = threading.Timer(0.25, _close_for_update)
+            t.daemon = True
+            t.start()
+        return res
+
+    def open_release_page(self, url: str = "") -> dict:
+        with self._update_lock:
+            target = str(url or self._update_state.get("release_url") or f"https://github.com/{app_meta.GITHUB_REPO}/releases").strip()
+        try:
+            webbrowser.open(target)
+            return {"ok": True, "url": target}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
 
     def save_settings(self, patch: dict | None = None) -> dict:
         prev_active = self._current_provider_id()
@@ -681,6 +934,7 @@ class WebBridge:
         return fallback_root
 
     def _build_preview_payload(self, item: dict, *, live_light: bool = False) -> dict:
+        self._materialize_pending_xml_decisions(item)
         self._ensure_item_loaded(item)
         full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
         ok, msg, root = pv.validate_fb2_xml(full_xml)
@@ -725,8 +979,8 @@ class WebBridge:
             "edits": list(item["edits"]),
             "stats": item["stats"],
             "run_stats": self._build_book_stats_summary(item),
-            "logs": list(item["logs"][-150:]),
-            "log_entries": list(item.get("log_entries", [])[-150:]),
+            "logs": list(item["logs"][-MAX_LOG_ENTRIES:]),
+            "log_entries": list(item.get("log_entries", [])[-MAX_LOG_ENTRIES:]),
         }
 
     def add_paths(self, paths: list[str]) -> dict:
@@ -767,6 +1021,8 @@ class WebBridge:
                 "bin_map": {},
                 "save_target": default_target,
                 "edits": [],
+                "_applied_decisions": {},
+                "_xml_dirty_decisions": False,
                 "logs": [],
                 "log_entries": [],
                 "stats": None,
@@ -842,6 +1098,7 @@ class WebBridge:
     def remove_item(self, item_id: str) -> dict:
         if self._running:
             return {"ok": False, "message": "Нельзя удалять книги во время обработки"}
+        self._cancel_lib_sync_timer(item_id)
         item = self._items_by_id.pop(item_id, None)
         if item and item in self._queue:
             self._queue.remove(item)
@@ -863,6 +1120,7 @@ class WebBridge:
     def clear_queue(self) -> dict:
         if self._running:
             return {"ok": False, "message": "Нельзя очистить очередь во время обработки"}
+        self._cancel_all_lib_sync_timers(flush=False)
         self._queue.clear()
         self._items_by_id.clear()
         self._active_id = None
@@ -884,6 +1142,8 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        self._cancel_lib_sync_timer(item_id)
+        item["_xml_dirty_decisions"] = False
         item["editor_xml"] = editor_xml
         item["current_full_xml"] = pv.restore_binaries_from_editor(editor_xml, item["bin_map"])
         self._sync_library_if_tracked(item)
@@ -894,6 +1154,7 @@ class WebBridge:
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
         self._ensure_item_loaded(item)
+        self._materialize_pending_xml_decisions(item)
         updated_editor = pv.apply_metadata_to_xml(item["editor_xml"], title, first_name, last_name)
         item["editor_xml"] = updated_editor
         item["current_full_xml"] = pv.restore_binaries_from_editor(updated_editor, item["bin_map"])
@@ -909,6 +1170,7 @@ class WebBridge:
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
         self._ensure_item_loaded(item)
+        self._materialize_pending_xml_decisions(item)
         full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
         ok, msg, root = pv.validate_fb2_xml(full_xml)
         if root is None:
@@ -1052,6 +1314,282 @@ class WebBridge:
         item["bin_map"] = bin_map
         item["current_full_xml"] = updated_full
 
+    def _cancel_lib_sync_timer(self, item_id: str) -> None:
+        t = self._lib_sync_timers.pop(item_id, None)
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _cancel_all_lib_sync_timers(self, *, flush: bool = False) -> None:
+        ids = list(self._lib_sync_timers.keys())
+        for iid in ids:
+            self._cancel_lib_sync_timer(iid)
+        if flush:
+            for it in list(self._queue):
+                if it.get("_xml_dirty_decisions"):
+                    try:
+                        self._materialize_pending_xml_decisions(it)
+                        self._sync_library_if_tracked(it)
+                    except Exception:
+                        pass
+
+    def _schedule_lib_sync(self, item: dict, delay: float = 1.0) -> None:
+        item_id = str(item.get("id") or "")
+        if not item_id:
+            return
+        self._cancel_lib_sync_timer(item_id)
+
+        def _bg():
+            self._lib_sync_timers.pop(item_id, None)
+            if self._running:
+                return
+            try:
+                self._materialize_pending_xml_decisions(item)
+                self._sync_library_if_tracked(item)
+            except Exception:
+                pass
+
+        timer = threading.Timer(delay, _bg)
+        timer.daemon = True
+        self._lib_sync_timers[item_id] = timer
+        timer.start()
+
+    def _materialize_pending_xml_decisions(self, item: dict) -> bool:
+        """Применяет накопленные пакетные решения (pending/accepted/rejected) к XML за 1 проход O(N)."""
+        with self._edits_lock:
+            applied_map = item.setdefault("_applied_decisions", {})
+            edits = item.get("edits") or []
+            deltas = []
+            for c in edits:
+                cid = str(c.get("id") or "")
+                if not cid:
+                    continue
+                target_dec = str(c.get("decision") or "accepted")
+                applied_dec = str(applied_map.get(cid, target_dec if not item.get("_xml_dirty_decisions") else "accepted"))
+                if c.get("revertible") and c.get("p_idx") is not None and target_dec != applied_dec:
+                    deltas.append((c, applied_dec, target_dec))
+                elif cid not in applied_map:
+                    applied_map[cid] = target_dec
+
+            if not deltas:
+                item["_xml_dirty_decisions"] = False
+                return False
+
+            self._ensure_item_loaded(item)
+            full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+            _, _, root = pv.validate_fb2_xml(full_xml)
+            if root is None:
+                return False
+
+            paras = bc.iter_editable_paragraphs(root)
+            changed_xml = False
+            for c, applied_dec, target_dec in deltas:
+                c["decision"] = applied_dec
+                xml_chg, upd = self._apply_card_decision_on_paras(paras, c, target_dec)
+                if upd:
+                    applied_map[c["id"]] = target_dec
+                    if xml_chg:
+                        changed_xml = True
+                else:
+                    c["decision"] = target_dec
+                    applied_map[c["id"]] = target_dec
+
+            if changed_xml:
+                self._commit_root_to_item(item, root)
+            item["_xml_dirty_decisions"] = False
+            return changed_xml
+
+    @staticmethod
+    def _batch_decision_summary(
+        item: dict,
+        *,
+        updated: int,
+        prev_decisions: dict[str, str],
+        skipped_non_revertible: int = 0,
+    ) -> dict:
+        edits_list = item.get("edits") or []
+        acc_cnt = 0
+        pen_cnt = 0
+        rej_cnt = 0
+        for c in edits_list:
+            d = c.get("decision") or "accepted"
+            if d == "pending":
+                pen_cnt += 1
+            elif d == "rejected":
+                rej_cnt += 1
+            else:
+                acc_cnt += 1
+        return {
+            "ok": True,
+            "updated": updated,
+            "skipped_non_revertible": skipped_non_revertible,
+            "prev_decisions": prev_decisions,
+            "counts": {
+                "total": len(edits_list),
+                "accepted": acc_cnt,
+                "pending": pen_cnt,
+                "rejected": rej_cnt,
+            },
+            "xml_dirty": bool(item.get("_xml_dirty_decisions")),
+        }
+
+    def accept_edits_batch(self, item_id: str, edit_ids: list[str] | None, decision: str = "accepted") -> dict:
+        """Мгновенное пакетное обновление решений в памяти O(N) без пересборки XML на клике."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        dec = str(decision or "accepted").strip().lower()
+        if dec not in ("accepted", "rejected", "pending"):
+            return {"ok": False, "message": "Некорректное действие"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+
+        id_set = set(str(x) for x in (edit_ids or []))
+        prev_decisions: dict[str, str] = {}
+        updated = 0
+        skipped_non_rev = 0
+        with self._edits_lock:
+            applied_map = item.setdefault("_applied_decisions", {})
+            for c in item.get("edits") or []:
+                cid = str(c.get("id") or "")
+                if not cid or cid not in id_set:
+                    continue
+                cur_dec = str(c.get("decision") or "accepted")
+                applied_map.setdefault(cid, cur_dec)
+                if cur_dec == dec:
+                    continue
+                is_rev = bool(c.get("revertible") and c.get("p_idx") is not None)
+                if not is_rev and dec == "rejected":
+                    skipped_non_rev += 1
+                    continue
+                prev_decisions[cid] = cur_dec
+                c["decision"] = dec
+                updated += 1
+                if is_rev:
+                    item["_xml_dirty_decisions"] = True
+            res = self._batch_decision_summary(
+                item,
+                updated=updated,
+                prev_decisions=prev_decisions,
+                skipped_non_revertible=skipped_non_rev,
+            )
+
+        if updated:
+            self._schedule_lib_sync(item)
+        return res
+
+    def accept_category(
+        self,
+        item_id: str,
+        category_key: str,
+        decision: str = "accepted",
+        pending_only: bool = False,
+    ) -> dict:
+        """Мгновенно применяет/отклоняет все правки категории или главы (поддержка pending_<key>)."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        raw_k = str(category_key or "").strip()
+        if raw_k.startswith("pending_"):
+            base_key = raw_k[len("pending_"):]
+            only_pen = True
+        else:
+            base_key = raw_k
+            only_pen = bool(pending_only)
+
+        ids = []
+        for c in item.get("edits") or []:
+            cid = str(c.get("id") or "")
+            if not cid:
+                continue
+            gkey = str(c.get("group_key") or c.get("kind") or "other")
+            if gkey != base_key:
+                continue
+            if only_pen and c.get("decision") != "pending":
+                continue
+            ids.append(cid)
+        return self.accept_edits_batch(item_id, ids, decision=decision)
+
+    def accept_all_pending(self, item_id: str, filter_kind: str = "all", query: str = "") -> dict:
+        """Мгновенно принимает все непринятые правки (либо все в активном фильтре/поиске)."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+
+        fk = str(filter_kind or "all").strip().lower()
+        q = str(query or "").strip().lower()
+        ids = []
+        for c in item.get("edits") or []:
+            cid = str(c.get("id") or "")
+            if not cid or c.get("decision", "accepted") == "accepted":
+                continue
+            if fk == "review":
+                if c.get("decision") != "pending":
+                    continue
+            elif fk != "all" and str(c.get("kind") or "") != fk:
+                continue
+            if q:
+                hay = f"{c.get('reason', '')} {c.get('summary', '')} {c.get('before', '')} {c.get('after', '')} {c.get('chapter', '')}".lower()
+                if q not in hay:
+                    continue
+            ids.append(cid)
+        return self.accept_edits_batch(item_id, ids, decision="accepted")
+
+    def restore_decisions_batch(self, item_id: str, prev_decisions: dict[str, str] | None) -> dict:
+        """Откатывает пачку решений к предыдущим статусам (Undo массового действия)."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        mapping = prev_decisions if isinstance(prev_decisions, dict) else {}
+        if not mapping:
+            return self._batch_decision_summary(item, updated=0, prev_decisions={})
+
+        updated = 0
+        with self._edits_lock:
+            applied_map = item.setdefault("_applied_decisions", {})
+            for c in item.get("edits") or []:
+                cid = str(c.get("id") or "")
+                if cid not in mapping:
+                    continue
+                target = str(mapping[cid] or "").strip().lower()
+                if target not in ("accepted", "rejected", "pending"):
+                    continue
+                cur = str(c.get("decision") or "accepted")
+                applied_map.setdefault(cid, cur)
+                if cur != target:
+                    c["decision"] = target
+                    updated += 1
+                    if c.get("revertible") and c.get("p_idx") is not None:
+                        item["_xml_dirty_decisions"] = True
+            res = self._batch_decision_summary(item, updated=updated, prev_decisions={})
+
+        if updated:
+            self._schedule_lib_sync(item)
+        return res
+
+    def refresh_item_preview(self, item_id: str) -> dict:
+        """Материализует отложенные правки в XML и отдаёт обновлённый preview (при входе в текст/XML)."""
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        self._cancel_lib_sync_timer(item_id)
+        changed = self._materialize_pending_xml_decisions(item)
+        pv_payload = self._build_preview_payload(item)
+        out: dict = {"ok": True, "preview": pv_payload, "materialized": changed}
+        if changed:
+            lib_list = self._sync_library_if_tracked(item)
+            if lib_list is not None:
+                out["library"] = lib_list
+        return out
+
     def set_edit_decision(self, item_id: str, edit_id: str, decision: str) -> dict:
         """Принимает (accepted), отклоняет (rejected) или возвращает (pending) отдельную правку в FB2 XML."""
         if self._running:
@@ -1068,6 +1606,9 @@ class WebBridge:
         if card.get("decision", "accepted") == dec:
             return {"ok": True, "unchanged": True, "card": dict(card)}
 
+        self._cancel_lib_sync_timer(item_id)
+        self._materialize_pending_xml_decisions(item)
+
         if not (card.get("revertible") and card.get("p_idx") is not None):
             if dec == "rejected":
                 return {
@@ -1076,6 +1617,7 @@ class WebBridge:
                     "message": "Структурную правку нельзя откатить автоматически — используйте вкладку XML",
                 }
             card["decision"] = dec
+            item.setdefault("_applied_decisions", {})[card["id"]] = dec
             return {"ok": True, "card": dict(card), "preview": self._build_preview_payload(item)}
 
         self._ensure_item_loaded(item)
@@ -1091,6 +1633,7 @@ class WebBridge:
                 "ok": False,
                 "message": "Текст абзаца уже изменён другой правкой — примените или откатите вручную",
             }
+        item.setdefault("_applied_decisions", {})[card["id"]] = dec
         if xml_changed:
             self._commit_root_to_item(item, root)
         res_pv = self._build_preview_payload(item)
@@ -1111,6 +1654,9 @@ class WebBridge:
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
 
+        self._cancel_lib_sync_timer(item_id)
+        self._materialize_pending_xml_decisions(item)
+
         id_set = set(str(x) for x in (edit_ids or []))
         matches = [c for c in item["edits"] if c.get("id") in id_set]
         if not matches:
@@ -1122,6 +1668,7 @@ class WebBridge:
         ]
         updated_cnt = 0
         skipped_non_rev = 0
+        applied_map = item.setdefault("_applied_decisions", {})
         if need_xml:
             self._ensure_item_loaded(item)
             full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
@@ -1134,6 +1681,7 @@ class WebBridge:
                 xml_chg, upd = self._apply_card_decision_on_paras(paras, c, dec)
                 if upd:
                     updated_cnt += 1
+                    applied_map[c["id"]] = dec
                 if xml_chg:
                     changed_xml = True
             if changed_xml:
@@ -1144,6 +1692,7 @@ class WebBridge:
                 if dec == "accepted":
                     if c.get("decision", "accepted") != "accepted":
                         c["decision"] = "accepted"
+                        applied_map[c["id"]] = "accepted"
                         updated_cnt += 1
                 else:
                     skipped_non_rev += 1
@@ -1194,6 +1743,9 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        self._cancel_lib_sync_timer(item_id)
+        item["_applied_decisions"] = {}
+        item["_xml_dirty_decisions"] = False
         item["editor_xml"] = item["baseline_editor_xml"]
         item["current_full_xml"] = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
         return self._build_preview_payload(item)
@@ -1527,6 +2079,12 @@ class WebBridge:
             "finished_at": float(sess_stats.get("finished_at") or 0.0),
             "ai_usage": sess_stats.get("ai_usage"),
             "edits": list(sess.get("edits") or []),
+            "_applied_decisions": {
+                str(c.get("id")): str(c.get("decision") or "accepted")
+                for c in (sess.get("edits") or [])
+                if isinstance(c, dict) and c.get("id")
+            },
+            "_xml_dirty_decisions": False,
             "logs": [],
             "log_entries": list(sess.get("log_entries") or []),
             "book_proper_nouns": list(sess.get("book_proper_nouns") or []),
@@ -1556,9 +2114,13 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        self._cancel_lib_sync_timer(item_id)
+        if editor_xml is None:
+            self._materialize_pending_xml_decisions(item)
         self._ensure_item_loaded(item)
         if editor_xml is not None:
             item["editor_xml"] = editor_xml
+            item["_xml_dirty_decisions"] = False
         full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
         ok, msg, root = pv.validate_fb2_xml(full_xml)
         if not ok:
@@ -1729,6 +2291,7 @@ class WebBridge:
         raw_pr_mode = str(opts.get("proofread_mode", self._settings.get("proofread_mode", "smart")) or "smart").lower()
         proofread_mode = "full" if raw_pr_mode == "full" else "smart"
         verify_review_edits = bool(opts.get("verify_review_edits", self._settings.get("verify_review_edits", True)))
+        ai_arbiter_enabled = bool(opts.get("ai_arbiter_enabled", self._settings.get("ai_arbiter_enabled", True)))
         try:
             ai_concurrency = max(1, min(4, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 1)))))
         except (TypeError, ValueError):
@@ -1776,12 +2339,15 @@ class WebBridge:
             it["stage_detail"] = ""
             it["last_pct"] = 0
             it["edits"] = []
+            it["_applied_decisions"] = {}
+            it["_xml_dirty_decisions"] = False
             it["logs"] = []
             it["log_entries"] = []
             it["stats"] = None
             it["ai_usage"] = None
             it.pop("_orig_root_cache", None)
 
+        self._clear_coalesced_events()
         self._push_event({
             "type": "run_start",
             "total": total,
@@ -1826,7 +2392,7 @@ class WebBridge:
                 })
 
                 def on_log(msg: str, it=item):
-                    it["logs"].append(msg)
+                    self._append_item_log(it, msg)
                     self._push_event({"type": "log", "item_id": it["id"], "message": msg})
 
                 def on_progress(frac: float, i=idx, it=item):
@@ -1849,27 +2415,13 @@ class WebBridge:
                     })
 
                 def on_preview(stage: str, xml_text: str, st: dict, highlight_text: str = "", it=item):
+                    # Во время активной вычитки НЕ строим и НЕ пушим полный preview (XML/HTML/diff/base64),
+                    # иначе рендерер WebView2 перегружается на каждом батче. Финальный preview соберётся на file_done.
                     it["current_full_xml"] = xml_text
                     if st.get("original_xml") and not it["original_full_xml"]:
                         it["original_full_xml"] = st["original_xml"]
                         it.pop("_orig_root_cache", None)
-                        base_stripped, _ = pv.strip_binaries_for_editor(it["original_full_xml"])
-                        it["baseline_editor_xml"] = base_stripped
-                    stripped, bin_map = pv.strip_binaries_for_editor(xml_text)
-                    it["editor_xml"] = stripped
-                    it["bin_map"] = bin_map
                     it["stage_detail"] = stage
-                    try:
-                        payload = self._build_preview_payload(it, live_light=True)
-                    except Exception:
-                        payload = None
-                    self._push_event({
-                        "type": "preview",
-                        "item_id": it["id"],
-                        "stage": stage,
-                        "highlight_text": highlight_text,
-                        "preview": payload,
-                    })
 
                 def on_event(ev: dict, it=item):
                     etype = ev.get("type")
@@ -1923,6 +2475,7 @@ class WebBridge:
                             "revertible": bool(ev.get("revertible", False)),
                         }
                         it["edits"].append(card)
+                        it.setdefault("_applied_decisions", {})[card["id"]] = def_dec
                         self._push_event({"type": "edit", "item_id": it["id"], "card": card})
                         return
                     if etype == "batch":
@@ -1960,7 +2513,9 @@ class WebBridge:
                         }
                         self._push_event({
                             "type": "stats",
-                            "item": self._serialize_queue_item(it),
+                            "item_id": it["id"],
+                            "status": it["status"],
+                            "pending_review_count": sum(1 for c in it["edits"] if c.get("decision") == "pending"),
                             "totals": live_totals,
                             "item_stats": item_stats,
                         })
@@ -1979,7 +2534,7 @@ class WebBridge:
                             "text": str(ev.get("text") or ""),
                             "detail": str(ev.get("detail") or ""),
                         }
-                        it.setdefault("log_entries", []).append(entry)
+                        self._append_item_log_entry(it, entry)
                         self._push_event({"type": "log_entry", "item_id": it["id"], "entry": entry})
                         return
                     if etype == "ai_degraded":
@@ -2009,6 +2564,7 @@ class WebBridge:
                         fast_no_think=fast_no_think,
                         proofread_mode=proofread_mode,
                         verify_review_edits=verify_review_edits,
+                        ai_arbiter_enabled=ai_arbiter_enabled,
                         concurrency=ai_concurrency,
                         custom_dictionary=custom_dictionary,
                         library_dir=library_dir,
@@ -2070,6 +2626,19 @@ class WebBridge:
                     stripped, bin_map = pv.strip_binaries_for_editor(stats["result_xml"])
                     item["editor_xml"] = stripped
                     item["bin_map"] = bin_map
+                elif item.get("current_full_xml"):
+                    if item.get("original_full_xml") and not item.get("baseline_editor_xml"):
+                        try:
+                            b_strip, _ = pv.strip_binaries_for_editor(item["original_full_xml"])
+                            item["baseline_editor_xml"] = b_strip
+                        except Exception:
+                            pass
+                    try:
+                        stripped, bin_map = pv.strip_binaries_for_editor(item["current_full_xml"])
+                        item["editor_xml"] = stripped
+                        item["bin_map"] = bin_map
+                    except Exception:
+                        pass
 
                 st_val = stats.get("status")
                 item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
@@ -2271,6 +2840,8 @@ def run_web_app() -> int:
 
     def on_closing():
         bridge._stop_event.set()
+        bridge._update_stop_event.set()
+        bridge._cancel_all_lib_sync_timers(flush=True)
         bridge.save_settings({})
 
     def on_closed():
@@ -2279,6 +2850,14 @@ def run_web_app() -> int:
         t.start()
 
     def on_loaded(win):
+        def _bg_ota_check():
+            if not bridge._settings.get("check_updates_on_start", True):
+                return
+            bridge.check_for_updates(manual=False)
+
+        ota_timer = threading.Timer(4.0, _bg_ota_check)
+        ota_timer.daemon = True
+        ota_timer.start()
         def handle_dragover(_e):
             return
 

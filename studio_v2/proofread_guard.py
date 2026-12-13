@@ -24,6 +24,18 @@ PROOFREAD_CATEGORIES = (
     "типографика",
 )
 
+PROOFREAD_CONFIDENCE_LEVELS = (
+    "high",
+    "medium",
+    "low",
+)
+
+ARBITER_DECISIONS = (
+    "accept",
+    "reject",
+    "review",
+)
+
 PROOFREAD_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -40,13 +52,41 @@ PROOFREAD_JSON_SCHEMA: dict[str, Any] = {
                         "enum": list(PROOFREAD_CATEGORIES),
                     },
                     "reason": {"type": "string"},
+                    "confidence": {
+                        "type": "string",
+                        "enum": list(PROOFREAD_CONFIDENCE_LEVELS),
+                    },
                 },
-                "required": ["paragraph_id", "before", "after", "category", "reason"],
+                "required": ["paragraph_id", "before", "after", "category", "reason", "confidence"],
                 "additionalProperties": False,
             },
         }
     },
     "required": ["edits"],
+    "additionalProperties": False,
+}
+
+PROOFREAD_ARBITER_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "decision": {
+                        "type": "string",
+                        "enum": list(ARBITER_DECISIONS),
+                    },
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "decision", "reason"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["results"],
     "additionalProperties": False,
 }
 
@@ -322,6 +362,30 @@ def levenshtein(a: str, b: str) -> int:
             cur.append(min(cur[-1] + 1, prev[j] + 1, prev[j - 1] + cost))
         prev = cur
     return prev[-1]
+
+
+def damerau_levenshtein(a: str, b: str) -> int:
+    """Оптимальное расстояние Дамерау-Левенштейна (с учётом перестановок соседних символов)."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if not la:
+        return lb
+    if not lb:
+        return la
+    d = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        d[i][0] = i
+    for j in range(lb + 1):
+        d[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            best = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                best = min(best, d[i - 2][j - 2] + cost)
+            d[i][j] = best
+    return d[la][lb]
 
 
 def _norm_yo(s: str) -> str:
@@ -833,17 +897,115 @@ _CHTO_BY_QUESTION_LEFT_RE = re.compile(
 )
 
 
-def classify_edit_confidence(paragraph: str, edit: dict[str, Any]) -> str:
+_COMMA_BEFORE_REL_RE = re.compile(
+    r",\s+(?:котор(?:ый|ая|ое|ые|ого|ому|ым|ом|ой|ую|ых|ыми)|что|чтобы|потому\s+что|так\s+как|хотя|если|где|куда|откуда|когда|пока|а|но|однако|зато)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_typo_or_space_edit(before: str, after: str) -> bool:
+    if ("-" in before or "–" in before) and "—" in after:
+        return True
+    if re.sub(r"\s+", " ", before).strip() == re.sub(r"\s+", " ", after).strip():
+        return True
+    if _SPACE_PUNCT_RE.search(before) and not _SPACE_PUNCT_RE.search(after):
+        return True
+    if ('"' in before) and ("«" in after or "»" in after) and '"' not in after:
+        return True
+    if "..." in before and "…" in after and before.replace("...", "…") == after:
+        return True
+    return False
+
+
+def _is_obvious_oov_typo_edit(
+    before: str,
+    after: str,
+    *,
+    protected_forms: set[str],
+    morph: RussianMorph,
+) -> bool:
+    """True для бесспорной однословной опечатки: before не в словаре/именах, after в словаре, DL 1..2."""
+    if not morph.has_dictionary:
+        return False
+    wb = _WORD_RE.findall(before)
+    wa = _WORD_RE.findall(after)
+    if not wb or len(wb) != len(wa):
+        return False
+    diffs = [(x, y) for x, y in zip(wb, wa) if x != y]
+    if len(diffs) != 1:
+        return False
+    w1, w2 = diffs[0]
+    if not (w1.isalpha() and w2.isalpha()):
+        return False
+    if w1[0].isupper() or len(w1) < 3 or len(w2) < 3:
+        return False
+    if _norm_yo(w1) == _norm_yo(w2):
+        return False
+    if (
+        w1.lower() in protected_forms
+        or _norm_yo(w1) in protected_forms
+        or w2.lower() in protected_forms
+        or _norm_yo(w2) in protected_forms
+    ):
+        return False
+    if morph.same_lemma_diff_form(w1, w2):
+        return False
+    if morph.is_known(w1) or not morph.is_known(w2):
+        return False
+    return 1 <= damerau_levenshtein(w1.lower(), w2.lower()) <= 2
+
+
+def parse_arbiter_response(raw_data: Any, expected_count: int) -> dict[int, tuple[str, str]]:
+    """Разбирает ответ пакетного ИИ-арбитра: id -> ('accept'|'reject'|'review', reason)."""
+    out: dict[int, tuple[str, str]] = {}
+    if not isinstance(raw_data, dict):
+        return out
+    rows = raw_data.get("results")
+    if not isinstance(rows, list):
+        return out
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            rid = int(row.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if not (0 <= rid < expected_count):
+            continue
+        dec = str(row.get("decision") or "").strip().lower()
+        if dec not in ARBITER_DECISIONS:
+            if "allow" in row:
+                dec = "accept" if bool(row.get("allow")) else "reject"
+            else:
+                dec = "review"
+        reason = str(row.get("reason") or "").strip()
+        out[rid] = (dec, reason)
+    return out
+
+
+def classify_edit_confidence(
+    paragraph: str,
+    edit: dict[str, Any],
+    *,
+    protected_forms: set[str] | None = None,
+    morph: RussianMorph | None = None,
+) -> str:
     """Делит прошедшую guard-фильтр правку на 'confident' (авто) и 'review' («Проверьте»)."""
     before = str(edit.get("before") or "")
     after = str(edit.get("after") or "")
     category = str(edit.get("category") or "").strip().lower()
     reason_l = str(edit.get("reason") or "").strip().lower()
+    model_conf = str(edit.get("confidence") or "medium").strip().lower()
+    m = morph or _DEFAULT_MORPH
+    pf = protected_forms or set()
+
+    if before and after and before != after and re.sub(r"\s+", " ", before).strip() == re.sub(r"\s+", " ", after).strip():
+        # Правка меняет только вид/количество пробелов (не склеивает и не разрывает слова)
+        if not _QUOTE_CHARS.intersection(before) and "—" not in before:
+            return "confident"
 
     if category == "типографика":
-        if ("-" in before or "–" in before) and "—" in after:
-            return "confident"
-        if re.sub(r"\s+", " ", before) != before and re.sub(r"\s+", " ", before) == after:
+        if _is_safe_typo_or_space_edit(before, after):
             return "confident"
         return "review"
 
@@ -895,9 +1057,25 @@ def classify_edit_confidence(paragraph: str, edit: dict[str, Any]) -> str:
                 after_sent = extract_changed_sentence(paragraph, after_para, before, after)[1]
                 if "и," not in before and ", и " in after and re.search(r"\bи\b[^.!?]{1,70},\s*и\b", after_sent.lower()):
                     return "confident"
+        # Доверяем уверенной однозначной пунктуации от модели (без удаления запятых перед союзами/относительными словами)
+        if model_conf == "high":
+            if (
+                not _DIGIT_TOKEN_RE.search(before)
+                and not _QUOTE_CHARS.intersection(before + after)
+                and "—" not in before
+                and before.count(".") == after.count(".")
+                and before.count("!") == after.count("!")
+                and before.count("?") == after.count("?")
+                and not (_COMMA_BEFORE_REL_RE.search(before) and after.count(",") < before.count(","))
+            ):
+                return "confident"
         return "review"
 
-    # Опечатки и всё остальное требуют подтверждения пользователем
+    if category == "опечатка":
+        if model_conf != "low" and _is_obvious_oov_typo_edit(before, after, protected_forms=pf, morph=m):
+            return "confident"
+        return "review"
+
     return "review"
 
 
