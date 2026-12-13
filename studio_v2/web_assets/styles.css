@@ -5289,3 +5289,8 @@ h4.book-h { font-size: 15px; }
 .update-progress{display:flex;align-items:center;gap:12px;margin-bottom:12px}
 .update-progress-track{flex:1;height:4px;border-radius:4px;background:var(--bg-app,#f4f4f5);overflow:hidden}
 .update-progress-fill{height:100%;width:0;background:var(--ink,#18181b);transition:width .15s ease-out}
+.update-message{font-size:13px;line-height:1.45;color:var(--ink-muted,#71717a);margin:0 0 8px}
+.update-message:empty{display:none}
+.update-message.is-error{color:var(--danger,#b42318)}
+.update-hint{font-size:12px;line-height:1.45;color:var(--ink-muted,#71717a);margin-bottom:12px}
+.btn-icon:disabled{opacity:.55;cursor:default}

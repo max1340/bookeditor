@@ -129,6 +129,8 @@ class WebBridge:
         self._update_state: dict = {
             "checking": False,
             "downloading": False,
+            "installing": False,
+            "phase": "idle",
             "update_available": False,
             "ready_to_install": False,
             "downloaded_path": "",
@@ -147,6 +149,7 @@ class WebBridge:
             "is_frozen": bool(getattr(sys, "frozen", False)),
             "repo": app_meta.GITHUB_REPO,
         }
+        self._update_thread: threading.Thread | None = None
         self._window = None
 
     def _register_known_secrets(self) -> None:
@@ -290,11 +293,31 @@ class WebBridge:
         with self._update_lock:
             return {"ok": True, **dict(self._update_state)}
 
+    def _set_update_state(self, **patch) -> dict:
+        with self._update_lock:
+            self._update_state.update(patch)
+            return dict(self._update_state)
+
+    def _push_update_status(self, manual: bool = False) -> dict:
+        with self._update_lock:
+            snap = dict(self._update_state)
+        self._push_event({"type": "update_status", "manual": bool(manual), **snap})
+        return snap
+
+    def _has_unsaved_changes(self) -> bool:
+        return any(isinstance(it, dict) and it.get("_unsaved") for it in self._queue)
+
+    def _update_busy(self) -> bool:
+        with self._update_lock:
+            return bool(self._update_state.get("downloading") or self._update_state.get("installing"))
+
     def check_for_updates(self, manual: bool = False, api_url: str | None = None) -> dict:
         with self._update_lock:
             if self._update_state.get("checking"):
                 return {"ok": True, **dict(self._update_state)}
+            prev_tag = str(self._update_state.get("tag_name") or "")
             self._update_state["checking"] = True
+            self._update_state["phase"] = "checking"
             self._update_state["error"] = ""
             if manual:
                 self._update_state["message"] = "Проверяем обновления на GitHub…"
@@ -306,16 +329,24 @@ class WebBridge:
                 timeout=8.0,
                 api_url=api_url,
             )
+            new_tag = str(res.get("tag_name") or "")
             with self._update_lock:
                 self._update_state["checking"] = False
                 self._update_state["current_version"] = res.get("current_version", app_meta.APP_VERSION)
                 self._update_state["latest_version"] = res.get("latest_version", "")
-                self._update_state["tag_name"] = res.get("tag_name", "")
+                self._update_state["tag_name"] = new_tag
                 self._update_state["release_name"] = res.get("release_name", "")
                 self._update_state["release_notes"] = res.get("release_notes", "")
                 self._update_state["release_url"] = res.get("release_url", self._update_state["release_url"])
                 self._update_state["asset"] = res.get("asset")
                 self._update_state["update_available"] = bool(res.get("update_available"))
+                if new_tag and prev_tag and new_tag != prev_tag:
+                    self._update_state["ready_to_install"] = False
+                    self._update_state["downloaded_path"] = ""
+                    self._update_state["progress_pct"] = 0
+                    self._update_state["downloaded_bytes"] = 0
+                if not self._update_state.get("downloading") and not self._update_state.get("installing"):
+                    self._update_state["phase"] = "idle" if res.get("ok") else "error"
                 self._update_state["error"] = str(res.get("error") or "")
                 self._update_state["message"] = str(res.get("message") or "")
                 snap = dict(self._update_state)
@@ -324,38 +355,110 @@ class WebBridge:
         except Exception as exc:
             with self._update_lock:
                 self._update_state["checking"] = False
-                self._update_state["error"] = str(exc)
+                self._update_state["phase"] = "error"
+                self._update_state["error"] = diag.mask_secrets(str(exc))
                 self._update_state["message"] = "Не удалось проверить обновления"
                 snap = dict(self._update_state)
             if manual:
                 self._push_event({"type": "update_status", "manual": True, **snap})
             return {"ok": False, **snap}
 
-    def start_update_download(self) -> dict:
+    def cancel_update_download(self) -> dict:
+        if not self._update_state.get("downloading"):
+            return {"ok": False, "message": "Загрузка обновления сейчас не идёт"}
+        self._update_stop_event.set()
+        self._set_update_state(phase="cancelling", message="Отменяем загрузку обновления…")
+        self._push_update_status(manual=False)
+        return {"ok": True, "message": "Загрузка обновления будет отменена"}
+
+    def _flush_settings_for_update(self) -> None:
+        try:
+            self._cancel_all_lib_sync_timers(flush=True)
+            self.save_settings({})
+        except Exception:
+            pass
+
+    def _schedule_close_for_update(self) -> None:
+        if self._window is None:
+            return
+
+        def _close_for_update():
+            try:
+                self._window.destroy()
+            except Exception:
+                pass
+            os._exit(0)
+
+        t = threading.Timer(0.6, _close_for_update)
+        t.daemon = True
+        t.start()
+
+    def _install_downloaded_path(self, downloaded_path: Path) -> dict:
+        self._flush_settings_for_update()
+        res = updater.apply_windows_update(Path(downloaded_path))
+        if res.get("ok"):
+            self._set_update_state(
+                downloading=False,
+                installing=True,
+                phase="installing",
+                ready_to_install=False,
+                progress_pct=100,
+                message="Приложение сейчас закроется, установит новую версию и откроется снова…",
+            )
+            self._push_update_status(manual=False)
+            self._schedule_close_for_update()
+        return res
+
+    def download_and_install_update(self) -> dict:
+        """Полный OTA-цикл одним действием: скачать → проверить → установить → перезапустить."""
         with self._update_lock:
-            if self._update_state.get("downloading"):
-                return {"ok": False, "message": "Загрузка обновления уже идёт"}
+            if self._update_state.get("downloading") or self._update_state.get("installing"):
+                return {"ok": False, "message": "Обновление уже выполняется"}
+            if self._update_state.get("checking"):
+                return {"ok": False, "message": "Дождитесь завершения проверки обновлений"}
+            rel_url = str(self._update_state.get("release_url") or "")
             asset = self._update_state.get("asset")
-            if not isinstance(asset, dict) or not asset.get("browser_download_url"):
-                return {
-                    "ok": False,
-                    "message": "В релизе не найден подходящий файл для Windows — откройте страницу на GitHub.",
-                }
-            if self._update_state.get("ready_to_install") and self._update_state.get("downloaded_path"):
-                dl_p = Path(self._update_state["downloaded_path"])
-                if dl_p.is_file():
-                    return {"ok": True, "already_downloaded": True, **dict(self._update_state)}
+            ready_path = str(self._update_state.get("downloaded_path") or "") if self._update_state.get("ready_to_install") else ""
+        if not getattr(sys, "frozen", False):
+            if rel_url:
+                try:
+                    webbrowser.open(rel_url)
+                except Exception:
+                    pass
+            return {
+                "ok": False,
+                "dev_mode": True,
+                "release_url": rel_url,
+                "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
+            }
+        if self._running:
+            return {"ok": False, "message": "Сначала остановите обработку книги, затем обновляйте приложение"}
+        if self._has_unsaved_changes():
+            return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
+        if ready_path and Path(ready_path).is_file():
+            return self._install_downloaded_path(Path(ready_path))
+        if not isinstance(asset, dict) or not asset.get("browser_download_url"):
+            return {
+                "ok": False,
+                "message": "В релизе не найден подходящий файл для Windows — откройте страницу на GitHub.",
+            }
+
+        with self._update_lock:
             self._update_state["downloading"] = True
+            self._update_state["installing"] = False
+            self._update_state["phase"] = "downloading"
             self._update_state["ready_to_install"] = False
+            self._update_state["downloaded_path"] = ""
             self._update_state["progress_pct"] = 0
             self._update_state["downloaded_bytes"] = 0
             self._update_state["total_bytes"] = int(asset.get("size") or 0)
             self._update_state["error"] = ""
             self._update_state["message"] = "Загружаем обновление…"
-            self._update_stop_event.clear()
             asset_copy = dict(asset)
+        self._update_stop_event.clear()
+        self._push_update_status(manual=False)
 
-        def dl_worker():
+        def ota_worker():
             try:
                 tmp_dir = updater.make_temp_update_dir()
 
@@ -364,9 +467,11 @@ class WebBridge:
                         self._update_state["downloaded_bytes"] = int(dl_b)
                         self._update_state["total_bytes"] = int(tot_b)
                         self._update_state["progress_pct"] = int(pct)
+                        self._update_state["phase"] = "downloading"
                     self._push_event({
                         "type": "update_progress",
                         "item_id": "ota",
+                        "phase": "downloading",
                         "downloaded_bytes": int(dl_b),
                         "total_bytes": int(tot_b),
                         "progress_pct": int(pct),
@@ -378,25 +483,55 @@ class WebBridge:
                     on_progress=on_prog,
                     stop_event=self._update_stop_event,
                 )
-                with self._update_lock:
-                    self._update_state["downloading"] = False
-                    self._update_state["ready_to_install"] = True
-                    self._update_state["downloaded_path"] = str(target_path)
-                    self._update_state["progress_pct"] = 100
-                    self._update_state["message"] = "Обновление загружено и готово к установке"
-                    snap = dict(self._update_state)
-                self._push_event({"type": "update_ready", **snap})
-            except Exception as exc:
-                with self._update_lock:
-                    self._update_state["downloading"] = False
-                    self._update_state["ready_to_install"] = False
-                    self._update_state["error"] = str(exc)
-                    self._update_state["message"] = f"Ошибка загрузки обновления: {exc}"
-                    snap = dict(self._update_state)
-                self._push_event({"type": "update_status", "manual": True, **snap})
+                self._set_update_state(
+                    downloading=False,
+                    phase="preparing",
+                    downloaded_path=str(target_path),
+                    progress_pct=100,
+                    message="Контрольные суммы совпали. Распаковываем и проверяем новую версию…",
+                )
+                self._push_update_status(manual=False)
 
-        threading.Thread(target=dl_worker, daemon=True).start()
+                if self._running:
+                    raise RuntimeError("Обработка книги началась во время загрузки — обновление отменено")
+                if self._has_unsaved_changes():
+                    raise RuntimeError("Появились несохранённые правки книги — обновление отменено")
+
+                res = self._install_downloaded_path(target_path)
+                if not res.get("ok"):
+                    raise RuntimeError(str(res.get("message") or "Не удалось подготовить установку обновления"))
+            except InterruptedError:
+                self._set_update_state(
+                    downloading=False,
+                    installing=False,
+                    phase="cancelled",
+                    ready_to_install=False,
+                    downloaded_path="",
+                    progress_pct=0,
+                    downloaded_bytes=0,
+                    error="",
+                    message="Загрузка обновления отменена",
+                )
+                self._push_update_status(manual=True)
+            except Exception as exc:
+                msg = diag.mask_secrets(str(exc))
+                self._set_update_state(
+                    downloading=False,
+                    installing=False,
+                    phase="error",
+                    ready_to_install=False,
+                    error=msg,
+                    message=f"Не удалось обновить приложение: {msg}",
+                )
+                self._push_update_status(manual=True)
+
+        self._update_thread = threading.Thread(target=ota_worker, daemon=True)
+        self._update_thread.start()
         return {"ok": True, "started": True}
+
+    def start_update_download(self) -> dict:
+        """Совместимый вход: раньше только скачивал; теперь запускает полный OTA-цикл."""
+        return self.download_and_install_update()
 
     def install_update_and_restart(self) -> dict:
         with self._update_lock:
@@ -415,25 +550,12 @@ class WebBridge:
                 "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
             }
         if not dl_path_s or not Path(dl_path_s).is_file():
-            return {"ok": False, "message": "Сначала скачайте обновление"}
-        try:
-            self._cancel_all_lib_sync_timers(flush=True)
-            self.save_settings({})
-        except Exception:
-            pass
-        res = updater.apply_windows_update(Path(dl_path_s))
-        if res.get("ok") and self._window is not None:
-            def _close_for_update():
-                try:
-                    self._window.destroy()
-                except Exception:
-                    pass
-                os._exit(0)
-
-            t = threading.Timer(0.25, _close_for_update)
-            t.daemon = True
-            t.start()
-        return res
+            return {"ok": False, "message": "Сначала нажмите «Скачать и обновить»"}
+        if self._running:
+            return {"ok": False, "message": "Сначала остановите обработку книги, затем обновляйте приложение"}
+        if self._has_unsaved_changes():
+            return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
+        return self._install_downloaded_path(Path(dl_path_s))
 
     def open_release_page(self, url: str = "") -> dict:
         with self._update_lock:

@@ -417,11 +417,17 @@ class ReleaseBuildTests(unittest.TestCase):
             )
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["mode"], "onedir")
+            self.assertEqual(result["installer_mode"], "onedir-replace")
             self.assertEqual(result["target_dir"], str(current_dir))
             self.assertIsNotNone(result["backup_dir"])
             script = result["script_text"]
-            self.assertIn('move "%TARGET_DIR%" "%BACKUP_DIR%"', script)
-            self.assertIn('move "%NEW_DIR%" "%TARGET_DIR%"', script)
+            self.assertIn("$TargetPid = 12345", script)
+            self.assertIn("Move-Item -LiteralPath $TargetDir -Destination $BackupDir", script)
+            self.assertIn("Move-Item -LiteralPath $NewDir -Destination $TargetDir", script)
+            self.assertIn("--self-test", script)
+            self.assertIn("Invoke-Rollback", script)
+            self.assertIn("-WorkingDirectory $env:TEMP", script)
+            self.assertNotIn("GEQ 60", script)
             self.assertIn("FB2RepairStudio_v2.4.0.exe", result["launch_exe"])
 
     def test_ota_onefile_zip_keeps_legacy_exe_replacement(self):
@@ -437,7 +443,55 @@ class ReleaseBuildTests(unittest.TestCase):
             )
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["mode"], "onefile")
-            self.assertIn('copy /Y "%NEW_EXE%" "%TARGET_EXE%"', result["script_text"])
+            self.assertEqual(result["installer_mode"], "onefile")
+            self.assertIn("Copy-Item -LiteralPath $StagedExe -Destination $TargetExe", result["script_text"])
+            self.assertIn("Copy-Item -LiteralPath $BackupExe -Destination $TargetExe", result["script_text"])
+
+    def test_ota_onefile_current_can_move_to_onedir_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_exe = root / "FB2RepairStudio_v2.3.0.exe"
+            current_exe.write_bytes(b"old-onefile")
+            zip_path = root / "update.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("FB2RepairStudio_v2.3.1.exe", b"new")
+                zf.writestr("_internal/data.txt", "new data")
+            result = updater.apply_windows_update(
+                zip_path, current_exe=current_exe, pid=12345, dry_run=True
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["installer_mode"], "onedir-new")
+            self.assertTrue(result["target_dir"].endswith("_app"))
+            self.assertIn("onedir-new", result["script_text"])
+
+    def test_ota_zip_slip_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_exe = root / "FB2RepairStudio_v2.exe"
+            current_exe.write_bytes(b"old")
+            zip_path = root / "update.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("FB2RepairStudio_v2.exe", b"new")
+                zf.writestr("../evil.exe", b"evil")
+            result = updater.apply_windows_update(
+                zip_path, current_exe=current_exe, pid=12345, dry_run=True
+            )
+            self.assertFalse(result["ok"], result)
+            self.assertIn("недопустимый путь", result["message"])
+            self.assertFalse((root / "evil.exe").exists())
+
+    def test_ota_corrupt_zip_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_exe = root / "FB2RepairStudio_v2.exe"
+            current_exe.write_bytes(b"old")
+            zip_path = root / "update.zip"
+            zip_path.write_bytes(b"not a zip")
+            result = updater.apply_windows_update(
+                zip_path, current_exe=current_exe, pid=12345, dry_run=True
+            )
+            self.assertFalse(result["ok"], result)
+            self.assertIn("не прошёл проверку", result["message"])
 
 
 if __name__ == "__main__":

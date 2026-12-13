@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 STUDIO_DIR = Path(__file__).resolve().parents[1]
 if str(STUDIO_DIR) not in sys.path:
@@ -47,6 +48,124 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertEqual(updater.parse_sha256_manifest(manifest, "a.zip"), digest)
             self.assertTrue(updater.verify_file_sha256(f, digest))
             self.assertFalse(updater.verify_file_sha256(f, "0" * 64))
+
+    def _fake_urlopen(self, payload: bytes):
+        chunks = [payload[i:i + 4] for i in range(0, len(payload), 4)] or [b""]
+
+        class FakeResp:
+            headers = {"Content-Length": str(len(payload))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n=-1):
+                return chunks.pop(0) if chunks else b""
+
+        return mock.patch.object(updater.urllib.request, "urlopen", return_value=FakeResp())
+
+    def test_download_is_atomic_and_requires_matching_sha256(self):
+        payload = b"update-payload-123"
+        digest = hashlib.sha256(payload).hexdigest()
+        asset = {
+            "name": "FB2-Repair-Studio-v9.9.9-win64.zip",
+            "browser_download_url": "https://example.invalid/update.zip",
+            "size": len(payload),
+            "sha256_expected": digest,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload):
+                target = updater.download_update_asset(asset, Path(tmp))
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertFalse(Path(str(target) + ".part").exists())
+
+    def test_download_sha_mismatch_leaves_no_file(self):
+        payload = b"update-payload-123"
+        asset = {
+            "name": "update.zip",
+            "browser_download_url": "https://example.invalid/update.zip",
+            "size": len(payload),
+            "sha256_expected": "0" * 64,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload):
+                with self.assertRaises(ValueError):
+                    updater.download_update_asset(asset, Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_download_without_checksum_is_rejected(self):
+        payload = b"update-payload-123"
+        asset = {
+            "name": "update.zip",
+            "browser_download_url": "https://example.invalid/update.zip",
+            "size": len(payload),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload):
+                with self.assertRaises(ValueError):
+                    updater.download_update_asset(asset, Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_bridge_download_and_install_is_one_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
+            bridge._window = None
+            bridge._update_state["asset"] = {
+                "name": "FB2-Repair-Studio-v9.9.9-win64.zip",
+                "browser_download_url": "https://example.invalid/update.zip",
+                "size": 3,
+            }
+            bridge._update_state["update_available"] = True
+            bridge._update_state["latest_version"] = "9.9.9"
+            downloaded = Path(tmp) / "update.zip"
+            downloaded.write_bytes(b"zip")
+            seen = {}
+
+            def fake_download(asset, dest_dir, on_progress=None, stop_event=None):
+                seen["download"] = dict(asset)
+                if on_progress:
+                    on_progress(3, 3, 100)
+                return downloaded
+
+            def fake_apply(path):
+                seen["apply"] = str(path)
+                return {"ok": True, "restarting": True, "mode": "onedir"}
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update", side_effect=fake_apply):
+                res = bridge.download_and_install_update()
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res.get("started"))
+                bridge._update_thread.join(timeout=5)
+                state = bridge.get_update_state()
+            self.assertEqual(seen["download"]["name"], "FB2-Repair-Studio-v9.9.9-win64.zip")
+            self.assertEqual(seen["apply"], str(downloaded))
+            self.assertTrue(state["installing"])
+            self.assertEqual(state["phase"], "installing")
+            self.assertEqual(state["downloaded_path"], str(downloaded))
+
+    def test_bridge_update_blocked_while_processing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
+            bridge._running = True
+            bridge._update_state["asset"] = {"browser_download_url": "https://example.invalid/u.zip"}
+            with mock.patch.object(sys, "frozen", True, create=True):
+                res = bridge.download_and_install_update()
+            self.assertFalse(res["ok"])
+            self.assertIn("остановите обработку", res["message"])
+            self.assertIsNone(bridge._update_thread)
+
+    def test_update_ui_contract(self):
+        app_js = (STUDIO_DIR / "web_assets" / "app.js").read_text(encoding="utf-8")
+        html = (STUDIO_DIR / "web_assets" / "index.html").read_text(encoding="utf-8")
+        css = (STUDIO_DIR / "web_assets" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("download_and_install_update", app_js)
+        self.assertIn("cancel_update_download", app_js)
+        self.assertIn('id="update-message"', html)
+        self.assertIn(".update-message", css)
 
 
 class FastBatchAcceptTests(unittest.TestCase):

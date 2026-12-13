@@ -2099,13 +2099,31 @@
     if (show) b.textContent = `Доступно обновление v${i.latest_version}`;
   }
 
+  function updatePhase(i) {
+    if (i.phase) return i.phase;
+    if (i.installing) return "installing";
+    if (i.downloading) return "downloading";
+    if (i.checking) return "checking";
+    if (i.ready_to_install) return "ready";
+    return "idle";
+  }
+
+  function updateBusy(i) {
+    const phase = updatePhase(i);
+    return Boolean(i.downloading || i.installing || phase === "cancelling" || phase === "preparing");
+  }
+
   function renderSettingsUpdateBlock() {
     const v = $("settings-app-version");
     const s = $("settings-update-status");
     const i = updateUi.info;
+    const phase = updatePhase(i);
     if (v) v.textContent = updateUi.version || "—";
     if (s) {
-      s.textContent = i.checking ? "проверяем…"
+      s.textContent = phase === "checking" ? "проверяем…"
+        : phase === "downloading" ? "загружаем…"
+        : phase === "preparing" ? "проверяем обновление…"
+        : phase === "installing" ? "устанавливаем…"
         : i.update_available ? `доступна v${i.latest_version}`
         : i.error ? "нет связи с GitHub"
         : i.latest_version ? "у вас последняя версия" : "не проверялось";
@@ -2118,23 +2136,43 @@
     if (!ver) return;
     ver.textContent = `v${updateUi.version || "?"} → v${i.latest_version || "?"}`;
     $("update-notes").textContent = i.release_notes || "Список изменений не указан.";
+    const phase = updatePhase(i);
+    const busy = updateBusy(i);
+    const msg = $("update-message");
+    if (msg) {
+      msg.textContent = i.message || "";
+      msg.classList.toggle("is-error", phase === "error" || Boolean(i.error));
+    }
     const pct = Math.max(0, Math.min(100, Number(i.progress_pct || 0)));
-    $("update-progress-wrap").classList.toggle("hidden", !i.downloading && !i.ready_to_install);
+    const showProgress = busy || phase === "ready" || phase === "error";
+    $("update-progress-wrap").classList.toggle("hidden", !showProgress);
     $("update-progress-bar").style.width = `${pct}%`;
     $("update-progress-text").textContent = `${Math.round(pct)}%`;
     const primary = $("btn-update-primary");
+    const closeBtn = $("btn-close-update");
+    const laterBtn = $("btn-update-later");
     const frozen = Boolean(i.is_frozen !== undefined ? i.is_frozen : updateUi.frozen);
     primary.textContent = !frozen ? "Открыть на GitHub"
-      : i.ready_to_install ? "Обновить и перезапустить"
-      : i.downloading ? "Загрузка…" : "Скачать и обновить";
-    primary.disabled = Boolean(i.downloading);
+      : phase === "downloading" ? "Загрузка…"
+      : phase === "cancelling" ? "Отмена…"
+      : phase === "preparing" ? "Проверка…"
+      : phase === "installing" ? "Установка и перезапуск…"
+      : phase === "ready" || i.ready_to_install ? "Обновить и перезапустить"
+      : "Скачать и обновить";
+    primary.disabled = busy || phase === "checking";
+    if (closeBtn) closeBtn.disabled = Boolean(i.downloading || phase === "cancelling");
+    if (laterBtn) laterBtn.textContent = i.downloading ? "Отменить загрузку" : "Позже";
   }
 
   function handleUpdateEvent(ev) {
     mergeUpdateInfo(ev);
+    if (ev.type === "update_status" && ev.phase === "cancelled") {
+      showToast("Загрузка обновления отменена", "info");
+      return;
+    }
     if (ev.manual && ev.type === "update_status" && !ev.checking) {
       showToast(ev.update_available ? `Доступна версия v${ev.latest_version}`
-        : (ev.error ? "Не удалось проверить обновления" : "Установлена последняя версия"), "info");
+        : (ev.error ? (ev.message || "Не удалось проверить обновления") : "Установлена последняя версия"), "info");
     }
   }
 
@@ -2149,23 +2187,38 @@
 
   async function handleUpdatePrimaryAction() {
     const i = updateUi.info;
+    if (updateBusy(i) || i.checking) return;
     if (!updateUi.frozen) {
       if (api()) api().open_release_page(i.release_url || "");
       return;
     }
-    if (i.ready_to_install) {
-      await api().install_update_and_restart();
+    let res = null;
+    if (api() && api().download_and_install_update) {
+      res = await api().download_and_install_update();
+    } else if (i.ready_to_install) {
+      res = await api().install_update_and_restart();
     } else {
-      await api().start_update_download();
+      res = await api().start_update_download();
     }
+    if (res && !res.ok && res.message) showToast(res.message, "warn");
+    if (res && res.ok) mergeUpdateInfo(res);
   }
 
   function initUpdateUi() {
     const open = () => { renderUpdateModal(); $("modal-update").classList.remove("hidden"); };
-    const close = () => $("modal-update").classList.add("hidden");
+    const close = () => {
+      if (updateUi.info.downloading) return;
+      $("modal-update").classList.add("hidden");
+    };
     $("btn-update-badge").addEventListener("click", open);
     $("btn-close-update").addEventListener("click", close);
-    $("btn-update-later").addEventListener("click", close);
+    $("btn-update-later").addEventListener("click", async () => {
+      if (updateUi.info.downloading) {
+        if (api() && api().cancel_update_download) await api().cancel_update_download();
+        return;
+      }
+      close();
+    });
     $("btn-update-primary").addEventListener("click", handleUpdatePrimaryAction);
     $("btn-check-updates").addEventListener("click", handleCheckUpdates);
     setTimeout(async () => {

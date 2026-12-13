@@ -4,5 +4,5 @@
 from __future__ import annotations
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 GITHUB_REPO = "max1340/bookeditor"

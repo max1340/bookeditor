@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -269,6 +271,26 @@ def check_for_update(
     return base_res
 
 
+def _resolve_expected_sha256(asset: dict[str, Any], raw_name: str, timeout: float) -> str:
+    """Ожидаемый SHA-256 из digest GitHub или sha256sums.txt релиза (пустая строка — не найден)."""
+    expected_sha = str(asset.get("sha256_expected") or "").strip().lower().removeprefix("sha256:")
+    if expected_sha and re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        return expected_sha
+    if asset.get("sha256_url"):
+        try:
+            _, chk_txt = _http_get_text(
+                str(asset["sha256_url"]),
+                timeout=min(float(timeout), 15.0),
+                accept="text/plain, application/octet-stream",
+            )
+            parsed = parse_sha256_manifest(chk_txt, raw_name)
+            if parsed:
+                return parsed
+        except Exception:
+            pass
+    return ""
+
+
 def download_update_asset(
     asset: dict[str, Any],
     dest_dir: Path,
@@ -277,7 +299,10 @@ def download_update_asset(
     stop_event: threading.Event | None = None,
     timeout: float = 45.0,
 ) -> Path:
-    """Потоково скачивает файл обновления во временную папку и проверяет SHA-256 при наличии."""
+    """Скачивает обновление в ``.part``, обязательно проверяет размер и SHA-256, затем атомарно переименовывает.
+
+    Без достоверной контрольной суммы обновление не считается готовым и выбрасывает ValueError.
+    """
     if not isinstance(asset, dict):
         raise ValueError("Не указан ассет релиза для загрузки")
     dl_url = str(asset.get("browser_download_url") or "").strip()
@@ -288,6 +313,7 @@ def download_update_asset(
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / raw_name
+    part_path = dest_dir / (raw_name + ".part")
 
     req = urllib.request.Request(
         dl_url,
@@ -296,71 +322,129 @@ def download_update_asset(
     )
     hasher = hashlib.sha256()
     downloaded = 0
-    total_size = int(asset.get("size") or 0)
+    expected_size = int(asset.get("size") or 0)
+    total_size = expected_size
     last_emit = 0.0
 
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        hdr_len = int(resp.headers.get("Content-Length") or 0) if resp.headers else 0
-        if hdr_len > 0:
-            total_size = hdr_len
-        with open(target, "wb") as out_f:
-            while True:
-                if stop_event is not None and stop_event.is_set():
-                    out_f.close()
-                    target.unlink(missing_ok=True)
-                    raise InterruptedError("Загрузка обновления отменена")
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                out_f.write(chunk)
-                hasher.update(chunk)
-                downloaded += len(chunk)
-                now = time.monotonic()
-                if on_progress is not None and (now - last_emit) >= 0.15:
-                    last_emit = now
-                    pct = int(round((downloaded / max(total_size, 1)) * 100)) if total_size > 0 else 0
-                    on_progress(downloaded, total_size, min(99, pct))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            hdr_len = int(resp.headers.get("Content-Length") or 0) if resp.headers else 0
+            if hdr_len > 0:
+                total_size = hdr_len
+                expected_size = hdr_len
+            with open(part_path, "wb") as out_f:
+                while True:
+                    if stop_event is not None and stop_event.is_set():
+                        raise InterruptedError("Загрузка обновления отменена")
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    hasher.update(chunk)
+                    downloaded += len(chunk)
+                    now = time.monotonic()
+                    if on_progress is not None and (now - last_emit) >= 0.15:
+                        last_emit = now
+                        pct = int(round((downloaded / max(total_size, 1)) * 100)) if total_size > 0 else 0
+                        on_progress(downloaded, total_size, min(99, pct))
+                out_f.flush()
+                os.fsync(out_f.fileno())
+    except BaseException:
+        part_path.unlink(missing_ok=True)
+        raise
 
-    if on_progress is not None:
-        on_progress(downloaded, total_size or downloaded, 100)
-
-    expected_sha = str(asset.get("sha256_expected") or "").strip().lower()
-    if not expected_sha and asset.get("sha256_url"):
-        try:
-            _, chk_txt = _http_get_text(
-                str(asset["sha256_url"]),
-                timeout=min(float(timeout), 15.0),
-                accept="text/plain, application/octet-stream",
+    try:
+        if expected_size > 0 and downloaded != expected_size:
+            raise ValueError(
+                f"Размер скачанного файла не совпадает с релизом (ожидалось {expected_size}, получено {downloaded})"
             )
-            parsed = parse_sha256_manifest(chk_txt, raw_name)
-            if parsed:
-                expected_sha = parsed
-        except Exception:
-            expected_sha = ""
 
-    if expected_sha:
+        expected_sha = _resolve_expected_sha256(asset, raw_name, timeout)
+        if not expected_sha:
+            raise ValueError(
+                "Не удалось получить контрольную сумму SHA-256 релиза — обновление без проверки не устанавливается"
+            )
         actual_sha = hasher.hexdigest().lower()
         if actual_sha != expected_sha:
-            target.unlink(missing_ok=True)
             raise ValueError(
                 f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)"
             )
+    except BaseException:
+        part_path.unlink(missing_ok=True)
+        raise
 
+    os.replace(part_path, target)
+    if on_progress is not None:
+        on_progress(downloaded, total_size or downloaded, 100)
     return target
 
 
+_MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
+_IGNORED_EXE_NAMES = {"uninstall.exe", "unins000.exe", "setup.exe", "otar.exe"}
+
+
 def _find_exe_in_extracted_dir(extract_dir: Path, preferred_name: str = "FB2RepairStudio_v2.exe") -> Path | None:
-    exes = sorted(extract_dir.rglob("*.exe"))
-    if not exes:
+    """Ищет главный EXE приложения: не в _internal, мельче по вложенности, с именем приложения."""
+    extract_dir = Path(extract_dir)
+    candidates: list[Path] = []
+    for p in extract_dir.rglob("*.exe"):
+        if not p.is_file():
+            continue
+        try:
+            rel = p.relative_to(extract_dir)
+        except ValueError:
+            continue
+        if "_internal" in rel.parts:
+            continue
+        if p.name.lower() in _IGNORED_EXE_NAMES:
+            continue
+        candidates.append(p)
+    if not candidates:
         return None
-    pref_l = preferred_name.lower()
-    for p in exes:
-        if p.name.lower() == pref_l:
-            return p
-    for p in exes:
-        if "fb2" in p.name.lower() or "studio" in p.name.lower():
-            return p
-    return exes[0]
+
+    def score(p: Path) -> tuple[int, int, int, str]:
+        rel = p.relative_to(extract_dir)
+        depth = len(rel.parts) - 1
+        nl = p.name.lower()
+        if nl == str(preferred_name or "").lower():
+            name_rank = 0
+        elif "fb2" in nl or "studio" in nl:
+            name_rank = 1
+        else:
+            name_rank = 2
+        return (depth, name_rank, len(p.name), str(p).lower())
+
+    candidates.sort(key=score)
+    return candidates[0]
+
+
+def _extract_update_zip(src: Path, unpack_dir: Path) -> None:
+    """Проверяет ZIP (CRC, защита от zip-slip/симлинков/zip-bomb) и распаковывает его."""
+    unpack_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(src, "r") as zf:
+        bad_member = zf.testzip()
+        if bad_member:
+            raise ValueError(f"ZIP-архив обновления повреждён (битый элемент: {bad_member})")
+        total_size = 0
+        for member in zf.infolist():
+            raw_name = str(member.filename or "")
+            normalized = raw_name.replace("\\", "/")
+            parts = [part for part in normalized.split("/") if part not in ("", ".")]
+            if (
+                normalized.startswith("/")
+                or re.match(r"^[A-Za-z]:", normalized)
+                or ".." in parts
+                or ":" in parts[0] if parts else False
+            ):
+                raise ValueError(f"ZIP-архив содержит недопустимый путь: {raw_name}")
+            if stat.S_ISLNK((int(member.external_attr) >> 16) & 0xFFFF):
+                raise ValueError(f"ZIP-архив содержит символическую ссылку: {raw_name}")
+            total_size += int(member.file_size or 0)
+            if total_size > _MAX_UNPACKED_BYTES:
+                raise ValueError("ZIP-архив обновления слишком большой после распаковки")
+        # Повторный проход только для записи на диск уже проверенных имён.
+        for member in zf.infolist():
+            zf.extract(member, unpack_dir)
 
 
 def _is_onedir_exe(exe_path: Path) -> bool:
@@ -376,6 +460,185 @@ def _unique_sibling_dir(path: Path) -> Path:
         if not candidate.exists():
             return candidate
     return candidate
+
+
+def _ps_literal(value: str | Path) -> str:
+    """PowerShell-строка в одинарных кавычках с удвоением внутренних кавычек."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def build_windows_installer_script(
+    *,
+    pid: int,
+    current_exe: Path,
+    staged_exe: Path,
+    stage_dir: Path,
+    mode: str,
+    target_dir: Path | None = None,
+    staged_dir: Path | None = None,
+    backup_dir: Path | None = None,
+    backup_exe: Path | None = None,
+    launch_exe: Path | None = None,
+) -> str:
+    """Генерирует внешний PowerShell-установщик OTA.
+
+    Установщик дожидается именно указанного PID (без таймаута с заменой),
+    проверяет новую сборку через ``--self-test``, запускает её и при любой
+    ошибке восстанавливает предыдущую версию. ``-NoLaunch`` — для ручных
+    тестов установщика без открытия окна приложения.
+    """
+    launch_s = str(launch_exe or current_exe)
+    lines = [
+        "param([switch]$NoLaunch)",
+        "$ErrorActionPreference = 'Stop'",
+        f"$TargetPid = {int(pid)}",
+        f"$Mode = {_ps_literal(mode)}",
+        f"$OldExe = {_ps_literal(current_exe)}",
+        f"$TargetExe = {_ps_literal(current_exe)}",
+        f"$StagedExe = {_ps_literal(staged_exe)}",
+        f"$StageDir = {_ps_literal(stage_dir)}",
+        f"$TargetDir = {_ps_literal(target_dir or '')}",
+        f"$NewDir = {_ps_literal(staged_dir or '')}",
+        f"$BackupDir = {_ps_literal(backup_dir or '')}",
+        f"$BackupExe = {_ps_literal(backup_exe or '')}",
+        f"$LaunchExe = {_ps_literal(launch_s)}",
+        "$LogPath = Join-Path $StageDir 'ota-install.log'",
+        "",
+        "function Write-OtaLog([string]$Message) {",
+        "  try { Add-Content -LiteralPath $LogPath -Value ('{0} {1}' -f (Get-Date -Format s), $Message) -Encoding UTF8 } catch {}",
+        "}",
+        "function Invoke-WithRetries([scriptblock]$Action, [string]$What) {",
+        "  $try = 0",
+        "  while ($true) {",
+        "    try { & $Action; return } catch {",
+        "      $try += 1",
+        "      Write-OtaLog ('Повтор ' + $try + ' после ошибки (' + $What + '): ' + $_.Exception.Message)",
+        "      if ($try -ge 10) { throw ('Не удалось выполнить: ' + $What + ' — ' + $_.Exception.Message) }",
+        "      Start-Sleep -Seconds 1",
+        "    }",
+        "  }",
+        "}",
+        "function Remove-PathRobust([string]$PathToRemove) {",
+        "  if (-not $PathToRemove -or -not (Test-Path -LiteralPath $PathToRemove)) { return }",
+        "  Invoke-WithRetries { Remove-Item -LiteralPath $PathToRemove -Recurse -Force -ErrorAction Stop } 'удаление' ",
+        "}",
+        "function Test-AppSelfTest([string]$Exe) {",
+        "  if (-not (Test-Path -LiteralPath $Exe)) { Write-OtaLog ('Self-test: нет файла ' + $Exe); return $false }",
+        "  $report = Join-Path $StageDir 'ota-self-test.json'",
+        "  try {",
+        "    $proc = Start-Process -FilePath $Exe -ArgumentList '--self-test', $report -PassThru -WindowStyle Hidden",
+        "    if (-not $proc.WaitForExit(120000)) {",
+        "      Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue",
+        "      Write-OtaLog 'Self-test новой версии не завершился за 120 секунд'",
+        "      return $false",
+        "    }",
+        "    Write-OtaLog ('Self-test новой версии завершился с кодом ' + $proc.ExitCode)",
+        "    return ($proc.ExitCode -eq 0)",
+        "  } catch {",
+        "    Write-OtaLog ('Self-test новой версии не запустился: ' + $_.Exception.Message)",
+        "    return $false",
+        "  }",
+        "}",
+        "function Start-AppChecked([string]$Exe) {",
+        "  if ($NoLaunch) { Write-OtaLog ('NoLaunch: пропуск запуска ' + $Exe); return }",
+        "  if (-not (Test-Path -LiteralPath $Exe)) { throw ('Нет исполняемого файла для запуска: ' + $Exe) }",
+        "  $proc = Start-Process -FilePath $Exe -PassThru",
+        "  Start-Sleep -Seconds 5",
+        "  if ($proc.HasExited) { throw ('Приложение завершилось сразу после запуска с кодом ' + $proc.ExitCode) }",
+        "  Write-OtaLog ('Приложение запущено, PID ' + $proc.Id)",
+        "}",
+        "function Schedule-Cleanup {",
+        "  $targets = @()",
+        "  if ($BackupDir) { $targets += ('rd /s /q \"' + $BackupDir + '\"') }",
+        "  if ($BackupExe) { $targets += ('del /q \"' + $BackupExe + '\"') }",
+        "  $targets += ('rd /s /q \"' + $StageDir + '\"')",
+        "  $cmdline = 'ping 127.0.0.1 -n 3 >nul & ' + ($targets -join ' & ')",
+        "  try { Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $cmdline -WorkingDirectory $env:TEMP -WindowStyle Hidden } catch {}",
+        "}",
+        "function Invoke-Rollback {",
+        "  Write-OtaLog 'Начинаем откат к предыдущей версии'",
+        "  try {",
+        "    if ($Mode -eq 'onedir-replace') {",
+        "      if ((Test-Path -LiteralPath $TargetDir) -and (Test-Path -LiteralPath $BackupDir)) { Remove-PathRobust $TargetDir }",
+        "      if (Test-Path -LiteralPath $BackupDir) {",
+        "        Invoke-WithRetries { Move-Item -LiteralPath $BackupDir -Destination $TargetDir -ErrorAction Stop } 'откат папки'",
+        "      }",
+        "      Start-AppChecked $OldExe",
+        "    } elseif ($Mode -eq 'onedir-new') {",
+        "      if (Test-Path -LiteralPath $TargetDir) { Remove-PathRobust $TargetDir }",
+        "      Start-AppChecked $OldExe",
+        "    } elseif ($Mode -eq 'onefile' -and $BackupExe -and (Test-Path -LiteralPath $BackupExe)) {",
+        "      Invoke-WithRetries { Copy-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction Stop } 'откат exe'",
+        "      Start-AppChecked $OldExe",
+        "    } else {",
+        "      Start-AppChecked $OldExe",
+        "    }",
+        "    Write-OtaLog 'Откат выполнен, запущена предыдущая версия'",
+        "  } catch {",
+        "    Write-OtaLog ('Откат не удался: ' + $_.Exception.Message)",
+        "  }",
+        "}",
+        "",
+        "Write-OtaLog ('Старт установщика, режим ' + $Mode + ', ожидаем PID ' + $TargetPid)",
+        "$deadline = (Get-Date).AddSeconds(120)",
+        "while (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {",
+        "  if ((Get-Date) -gt $deadline) {",
+        "    Write-OtaLog 'Таймаут ожидания закрытия приложения; файлы не заменяем'",
+        "    try { Start-AppChecked $OldExe } catch { Write-OtaLog ('Не удалось перезапустить приложение: ' + $_.Exception.Message) }",
+        "    exit 2",
+        "  }",
+        "  Start-Sleep -Milliseconds 500",
+        "}",
+        "Start-Sleep -Milliseconds 600",
+        "",
+        "try {",
+        "  if ($Mode -eq 'onedir-replace') {",
+        "    if (Test-Path -LiteralPath $BackupDir) { throw ('Папка резервной копии уже существует: ' + $BackupDir) }",
+        "    Invoke-WithRetries { Move-Item -LiteralPath $TargetDir -Destination $BackupDir -ErrorAction Stop } 'резервная копия папки'",
+        "    try {",
+        "      Invoke-WithRetries { Move-Item -LiteralPath $NewDir -Destination $TargetDir -ErrorAction Stop } 'замена папки приложения'",
+        "    } catch {",
+        "      Write-OtaLog ('Не удалось перенести новую папку: ' + $_.Exception.Message)",
+        "      Invoke-Rollback",
+        "      Schedule-Cleanup",
+        "      exit 3",
+        "    }",
+        "  } elseif ($Mode -eq 'onedir-new') {",
+        "    if (Test-Path -LiteralPath $TargetDir) { throw ('Целевая папка уже существует: ' + $TargetDir) }",
+        "    Invoke-WithRetries { Move-Item -LiteralPath $NewDir -Destination $TargetDir -ErrorAction Stop } 'установка папки приложения'",
+        "  } elseif ($Mode -eq 'onefile') {",
+        "    if ($BackupExe) {",
+        "      Invoke-WithRetries { Copy-Item -LiteralPath $TargetExe -Destination $BackupExe -Force -ErrorAction Stop } 'резервная копия exe'",
+        "    }",
+        "    Invoke-WithRetries { Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force -ErrorAction Stop } 'замена exe'",
+        "  } else {",
+        "    throw ('Неизвестный режим обновления: ' + $Mode)",
+        "  }",
+        "",
+        "  $exeToTest = if ($Mode -eq 'onefile') { $TargetExe } else { $LaunchExe }",
+        "  if (-not (Test-AppSelfTest $exeToTest)) { throw 'Новая версия не прошла self-test' }",
+        "",
+        "  try {",
+        "    Start-AppChecked $LaunchExe",
+        "  } catch {",
+        "    Write-OtaLog ('Новая версия не запустилась: ' + $_.Exception.Message)",
+        "    Invoke-Rollback",
+        "    Schedule-Cleanup",
+        "    exit 3",
+        "  }",
+        "",
+        "  Write-OtaLog 'Обновление успешно завершено'",
+        "  Schedule-Cleanup",
+        "  exit 0",
+        "} catch {",
+        "  Write-OtaLog ('Ошибка обновления: ' + $_.Exception.Message)",
+        "  Invoke-Rollback",
+        "  Schedule-Cleanup",
+        "  exit 3",
+        "}",
+        "",
+    ]
+    return "\r\n".join(lines)
 
 
 def build_windows_updater_script(
@@ -493,6 +756,15 @@ def build_windows_updater_script(
     ])
 
 
+def _find_powershell() -> str:
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    candidate = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("powershell.exe") or shutil.which("powershell")
+    return found or "powershell.exe"
+
+
 def apply_windows_update(
     downloaded_path: Path,
     *,
@@ -500,7 +772,7 @@ def apply_windows_update(
     pid: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Подготавливает замену exe во внешнем detached-скрипте (не перезаписывает данные пользователя)."""
+    """Проверяет пакет обновления и запускает внешний PowerShell-установщик OTA."""
     is_frozen = bool(getattr(sys, "frozen", False))
     if not is_frozen and not dry_run:
         return {
@@ -517,40 +789,41 @@ def apply_windows_update(
     target_pid = int(pid) if pid is not None else os.getpid()
     stage_dir = src.parent
 
-    if src.suffix.lower() == ".zip":
-        unpack_dir = stage_dir / "unpacked"
-        unpack_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(src, "r") as zf:
-            for member in zf.infolist():
-                rel = Path(member.filename)
-                if rel.is_absolute() or ".." in rel.parts:
-                    continue
-                zf.extract(member, unpack_dir)
-        found_exe = _find_exe_in_extracted_dir(unpack_dir, target_exe.name)
-        if found_exe is None:
-            return {"ok": False, "message": "Внутри ZIP-архива не найден исполняемый файл (.exe)"}
-        staged_exe = found_exe
-    elif src.suffix.lower() == ".exe":
-        staged_exe = src
-    else:
-        return {"ok": False, "message": f"Неподдерживаемый формат файла обновления: {src.suffix}"}
+    try:
+        if src.suffix.lower() == ".zip":
+            unpack_dir = stage_dir / "unpacked"
+            _extract_update_zip(src, unpack_dir)
+            found_exe = _find_exe_in_extracted_dir(unpack_dir, target_exe.name)
+            if found_exe is None:
+                return {"ok": False, "message": "Внутри ZIP-архива не найден исполняемый файл (.exe)"}
+            staged_exe = found_exe
+        elif src.suffix.lower() == ".exe":
+            staged_exe = src
+        else:
+            return {"ok": False, "message": f"Неподдерживаемый формат файла обновления: {src.suffix}"}
+    except (ValueError, zipfile.BadZipFile, OSError) as exc:
+        return {"ok": False, "message": f"Пакет обновления не прошёл проверку: {exc}"}
 
     staged_app_dir = staged_exe.parent
     target_app_dir = target_exe.parent
     staged_is_onedir = _is_onedir_exe(staged_exe)
     target_is_onedir = _is_onedir_exe(target_exe)
     update_mode = "onefile"
+    installer_mode = "onefile"
     destination_dir: Path | None = None
     backup_dir: Path | None = None
+    backup_exe: Path | None = None
     staged_dir_for_script: Path | None = None
     launch_exe = target_exe
     if staged_is_onedir:
         update_mode = "onedir"
         staged_dir_for_script = staged_app_dir
         if target_is_onedir:
+            installer_mode = "onedir-replace"
             destination_dir = target_app_dir
             backup_dir = _unique_sibling_dir(target_app_dir.with_name(target_app_dir.name + ".backup-old"))
         else:
+            installer_mode = "onedir-new"
             destination_dir = _unique_sibling_dir(target_exe.with_name(target_exe.stem + "_app"))
         launch_exe = destination_dir / staged_exe.name
     elif target_is_onedir:
@@ -558,50 +831,70 @@ def apply_windows_update(
             "ok": False,
             "message": "Пакет обновления не содержит папку _internal и не подходит для onedir-версии. Скачайте полный архив релиза вручную.",
         }
+    else:
+        backup_exe = _unique_sibling_dir(stage_dir / f"old-{target_exe.name}.bak")
 
-    bat_content = build_windows_updater_script(
+    script_content = build_windows_installer_script(
         pid=target_pid,
         current_exe=target_exe,
         staged_exe=staged_exe,
         stage_dir=stage_dir,
-        staged_dir=staged_dir_for_script,
+        mode=installer_mode,
         target_dir=destination_dir,
-        launch_exe=launch_exe,
+        staged_dir=staged_dir_for_script,
         backup_dir=backup_dir,
+        backup_exe=backup_exe,
+        launch_exe=launch_exe,
     )
-    bat_path = stage_dir / "apply_update.bat"
-    bat_path.write_text(bat_content, encoding="utf-8")
+    script_path = stage_dir / "apply_update.ps1"
+    script_path.write_text(script_content, encoding="utf-8-sig")
 
     if dry_run:
         return {
             "ok": True,
             "dry_run": True,
             "mode": update_mode,
-            "script_path": str(bat_path),
-            "script_text": bat_content,
+            "installer_mode": installer_mode,
+            "script_path": str(script_path),
+            "script_text": script_content,
             "staged_exe": str(staged_exe),
             "staged_dir": str(staged_dir_for_script) if staged_dir_for_script else None,
             "target_exe": str(target_exe),
             "target_dir": str(destination_dir) if destination_dir else None,
             "launch_exe": str(launch_exe),
             "backup_dir": str(backup_dir) if backup_dir else None,
+            "backup_exe": str(backup_exe) if backup_exe else None,
         }
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen(
-        ["cmd.exe", "/c", str(bat_path)],
-        cwd=str(stage_dir),
-        creationflags=flags,
-        close_fds=True,
-    )
+    try:
+        subprocess.Popen(
+            [
+                _find_powershell(),
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(script_path),
+            ],
+            cwd=str(stage_dir),
+            creationflags=flags,
+            close_fds=True,
+        )
+    except OSError as exc:
+        return {"ok": False, "message": f"Не удалось запустить установщик обновления: {exc}"}
     return {
         "ok": True,
         "restarting": True,
         "mode": update_mode,
-        "script_path": str(bat_path),
+        "installer_mode": installer_mode,
+        "script_path": str(script_path),
         "target_exe": str(target_exe),
         "target_dir": str(destination_dir) if destination_dir else None,
         "launch_exe": str(launch_exe),
+        "backup_dir": str(backup_dir) if backup_dir else None,
     }
 
 
