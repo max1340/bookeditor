@@ -14,6 +14,11 @@ TESTS_DIR = STUDIO_DIR / "tests"
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     print("1) Запуск unit- и integration-тестов Studio v2...")
     loader = unittest.TestLoader()
     suite = loader.discover(str(TESTS_DIR), pattern="test_*.py")
