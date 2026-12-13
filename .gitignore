@@ -1,0 +1,36 @@
+# Python / Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# PyInstaller / Build / Binaries
+build/
+dist/
+studio_v2/build/
+*.exe
+*.spec
+
+# User config, secrets, backups & logs
+settings.json
+*.bak
+backups/
+*.log
+*.tmp
+
+# Sample / generated books in test_books (keep generator scripts)
+test_books/*.fb2
+test_books/*.epub
+test_books/*.docx
+test_books/*.rtf
+test_books/*.html
+test_books/*.txt
+test_books/*.zip
+
+# OS / IDE
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

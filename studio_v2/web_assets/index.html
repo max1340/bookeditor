@@ -1,0 +1,1226 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FB2 Repair Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Единообразная минималистичная шапка 56px -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+            <path d="M8 7h8M8 11h6"/>
+          </svg>
+        </div>
+        <span class="brand-title">FB2 Repair Studio</span>
+        <button id="btn-open-library" class="btn-library-nav" type="button" title="Открыть библиотеку готовых книг">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+          </svg>
+          <span>Библиотека</span>
+          <span id="header-lib-count" class="lib-count-pill">0</span>
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="ai-pill-wrap">
+          <button id="header-ai-pill" class="ai-pill is-idle" type="button" aria-haspopup="dialog" aria-expanded="false" title="Быстрый выбор модели и провайдера">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="header-ai-text">ИИ не проверен</span>
+            <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+
+          <div id="model-switcher-popover" class="model-switcher-popover hidden" role="dialog" aria-label="Быстрый выбор модели">
+            <div class="qm-head">
+              <div id="quick-provider-tabs" class="qm-providers" role="tablist" aria-label="Провайдер ИИ"></div>
+            </div>
+            <div class="qm-search-row">
+              <div class="qm-search-wrap">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                </svg>
+                <input id="quick-model-search" class="qm-search-input" type="search" placeholder="Найти модель…" aria-label="Поиск модели">
+              </div>
+              <button id="btn-quick-refresh-models" class="btn btn-secondary btn-xs" type="button" title="Загрузить список моделей по API">Обновить</button>
+            </div>
+            <div id="quick-model-list" class="qm-list" role="listbox" aria-label="Список моделей"></div>
+            <div class="qm-foot">
+              <button id="btn-quick-open-settings" class="btn btn-ghost btn-xs qm-settings-btn" type="button">Управление API и ключами…</button>
+            </div>
+          </div>
+        </div>
+
+        <label class="switch-control" title="Включить или отключить локальную нейросеть">
+          <input id="chk-use-ai" type="checkbox" checked>
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+          <span class="switch-label">ИИ</span>
+        </label>
+
+        <button id="btn-open-guide" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть справку и рекомендации" title="Гайд по режимам, настройкам и выбору моделей ИИ">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+          </svg>
+          <span>Справка</span>
+        </button>
+
+        <button id="btn-open-settings" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть настройки ИИ" title="Настройки ИИ-сервера и параметров обработки">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span>Настройки</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Основная двухколоночная студия -->
+    <div class="studio-grid">
+      <!-- Левая панель -->
+      <aside id="sidebar" class="sidebar">
+        <section class="sidebar-import">
+          <div class="import-actions">
+            <button id="btn-add-files" class="btn btn-secondary btn-sm" type="button" title="Выбрать книги с диска">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+                <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+                <path d="M9 15h6M12 18v-6"/>
+              </svg>
+              <span>Файлы…</span>
+            </button>
+            <button id="btn-add-folder" class="btn btn-secondary btn-sm" type="button" title="Импортировать все книги из папки">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 10v6M9 13h6"/>
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+              </svg>
+              <span>Папка…</span>
+            </button>
+            <button id="btn-clear-queue" class="btn btn-danger-ghost btn-sm" type="button" title="Очистить очередь книг" disabled>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18"/>
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+              </svg>
+              <span>Очистить</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="sidebar-queue">
+          <div class="section-head">
+            <span>Очередь книг</span>
+            <span id="queue-count" class="muted-count tabular">0 файлов</span>
+          </div>
+          <div id="queue-list" class="queue-list">
+            <div class="queue-empty">
+              Добавьте книгу через центр окна или кнопки выше.
+            </div>
+          </div>
+        </section>
+
+        <section class="sidebar-tasks">
+          <div class="tasks-scroll">
+            <div class="section-head">
+              <span>Сценарий обработки</span>
+              <span id="preset-custom-badge" class="preset-custom-tag hidden">Свой набор</span>
+            </div>
+
+            <div id="sidebar-presets" class="preset-list" role="radiogroup" aria-label="Пресеты обработки">
+              <button class="preset-opt is-active" data-preset="fast" type="button">
+                <span class="preset-opt-main">
+                  <span class="preset-opt-title">Быстрая починка</span>
+                  <span class="preset-opt-desc">Символы, тире, кавычки и спорные места с ИИ</span>
+                </span>
+                <span class="preset-opt-dot" aria-hidden="true"></span>
+              </button>
+              <button class="preset-opt" data-preset="full" type="button">
+                <span class="preset-opt-main">
+                  <span class="preset-opt-title">Полная с ИИ</span>
+                  <span class="preset-opt-desc">Вся книга целиком, главы, OCR и двойная проверка</span>
+                </span>
+                <span class="preset-opt-dot" aria-hidden="true"></span>
+              </button>
+              <button class="preset-opt" data-preset="typo" type="button">
+                <span class="preset-opt-title-row">
+                  <span class="preset-opt-title">Только типографика</span>
+                  <span class="preset-opt-desc">Без нейросети: тире, кавычки, пробелы и структура</span>
+                </span>
+                <span class="preset-opt-dot" aria-hidden="true"></span>
+              </button>
+            </div>
+
+            <div id="proofread-mode-row" class="pr-mode-row">
+              <span class="pr-mode-lbl">Вычитка:</span>
+              <div class="pr-seg">
+                <button id="pr-mode-smart" class="pr-seg-btn is-active" type="button" data-pr-mode="smart" title="Проверяет абзацы с опечатками и пропусками знаков (в 3–5× быстрее)">Умная</button>
+                <button id="pr-mode-full" class="pr-seg-btn" type="button" data-pr-mode="full" title="Проверить все абзацы книги с повторной перепроверкой спорных правок">Полная</button>
+              </div>
+            </div>
+
+            <button id="btn-toggle-custom-tasks" class="custom-tasks-toggle" type="button" aria-expanded="false">
+              <span>Настроить</span>
+              <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+
+            <div id="sidebar-custom-tasks" class="custom-tasks-drawer hidden">
+              <div class="task-group">
+                <div class="section-head"><span>Базовое</span></div>
+                <div class="task-list">
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Починить битые символы</span>
+                      <span class="task-desc">Кодировка UTF-8 и очистка текста</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-encoding" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Привести разметку в порядок</span>
+                      <span class="task-desc">Абзацы, сноски и битые ссылки</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-structure" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Тире, кавычки и пробелы</span>
+                      <span class="task-desc">Оформление текста без нейросети</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-typography" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="task-group" id="tasks-ai-group">
+                <div class="section-head"><span>С нейросетью</span></div>
+                <div class="task-list">
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Заполнить данные о книге</span>
+                      <span class="task-desc">Пустое название, автор и описание</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-ai-meta" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Оформить главы</span>
+                      <span class="task-desc">Поиск скрытых заголовков и разделов</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-ai-headings" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Склеить разорванные строки</span>
+                      <span class="task-desc">Объединение разорванных абзацев</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-ai-ocr" type="checkbox">
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+
+                  <label class="task-row">
+                    <div class="task-text">
+                      <span class="task-title">Проверить орфографию и запятые</span>
+                      <span class="task-desc">Бережная правка со словарём имён</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="chk-ai-proofread" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="sidebar-footer">
+          <button id="btn-run" class="btn btn-primary btn-run" type="button">
+            <span id="btn-run-fill" class="btn-run-fill"></span>
+            <span class="btn-run-inner">
+              <span id="btn-run-icon" class="btn-run-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="6 3 20 12 6 21 6 3"/>
+                </svg>
+              </span>
+              <span id="btn-run-label" class="btn-run-label">Запустить обработку</span>
+            </span>
+          </button>
+          <button id="btn-stop" class="btn btn-stop" type="button" disabled title="Остановить обработку">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2"/>
+            </svg>
+            <span>Остановить</span>
+          </button>
+        </footer>
+      </aside>
+
+      <!-- Правая рабочая область -->
+      <main id="workspace" class="workspace">
+        <!-- Состояние 1: Добавление книги -->
+        <section id="workspace-empty-hero" class="workspace-hero" aria-label="Добавление книг">
+          <div id="hero-dropzone" class="hero-dropzone">
+            <div class="hero-icon-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+                <path d="M12 13V7"/>
+                <path d="m9 10 3-3 3 3"/>
+              </svg>
+            </div>
+            <h1 id="hero-drop-title" class="hero-title">Перетащите книгу сюда</h1>
+            <p id="hero-drop-sub" class="hero-sub">FB2, EPUB, DOCX, TXT, HTML или RTF — бережная корректура, тире и кавычки с наглядным «Было → Стало»</p>
+
+            <div class="hero-preset-wrap" aria-label="Режим обработки">
+              <span class="hero-preset-lbl">Режим:</span>
+              <div id="hero-presets" class="hero-presets">
+                <button class="preset-chip is-active" data-preset="fast" type="button" title="Очистка символов, оформление текста и быстрая вычитка спорных абзацев с ИИ">Быстрая починка</button>
+                <button class="preset-chip" data-preset="full" type="button" title="Полная вычитка всей книги с двойной проверкой ИИ, поиском глав и склейкой строк">Полная с ИИ</button>
+                <button class="preset-chip" data-preset="typo" type="button" title="Тире, кавычки, пробелы и структура разметки без обращения к нейросети">Только типографика</button>
+              </div>
+            </div>
+
+            <div class="hero-actions">
+              <button id="btn-hero-files" class="btn btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+                  <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+                  <path d="M9 15h6M12 18v-6"/>
+                </svg>
+                <span>Выбрать файлы…</span>
+              </button>
+              <button id="btn-hero-folder" class="btn btn-ghost" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 10v6M9 13h6"/>
+                  <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+                </svg>
+                <span>Выбрать папку…</span>
+              </button>
+            </div>
+          </div>
+
+          <ol class="hero-steps" aria-label="Порядок работы">
+            <li class="hero-step"><span class="hero-step-num tabular">1</span><span>Добавьте книгу</span></li>
+            <li class="hero-step-sep" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            </li>
+            <li class="hero-step"><span class="hero-step-num tabular">2</span><span>Запустите обработку</span></li>
+            <li class="hero-step-sep" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            </li>
+            <li class="hero-step"><span class="hero-step-num tabular">3</span><span>Проверьте правки</span></li>
+          </ol>
+
+          <section id="library-shelf-section" class="library-shelf hidden" aria-label="Библиотека книг">
+            <div class="lib-head">
+              <div class="lib-head-left">
+                <h2 class="lib-title">Библиотека книг</h2>
+                <span class="lib-sub">Готовые книги, бекапы и сохранённые правки</span>
+              </div>
+              <div class="lib-head-actions">
+                <button id="btn-open-lib-root" class="btn btn-sm" type="button" title="Открыть общую папку библиотеки в Проводнике">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                  </svg>
+                  <span>Папка библиотеки</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="lib-toolbar">
+              <div id="lib-group-modes" class="lib-seg" role="group" aria-label="Группировка библиотеки">
+                <button class="lib-seg-btn is-active" type="button" data-lib-group="author">По авторам</button>
+                <button class="lib-seg-btn" type="button" data-lib-group="recent">Недавние</button>
+              </div>
+              <div id="lib-filters" class="lib-filters" role="group" aria-label="Фильтр библиотеки">
+                <button class="filter-chip is-active" type="button" data-lib-filter="all">Все</button>
+                <button class="filter-chip" type="button" data-lib-filter="done">Готовые</button>
+                <button class="filter-chip" type="button" data-lib-filter="stopped">На паузе</button>
+                <button class="filter-chip" type="button" data-lib-filter="review">Проверить</button>
+              </div>
+              <div class="lib-search-wrap">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                </svg>
+                <input id="lib-search" class="lib-search-input" type="search" placeholder="Поиск по автору или книге…" aria-label="Поиск по библиотеке">
+              </div>
+            </div>
+
+            <div id="lib-grid" class="lib-grid"></div>
+          </section>
+        </section>
+
+        <!-- Состояние 2: Обработка книги (спокойная карточка с обложкой + вкладка «Лайв-превью») -->
+        <section id="workspace-processing" class="workspace-proc hidden" aria-label="Обработка книги">
+          <div class="proc-topbar">
+            <div class="seg-group" id="proc-view-switch" role="tablist" aria-label="Вид во время обработки">
+              <button id="proc-tab-card" class="seg-btn is-active" data-proc-view="card" type="button">Ход работы</button>
+              <button id="proc-tab-live" class="seg-btn" data-proc-view="live" type="button">
+                <span>Лайв-превью</span>
+                <span id="proc-live-badge" class="seg-badge tabular">0</span>
+              </button>
+            </div>
+            <div class="proc-top-meta tabular">
+              <span id="proc-top-timer">00:00</span>
+              <span id="proc-top-eta" class="proc-eta-pill hidden">Осталось: расчёт…</span>
+            </div>
+          </div>
+
+          <!-- Вид A: Крупная карточка процесса -->
+          <div id="proc-card-view" class="proc-card-wrap">
+            <div class="proc-card">
+              <div class="proc-book-row">
+                <div id="proc-cover" class="proc-cover-slot" aria-hidden="true"></div>
+                <div class="proc-book-meta">
+                  <div id="proc-book-title" class="proc-book-title">Подготовка книги…</div>
+                  <div id="proc-book-author" class="proc-book-author">Читаем структуру файла</div>
+                  <div id="proc-human-phrase" class="proc-human-phrase tabular">Подготовка · 0%</div>
+                </div>
+              </div>
+
+              <div class="proc-progress-track">
+                <div id="proc-progress-bar" class="proc-progress-fill"></div>
+              </div>
+
+              <div class="proc-sub-row">
+                <div class="proc-sub-main">
+                  <span id="proc-live-dot" class="proc-live-dot" aria-hidden="true"></span>
+                  <span id="proc-sub-detail" class="proc-sub-detail">Анализируем текст и разметку</span>
+                  <span id="proc-live-cost" class="proc-live-cost tabular hidden"></span>
+                </div>
+                <button id="btn-proc-details" class="proc-details-btn" type="button" aria-expanded="false">
+                  <span>Подробнее</span>
+                  <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+              </div>
+
+              <div id="proc-stepper-collapse" class="proc-stepper-collapse hidden">
+                <div id="proc-detail-grid" class="proc-detail-grid">
+                  <div class="proc-det-cell">
+                    <div class="proc-det-label">Порция и абзацы</div>
+                    <div id="proc-det-batch" class="proc-det-val tabular">—</div>
+                  </div>
+                  <div class="proc-det-cell">
+                    <div class="proc-det-label">Текущая глава</div>
+                    <div id="proc-det-chapter" class="proc-det-val">—</div>
+                  </div>
+                  <div class="proc-det-cell">
+                    <div class="proc-det-label">Найдено правок</div>
+                    <div id="proc-det-edits" class="proc-det-val tabular">Пока нет</div>
+                  </div>
+                  <div class="proc-det-cell">
+                    <div class="proc-det-label">Текущий запрос</div>
+                    <div id="proc-det-request" class="proc-det-val tabular">Ожидание…</div>
+                  </div>
+                  <div id="proc-det-cost-cell" class="proc-det-cell is-wide">
+                    <div class="proc-det-label">Токены и стоимость</div>
+                    <div id="proc-det-cost" class="proc-det-val tabular">—</div>
+                  </div>
+                </div>
+                <button id="proc-last-edit" class="proc-last-edit hidden" type="button" title="Открыть лайв-превью правок"></button>
+                <div id="proc-stepper-list" class="proc-stepper-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Вид B: Лайв-превью изменений в реальном времени -->
+          <div id="proc-live-view" class="proc-live-wrap hidden">
+            <div id="proc-live-chips" class="proc-live-chips">
+              <span class="proc-live-chip">Ожидание первых правок…</span>
+            </div>
+            <div id="proc-live-feed" class="proc-live-feed">
+              <div class="empty-state">
+                <h3>Первые правки появятся через мгновение</h3>
+                <p>Здесь в реальном времени отображаются внесённые изменения «Было → Стало» и их категория.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Состояние 3: Результат -->
+        <section id="workspace-result" class="workspace-result hidden" aria-label="Результат обработки">
+          <div class="result-card">
+            <div class="res-check-ring" aria-hidden="true">
+              <svg class="res-check-svg" viewBox="0 0 52 52" width="56" height="56" fill="none">
+                <circle class="res-check-circle" cx="26" cy="26" r="23" stroke="currentColor" stroke-width="2.2"/>
+                <path class="res-check-tick" d="M16 26.8 23.2 34 36.5 19.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div id="res-book-name" class="res-book-name"></div>
+            <h2 id="res-headline" class="res-headline tabular">Готово, исправлено 0 мест</h2>
+            <p id="res-subline" class="res-subline"></p>
+
+            <div id="res-tiles" class="res-tiles"></div>
+
+            <div class="res-actions">
+              <button id="btn-res-open-book" class="btn btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+                  <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+                </svg>
+                <span>Открыть книгу</span>
+              </button>
+              <button id="btn-res-review" class="btn btn-secondary" type="button">
+                <span>Посмотреть правки</span>
+                <span id="res-review-cnt" class="seg-badge tabular hidden">0</span>
+              </button>
+              <button id="btn-res-folder" class="btn btn-ghost" type="button">Показать в папке</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Рабочая область просмотра/правки книги -->
+        <div id="workspace-active" class="workspace-active hidden">
+          <!-- Упрощённая шапка состояния книги -->
+          <section id="telemetry-strip" class="telemetry">
+            <div class="telemetry-top">
+              <div class="telemetry-status">
+                <span id="tel-dot" class="tel-dot" aria-hidden="true"></span>
+                <span id="tel-title" class="tel-title">Книга готова к просмотру</span>
+                <button id="btn-tel-stages" class="tel-stages-btn" type="button" aria-expanded="false" title="Показать детали по этапам">
+                  <span id="tel-pct" class="tabular">0%</span>
+                  <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+              </div>
+              <div class="telemetry-metrics">
+                <button id="btn-tel-save" class="btn btn-primary btn-xs hidden" type="button">Сохранить книгу</button>
+              </div>
+            </div>
+
+            <div id="tel-progress-wrap" class="progress-track hidden">
+              <div id="tel-progress-bar" class="progress-fill"></div>
+            </div>
+
+            <div id="tel-stepper-collapse" class="tel-stepper-collapse hidden">
+              <div id="stepper" class="stepper" role="list" aria-label="Этапы обработки">
+                <div class="step-pill" data-stage="encoding" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">Символы</span>
+                </div>
+                <span class="step-line" aria-hidden="true"></span>
+                <div class="step-pill" data-stage="structure" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">Разметка</span>
+                </div>
+                <span class="step-line" aria-hidden="true"></span>
+                <div class="step-pill" data-stage="metadata" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">О книге</span>
+                </div>
+                <span class="step-line" aria-hidden="true"></span>
+                <div class="step-pill" data-stage="headings" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">Главы</span>
+                </div>
+                <span class="step-line" aria-hidden="true"></span>
+                <div class="step-pill" data-stage="ocr" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">Переносы</span>
+                </div>
+                <span class="step-line" aria-hidden="true"></span>
+                <div class="step-pill" data-stage="proofread" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">Вычитка</span>
+                </div>
+                <span class="step-line" aria-hidden="true"></span>
+                <div class="step-pill" data-stage="save" role="listitem">
+                  <span class="step-node"><span class="step-glyph"></span></span>
+                  <span class="step-text">Готово</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Контекстный баннер уведомлений -->
+          <div id="alert-banner" class="alert-banner hidden">
+            <span id="alert-text"></span>
+            <div class="alert-actions">
+              <button id="btn-alert-settings" class="btn btn-secondary btn-xs" type="button">Открыть настройки ИИ</button>
+              <button id="btn-alert-close" class="btn btn-ghost btn-xs" type="button" aria-label="Скрыть уведомление">✕</button>
+            </div>
+          </div>
+
+          <!-- Упрощённая навигация просмотра: Список | В тексте + меню ⋯ -->
+          <div id="review-nav-bar" class="review-nav-bar">
+            <div id="review-main-nav" class="review-nav-left">
+              <div id="tabbar" class="seg-group" role="tablist" aria-label="Режим просмотра правок">
+                <button class="tab-btn seg-btn is-active" data-tab="edits" type="button">
+                  <span>Список</span>
+                  <span id="tab-edits-badge" class="seg-badge tabular">0</span>
+                </button>
+                <button class="tab-btn seg-btn" data-tab="reader" type="button">
+                  <span>В тексте</span>
+                  <span id="tab-book-badge" class="seg-badge tabular">0</span>
+                </button>
+              </div>
+              <button id="btn-save-book" class="btn btn-primary btn-sm" type="button">Сохранить</button>
+              <button id="btn-open-folder" class="btn btn-ghost btn-sm" type="button" title="Открыть папку с книгой">Показать в папке</button>
+            </div>
+
+            <div id="subview-back-bar" class="review-nav-left hidden">
+              <button id="btn-back-to-review" class="btn btn-ghost btn-sm" type="button">← Назад к правкам</button>
+              <span id="subview-title" class="subview-title">Код книги</span>
+            </div>
+
+            <div class="review-nav-right">
+              <button id="btn-book-stats" class="btn btn-ghost btn-sm stats-icon-btn hidden" type="button" aria-label="Статистика обработки книги" title="Статистика обработки: время, модель, провайдер и расход">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
+                </svg>
+              </button>
+              <div class="more-menu-wrap">
+                <button id="btn-more-menu" class="btn btn-ghost btn-sm more-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Дополнительные инструменты" title="XML, журнал и статистика">⋯</button>
+                <div id="more-menu-popover" class="more-popover hidden" role="menu">
+                  <button id="menu-book-stats" class="more-menu-item hidden" data-action="book-stats" type="button" role="menuitem">
+                    <span>Статистика обработки</span>
+                  </button>
+                  <button class="more-menu-item" data-tab-menu="xml" type="button" role="menuitem">
+                    <span>Код книги (XML)</span>
+                    <span id="tab-xml-dot" class="xml-valid-dot" title="Состояние структуры XML">·</span>
+                  </button>
+                  <button class="more-menu-item" data-tab-menu="log" type="button" role="menuitem">
+                    <span>Журнал работы</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Содержимое вкладок -->
+          <div class="tab-panels">
+            <!-- Режим 1: Сгруппированный список правок «Было → Стало» -->
+            <section id="panel-edits" class="tab-panel is-active">
+              <div id="edits-toolbar" class="edits-toolbar">
+                <div class="filter-pills" id="edit-filters">
+                  <button class="filter-pill is-active" data-kind="all" type="button">Все <span class="fp-cnt tabular">0</span></button>
+                  <button id="pill-filter-review" class="filter-pill is-review-pill hidden" data-kind="review" type="button">Нужно проверить <span id="review-cnt-pill" class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="proofread" type="button">Корректура <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="typography" type="button">Типографика <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="heading" type="button">Главы <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="ocr" type="button">Переносы <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="link" type="button">Ссылки <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="metadata" type="button">О книге <span class="fp-cnt tabular">0</span></button>
+                </div>
+                <div class="edits-right">
+                  <div class="search-box">
+                    <svg class="search-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                    </svg>
+                    <input id="edit-search" class="search-input" type="text" placeholder="Поиск правок…" aria-label="Поиск по правкам">
+                    <kbd id="edit-search-kbd" class="search-kbd tabular">Ctrl+F</kbd>
+                    <button id="btn-clear-search" class="search-clear hidden" type="button" title="Очистить поиск" aria-label="Очистить поиск">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="live-batch-strip" class="live-batch-strip hidden">
+                <span class="pulse-ring"></span>
+                <span id="live-batch-text">Идёт анализ книги…</span>
+              </div>
+
+              <div id="edits-group-bar" class="edits-group-bar hidden">
+                <span id="edits-summary-text" class="edits-summary-text">Принято 0 из 0</span>
+                <div class="edits-group-actions">
+                  <div class="seg-group" id="edits-grouping-modes" title="Способ группировки списка">
+                    <button class="seg-btn is-active" data-grouping="type" type="button">По типам</button>
+                    <button class="seg-btn" data-grouping="chapter" type="button">По главам</button>
+                  </div>
+                  <button id="btn-accept-confident" class="btn btn-secondary btn-xs hidden" type="button" title="Применить все надёжные правки типографики и правописания">Принять все уверенные</button>
+                  <button id="btn-expand-all" class="btn btn-ghost btn-xs" type="button">Развернуть все</button>
+                  <button id="btn-collapse-all" class="btn btn-ghost btn-xs" type="button">Свернуть все</button>
+                </div>
+              </div>
+
+              <div id="edits-feed" class="edits-feed">
+                <div class="empty-state">
+                  <h3>Правки появятся здесь в понятном виде «Было → Стало»</h3>
+                  <p>Нажмите «Запустить обработку», чтобы увидеть каждую починённую опечатку, тире и новую главу.</p>
+                </div>
+              </div>
+            </section>
+
+            <!-- Режим 2: В тексте (Сравнение / Результат + раскрываемый блок «О книге») -->
+            <section id="panel-reader" class="tab-panel">
+              <div class="meta-drawer-wrap">
+                <button id="btn-toggle-meta" class="meta-drawer-toggle" type="button" aria-expanded="false">
+                  <span id="meta-summary-line">О книге</span>
+                  <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div id="meta-bar-collapse" class="meta-bar hidden">
+                  <label class="meta-field">
+                    <span>Название</span>
+                    <input id="meta-title" type="text" placeholder="Название книги">
+                  </label>
+                  <label class="meta-field meta-short">
+                    <span>Имя</span>
+                    <input id="meta-first" type="text" placeholder="Имя">
+                  </label>
+                  <label class="meta-field meta-short">
+                    <span>Фамилия</span>
+                    <input id="meta-last" type="text" placeholder="Фамилия">
+                  </label>
+                  <div class="meta-actions">
+                    <button id="btn-apply-meta" class="btn btn-secondary btn-sm" type="button">Применить</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="book-toolbar">
+                <div class="seg-group" id="book-view-modes">
+                  <button class="seg-btn is-active" data-book-mode="compare" type="button">Сравнение</button>
+                  <button class="seg-btn" data-book-mode="single" type="button">Результат</button>
+                </div>
+                <div class="seg-group" id="book-scope-modes">
+                  <button class="seg-btn is-active" data-book-scope="all" type="button">Вся книга</button>
+                  <button class="seg-btn" data-book-scope="changes" type="button">Только правки</button>
+                </div>
+                <span id="book-change-counter" class="xml-badge tabular">Правок: 0</span>
+                <div class="book-nav-btns">
+                  <button id="btn-prev-change" class="btn btn-ghost btn-xs" type="button" title="Предыдущая правка" aria-label="Предыдущая правка">↑</button>
+                  <button id="btn-next-change" class="btn btn-ghost btn-xs" type="button" title="Следующая правка" aria-label="Следующая правка">↓</button>
+                </div>
+                <label class="check-inline book-follow-chk" title="Автоматически прокручивать к выделенной правке">
+                  <input id="chk-book-follow" type="checkbox" checked>
+                  <span>Следить</span>
+                </label>
+              </div>
+
+              <div id="book-compare-wrap" class="book-compare-wrap">
+                <div class="cmp-sticky-head">
+                  <div class="cmp-head-col" title="Исходный текст книги до обработки">БЫЛО</div>
+                  <div class="cmp-head-col" title="Исправленный вариант — нажмите на абзац, чтобы поправить текст вручную">СТАЛО</div>
+                </div>
+                <div id="book-compare-scroll" class="cmp-scroll">
+                  <div id="book-compare-grid" class="cmp-grid">
+                    <div class="empty-state cmp-empty-state">
+                      <h3>Книга не выбрана</h3>
+                      <p>Добавьте книгу, чтобы видеть рядом старую версию и все внесённые исправления.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="book-reader-scroll" class="book-reader-scroll hidden">
+                <article id="book-reader-content" class="book-article">
+                  <div class="empty-state">
+                    <h3>Книга не выбрана</h3>
+                    <p>Выберите книгу слева для чтения и редактирования.</p>
+                  </div>
+                </article>
+              </div>
+            </section>
+
+            <!-- Вкладка 3: XML (Для продвинутых) -->
+            <section id="panel-xml" class="tab-panel">
+              <div class="xml-toolbar">
+                <div class="seg-group" id="xml-view-modes">
+                  <button class="seg-btn is-active" data-xml-mode="split" type="button">Раздельно</button>
+                  <button class="seg-btn" data-xml-mode="xml" type="button">Только XML</button>
+                  <button class="seg-btn" data-xml-mode="diff" type="button">Дифф</button>
+                </div>
+                <span id="xml-valid-badge" class="xml-badge is-idle">Ожидание файла</span>
+                <span id="xml-diff-counts" class="diff-counts tabular"></span>
+                <div class="xml-toolbar-right">
+                  <label class="check-inline">
+                    <input id="chk-diff-wrap" type="checkbox" checked>
+                    <span>Перенос строк</span>
+                  </label>
+                  <button id="btn-xml-revert" class="btn btn-ghost btn-sm" type="button">Сбросить</button>
+                  <button id="btn-xml-save" class="btn btn-primary btn-sm" type="button">Сохранить XML</button>
+                </div>
+              </div>
+
+              <div id="split-container" class="split-container">
+                <div id="split-left" class="split-pane">
+                  <div class="pane-head">
+                    <span>РЕДАКТОР XML</span>
+                    <span id="xml-cursor-info" class="pane-meta tabular">0 строк</span>
+                  </div>
+                  <div id="xml-editor-wrap" class="code-editor-wrap is-wrap">
+                    <pre id="xml-gutter" class="code-gutter tabular" aria-hidden="true">1</pre>
+                    <div class="code-surface">
+                      <pre id="xml-highlight" class="code-highlight" aria-hidden="true"></pre>
+                      <textarea id="xml-editor" class="code-textarea" spellcheck="false" wrap="soft"></textarea>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="splitter-handle" class="splitter-handle" title="Потяните, чтобы изменить ширину панелей"></div>
+
+                <div id="split-right" class="split-pane">
+                  <div class="pane-head">
+                    <span id="split-right-title">ПРЕДПРОСМОТР КНИГИ</span>
+                  </div>
+                  <div id="xml-right-book" class="split-book-view"></div>
+                  <div id="xml-right-diff" class="split-diff-view hidden"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Журнал работы (доступен через меню «⋯») -->
+            <section id="panel-log" class="tab-panel">
+              <div class="log-toolbar">
+                <div class="filter-pills" id="log-filters">
+                  <button class="filter-pill is-active" data-lvl="all" type="button">Все</button>
+                  <button class="filter-pill" data-lvl="info" type="button">События</button>
+                  <button class="filter-pill" data-lvl="warning" type="button">Замечания</button>
+                  <button class="filter-pill" data-lvl="error" type="button">Ошибки</button>
+                </div>
+                <div class="edits-right">
+                  <label class="check-inline">
+                    <input id="chk-log-autoscroll" type="checkbox" checked>
+                    <span>Автопрокрутка</span>
+                  </label>
+                  <button id="btn-copy-log" class="btn btn-secondary btn-xs" type="button" title="Скопировать журнал с техническими подробностями для отчёта">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                    </svg>
+                    <span>Копировать для отчёта</span>
+                  </button>
+                </div>
+              </div>
+              <div id="log-output" class="log-output" role="log"></div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Полноэкранная подсветка при перетаскивании файлов, когда очередь не пуста -->
+  <div id="drag-overlay" class="drag-overlay hidden" aria-hidden="true">
+    <div class="drag-overlay-box">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+        <path d="M12 13V7"/>
+        <path d="m9 10 3-3 3 3"/>
+      </svg>
+      <span>Отпустите, чтобы добавить книги</span>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Раздельные настройки (Провайдеры и API / Вычитка и словарь / Библиотека) -->
+  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
+    <div class="modal-card modal-settings-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-settings-title">Настройки</h2>
+          <p class="modal-sub">Провайдеры ИИ, ключи API, параметры вычитки и библиотека книг.</p>
+        </div>
+        <button id="btn-close-settings" class="btn-icon" type="button" aria-label="Закрыть настройки">✕</button>
+      </div>
+
+      <div class="guide-tabs-bar">
+        <div id="settings-tabs" class="seg-group settings-tabs-grid" role="tablist" aria-label="Разделы настроек">
+          <button class="seg-btn is-active" type="button" data-settings-tab="providers" role="tab" aria-selected="true">Провайдеры и API</button>
+          <button class="seg-btn" type="button" data-settings-tab="proofread" role="tab" aria-selected="false">Вычитка и словарь</button>
+          <button class="seg-btn" type="button" data-settings-tab="library" role="tab" aria-selected="false">Библиотека</button>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <!-- Вкладка 1: Провайдеры, API-ключи и модели -->
+        <div id="settings-panel-providers" class="settings-tab-panel">
+          <div class="field-group">
+            <span class="field-label">Провайдер ИИ</span>
+            <div id="provider-selector" class="provider-grid" role="radiogroup" aria-label="Выбор провайдера ИИ"></div>
+          </div>
+
+          <div id="settings-local-presets-wrap" class="field-group">
+            <span class="field-label">Локальный сервер</span>
+            <div id="settings-presets" class="presets-row"></div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">Ключ доступа (API-ключ)</span>
+            <div class="key-input-row">
+              <input id="set-key" class="input" type="password" placeholder="Вставьте ключ (Ctrl+V или кнопка справа)">
+              <button id="btn-paste-key" class="btn btn-secondary btn-sm" type="button">Вставить</button>
+              <button id="btn-toggle-key" class="btn btn-ghost btn-sm" type="button">Показать</button>
+            </div>
+            <span id="set-key-hint" class="field-hint">Ключ сохраняется отдельно для каждого провайдера.</span>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">Модель</span>
+            <input id="set-model-search" class="input" type="search" placeholder="Фильтр по названию модели…">
+            <div class="key-input-row">
+              <select id="set-model" class="input">
+                <option value="">— модели не загружены —</option>
+              </select>
+              <button id="btn-refresh-models" class="btn btn-secondary btn-sm" type="button">Обновить список</button>
+            </div>
+            <div id="set-model-price" class="model-price-bar tabular">Тариф не определён</div>
+          </div>
+
+          <div id="settings-conn-status" class="conn-box is-idle">
+            <span class="pill-dot"></span>
+            <span id="settings-conn-text">Нажмите «Проверить», чтобы убедиться в готовности модели.</span>
+          </div>
+
+          <button id="btn-settings-adv" class="adv-toggle" type="button" aria-expanded="false">
+            <span>Адрес API и автоподключение</span>
+            <svg class="chev-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+
+          <div id="settings-advanced" class="adv-panel hidden">
+            <label class="field-group">
+              <span class="field-label">Адрес сервера (Base URL)</span>
+              <input id="set-url" class="input" type="text" placeholder="http://127.0.0.1:1337/v1">
+              <span class="field-hint">Для OpenRouter и Google Gemini заполняется автоматически. Меняйте только при использовании прокси.</span>
+            </label>
+
+            <label class="check-row">
+              <input id="set-autoconnect" type="checkbox" checked>
+              <span>Проверять подключение при открытии программы</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Вкладка 2: Вычитка, порции и словарь книги -->
+        <div id="settings-panel-proofread" class="settings-tab-panel hidden">
+          <div class="two-col">
+            <label class="field-group">
+              <span class="field-label">Время ожидания (секунд)</span>
+              <input id="set-timeout" class="input tabular" type="number" min="15" max="600" value="120">
+              <span class="field-hint">Сколько ждать ответа модели на одну часть книги.</span>
+            </label>
+            <label class="field-group">
+              <span class="field-label">Размер порции текста (абзацев)</span>
+              <select id="set-batch" class="input tabular">
+                <option value="10">10 (подробнее превью)</option>
+                <option value="15">15 (сбалансированно)</option>
+                <option value="25" selected>25 (рекомендуется)</option>
+                <option value="40">40 (быстрее для больших книг)</option>
+              </select>
+              <span class="field-hint">Сколько абзацев отправлять за один раз.</span>
+            </label>
+          </div>
+
+          <label class="field-group">
+            <span class="field-label">Параллельные запросы к ИИ</span>
+            <select id="set-concurrency" class="input tabular">
+              <option value="1" selected>1 (стандарт, для 1 слота)</option>
+              <option value="2">2 (быстрее при multi-slot / в облаке)</option>
+              <option value="3">3 (быстрая вычитка для облачных API)</option>
+            </select>
+            <span class="field-hint">Для облачных API (OpenRouter, Gemini) можно безопасно ставить 2–3.</span>
+          </label>
+
+          <label class="check-row set-toggle-card">
+            <input id="set-fast-nothink" type="checkbox" checked>
+            <span>Ускоренный режим ответа (без длинных пауз на рассуждение)</span>
+          </label>
+
+          <label class="check-row set-toggle-card">
+            <input id="set-verify-review" type="checkbox" checked>
+            <span>Двойная перепроверка спорных правок в режиме «Полная»</span>
+          </label>
+
+          <div id="settings-dict-box" class="dict-box">
+            <div class="field-label">Словарь имён и терминов</div>
+            <div id="set-dict-auto" class="dict-auto-pills">
+              <span class="field-hint">Имена из открытой книги определяются автоматически.</span>
+            </div>
+            <textarea id="set-custom-dict" class="input dict-textarea" rows="2" placeholder="Слова и имена через запятую, которые не нужно исправлять (например: Велес, Хакайн)…"></textarea>
+            <span class="field-hint">Имена собственные и авторские термины из этого списка защищены от случайных исправлений.</span>
+          </div>
+        </div>
+
+        <!-- Вкладка 3: Библиотека и сохранение -->
+        <div id="settings-panel-library" class="settings-tab-panel hidden">
+          <div class="field-group">
+            <span class="field-label">Куда сохранять готовые книги</span>
+            <div id="save-mode-group" class="save-seg-wrap" role="radiogroup" aria-label="Режим сохранения">
+              <span class="seg-slider" aria-hidden="true"></span>
+              <button id="save-library" class="save-seg-btn is-active" type="button" data-save-mode="library" title="Сохранить в общую папку библиотеки по авторам (+ резервная копия исходника)">
+                <span>Библиотека</span>
+              </button>
+              <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (_fixed.fb2)">
+                <span>Рядом</span>
+              </button>
+              <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="Исходный файл будет заменён, а старая версия сохранится в резервной копии .bak">
+                <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
+                  <path d="M12 9v4M12 17h.01"/>
+                </svg>
+                <span>Заменить</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">Папка библиотеки книг</span>
+            <div class="key-input-row">
+              <input id="set-library-dir" class="input" type="text" readonly placeholder="Документы\FB2 Repair Library">
+              <button id="btn-set-pick-lib" class="btn btn-secondary btn-sm" type="button">Выбрать…</button>
+              <button id="btn-set-open-lib" class="btn btn-ghost btn-sm" type="button">Открыть</button>
+            </div>
+          </div>
+
+          <label class="check-row set-toggle-card">
+            <input id="set-backup-source" type="checkbox" checked>
+            <span>Сохранять резервную копию исходного файла (папка backup)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="btn-test-conn" class="btn btn-secondary" type="button">Проверить</button>
+        <div class="modal-foot-right">
+          <button id="btn-cancel-settings" class="btn btn-ghost" type="button">Отмена</button>
+          <button id="btn-save-settings" class="btn btn-primary" type="button">Сохранить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Справка и рекомендации по режимам, настройкам и моделям ИИ -->
+  <div id="modal-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-guide-title">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-guide-title">Справка и рекомендации</h2>
+          <p class="modal-sub">Как выбрать режим, настроить параметры и подобрать локальную модель ИИ для книг</p>
+        </div>
+        <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку">✕</button>
+      </div>
+
+      <div class="guide-tabs-bar">
+        <div id="guide-tabs" class="seg-group" role="tablist" aria-label="Разделы справки">
+          <button class="seg-btn is-active" data-guide-tab="modes" type="button" role="tab" aria-selected="true">Режимы</button>
+          <button class="seg-btn" data-guide-tab="models" type="button" role="tab" aria-selected="false">Модели ИИ</button>
+          <button class="seg-btn" data-guide-tab="settings" type="button" role="tab" aria-selected="false">Настройки</button>
+          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false">Пауза и чекпоинты</button>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <div id="guide-panel-modes" class="guide-panel">
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Быстрая починка</strong>
+              <span class="guide-badge is-ok">На каждый день</span>
+            </div>
+            <p>Очищает символы, типографику и разметку, восстанавливает пустые метаданные и скрытые главы, а для текста запускает <strong>Умную вычитку</strong>: локальный предфильтр выбирает только подозрительные абзацы, поэтому книга проверяется в 3–5 раз быстрее.</p>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Полная с ИИ</strong>
+              <span class="guide-badge">Максимум качества</span>
+            </div>
+            <p>Отправляет в нейросеть <strong>каждый абзац</strong>, включает поиск разорванных OCR-строк и делает двойную проверку каждого спорного места. Лучше всего подходит для неаккуратных сканов, коротких тестов и важных книг.</p>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Только типографика</strong>
+              <span class="guide-badge">Без ИИ · офлайн</span>
+            </div>
+            <p>Мгновенно чинит кодировку UTF-8, абзацы, прямые кавычки в «ёлочки», дефисы в диалогах на длинное тире «—», мягкие переносы и лишние пробелы. Орфографию, запятые по смыслу и скрытые главы не трогает.</p>
+          </div>
+
+          <div class="guide-tip">
+            <strong>Защита текста и «Проверьте»:</strong> программный фильтр (морфология и автословарь имён книги) блокирует замену падежей, чисел, прямой речи и имён героев вроде <em>«Велеса → Велес»</em>. Опечатки в словах и спорные места попадают в фильтр <strong>«Нужно проверить»</strong> и применяются только по вашему клику.
+          </div>
+        </div>
+
+        <div id="guide-panel-models" class="guide-panel hidden">
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Qwen 3 / Qwen 4 (например Qwen4-35B-A3B, Qwen3-30B-A3B)</strong>
+              <span class="guide-badge is-ok">Высокая точность JSON</span>
+            </div>
+            <ul class="guide-list">
+              <li>Отлично ловит пунктуацию, слитно-раздельное написание и уверенно держит строгий JSON-формат правок.</li>
+              <li>Включайте <strong>«Ускоренный режим ответа»</strong>, чтобы модель не тратила минуты на длинное <code>&lt;think&gt;</code>.</li>
+              <li>Оптимальное квантование — <code>Q4_K_M</code> или <code>IQ4_XS</code> (не ниже 4 бит).</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Gemma 3 / Gemma 4 (12B, 27B, 26B-A4B, 31B)</strong>
+              <span class="guide-badge">Живой русский язык</span>
+            </div>
+            <ul class="guide-list">
+              <li>Очень аккуратно чувствует авторский стиль, диалоги и естественные запятые в художественном тексте.</li>
+              <li>Для лучшего качества берите версии <strong>27B / 26B-A4B / 31B</strong> в квантовании <code>Q4_K_M</code> или <code>Q5_K_M</code>.</li>
+              <li>На компактных 4B–12B, если в журнале появляются повторы из-за формата ответа, уменьшите <em>размер порции текста</em> до <code>15</code> абзацев.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Чего лучше избегать</strong>
+              <span class="guide-badge is-warn">Частые ошибки</span>
+            </div>
+            <ul class="guide-list">
+              <li>Моделей меньше <code>7B</code> и сильного сжатия <code>Q2 / Q3</code> — они чаще ошибаются в падежах и придумывают несуществующие опечатки.</li>
+              <li>Долгого режима рассуждений без увеличения таймаута до <code>180–300 сек</code> и снижения порции до <code>10–15</code>.</li>
+            </ul>
+          </div>
+
+          <div class="guide-tip">
+            <strong>Как быстро сравнить Qwen и Gemma:</strong> прогоните тестовый файл <em>«Тест_Сборник_косяков.epub»</em> в режиме <strong>«Полная с ИИ»</strong> на обеих моделях — за 1–2 минуты сразу видно скорость (ток/с) и качество правок на одних и тех же главах.
+          </div>
+        </div>
+
+        <div id="guide-panel-settings" class="guide-panel hidden">
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Размер порции текста (абзацев)</strong>
+              <span class="guide-badge">По умолчанию: 25</span>
+            </div>
+            <ul class="guide-list">
+              <li><code>10–15</code> — быстрее отклик каждого шага и стабильнее JSON на слабом железе или компактных моделях.</li>
+              <li><code>25</code> — сбалансированный вариант для моделей 14B–35B.</li>
+              <li><code>40</code> — минимум накладных расходов для длинных книг на быстрой видеокарте.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Время ожидания (таймаут) и ускоренный режим</strong>
+            </div>
+            <ul class="guide-list">
+              <li><strong>Таймаут 90–120 сек</strong> достаточен при включённом ускоренном режиме (без длинного <code>&lt;think&gt;</code>). Для тяжёлых 30B+ моделей без ускорения ставьте <code>180–300 сек</code>.</li>
+              <li><strong>Параллельные запросы (2–3) и перепроверка:</strong> ускоряйте вычитку параллельными батчами (если сервер поддерживает слоты) или отключайте повторную проверку спорных мест в режиме «Полная».</li>
+              <li><strong>Словарь имён и терминов</strong> автоматически собирает имена с заглавной буквы; редкие вымышленные термины можно дописать вручную через запятую в «Дополнительно».</li>
+              <li><strong>Рядом (_fixed)</strong> сохраняет новую книгу отдельно, а <strong>Перезаписать</strong> обновляет исходный <code>.fb2</code> с резервной копией <code>.bak</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="guide-panel-resume" class="guide-panel hidden">
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Как работает продолжение с N%</strong>
+              <span class="guide-badge is-ok">Автосохранение батчей</span>
+            </div>
+            <ul class="guide-list">
+              <li>Во время вычитки прогресс сохраняется после каждой порции текста в <code>%APPDATA%\FB2RepairStudio\checkpoints\</code>. Оригинал книги при этом не меняется.</li>
+              <li>Если нажать «Остановить» или закрыть программу, книга в очереди покажет <strong>«Приостановлено · N%»</strong> или <strong>«Можно продолжить · N%»</strong>, а после завершения 100% чекпоинт очищается сам.</li>
+              <li>Можно переключиться на другую книгу в очереди и обработать её отдельно — сохранённый прогресс первой книги при этом не пропадёт.</li>
+            </ul>
+          </div>
+
+          <div class="guide-tip">
+            <strong>Чтобы продолжение подхватилось:</strong> не переключайте перед дозапуском режим <em>Умная / Полная</em>, <em>размер порции</em> и тумблеры <em>Глав / OCR</em>, а также не меняйте и не переименовывайте исходный файл книги.
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="btn-guide-open-settings" class="btn btn-secondary" type="button">Открыть настройки ИИ</button>
+        <div class="modal-foot-right">
+          <button id="btn-guide-ok" class="btn btn-primary" type="button">Понятно</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Pre-flight предупреждение, если ИИ не настроен -->
+  <div id="modal-preflight" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preflight-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="preflight-title">ИИ не подключён</h2>
+        <button id="btn-close-preflight" class="btn-icon" type="button" aria-label="Закрыть предупреждение">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="preflight-msg" class="preflight-msg"></p>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-pf-cancel" class="btn btn-ghost" type="button">Отмена</button>
+        <button id="btn-pf-lxml" class="btn btn-secondary" type="button">Только базовая очистка (без ИИ)</button>
+        <button id="btn-pf-settings" class="btn btn-primary" type="button">Настроить ИИ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Подтверждение очистки большой очереди -->
+  <div id="modal-confirm-clear" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-clear-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="confirm-clear-title">Очистить очередь?</h2>
+        <button id="btn-close-confirm-clear" class="btn-icon" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-clear-msg" class="preflight-msg">Удалить все книги из очереди? Несохранённые правки в интерфейсе будут сброшены.</p>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-confirm-clear-cancel" class="btn btn-ghost" type="button">Отмена</button>
+        <button id="btn-confirm-clear-ok" class="btn btn-danger" type="button">Очистить очередь</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Лаконичная статистика обработки книги -->
+  <div id="modal-book-stats" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bstat-title">
+    <div class="modal-card modal-bstat">
+      <div class="modal-head">
+        <div>
+          <h2 id="bstat-title">Статистика обработки</h2>
+          <p id="bstat-subtitle" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-book-stats" class="btn-icon" type="button" aria-label="Закрыть статистику">✕</button>
+      </div>
+      <div class="modal-body bstat-body">
+        <div id="bstat-kpi-grid" class="bstat-kpi-grid"></div>
+
+        <div class="bstat-section">
+          <div class="bstat-section-title">Модель и режим</div>
+          <div id="bstat-run-kv" class="bstat-kv-list"></div>
+        </div>
+
+        <div id="bstat-tokens-section" class="bstat-section hidden">
+          <div class="bstat-section-title">Токены и тариф</div>
+          <div id="bstat-tokens-kv" class="bstat-kv-list"></div>
+        </div>
+
+        <div id="bstat-edits-section" class="bstat-section hidden">
+          <div class="bstat-section-title">Категории правок</div>
+          <div id="bstat-edits-pills" class="bstat-pills"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-copy-book-stats" class="btn btn-secondary" type="button">Копировать отчёт</button>
+        <button id="btn-book-stats-ok" class="btn btn-primary" type="button">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Контейнер тостов -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

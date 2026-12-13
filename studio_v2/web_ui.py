@@ -1,0 +1,2332 @@
+# -*- coding: utf-8 -*-
+"""Мост pywebview ↔ Python и точка входа для Studio v2 (WebView2)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from lxml import etree
+from PIL import Image
+
+STUDIO_DIR = Path(__file__).resolve().parent
+ROOT_DIR = STUDIO_DIR.parent
+for p in (str(STUDIO_DIR), str(ROOT_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import ai_providers as aip  # noqa: E402
+import backend_core as bc  # noqa: E402
+import fb2_preview as pv  # noqa: E402
+import fb2_repair_app as core  # noqa: E402
+import library_store as lib_store  # noqa: E402
+import proofread_guard as pg  # noqa: E402
+
+APP_VERSION = "2.1.0"
+
+
+def get_assets_dir() -> Path:
+    """Возвращает каталог с web_assets (учитывает PyInstaller _MEIPASS)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cand = Path(meipass) / "web_assets"
+        if cand.is_dir():
+            return cand
+    return STUDIO_DIR / "web_assets"
+
+
+def get_icon_path() -> Path | None:
+    meipass = getattr(sys, "_MEIPASS", None)
+    for base in ([Path(meipass)] if meipass else []) + [STUDIO_DIR, ROOT_DIR]:
+        ico = base / "app_icon.ico"
+        if ico.is_file():
+            return ico
+    return None
+
+
+class WebBridge:
+    """JSON-API для WebView2-интерфейса. Не зависит от окна — тестируется напрямую."""
+
+    def __init__(self, config_path: Path | None = None, library_data_dir: Path | None = None):
+        if config_path is None:
+            self._store = bc.SettingsStoreV2(None)
+        else:
+            self._store = bc.SettingsStoreV2(config_path)
+        self._settings: dict = self._store.load()
+        if config_path is not None:
+            cfg_p = Path(config_path)
+            raw_has_lib = False
+            if cfg_p.is_file():
+                try:
+                    raw_has_lib = bool(json.loads(cfg_p.read_text(encoding="utf-8")).get("library_dir"))
+                except Exception:
+                    raw_has_lib = False
+            if not raw_has_lib:
+                self._settings["library_dir"] = str(cfg_p.parent / "library_books")
+
+        lib_dir = (
+            Path(library_data_dir)
+            if library_data_dir is not None
+            else (Path(config_path).parent / "library" if config_path is not None else lib_store.get_library_data_dir())
+        )
+        self._library = lib_store.LibraryStore(lib_dir)
+
+        self._queue: list[dict] = []
+        self._items_by_id: dict[str, dict] = {}
+        self._next_id = 1
+        self._active_id: str | None = None
+
+        self._running = False
+        self._stop_event = threading.Event()
+        self._eta = bc.ETATracker()
+        self._run_started_at: float = 0.0
+
+        self._connected_models: list[str] = []
+        cached_init = self._current_provider_models_meta()
+        self._connected_models = [m["id"] for m in cached_init if m.get("id")]
+        self._connection_state: dict = {
+            "connected": False,
+            "kind": "idle",
+            "message": "Не проверено",
+            "latency_ms": None,
+            "provider_id": self._current_provider_id(),
+            "model": self._settings.get("model", ""),
+        }
+        self._event_q: "queue.Queue[dict]" = queue.Queue()
+        self._window = None
+
+    def _current_provider_id(self) -> str:
+        pid = str(self._settings.get("active_provider") or "").strip().lower()
+        return pid if pid in aip.PROVIDER_ORDER else aip.infer_provider_from_url(self._settings.get("base_url", ""))
+
+    def _current_provider_models_meta(self, provider_id: str = "") -> list[dict]:
+        pid = str(provider_id or self._current_provider_id()).strip().lower()
+        p_cfg = (self._settings.get("providers") or {}).get(pid) or {}
+        cache = p_cfg.get("models_cache") or []
+        if cache:
+            return list(cache)
+        if pid == self._current_provider_id() and self._connected_models:
+            is_loc = aip.get_provider_def(pid).get("is_local", False)
+            return aip.sanitize_models_cache(self._connected_models, is_local=is_loc)
+        return []
+
+    def _find_catalog_item(self, provider_id: str, model_id: str) -> dict | None:
+        mid = str(model_id or "").strip()
+        if not mid:
+            return None
+        for m in self._current_provider_models_meta(provider_id):
+            if m.get("id") == mid:
+                return m
+        return None
+
+    def _current_pricing(self, provider_id: str = "", model_id: str = "") -> dict:
+        pid = str(provider_id or self._current_provider_id()).strip().lower()
+        mid = str(model_id or self._settings.get("model") or "").strip()
+        p_cfg = (self._settings.get("providers") or {}).get(pid) or {}
+        url = str(p_cfg.get("base_url") or self._settings.get("base_url") or "")
+        cat = self._find_catalog_item(pid, mid)
+        return aip.resolve_model_pricing(pid, mid, base_url=url, catalog_item=cat)
+
+    def attach_window(self, window) -> None:
+        self._window = window
+
+    def _push_event(self, ev: dict) -> None:
+        self._event_q.put(ev)
+
+    def poll_events(self) -> list[dict]:
+        """Забирает накопленные события из очереди без блокировки."""
+        items: list[dict] = []
+        for _ in range(100):
+            try:
+                items.append(self._event_q.get_nowait())
+            except queue.Empty:
+                break
+        return items
+
+    # -- настройки и подключение к ИИ ---------------------------------------
+
+    def _list_library(self) -> list[dict]:
+        return self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+
+    def get_initial_state(self) -> dict:
+        pid = self._current_provider_id()
+        meta = self._current_provider_models_meta(pid)
+        return {
+            "settings": dict(self._settings),
+            "presets": list(bc.SERVER_PRESETS),
+            "provider_defs": aip.list_provider_defs(),
+            "models": [m["id"] for m in meta] if meta else list(self._connected_models),
+            "models_meta": meta,
+            "active_pricing": self._current_pricing(pid),
+            "connection": dict(self._connection_state),
+            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "active_id": self._active_id,
+            "running": self._running,
+            "supported_exts": sorted(bc.ALL_EXTS),
+            "library": self._list_library(),
+        }
+
+    def save_settings(self, patch: dict | None = None) -> dict:
+        prev_active = self._current_provider_id()
+        prev_url = self._settings.get("base_url")
+        prev_key = self._settings.get("api_key")
+        self._settings = self._store.save(patch or {})
+        new_active = self._current_provider_id()
+        if (
+            new_active != prev_active
+            or self._settings.get("base_url") != prev_url
+            or self._settings.get("api_key") != prev_key
+        ):
+            self._connection_state["connected"] = False
+            self._connection_state["kind"] = "idle"
+            meta = self._current_provider_models_meta(new_active)
+            self._connected_models = [m["id"] for m in meta]
+        self._connection_state["provider_id"] = new_active
+        if self._settings.get("model"):
+            self._connection_state["model"] = self._settings["model"]
+        meta = self._current_provider_models_meta(new_active)
+        return {
+            "ok": True,
+            "settings": dict(self._settings),
+            "connection": dict(self._connection_state),
+            "models": [m["id"] for m in meta] if meta else list(self._connected_models),
+            "models_meta": meta,
+            "active_pricing": self._current_pricing(new_active),
+        }
+
+    def save_provider_config(self, provider_id: str, patch: dict | None = None) -> dict:
+        pid = str(provider_id or "").strip().lower()
+        if pid not in aip.PROVIDER_ORDER:
+            return {"ok": False, "message": f"Неизвестный провайдер: {provider_id}"}
+        p_patch = {}
+        raw = patch or {}
+        if "base_url" in raw:
+            p_patch["base_url"] = aip.normalize_provider_url(pid, str(raw.get("base_url") or ""))
+        if "api_key" in raw:
+            p_patch["api_key"] = str(raw.get("api_key") or "").strip()
+        if "model" in raw:
+            p_patch["model"] = str(raw.get("model") or "").strip()
+        if "models_cache" in raw and isinstance(raw.get("models_cache"), list):
+            p_patch["models_cache"] = raw["models_cache"]
+
+        save_body: dict = {"providers": {pid: p_patch}}
+        if pid == self._current_provider_id():
+            for k in ("base_url", "api_key", "model"):
+                if k in p_patch:
+                    save_body[k] = p_patch[k]
+        res = self.save_settings(save_body)
+        return {"ok": True, "provider_id": pid, **res}
+
+    def select_quick_model(self, provider_id: str, model_id: str) -> dict:
+        pid = str(provider_id or "").strip().lower()
+        mid = str(model_id or "").strip()
+        if pid not in aip.PROVIDER_ORDER:
+            return {"ok": False, "message": "Неизвестный провайдер"}
+        if not mid:
+            return {"ok": False, "message": "Модель не указана"}
+
+        cur_provs = self._settings.get("providers") or {}
+        p_cfg = dict(cur_provs.get(pid) or {})
+        eff_url = p_cfg.get("base_url") or aip.get_provider_def(pid)["default_url"]
+        eff_key = p_cfg.get("api_key") or ""
+        p_cfg["model"] = mid
+
+        self._settings = self._store.save({
+            "active_provider": pid,
+            "base_url": eff_url,
+            "api_key": eff_key,
+            "model": mid,
+            "providers": {pid: {"model": mid}},
+        })
+        meta = self._current_provider_models_meta(pid)
+        self._connected_models = [m["id"] for m in meta] or [mid]
+        pdef = aip.get_provider_def(pid)
+        has_creds = bool(eff_key) or (not pdef.get("requires_key"))
+        if has_creds and meta:
+            self._connection_state = {
+                "connected": True,
+                "kind": "ok",
+                "message": f"Выбрана модель · {mid}",
+                "latency_ms": self._connection_state.get("latency_ms"),
+                "provider_id": pid,
+                "model": mid,
+            }
+        else:
+            self._connection_state["connected"] = False
+            self._connection_state["kind"] = "idle"
+            self._connection_state["provider_id"] = pid
+            self._connection_state["model"] = mid
+            self._connection_state["message"] = "Нужен API-ключ" if not has_creds else "Нажмите «Проверить»"
+
+        return {
+            "ok": True,
+            "provider_id": pid,
+            "model": mid,
+            "settings": dict(self._settings),
+            "connection": dict(self._connection_state),
+            "models": list(self._connected_models),
+            "models_meta": meta,
+            "active_pricing": self._current_pricing(pid, mid),
+        }
+
+    def fetch_provider_models(self, provider_id: str = "", base_url: str = "", api_key: str = "") -> dict:
+        pid = str(provider_id or self._current_provider_id()).strip().lower()
+        if pid not in aip.PROVIDER_ORDER:
+            pid = self._current_provider_id()
+        p_cfg = (self._settings.get("providers") or {}).get(pid) or {}
+        eff_url = aip.normalize_provider_url(pid, base_url or p_cfg.get("base_url") or "")
+        eff_key = (api_key if api_key != "" else p_cfg.get("api_key", "")).strip()
+        timeout = min(float(self._settings.get("timeout", 15)), 20.0)
+        try:
+            meta = aip.fetch_provider_models(pid, eff_url, eff_key, timeout=timeout)
+            if not meta:
+                return {"ok": False, "kind": "empty", "message": "Сервер ответил, но не вернул моделей"}
+            cur_m = str(p_cfg.get("model") or "").strip()
+            ids = [m["id"] for m in meta if m.get("id")]
+            sel = cur_m if cur_m in ids else ids[0]
+            upd = {"base_url": eff_url, "models_cache": meta, "model": sel}
+            if api_key != "":
+                upd["api_key"] = eff_key
+            save_body: dict = {"providers": {pid: upd}}
+            if pid == self._current_provider_id():
+                save_body["base_url"] = eff_url
+                save_body["model"] = sel
+                if api_key != "":
+                    save_body["api_key"] = eff_key
+            self._settings = self._store.save(save_body)
+            return {
+                "ok": True,
+                "provider_id": pid,
+                "models": ids,
+                "models_meta": meta,
+                "selected_model": sel,
+                "settings": dict(self._settings),
+            }
+        except Exception as exc:
+            kind, msg = core.classify_api_error(exc)
+            return {"ok": False, "kind": kind, "message": msg, "provider_id": pid}
+
+    def get_book_dictionary(self, item_id: str = "") -> dict:
+        """Возвращает автоопределённые имена книги и пользовательский словарь защищённых слов."""
+        custom_terms = list(self._settings.get("custom_dictionary") or [])
+        auto_names: list[str] = []
+        item = self._items_by_id.get(item_id) if item_id else (self._items_by_id.get(self._active_id) if self._active_id else None)
+        if item is not None:
+            if item.get("book_proper_nouns"):
+                auto_names = list(item["book_proper_nouns"])
+            else:
+                try:
+                    self._ensure_item_loaded(item)
+                    full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+                    _, _, root = pv.validate_fb2_xml(full_xml)
+                    if root is not None:
+                        texts = [" ".join("".join(p.itertext()).split()) for p in bc.iter_editable_paragraphs(root)]
+                        _, auto_names = pg.extract_book_proper_nouns(texts, user_terms=custom_terms)
+                        item["book_proper_nouns"] = auto_names
+                except Exception:
+                    auto_names = []
+        return {"ok": True, "auto_names": auto_names, "custom_terms": custom_terms}
+
+    def save_custom_dictionary(self, terms: list[str] | None = None) -> dict:
+        """Сохраняет список защищённых терминов и имён пользователя."""
+        res = self.save_settings({"custom_dictionary": list(terms or [])})
+        return {"ok": True, "custom_terms": list(res["settings"].get("custom_dictionary") or []), "settings": res["settings"]}
+
+    def test_connection(
+        self,
+        base_url: str = "",
+        api_key: str = "",
+        timeout: float | None = None,
+        provider_id: str = "",
+    ) -> dict:
+        pid = str(provider_id or "").strip().lower() or self._current_provider_id()
+        if pid not in aip.PROVIDER_ORDER:
+            pid = self._current_provider_id()
+
+        p_cfg = dict((self._settings.get("providers") or {}).get(pid) or {})
+        eff_url = aip.normalize_provider_url(pid, base_url or p_cfg.get("base_url") or self._settings.get("base_url", ""))
+        eff_key = (api_key if api_key != "" else (p_cfg.get("api_key") or self._settings.get("api_key") or "")).strip()
+        p_patch: dict = {"base_url": eff_url}
+        if api_key != "":
+            p_patch["api_key"] = eff_key
+
+        self._settings = self._store.save({
+            "active_provider": pid,
+            "base_url": eff_url,
+            "api_key": eff_key,
+            "providers": {pid: p_patch},
+        })
+
+        eff_timeout = min(float(timeout or self._settings.get("timeout", 15)), 20.0)
+        engine = bc.FB2RepairEngineV2()
+
+        t0 = time.perf_counter()
+        try:
+            models_meta: list[dict] = []
+            try:
+                models_meta = aip.fetch_provider_models(pid, eff_url, eff_key, timeout=eff_timeout)
+            except Exception as fetch_exc:
+                # Если провайдер OpenAI-совместимый (или локальный), пробуем fallback через OpenAI SDK
+                fk, _ = core.classify_api_error(fetch_exc)
+                if fk == "auth":
+                    raise
+                if pid in ("local", "custom"):
+                    client = engine.make_client(eff_url, api_key=eff_key, timeout=eff_timeout, provider_id=pid)
+                    raw_ids = engine.list_models(client)
+                    is_loc = aip.get_provider_def(pid).get("is_local", False) or aip.is_local_url(eff_url)
+                    models_meta = aip.sanitize_models_cache(raw_ids, is_local=is_loc)
+                else:
+                    raise
+
+            models = [m["id"] for m in models_meta if m.get("id")]
+            latency_ms = int(round((time.perf_counter() - t0) * 1000))
+            if not models:
+                self._connected_models = []
+                self._connection_state = {
+                    "connected": False,
+                    "kind": "empty",
+                    "message": "Сервер ответил, но не вернул ни одной модели",
+                    "latency_ms": latency_ms,
+                    "provider_id": pid,
+                    "model": "",
+                }
+                return {"ok": False, "provider_id": pid, "models": [], "models_meta": [], "selected_model": "", **self._connection_state}
+
+            cur_model = str((self._settings.get("providers") or {}).get(pid, {}).get("model") or self._settings.get("model") or "").strip()
+            selected = cur_model if cur_model in models else models[0]
+            self._settings = self._store.save({
+                "active_provider": pid,
+                "base_url": eff_url,
+                "api_key": eff_key,
+                "model": selected,
+                "providers": {
+                    pid: {
+                        "base_url": eff_url,
+                        "api_key": eff_key,
+                        "model": selected,
+                        "models_cache": models_meta,
+                    }
+                },
+            })
+            self._connected_models = list(models)
+            pricing = self._current_pricing(pid, selected)
+            self._connection_state = {
+                "connected": True,
+                "kind": "ok",
+                "message": f"Подключено ({len(models)}) · {latency_ms} мс",
+                "latency_ms": latency_ms,
+                "provider_id": pid,
+                "model": selected,
+            }
+            return {
+                "ok": True,
+                "provider_id": pid,
+                "models": list(models),
+                "models_meta": models_meta,
+                "selected_model": selected,
+                "active_pricing": pricing,
+                "settings": dict(self._settings),
+                **self._connection_state,
+            }
+        except Exception as exc:
+            latency_ms = int(round((time.perf_counter() - t0) * 1000))
+            kind, msg = core.classify_api_error(exc)
+            self._connected_models = []
+            self._connection_state = {
+                "connected": False,
+                "kind": kind,
+                "message": msg,
+                "latency_ms": latency_ms,
+                "provider_id": pid,
+                "model": self._settings.get("model", ""),
+            }
+            return {
+                "ok": False,
+                "provider_id": pid,
+                "models": [],
+                "models_meta": [],
+                "selected_model": self._settings.get("model", ""),
+                **self._connection_state,
+            }
+
+    def read_clipboard_text(self) -> dict:
+        """Безопасно читает текст из системного буфера обмена (Win32 API / fallback)."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                cf_unicodetext = 13
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+                user32.OpenClipboard.argtypes = [wintypes.HWND]
+                user32.OpenClipboard.restype = wintypes.BOOL
+                user32.CloseClipboard.argtypes = []
+                user32.CloseClipboard.restype = wintypes.BOOL
+                user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+                user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+                user32.GetClipboardData.argtypes = [wintypes.UINT]
+                user32.GetClipboardData.restype = wintypes.HANDLE
+                kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+                kernel32.GlobalLock.restype = wintypes.LPVOID
+                kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+                kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+                opened = False
+                for _ in range(5):
+                    if user32.OpenClipboard(None):
+                        opened = True
+                        break
+                    time.sleep(0.015)
+                if not opened:
+                    return {"ok": False, "text": ""}
+
+                try:
+                    if not user32.IsClipboardFormatAvailable(cf_unicodetext):
+                        return {"ok": False, "text": ""}
+                    handle = user32.GetClipboardData(cf_unicodetext)
+                    if not handle:
+                        return {"ok": False, "text": ""}
+                    ptr = kernel32.GlobalLock(handle)
+                    if not ptr:
+                        return {"ok": False, "text": ""}
+                    try:
+                        txt = ctypes.wstring_at(ptr)
+                        return {"ok": True, "text": txt}
+                    finally:
+                        kernel32.GlobalUnlock(handle)
+                finally:
+                    user32.CloseClipboard()
+            except Exception:
+                return {"ok": False, "text": ""}
+
+        try:
+            import tkinter as tk
+
+            r = tk.Tk()
+            r.withdraw()
+            try:
+                txt = r.clipboard_get()
+            finally:
+                r.destroy()
+            return {"ok": True, "text": txt}
+        except Exception:
+            return {"ok": False, "text": ""}
+
+    # -- очередь файлов и импорт --------------------------------------------
+
+    @staticmethod
+    def _build_book_stats_summary(item: dict) -> dict | None:
+        st = item.get("stats") or {}
+        ai_u = st.get("ai_usage") or item.get("ai_usage")
+        edits_list = list(item.get("edits") or [])
+        if not st and not ai_u and not edits_list and item.get("status") not in ("done", "stopped", "error"):
+            return None
+
+        used_ai = bool(st.get("used_ai") or item.get("used_ai"))
+        model_id = str(st.get("ai_model_used") or item.get("model") or (ai_u or {}).get("model") or "").strip()
+        pid = str(
+            st.get("ai_provider_id")
+            or item.get("ai_provider_id")
+            or ((ai_u or {}).get("provider_id") if used_ai else "")
+        ).strip().lower()
+        if used_ai and pid and pid in aip.PROVIDER_ORDER:
+            p_def = aip.get_provider_def(pid)
+            p_label = str(p_def.get("title") or p_def.get("label") or pid)
+        elif used_ai:
+            p_label = pid or "ИИ"
+        else:
+            pid = ""
+            p_label = "Без ИИ (базовая очистка)"
+
+        accepted_cnt = sum(1 for c in edits_list if c.get("decision", "accepted") == "accepted")
+        pending_cnt = sum(1 for c in edits_list if c.get("decision") == "pending")
+        rejected_cnt = sum(1 for c in edits_list if c.get("decision") == "rejected")
+        totals_clean = {
+            k: int(st.get(k, 0) or 0)
+            for k in (
+                "paragraphs_fixed",
+                "headings_found",
+                "ocr_merged",
+                "broken_links_removed",
+                "empty_removed",
+                "metadata_restored",
+                "typography_fixed",
+                "text_corrected",
+            )
+        }
+        return {
+            "book_title": str(item.get("book_title") or st.get("book_title") or item.get("name") or "Книга"),
+            "book_author": str(item.get("book_author") or st.get("book_author") or ""),
+            "status": str(item.get("status") or st.get("status") or ""),
+            "elapsed_sec": round(float(st.get("elapsed_sec") or item.get("elapsed_sec") or 0.0), 1),
+            "finished_at": float(st.get("finished_at") or item.get("finished_at") or 0.0),
+            "used_ai": used_ai,
+            "provider_id": pid,
+            "provider_label": p_label,
+            "model": model_id,
+            "proofread_mode": str(st.get("proofread_mode") or item.get("proofread_mode") or ""),
+            "fast_no_think": bool(st.get("fast_no_think", item.get("fast_no_think", True))),
+            "save_mode": str(st.get("save_mode") or item.get("save_mode") or ""),
+            "ai_usage": dict(ai_u) if isinstance(ai_u, dict) else None,
+            "totals": totals_clean,
+            "edits_total": len(edits_list),
+            "accepted_count": accepted_cnt,
+            "pending_count": pending_cnt,
+            "rejected_count": rejected_cnt,
+        }
+
+    @staticmethod
+    def _serialize_queue_item(it: dict) -> dict:
+        st = it.get("stats") or {}
+        edits_list = it.get("edits") or []
+        edits_total = len(edits_list) if edits_list else (
+            st.get("paragraphs_fixed", 0)
+            + st.get("headings_found", 0)
+            + st.get("ocr_merged", 0)
+            + st.get("broken_links_removed", 0)
+            + st.get("metadata_restored", 0)
+            + st.get("text_corrected", 0)
+            + st.get("typography_fixed", 0)
+        )
+        pending_rev = sum(1 for c in edits_list if c.get("decision") == "pending")
+        ckpt_pct = bc.get_proofread_checkpoint_pct(Path(it["path"]))
+        ai_usage = st.get("ai_usage") or it.get("ai_usage")
+        return {
+            "id": it["id"],
+            "name": it["name"],
+            "path": it["path"],
+            "ext": it["ext"],
+            "size_bytes": int(it.get("size_bytes", 0)),
+            "has_checkpoint": ckpt_pct is not None,
+            "checkpoint_pct": ckpt_pct if ckpt_pct is not None else it.get("last_pct"),
+            "pending_review_count": pending_rev,
+            "cover_url": it.get("cover_url") or "",
+            "book_title": it.get("book_title") or "",
+            "book_author": it.get("book_author") or "",
+            "status": it["status"],
+            "status_label": it["status_label"],
+            "stage_detail": it["stage_detail"],
+            "encoding": it["encoding"],
+            "edits_total": edits_total,
+            "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
+            "run_stats": WebBridge._build_book_stats_summary(it),
+            "stats": st if st else None,
+        }
+
+    @staticmethod
+    def _extract_light_meta_and_thumb(item: dict, root) -> None:
+        if root is None:
+            return
+        try:
+            meta = pv.extract_metadata(root)
+            item["book_title"] = meta.get("title") or ""
+            author = " ".join(p for p in (meta.get("first_name"), meta.get("last_name")) if p).strip()
+            item["book_author"] = author
+            if not item.get("cover_url"):
+                raw_url = bc.extract_cover_data_url(root)
+                if raw_url and "," in raw_url:
+                    hdr, b64_s = raw_url.split(",", 1)
+                    try:
+                        img_b = base64.b64decode(b64_s)
+                        with Image.open(io.BytesIO(img_b)) as im:
+                            im = im.convert("RGB")
+                            im.thumbnail((120, 170))
+                            buf = io.BytesIO()
+                            im.save(buf, format="JPEG", quality=82)
+                            thumb_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                            item["cover_url"] = f"data:image/jpeg;base64,{thumb_b64}"
+                    except Exception:
+                        item["cover_url"] = raw_url
+        except Exception:
+            pass
+
+    def _ensure_item_loaded(self, item: dict) -> None:
+        if item["current_full_xml"]:
+            return
+        full_xml, enc = bc.load_file_as_fb2_xml_v2(Path(item["path"]))
+        item["encoding"] = enc
+        item["original_full_xml"] = full_xml
+        item["current_full_xml"] = full_xml
+        item.pop("_orig_root_cache", None)
+        stripped, bin_map = pv.strip_binaries_for_editor(full_xml)
+        item["baseline_editor_xml"] = stripped
+        item["editor_xml"] = stripped
+        item["bin_map"] = bin_map
+        _, _, root = pv.validate_fb2_xml(full_xml)
+        self._extract_light_meta_and_thumb(item, root)
+
+    def _get_orig_root(self, item: dict, fallback_root=None):
+        cached = item.get("_orig_root_cache")
+        if cached is not None:
+            return cached
+        src_xml = item.get("original_full_xml") or item.get("baseline_editor_xml") or ""
+        if not src_xml:
+            return fallback_root
+        _, _, o_root = pv.validate_fb2_xml(src_xml)
+        if o_root is not None:
+            item["_orig_root_cache"] = o_root
+            return o_root
+        return fallback_root
+
+    def _build_preview_payload(self, item: dict, *, live_light: bool = False) -> dict:
+        self._ensure_item_loaded(item)
+        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        ok, msg, root = pv.validate_fb2_xml(full_xml)
+        meta = pv.extract_metadata(root)
+        self._extract_light_meta_and_thumb(item, root)
+        reader_html = bc.render_fb2_html(root)
+        orig_root = self._get_orig_root(item, fallback_root=root)
+        compare = bc.build_book_compare_html(orig_root, root, live_light=live_light)
+        diff_lines, diff_add, diff_del = pv.build_unified_diff(
+            item["baseline_editor_xml"],
+            item["editor_xml"],
+            item["name"],
+        )
+        structure = bc.FB2RepairEngineV2.build_structure(root) if root is not None else []
+        pending_rev = sum(1 for c in item["edits"] if c.get("decision") == "pending")
+        return {
+            "ok": True,
+            "id": item["id"],
+            "name": item["name"],
+            "path": item["path"],
+            "ext": item["ext"],
+            "cover_url": item.get("cover_url") or "",
+            "book_title": item.get("book_title") or meta.get("title") or "",
+            "book_author": item.get("book_author") or "",
+            "pending_review_count": pending_rev,
+            "status": item["status"],
+            "status_label": item["status_label"],
+            "stage_detail": item["stage_detail"],
+            "encoding": item["encoding"],
+            "save_target": item["save_target"],
+            "editor_xml": item["editor_xml"],
+            "reader_html": reader_html,
+            "compare_html": compare["html"],
+            "compare_changed": compare["changed_count"],
+            "compare_is_light": compare["is_light"],
+            "metadata": meta,
+            "validation": {"ok": ok, "message": msg},
+            "diff_lines": diff_lines,
+            "diff_added": diff_add,
+            "diff_removed": diff_del,
+            "structure": structure,
+            "edits": list(item["edits"]),
+            "stats": item["stats"],
+            "run_stats": self._build_book_stats_summary(item),
+            "logs": list(item["logs"][-150:]),
+            "log_entries": list(item.get("log_entries", [])[-150:]),
+        }
+
+    def add_paths(self, paths: list[str]) -> dict:
+        added_ids: list[str] = []
+        skipped = 0
+        rejected: list[str] = []
+        for raw_p in paths or []:
+            p = Path(str(raw_p))
+            if not p.is_file() or p.suffix.lower() not in bc.ALL_EXTS:
+                rejected.append(p.name)
+                continue
+            resolved = str(p.resolve())
+            if any(it["path"] == resolved for it in self._queue):
+                skipped += 1
+                continue
+            item_id = f"item_{self._next_id}"
+            self._next_id += 1
+            stem = p.stem[:-4] if p.name.lower().endswith(".fb2.zip") else p.stem
+            default_target = str(p if p.suffix.lower() in bc.FB2_EXTS else p.with_name(f"{stem}_fixed.fb2"))
+            try:
+                size_bytes = int(p.stat().st_size)
+            except OSError:
+                size_bytes = 0
+            item = {
+                "id": item_id,
+                "path": resolved,
+                "name": p.name,
+                "ext": (p.suffix.lstrip(".") or "FILE").upper()[:5],
+                "size_bytes": size_bytes,
+                "status": "pending",
+                "status_label": "Ожидает",
+                "stage_detail": "",
+                "encoding": "—",
+                "original_full_xml": "",
+                "current_full_xml": "",
+                "baseline_editor_xml": "",
+                "editor_xml": "",
+                "bin_map": {},
+                "save_target": default_target,
+                "edits": [],
+                "logs": [],
+                "log_entries": [],
+                "stats": None,
+            }
+            self._queue.append(item)
+            self._items_by_id[item_id] = item
+            added_ids.append(item_id)
+
+        for idx_add, aid in enumerate(added_ids[:8]):
+            it_obj = self._items_by_id.get(aid)
+            if it_obj is not None:
+                try:
+                    self._ensure_item_loaded(it_obj)
+                except Exception:
+                    pass
+
+        if added_ids:
+            self._active_id = added_ids[0]
+        return self._finalize_add_paths(added_ids, skipped, rejected)
+
+    def _finalize_add_paths(self, added_ids: list[str], skipped: int, rejected: list[str]) -> dict:
+        preview = None
+        if self._active_id and self._active_id in self._items_by_id:
+            try:
+                preview = self._build_preview_payload(self._items_by_id[self._active_id])
+            except Exception as exc:
+                preview = {"ok": False, "error": str(exc)}
+
+        return {
+            "ok": True,
+            "added": len(added_ids),
+            "skipped": skipped,
+            "rejected": rejected,
+            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "active_id": self._active_id,
+            "preview": preview,
+        }
+
+    def pick_files(self) -> dict:
+        if self._window is None:
+            return {"ok": False, "cancelled": True}
+        import webview
+
+        exts = ";".join(f"*{e}" for e in sorted(bc.ALL_EXTS))
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=True,
+            file_types=(
+                f"Все книги ({exts})",
+                "FictionBook (*.fb2;*.zip)",
+                "Все файлы (*.*)",
+            ),
+        )
+        if not res:
+            return {"ok": True, "cancelled": True, "added": 0}
+        return self.add_paths(list(res))
+
+    def pick_folder(self) -> dict:
+        if self._window is None:
+            return {"ok": False, "cancelled": True}
+        import webview
+
+        res = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        if not res:
+            return {"ok": True, "cancelled": True, "added": 0}
+        folder = Path(res[0])
+        found = sorted(
+            str(p) for p in folder.rglob("*")
+            if p.is_file() and p.suffix.lower() in bc.ALL_EXTS
+        )
+        return self.add_paths(found)
+
+    def remove_item(self, item_id: str) -> dict:
+        if self._running:
+            return {"ok": False, "message": "Нельзя удалять книги во время обработки"}
+        item = self._items_by_id.pop(item_id, None)
+        if item and item in self._queue:
+            self._queue.remove(item)
+        if self._active_id == item_id:
+            self._active_id = self._queue[0]["id"] if self._queue else None
+        preview = None
+        if self._active_id and self._active_id in self._items_by_id:
+            try:
+                preview = self._build_preview_payload(self._items_by_id[self._active_id])
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "active_id": self._active_id,
+            "preview": preview,
+        }
+
+    def clear_queue(self) -> dict:
+        if self._running:
+            return {"ok": False, "message": "Нельзя очистить очередь во время обработки"}
+        self._queue.clear()
+        self._items_by_id.clear()
+        self._active_id = None
+        return {"ok": True, "queue": [], "active_id": None, "preview": None}
+
+    def select_item(self, item_id: str) -> dict:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден в очереди"}
+        self._active_id = item_id
+        try:
+            return self._build_preview_payload(item)
+        except Exception as exc:
+            return {"ok": False, "message": f"Не удалось открыть файл: {exc}"}
+
+    # -- живое редактирование XML, метаданных и сохранение ------------------
+
+    def live_edit_xml(self, item_id: str, editor_xml: str) -> dict:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        item["editor_xml"] = editor_xml
+        item["current_full_xml"] = pv.restore_binaries_from_editor(editor_xml, item["bin_map"])
+        self._sync_library_if_tracked(item)
+        return self._build_preview_payload(item)
+
+    def apply_metadata(self, item_id: str, title: str, first_name: str, last_name: str) -> dict:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        self._ensure_item_loaded(item)
+        updated_editor = pv.apply_metadata_to_xml(item["editor_xml"], title, first_name, last_name)
+        item["editor_xml"] = updated_editor
+        item["current_full_xml"] = pv.restore_binaries_from_editor(updated_editor, item["bin_map"])
+        res = self._build_preview_payload(item)
+        self._sync_library_if_tracked(item)
+        return res
+
+    def edit_paragraph(self, item_id: str, p_idx: int, new_text: str) -> dict:
+        """Живое редактирование одного текстового абзаца прямо в читалке До / После."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя править вручную во время обработки"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        self._ensure_item_loaded(item)
+        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        ok, msg, root = pv.validate_fb2_xml(full_xml)
+        if root is None:
+            return {"ok": False, "message": msg}
+        paras = bc.iter_editable_paragraphs(root)
+        try:
+            idx = int(p_idx)
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "Некорректный индекс абзаца"}
+        if not (0 <= idx < len(paras)):
+            return {"ok": False, "message": "Абзац не найден"}
+
+        p_el = paras[idx]
+        ctx_map = bc.build_paragraph_context_map(root)
+        p_info = ctx_map.get(p_el) or {
+            "p_idx": idx,
+            "chapter": bc.get_section_title(p_el),
+            "context_before": "",
+            "context_after": "",
+        }
+        old_txt = " ".join("".join(p_el.itertext()).split())
+        clean_new = re.sub(r"\s+", " ", str(new_text or "")).strip()
+        if clean_new == old_txt:
+            return {"ok": True, "unchanged": True}
+
+        p_el.text = clean_new
+        updated_full = etree.tostring(
+            root.getroottree(), encoding="utf-8", xml_declaration=True, pretty_print=True
+        ).decode("utf-8")
+        updated_full = bc.XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', updated_full, count=1)
+        stripped, bin_map = pv.strip_binaries_for_editor(updated_full)
+        item["editor_xml"] = stripped
+        item["bin_map"] = bin_map
+        item["current_full_xml"] = updated_full
+
+        b_html, a_html = bc.render_inline_word_diff(old_txt, clean_new)
+        item["edits"].append({
+            "id": f"ed_{len(item['edits']) + 1}",
+            "kind": "manual",
+            "summary": "Ручная правка абзаца в книге",
+            "before": old_txt,
+            "after": clean_new,
+            "before_html": b_html,
+            "after_html": a_html,
+            "search_text": clean_new[:55],
+            "chapter": p_info["chapter"],
+            "p_idx": idx,
+            "context_before": p_info["context_before"],
+            "context_after": p_info["context_after"],
+            "revertible": True,
+            "decision": "accepted",
+        })
+        res = self._build_preview_payload(item)
+        self._sync_library_if_tracked(item)
+        return res
+
+    @staticmethod
+    def _resolve_paragraph_for_card(paras: list, card: dict, expected_txt: str):
+        """Находит целевой <p> по p_idx или ближайшему совпадению текста."""
+        raw_expected = str(expected_txt or "").strip()
+        norm_expected = " ".join(raw_expected.split())
+        raw_idx = card.get("p_idx")
+        try:
+            hint_idx = int(raw_idx) if raw_idx is not None else -1
+        except (TypeError, ValueError):
+            hint_idx = -1
+
+        if 0 <= hint_idx < len(paras):
+            cur_raw = "".join(paras[hint_idx].itertext()).strip()
+            if cur_raw == raw_expected or " ".join(cur_raw.split()) == norm_expected:
+                return paras[hint_idx]
+
+        best_idx = None
+        best_dist = None
+        for idx, p in enumerate(paras):
+            cur_raw = "".join(p.itertext()).strip()
+            if cur_raw == raw_expected or " ".join(cur_raw.split()) == norm_expected:
+                dist = abs(idx - hint_idx) if hint_idx >= 0 else idx
+                if best_dist is None or dist < best_dist:
+                    best_dist = dist
+                    best_idx = idx
+        if best_idx is not None:
+            card["p_idx"] = best_idx
+            return paras[best_idx]
+        return None
+
+    @classmethod
+    def _apply_card_decision_on_paras(cls, paras: list, card: dict, target_dec: str) -> tuple[bool, bool]:
+        """Меняет состояние карточки (pending/accepted/rejected). Возвращает (xml_changed, card_updated)."""
+        cur_dec = str(card.get("decision") or "accepted").strip().lower()
+        if cur_dec == target_dec:
+            return False, False
+
+        need_apply = (cur_dec in ("pending", "rejected")) and (target_dec == "accepted")
+        need_revert = (cur_dec == "accepted") and (target_dec in ("rejected", "pending"))
+
+        if not (need_apply or need_revert):
+            # Например pending -> rejected или rejected -> pending: XML ещё не менялся
+            card["decision"] = target_dec
+            return False, True
+
+        span_b = str(card.get("span_before") or "")
+        span_a = str(card.get("span_after") or "")
+        raw_idx = card.get("p_idx")
+        p_el = None
+        if raw_idx is not None:
+            try:
+                p_i = int(raw_idx)
+                if 0 <= p_i < len(paras):
+                    p_el = paras[p_i]
+            except (TypeError, ValueError):
+                p_el = None
+
+        # 1) Пробуем точечную атомарную замену по span_before/span_after (безопасно при нескольких правках в одном <p>)
+        if p_el is not None and span_b and span_a and span_b != span_a:
+            cur_txt = "".join(p_el.itertext()).strip()
+            needle = span_b if need_apply else span_a
+            repl = span_a if need_apply else span_b
+            if cur_txt.count(needle) == 1:
+                p_el.text = cur_txt.replace(needle, repl, 1)
+                card["decision"] = target_dec
+                return True, True
+
+        # 2) Запасной вариант по целому абзацу before/after
+        expected = str(card.get("before") or "") if need_apply else str(card.get("after") or "")
+        target_txt = str(card.get("after") or "") if need_apply else str(card.get("before") or "")
+        resolved = cls._resolve_paragraph_for_card(paras, card, expected)
+        if resolved is None:
+            return False, False
+        resolved.text = target_txt.strip()
+        card["decision"] = target_dec
+        return True, True
+
+    def _commit_root_to_item(self, item: dict, root) -> None:
+        updated_full = etree.tostring(
+            root.getroottree(), encoding="utf-8", xml_declaration=True, pretty_print=True
+        ).decode("utf-8")
+        updated_full = bc.XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', updated_full, count=1)
+        stripped, bin_map = pv.strip_binaries_for_editor(updated_full)
+        item["editor_xml"] = stripped
+        item["bin_map"] = bin_map
+        item["current_full_xml"] = updated_full
+
+    def set_edit_decision(self, item_id: str, edit_id: str, decision: str) -> dict:
+        """Принимает (accepted), отклоняет (rejected) или возвращает (pending) отдельную правку в FB2 XML."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        dec = str(decision or "").strip().lower()
+        if dec not in ("accepted", "rejected", "pending"):
+            return {"ok": False, "message": "Некорректное действие"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        card = next((c for c in item["edits"] if c.get("id") == edit_id), None)
+        if card is None:
+            return {"ok": False, "message": "Правка не найдена"}
+        if card.get("decision", "accepted") == dec:
+            return {"ok": True, "unchanged": True, "card": dict(card)}
+
+        if not (card.get("revertible") and card.get("p_idx") is not None):
+            if dec == "rejected":
+                return {
+                    "ok": False,
+                    "revertible": False,
+                    "message": "Структурную правку нельзя откатить автоматически — используйте вкладку XML",
+                }
+            card["decision"] = dec
+            return {"ok": True, "card": dict(card), "preview": self._build_preview_payload(item)}
+
+        self._ensure_item_loaded(item)
+        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        _, msg, root = pv.validate_fb2_xml(full_xml)
+        if root is None:
+            return {"ok": False, "message": msg}
+
+        paras = bc.iter_editable_paragraphs(root)
+        xml_changed, updated = self._apply_card_decision_on_paras(paras, card, dec)
+        if not updated:
+            return {
+                "ok": False,
+                "message": "Текст абзаца уже изменён другой правкой — примените или откатите вручную",
+            }
+        if xml_changed:
+            self._commit_root_to_item(item, root)
+        res_pv = self._build_preview_payload(item)
+        lib_list = self._sync_library_if_tracked(item)
+        out = {"ok": True, "card": dict(card), "preview": res_pv}
+        if lib_list is not None:
+            out["library"] = lib_list
+        return out
+
+    def set_edits_decision_bulk(self, item_id: str, edit_ids: list[str] | None, decision: str) -> dict:
+        """Массово применяет или отклоняет список правок за один проход XML."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        dec = str(decision or "").strip().lower()
+        if dec not in ("accepted", "rejected", "pending"):
+            return {"ok": False, "message": "Некорректное действие"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+
+        id_set = set(str(x) for x in (edit_ids or []))
+        matches = [c for c in item["edits"] if c.get("id") in id_set]
+        if not matches:
+            return {"ok": True, "updated": 0, "skipped_non_revertible": 0, "preview": self._build_preview_payload(item)}
+
+        need_xml = [
+            c for c in matches
+            if c.get("revertible") and c.get("p_idx") is not None and c.get("decision", "accepted") != dec
+        ]
+        updated_cnt = 0
+        skipped_non_rev = 0
+        if need_xml:
+            self._ensure_item_loaded(item)
+            full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+            _, msg, root = pv.validate_fb2_xml(full_xml)
+            if root is None:
+                return {"ok": False, "message": msg}
+            paras = bc.iter_editable_paragraphs(root)
+            changed_xml = False
+            for c in need_xml:
+                xml_chg, upd = self._apply_card_decision_on_paras(paras, c, dec)
+                if upd:
+                    updated_cnt += 1
+                if xml_chg:
+                    changed_xml = True
+            if changed_xml:
+                self._commit_root_to_item(item, root)
+
+        for c in matches:
+            if not (c.get("revertible") and c.get("p_idx") is not None):
+                if dec == "accepted":
+                    if c.get("decision", "accepted") != "accepted":
+                        c["decision"] = "accepted"
+                        updated_cnt += 1
+                else:
+                    skipped_non_rev += 1
+
+        res_pv = self._build_preview_payload(item)
+        lib_list = self._sync_library_if_tracked(item)
+        out = {
+            "ok": True,
+            "updated": updated_cnt,
+            "skipped_non_revertible": skipped_non_rev,
+            "edits": list(item["edits"]),
+            "preview": res_pv,
+        }
+        if lib_list is not None:
+            out["library"] = lib_list
+        return out
+
+    def accept_confident_edits(self, item_id: str) -> dict:
+        """Принимает все уверенные правки книги (или подтверждает все не отклонённые confident)."""
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        ids = [
+            str(c.get("id"))
+            for c in item["edits"]
+            if c.get("confidence", "confident") == "confident" and c.get("decision") != "accepted"
+        ]
+        return self.set_edits_decision_bulk(item_id, ids, "accepted")
+
+    def set_group_decision(self, item_id: str, chapter: str, decision: str) -> dict:
+        """Массово принимает или отклоняет все откатываемые правки главы за один проход."""
+        if self._running:
+            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        grp_name = str(chapter or "Общее")
+        ids = [
+            str(c.get("id"))
+            for c in item["edits"]
+            if (c.get("chapter") or "Общее") == grp_name
+        ]
+        if not ids:
+            return {"ok": False, "message": "Группа правок не найдена"}
+        return self.set_edits_decision_bulk(item_id, ids, decision)
+
+    def revert_item_edits(self, item_id: str) -> dict:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        item["editor_xml"] = item["baseline_editor_xml"]
+        item["current_full_xml"] = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        return self._build_preview_payload(item)
+
+    @staticmethod
+    def _open_path_in_explorer(target: Path, *, select_file: bool = True) -> tuple[bool, str]:
+        if os.name != "nt":
+            folder = target if target.is_dir() else target.parent
+            return True, str(folder)
+        if select_file and target.is_file():
+            subprocess.Popen(["explorer", "/select,", str(target)])
+            return True, str(target.parent)
+        folder = target if target.is_dir() else target.parent
+        os.startfile(str(folder))
+        return True, str(folder)
+
+    def _save_item_to_library(self, item: dict, *, model: str = "", save_mode: str = "") -> dict | None:
+        src_s = str(item.get("path") or "")
+        if not src_s:
+            return None
+        src = Path(src_s)
+        entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
+        item["library_id"] = entry_id
+
+        st = item.get("stats") or {}
+        out_path = str(st.get("fixed_path") or item.get("save_target") or "")
+        bak_path = str(st.get("backup_path") or item.get("backup_path") or "")
+        book_dir = str(st.get("book_dir") or item.get("book_dir") or (Path(out_path).parent if out_path else ""))
+        edits_list = list(item.get("edits") or [])
+        accepted_cnt = sum(1 for c in edits_list if c.get("decision", "accepted") == "accepted")
+        pending_cnt = sum(1 for c in edits_list if c.get("decision") == "pending")
+        rejected_cnt = sum(1 for c in edits_list if c.get("decision") == "rejected")
+
+        size_bytes = int(item.get("size_bytes") or 0)
+        if out_path and Path(out_path).is_file():
+            try:
+                size_bytes = int(Path(out_path).stat().st_size)
+            except OSError:
+                pass
+
+        ckpt_pct = bc.get_proofread_checkpoint_pct(src)
+        status = str(item.get("status") or "done")
+        if ckpt_pct is not None and status != "done":
+            status = "stopped"
+
+        title = str(item.get("book_title") or st.get("book_title") or "").strip() or src.stem
+        author = str(item.get("book_author") or st.get("book_author") or "").strip()
+        totals_clean = {
+            k: int(st.get(k, 0) or 0)
+            for k in (
+                "paragraphs_fixed",
+                "headings_found",
+                "ocr_merged",
+                "broken_links_removed",
+                "metadata_restored",
+                "typography_fixed",
+                "text_corrected",
+            )
+        }
+        summary = self._build_book_stats_summary(item) or {}
+        eff_save_mode = save_mode or str(summary.get("save_mode") or st.get("save_mode") or item.get("save_mode") or self._settings.get("save_mode", "library"))
+        eff_model = model or str(summary.get("model") or st.get("ai_model_used") or item.get("model") or "")
+        entry = {
+            "id": entry_id,
+            "source_path": src_s,
+            "output_path": out_path,
+            "book_dir": book_dir,
+            "backup_path": bak_path,
+            "title": title,
+            "author": author,
+            "ext": str(item.get("ext") or "FB2"),
+            "size_bytes": size_bytes,
+            "cover_url": str(item.get("cover_url") or ""),
+            "status": status if status in ("done", "stopped", "error") else "done",
+            "checkpoint_pct": ckpt_pct if ckpt_pct is not None else int(item.get("last_pct") or 0),
+            "save_mode": eff_save_mode,
+            "model": eff_model,
+            "used_ai": bool(summary.get("used_ai") or st.get("used_ai") or item.get("used_ai")),
+            "provider_id": str(summary.get("provider_id") or ""),
+            "provider_label": str(summary.get("provider_label") or ""),
+            "proofread_mode": str(summary.get("proofread_mode") or ""),
+            "fast_no_think": bool(summary.get("fast_no_think", True)),
+            "elapsed_sec": round(float(summary.get("elapsed_sec") or 0.0), 1),
+            "finished_at": float(summary.get("finished_at") or time.time()),
+            "ai_usage": summary.get("ai_usage") or st.get("ai_usage") or item.get("ai_usage"),
+            "edits_total": len(edits_list),
+            "accepted_count": accepted_cnt,
+            "pending_review_count": pending_cnt,
+            "rejected_count": rejected_cnt,
+            "totals": totals_clean,
+            "updated_at": time.time(),
+        }
+        session_payload = {
+            "edits": edits_list,
+            "baseline_editor_xml": str(item.get("baseline_editor_xml") or ""),
+            "editor_xml": str(item.get("editor_xml") or ""),
+            "stats": {
+                k: v for k, v in st.items()
+                if k not in ("original_xml", "result_xml", "preview_lines")
+            },
+            "book_proper_nouns": list(item.get("book_proper_nouns") or []),
+            "log_entries": list(item.get("log_entries") or [])[-200:],
+        }
+        return self._library.upsert_entry(entry, session_payload=session_payload)
+
+    def _sync_library_if_tracked(self, item: dict) -> list[dict] | None:
+        if not (item.get("library_id") or item.get("status") in ("done", "stopped")):
+            return None
+        self._save_item_to_library(item)
+        return self._list_library()
+
+    def get_library(self) -> dict:
+        return {"ok": True, "library": self._list_library(), "library_dir": self._settings.get("library_dir", "")}
+
+    def pick_library_dir(self) -> dict:
+        if self._window is None:
+            return {"ok": False, "cancelled": True}
+        import webview
+
+        res = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        if not res:
+            return {"ok": True, "cancelled": True}
+        chosen = str(Path(res[0]))
+        self._settings = self._store.save({"library_dir": chosen})
+        return {"ok": True, "library_dir": chosen, "settings": dict(self._settings)}
+
+    def open_library_root(self) -> dict:
+        root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            _, folder = self._open_path_in_explorer(root, select_file=False)
+            return {"ok": True, "folder": folder}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def open_library_book_folder(self, entry_id: str) -> dict:
+        entry = self._library.get_entry(entry_id)
+        if entry is None:
+            return {"ok": False, "message": "Книга не найдена в библиотеке"}
+        out_p = Path(entry["output_path"]) if entry.get("output_path") else None
+        if out_p and out_p.is_file():
+            try:
+                _, folder = self._open_path_in_explorer(out_p, select_file=True)
+                return {"ok": True, "folder": folder}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        for cand in (
+            Path(entry["book_dir"]) if entry.get("book_dir") else None,
+            Path(entry["backup_path"]).parent if entry.get("backup_path") else None,
+            Path(entry["source_path"]).parent if entry.get("source_path") else None,
+        ):
+            if cand is not None and cand.is_dir():
+                try:
+                    _, folder = self._open_path_in_explorer(cand, select_file=False)
+                    return {"ok": True, "folder": folder}
+                except Exception as exc:
+                    return {"ok": False, "message": str(exc)}
+        return {"ok": False, "message": "Папка книги не найдена на диске"}
+
+    def open_library_book_file(self, entry_id: str) -> dict:
+        entry = self._library.get_entry(entry_id)
+        if entry is None:
+            return {"ok": False, "message": "Книга не найдена в библиотеке"}
+        for cand in (
+            Path(entry["output_path"]) if entry.get("output_path") else None,
+            Path(entry["source_path"]) if entry.get("source_path") else None,
+            Path(entry["backup_path"]) if entry.get("backup_path") else None,
+        ):
+            if cand is not None and cand.is_file():
+                try:
+                    if os.name == "nt":
+                        os.startfile(str(cand))
+                    return {"ok": True, "path": str(cand)}
+                except Exception as exc:
+                    return {"ok": False, "message": str(exc)}
+        return {"ok": False, "message": "Файл книги не найден на диске"}
+
+    def open_from_library(self, entry_id: str) -> dict:
+        if self._running:
+            return {"ok": False, "message": "Дождитесь завершения текущей обработки"}
+        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is None:
+            return {"ok": False, "message": "Книга не найдена в библиотеке"}
+
+        src_s = str(entry.get("source_path") or "")
+        out_s = str(entry.get("output_path") or "")
+        bak_s = str(entry.get("backup_path") or "")
+        existing = next(
+            (
+                it for it in self._queue
+                if it.get("library_id") == entry_id or (src_s and it.get("path") == src_s)
+            ),
+            None,
+        )
+        if existing is not None:
+            self._active_id = existing["id"]
+            pv_payload = self._build_preview_payload(existing)
+            return {
+                "ok": True,
+                "queue": [self._serialize_queue_item(it) for it in self._queue],
+                "active_id": existing["id"],
+                "preview": pv_payload,
+                "entry": entry,
+                "open_mode": "resume" if existing.get("status") == "stopped" else "review",
+            }
+
+        load_p = None
+        for cand in (
+            Path(out_s) if out_s else None,
+            Path(bak_s) if bak_s else None,
+            Path(src_s) if src_s else None,
+        ):
+            if cand is not None and cand.is_file():
+                load_p = cand
+                break
+        if load_p is None:
+            return {"ok": False, "message": "Файлы этой книги удалены или перемещены на диске"}
+
+        sess = self._library.load_session(entry_id) or {}
+        full_xml, enc = bc.load_file_as_fb2_xml_v2(load_p)
+        disk_stripped, bin_map = pv.strip_binaries_for_editor(full_xml)
+
+        sess_editor_xml = str(sess.get("editor_xml") or "")
+        if sess_editor_xml.strip():
+            editor_xml = sess_editor_xml
+            try:
+                cur_full_xml = pv.restore_binaries_from_editor(editor_xml, bin_map)
+            except Exception:
+                editor_xml = disk_stripped
+                cur_full_xml = full_xml
+        else:
+            editor_xml = disk_stripped
+            cur_full_xml = full_xml
+
+        baseline_xml = str(sess.get("baseline_editor_xml") or "")
+        if not baseline_xml.strip():
+            orig_cand = next(
+                (
+                    p for p in (
+                        Path(bak_s) if bak_s else None,
+                        Path(src_s) if src_s else None,
+                    )
+                    if p is not None and p.is_file() and p != load_p
+                ),
+                None,
+            )
+            if orig_cand is not None:
+                try:
+                    o_full, _ = bc.load_file_as_fb2_xml_v2(orig_cand)
+                    baseline_xml, _ = pv.strip_binaries_for_editor(o_full)
+                except Exception:
+                    baseline_xml = disk_stripped
+            else:
+                baseline_xml = disk_stripped
+
+        src_path_obj = Path(src_s or str(load_p))
+        has_ckpt = bool(src_path_obj.is_file() and bc.has_proofread_checkpoint(src_path_obj))
+        if has_ckpt or entry.get("status") == "stopped":
+            st_code = "stopped"
+            st_label = "Остановлено"
+            open_mode = "resume"
+        else:
+            st_code = "done"
+            st_label = "Готово"
+            open_mode = "review"
+
+        try:
+            size_b = int(load_p.stat().st_size)
+        except OSError:
+            size_b = int(entry.get("size_bytes") or 0)
+
+        raw_stats = sess.get("stats")
+        sess_stats = dict(raw_stats) if isinstance(raw_stats, dict) else {}
+        if not sess_stats:
+            ent_totals = dict(entry.get("totals") or {})
+            for k in (
+                "paragraphs_fixed",
+                "headings_found",
+                "ocr_merged",
+                "broken_links_removed",
+                "metadata_restored",
+                "typography_fixed",
+                "text_corrected",
+            ):
+                sess_stats[k] = int(ent_totals.get(k, 0) or 0)
+        sess_stats.setdefault("used_ai", bool(entry.get("used_ai")))
+        sess_stats.setdefault("ai_model_used", str(entry.get("model") or ""))
+        sess_stats.setdefault("ai_provider_id", str(entry.get("provider_id") or ""))
+        sess_stats.setdefault("proofread_mode", str(entry.get("proofread_mode") or ""))
+        sess_stats.setdefault("fast_no_think", bool(entry.get("fast_no_think", True)))
+        sess_stats.setdefault("save_mode", str(entry.get("save_mode") or ""))
+        sess_stats.setdefault("elapsed_sec", float(entry.get("elapsed_sec") or 0.0))
+        sess_stats.setdefault("finished_at", float(entry.get("finished_at") or entry.get("updated_at") or 0.0))
+        if not sess_stats.get("ai_usage") and entry.get("ai_usage"):
+            sess_stats["ai_usage"] = dict(entry["ai_usage"])
+
+        item_id = f"item_{self._next_id}"
+        self._next_id += 1
+        item = {
+            "id": item_id,
+            "library_id": entry_id,
+            "path": src_s or str(load_p),
+            "name": src_path_obj.name,
+            "ext": str(entry.get("ext") or (src_path_obj.suffix.lstrip(".") or "FB2").upper()[:5]),
+            "size_bytes": size_b,
+            "status": st_code,
+            "status_label": st_label,
+            "stage_detail": (
+                f"Сохранено → {Path(out_s).name}" if out_s and Path(out_s).is_file() else ""
+            ),
+            "encoding": enc,
+            "last_pct": int(entry.get("checkpoint_pct") or 0),
+            "original_full_xml": "",
+            "current_full_xml": cur_full_xml,
+            "baseline_editor_xml": baseline_xml,
+            "editor_xml": editor_xml,
+            "bin_map": bin_map,
+            "save_target": out_s or str(load_p),
+            "book_dir": str(entry.get("book_dir") or str(load_p.parent)),
+            "backup_path": bak_s,
+            "book_title": str(entry.get("title") or ""),
+            "book_author": str(entry.get("author") or ""),
+            "cover_url": str(entry.get("cover_url") or ""),
+            "used_ai": bool(sess_stats.get("used_ai")),
+            "model": str(sess_stats.get("ai_model_used") or entry.get("model") or ""),
+            "ai_provider_id": str(sess_stats.get("ai_provider_id") or entry.get("provider_id") or ""),
+            "proofread_mode": str(sess_stats.get("proofread_mode") or entry.get("proofread_mode") or ""),
+            "fast_no_think": bool(sess_stats.get("fast_no_think", True)),
+            "save_mode": str(sess_stats.get("save_mode") or entry.get("save_mode") or ""),
+            "elapsed_sec": float(sess_stats.get("elapsed_sec") or 0.0),
+            "finished_at": float(sess_stats.get("finished_at") or 0.0),
+            "ai_usage": sess_stats.get("ai_usage"),
+            "edits": list(sess.get("edits") or []),
+            "logs": [],
+            "log_entries": list(sess.get("log_entries") or []),
+            "book_proper_nouns": list(sess.get("book_proper_nouns") or []),
+            "stats": sess_stats,
+        }
+        self._queue.append(item)
+        self._items_by_id[item_id] = item
+        self._active_id = item_id
+        pv_payload = self._build_preview_payload(item)
+        return {
+            "ok": True,
+            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "active_id": item_id,
+            "preview": pv_payload,
+            "entry": entry,
+            "open_mode": open_mode,
+        }
+
+    def remove_library_entry(self, entry_id: str) -> dict:
+        removed = self._library.remove_entry(entry_id)
+        for it in self._queue:
+            if it.get("library_id") == entry_id:
+                it.pop("library_id", None)
+        return {"ok": True, "removed": removed, "library": self._list_library()}
+
+    def save_item_edits(self, item_id: str, editor_xml: str | None = None, save_mode: str = "sidecar") -> dict:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        self._ensure_item_loaded(item)
+        if editor_xml is not None:
+            item["editor_xml"] = editor_xml
+        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        ok, msg, root = pv.validate_fb2_xml(full_xml)
+        if not ok:
+            return {"ok": False, "message": msg}
+
+        src = Path(item["path"])
+        stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
+        if save_mode == "library":
+            lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+            meta_cur = pv.extract_metadata(root) if root is not None else {}
+            cur_title = str(meta_cur.get("title") or item.get("book_title") or "").strip()
+            cur_author = " ".join(
+                p for p in (meta_cur.get("first_name"), meta_cur.get("last_name")) if p
+            ).strip() or str(item.get("book_author") or "")
+            book_dir, target, bak_p = lib_store.resolve_library_book_paths(
+                lib_root,
+                author=cur_author,
+                title=cur_title,
+                source_path=src,
+            )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if bool(self._settings.get("backup_source", True)):
+                created_bak = lib_store.ensure_source_backup(src, bak_p)
+                if created_bak is not None:
+                    item["backup_path"] = str(created_bak)
+            item["book_dir"] = str(book_dir)
+        elif save_mode == "overwrite" and src.suffix.lower() in bc.FB2_EXTS:
+            target = src
+        else:
+            target = Path(item["save_target"] or src.with_name(f"{stem}_fixed.fb2"))
+            if target.suffix.lower() != ".fb2":
+                target = src.with_name(f"{stem}_fixed.fb2")
+            target.parent.mkdir(parents=True, exist_ok=True)
+
+        target.write_bytes(full_xml.encode("utf-8"))
+        item["save_target"] = str(target)
+        item["current_full_xml"] = full_xml
+        item["baseline_editor_xml"] = item["editor_xml"]
+        payload = self._build_preview_payload(item)
+        lib_list = self._sync_library_if_tracked(item)
+        out = {"ok": True, "path": str(target), "message": f"Сохранено в {target.name}", "preview": payload}
+        if lib_list is not None:
+            out["library"] = lib_list
+        return out
+
+    def open_item_folder(self, item_id: str) -> dict:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False}
+        target = Path(item.get("save_target") or item["path"])
+        try:
+            _, folder = self._open_path_in_explorer(target, select_file=True)
+            return {"ok": True, "folder": folder}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def open_item_file(self, item_id: str) -> dict:
+        """Открывает итоговую (или исходную) книгу системной программой по умолчанию."""
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        target = Path(item.get("save_target") or item["path"])
+        if not target.is_file():
+            target = Path(item["path"])
+        if not target.is_file():
+            return {"ok": False, "message": "Файл ещё не сохранён на диск"}
+        try:
+            if os.name == "nt":
+                os.startfile(str(target))
+            return {"ok": True, "path": str(target)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    # -- Pre-flight проверка и запуск обработки -----------------------------
+
+    def preflight_check(self, options: dict | None = None) -> dict:
+        if not self._queue:
+            return {
+                "ok": False,
+                "ready": False,
+                "reason": "empty",
+                "title": "Очередь пуста",
+                "message": "Добавьте хотя бы одну книгу (перетащите в окно или нажмите «Файлы»).",
+            }
+
+        opts = options or {}
+        use_ai = bool(opts.get("use_ai", self._settings.get("use_ai", True)))
+        if not use_ai:
+            return {"ok": True, "ready": True, "mode": "lxml"}
+
+        model = (self._settings.get("model") or "").strip()
+        pid = self._current_provider_id()
+        pdef = aip.get_provider_def(pid)
+        api_key = (self._settings.get("api_key") or "").strip()
+        if pdef.get("requires_key") and not api_key:
+            return {
+                "ok": True,
+                "ready": False,
+                "reason": "auth",
+                "title": f"Не указан API-ключ ({pdef['title']})",
+                "message": (
+                    f"Для работы через «{pdef['title']}» нужен API-ключ. "
+                    "Откройте «Настройки → Провайдеры и API», вставьте ключ и нажмите «Проверить»."
+                ),
+            }
+        if not model:
+            return {
+                "ok": True,
+                "ready": False,
+                "reason": "no_model",
+                "title": "Модель ИИ не выбрана",
+                "message": (
+                    "Обработка с ИИ включена, но модель не выбрана. Откройте настройки ИИ "
+                    "и нажмите «Проверить подключение», или выполните базовую очистку без ИИ."
+                ),
+            }
+
+        if not self._connection_state.get("connected"):
+            probe = self.test_connection(timeout=5.0, provider_id=pid)
+            if not probe.get("ok"):
+                kind = probe.get("kind", "offline")
+                title = (
+                    "Ошибка API-ключа"
+                    if kind == "auth"
+                    else "Сервер ИИ не отвечает"
+                )
+                return {
+                    "ok": True,
+                    "ready": False,
+                    "reason": kind,
+                    "title": title,
+                    "message": (
+                        f"{probe.get('message', 'Сервер недоступен')}. "
+                        "Откройте настройки ИИ, чтобы проверить адрес и ключ, либо запустите только базовую очистку."
+                    ),
+                }
+        return {"ok": True, "ready": True, "mode": "ai", "model": self._settings.get("model", "")}
+
+    def start_processing(self, options: dict | None = None, force_lxml: bool = False) -> dict:
+        if self._running:
+            return {"ok": False, "message": "Обработка уже идёт"}
+        if not self._queue:
+            return {"ok": False, "message": "Очередь пуста"}
+
+        opts = options or {}
+        use_ai = bool(opts.get("use_ai", self._settings.get("use_ai", True))) and (not force_lxml)
+        raw_save_mode = str(opts.get("save_mode", self._settings.get("save_mode", "library")) or "library").strip().lower()
+        save_mode = raw_save_mode if raw_save_mode in ("library", "sidecar", "overwrite") else "library"
+        library_dir = opts.get("library_dir", self._settings.get("library_dir"))
+        backup_source = bool(opts.get("backup_source", self._settings.get("backup_source", True)))
+        flags = {
+            "fix_encoding": bool(opts.get("fix_encoding", True)),
+            "fix_structure": bool(opts.get("fix_structure", True)),
+            "fix_typography": bool(opts.get("fix_typography", True)),
+            "ai_metadata": bool(opts.get("ai_metadata", True)),
+            "ai_headings": bool(opts.get("ai_headings", True)),
+            "ai_ocr": bool(opts.get("ai_ocr", True)),
+            "ai_proofread": bool(opts.get("ai_proofread", False)),
+        }
+        provider_id = self._current_provider_id()
+        base_url = aip.normalize_provider_url(provider_id, self._settings.get("base_url", ""))
+        api_key = (self._settings.get("api_key") or "").strip()
+        model = (self._settings.get("model") or "").strip() if use_ai else ""
+        model_pricing = self._current_pricing(provider_id, model)
+        timeout = float(self._settings.get("timeout", 120))
+        batch_size = int(self._settings.get("batch_size", 25))
+        fast_no_think = bool(opts.get("fast_no_think", self._settings.get("fast_no_think", True)))
+        raw_pr_mode = str(opts.get("proofread_mode", self._settings.get("proofread_mode", "smart")) or "smart").lower()
+        proofread_mode = "full" if raw_pr_mode == "full" else "smart"
+        verify_review_edits = bool(opts.get("verify_review_edits", self._settings.get("verify_review_edits", True)))
+        try:
+            ai_concurrency = max(1, min(4, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 1)))))
+        except (TypeError, ValueError):
+            ai_concurrency = 1
+        custom_dictionary = list(opts.get("custom_dictionary", self._settings.get("custom_dictionary", [])) or [])
+
+        enabled_stages = {"encoding", "save"}
+        if flags["fix_structure"] or flags["fix_typography"]:
+            enabled_stages.add("structure")
+        if use_ai and model:
+            if flags["ai_metadata"]:
+                enabled_stages.add("metadata")
+            if flags["ai_headings"]:
+                enabled_stages.add("headings")
+            if flags["ai_ocr"]:
+                enabled_stages.add("ocr")
+            if flags["ai_proofread"]:
+                enabled_stages.add("proofread")
+
+        target_id = str(opts.get("item_id") or "").strip()
+        run_all = bool(opts.get("run_all", False))
+        if target_id and target_id in self._items_by_id:
+            pending = [self._items_by_id[target_id]]
+        elif not target_id and not run_all and self._active_id and self._active_id in self._items_by_id:
+            has_other_non_queued = any(
+                it.get("status") in ("stopped", "done") or bc.has_proofread_checkpoint(Path(it["path"]))
+                for it in self._queue
+                if it["id"] != self._active_id
+            )
+            pending = [self._items_by_id[self._active_id]] if has_other_non_queued else list(self._queue)
+        else:
+            pending = list(self._queue)
+        total = len(pending)
+        self._running = True
+        self._stop_event.clear()
+        self._run_started_at = time.monotonic()
+        expecting_ai_batches = bool(
+            use_ai and model and (flags["ai_headings"] or flags["ai_ocr"] or flags["ai_proofread"])
+        )
+        self._eta.reset(expecting_ai_batches=expecting_ai_batches)
+
+        for it in pending:
+            it["status"] = "pending"
+            it["status_label"] = "Ожидает"
+            it["stage_detail"] = ""
+            it["last_pct"] = 0
+            it["edits"] = []
+            it["logs"] = []
+            it["log_entries"] = []
+            it["stats"] = None
+            it["ai_usage"] = None
+            it.pop("_orig_root_cache", None)
+
+        self._push_event({
+            "type": "run_start",
+            "total": total,
+            "use_ai": bool(use_ai and model),
+            "provider_id": provider_id,
+            "model": model,
+            "pricing": model_pricing,
+            "enabled_stages": sorted(enabled_stages),
+            "queue": [self._serialize_queue_item(it) for it in self._queue],
+        })
+
+        def worker():
+            totals = {
+                "paragraphs_fixed": 0,
+                "headings_found": 0,
+                "ocr_merged": 0,
+                "broken_links_removed": 0,
+                "metadata_restored": 0,
+                "typography_fixed": 0,
+                "text_corrected": 0,
+            }
+            run_usage = bc.FB2RepairEngineV2._empty_usage_totals(
+                model_pricing, model=model, provider_id=provider_id
+            )
+            used_ai_any = False
+            degraded_reason = None
+            last_overall_frac = 0.0
+
+            for idx, item in enumerate(pending):
+                if self._stop_event.is_set():
+                    break
+                item["status"] = "running"
+                item["status_label"] = "В работе…"
+                item["stage_detail"] = "Подготовка…"
+                self._active_id = item["id"]
+                self._push_event({
+                    "type": "file_start",
+                    "item": self._serialize_queue_item(item),
+                    "index": idx,
+                    "total": total,
+                    "enabled_stages": sorted(enabled_stages),
+                })
+
+                def on_log(msg: str, it=item):
+                    it["logs"].append(msg)
+                    self._push_event({"type": "log", "item_id": it["id"], "message": msg})
+
+                def on_progress(frac: float, i=idx, it=item):
+                    nonlocal last_overall_frac
+                    overall = max(0.0, min(1.0, (i + frac) / max(total, 1)))
+                    last_overall_frac = overall
+                    pct_exact = round(overall * 100.0, 1)
+                    pct_int = int(round(overall * 100))
+                    it["last_pct"] = int(round(max(0.0, min(1.0, frac)) * 100))
+                    eta_sec, eta_text = self._eta.estimate(overall)
+                    elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                    self._push_event({
+                        "type": "progress",
+                        "frac": overall,
+                        "pct": pct_int,
+                        "pct_exact": pct_exact,
+                        "elapsed_sec": elapsed,
+                        "eta_sec": eta_sec,
+                        "eta_text": eta_text,
+                    })
+
+                def on_preview(stage: str, xml_text: str, st: dict, highlight_text: str = "", it=item):
+                    it["current_full_xml"] = xml_text
+                    if st.get("original_xml") and not it["original_full_xml"]:
+                        it["original_full_xml"] = st["original_xml"]
+                        it.pop("_orig_root_cache", None)
+                        base_stripped, _ = pv.strip_binaries_for_editor(it["original_full_xml"])
+                        it["baseline_editor_xml"] = base_stripped
+                    stripped, bin_map = pv.strip_binaries_for_editor(xml_text)
+                    it["editor_xml"] = stripped
+                    it["bin_map"] = bin_map
+                    it["stage_detail"] = stage
+                    try:
+                        payload = self._build_preview_payload(it, live_light=True)
+                    except Exception:
+                        payload = None
+                    self._push_event({
+                        "type": "preview",
+                        "item_id": it["id"],
+                        "stage": stage,
+                        "highlight_text": highlight_text,
+                        "preview": payload,
+                    })
+
+                def on_event(ev: dict, it=item):
+                    etype = ev.get("type")
+                    if etype == "batch_done":
+                        self._eta.record_batch(
+                            ev.get("duration", 1.0),
+                            int(ev.get("batch_idx", 1)),
+                            int(ev.get("batch_total", 1)),
+                            stage_id=str(ev.get("stage_id") or ""),
+                        )
+                        eta_sec, eta_text = self._eta.estimate(last_overall_frac)
+                        elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                        self._push_event({
+                            "type": "progress",
+                            "frac": last_overall_frac,
+                            "pct": int(round(last_overall_frac * 100)),
+                            "pct_exact": round(last_overall_frac * 100.0, 1),
+                            "elapsed_sec": elapsed,
+                            "eta_sec": eta_sec,
+                            "eta_text": eta_text,
+                        })
+                        return
+                    if etype == "edit":
+                        conf = str(ev.get("confidence") or "confident")
+                        def_dec = ev.get("decision") or ("pending" if conf == "review" else "accepted")
+                        card = {
+                            "id": f"ed_{len(it['edits']) + 1}",
+                            "kind": ev.get("kind", "edit"),
+                            "category": ev.get("category") or ev.get("kind", "edit"),
+                            "confidence": conf,
+                            "decision": def_dec,
+                            "reason": ev.get("reason") or ev.get("summary", ""),
+                            "summary": ev.get("summary") or ev.get("reason", ""),
+                            "group_key": ev.get("group_key") or "",
+                            "group_label": ev.get("group_label") or "",
+                            "before": ev.get("before", ""),
+                            "after": ev.get("after", ""),
+                            "span_before": ev.get("span_before", ""),
+                            "span_after": ev.get("span_after", ""),
+                            "before_html": ev.get("before_html", ""),
+                            "after_html": ev.get("after_html", ""),
+                            "sentence_before": ev.get("sentence_before", ""),
+                            "sentence_after": ev.get("sentence_after", ""),
+                            "sentence_before_html": ev.get("sentence_before_html", ""),
+                            "sentence_after_html": ev.get("sentence_after_html", ""),
+                            "search_text": ev.get("search_text", ""),
+                            "chapter": ev.get("chapter") or "Общее",
+                            "p_idx": ev.get("p_idx"),
+                            "context_before": ev.get("context_before", ""),
+                            "context_after": ev.get("context_after", ""),
+                            "revertible": bool(ev.get("revertible", False)),
+                        }
+                        it["edits"].append(card)
+                        self._push_event({"type": "edit", "item_id": it["id"], "card": card})
+                        return
+                    if etype == "batch":
+                        self._eta.start_batch(
+                            str(ev.get("stage_id") or ""),
+                            int(ev.get("batch_idx", 1)),
+                            int(ev.get("batch_total", 1)),
+                        )
+                        it["stage_detail"] = f"{ev.get('stage_label', '')}: батч {ev.get('batch_idx')}/{ev.get('batch_total')}"
+                        self._push_event({"type": "batch", "item_id": it["id"], **ev})
+                        eta_sec, eta_text = self._eta.estimate(last_overall_frac)
+                        elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                        self._push_event({
+                            "type": "progress",
+                            "frac": last_overall_frac,
+                            "pct": int(round(last_overall_frac * 100)),
+                            "pct_exact": round(last_overall_frac * 100.0, 1),
+                            "elapsed_sec": elapsed,
+                            "eta_sec": eta_sec,
+                            "eta_text": eta_text,
+                        })
+                        return
+                    if etype == "stats":
+                        st_d = ev.get("stats") or {}
+                        it["stats"] = st_d
+                        live_totals = {
+                            k: totals[k] + int(st_d.get(k, 0) or 0)
+                            for k in totals
+                        }
+                        item_stats = {
+                            "guard_rejected": int(st_d.get("guard_rejected", 0) or 0),
+                            "review_pending": int(st_d.get("review_pending", 0) or 0),
+                            "text_corrected": int(st_d.get("text_corrected", 0) or 0),
+                            "typography_fixed": int(st_d.get("typography_fixed", 0) or 0),
+                        }
+                        self._push_event({
+                            "type": "stats",
+                            "item": self._serialize_queue_item(it),
+                            "totals": live_totals,
+                            "item_stats": item_stats,
+                        })
+                        return
+                    if etype == "usage":
+                        u_snap = {k: v for k, v in ev.items() if k != "type"}
+                        it["ai_usage"] = u_snap
+                        self._push_event({"type": "usage", "item_id": it["id"], **u_snap})
+                        return
+                    if etype == "book_dictionary":
+                        it["book_proper_nouns"] = list(ev.get("names") or [])
+                        return
+                    if etype == "log_entry":
+                        entry = {
+                            "level": str(ev.get("level") or "info"),
+                            "text": str(ev.get("text") or ""),
+                            "detail": str(ev.get("detail") or ""),
+                        }
+                        it.setdefault("log_entries", []).append(entry)
+                        self._push_event({"type": "log_entry", "item_id": it["id"], "entry": entry})
+                        return
+                    if etype == "ai_degraded":
+                        nonlocal degraded_reason
+                        degraded_reason = ev.get("message") or "ИИ отключился"
+                        self._push_event({"type": "ai_degraded", **ev})
+                        return
+                    self._push_event({"item_id": it["id"], **ev})
+
+                engine = bc.FB2RepairEngineV2(
+                    on_log=on_log,
+                    on_progress=on_progress,
+                    stop_event=self._stop_event,
+                    on_preview=on_preview,
+                    on_event=on_event,
+                )
+                try:
+                    stats = engine.process_file(
+                        item["path"],
+                        use_ai=use_ai,
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model,
+                        save_mode=save_mode,
+                        timeout=timeout,
+                        batch_size=batch_size,
+                        fast_no_think=fast_no_think,
+                        proofread_mode=proofread_mode,
+                        verify_review_edits=verify_review_edits,
+                        concurrency=ai_concurrency,
+                        custom_dictionary=custom_dictionary,
+                        library_dir=library_dir,
+                        backup_source=backup_source,
+                        provider_id=provider_id,
+                        model_pricing=model_pricing,
+                        **flags,
+                    )
+                except Exception as exc:
+                    stats = {
+                        "status": "error",
+                        "error": str(exc),
+                        "paragraphs_fixed": 0,
+                        "headings_found": 0,
+                        "ocr_merged": 0,
+                        "broken_links_removed": 0,
+                        "metadata_restored": 0,
+                        "fixed_path": None,
+                        "used_ai": False,
+                    }
+
+                stats.setdefault("elapsed_sec", round(max(0.0, time.monotonic() - self._run_started_at), 1))
+                stats.setdefault("finished_at", time.time())
+                stats.setdefault("save_mode", save_mode)
+                stats.setdefault("fast_no_think", bool(fast_no_think))
+                if stats.get("used_ai"):
+                    stats.setdefault("ai_provider_id", provider_id)
+                    stats.setdefault("ai_model_used", model)
+                item["stats"] = stats
+                item["used_ai"] = bool(stats.get("used_ai"))
+                item["model"] = str(stats.get("ai_model_used") or "")
+                item["ai_provider_id"] = str(stats.get("ai_provider_id") or "")
+                item["proofread_mode"] = str(stats.get("proofread_mode") or "")
+                item["fast_no_think"] = bool(stats.get("fast_no_think", fast_no_think))
+                item["save_mode"] = str(stats.get("save_mode") or save_mode)
+                item["elapsed_sec"] = float(stats.get("elapsed_sec") or 0.0)
+                item["finished_at"] = float(stats.get("finished_at") or time.time())
+                if stats.get("used_ai"):
+                    used_ai_any = True
+                if stats.get("encoding_in"):
+                    item["encoding"] = stats["encoding_in"]
+                if stats.get("fixed_path"):
+                    item["save_target"] = stats["fixed_path"]
+                if stats.get("book_dir"):
+                    item["book_dir"] = stats["book_dir"]
+                if stats.get("backup_path"):
+                    item["backup_path"] = stats["backup_path"]
+                if stats.get("book_title"):
+                    item["book_title"] = stats["book_title"]
+                if stats.get("book_author"):
+                    item["book_author"] = stats["book_author"]
+                if stats.get("result_xml"):
+                    item["current_full_xml"] = stats["result_xml"]
+                    if stats.get("original_xml"):
+                        item["original_full_xml"] = stats["original_xml"]
+                        item.pop("_orig_root_cache", None)
+                        b_strip, _ = pv.strip_binaries_for_editor(stats["original_xml"])
+                        item["baseline_editor_xml"] = b_strip
+                    stripped, bin_map = pv.strip_binaries_for_editor(stats["result_xml"])
+                    item["editor_xml"] = stripped
+                    item["bin_map"] = bin_map
+
+                st_val = stats.get("status")
+                item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
+                item["status_label"] = (
+                    "Готово" if item["status"] == "done" else ("Ошибка" if item["status"] == "error" else "Остановлено")
+                )
+                item["stage_detail"] = (
+                    f"Сохранено → {Path(stats['fixed_path']).name}"
+                    if stats.get("fixed_path")
+                    else (stats.get("error") or item["status_label"])
+                )
+                for k in totals:
+                    totals[k] += int(stats.get(k, 0) or 0)
+                st_u = stats.get("ai_usage")
+                if isinstance(st_u, dict):
+                    item["ai_usage"] = dict(st_u)
+                    run_usage["prompt_tokens"] += int(st_u.get("prompt_tokens") or 0)
+                    run_usage["completion_tokens"] += int(st_u.get("completion_tokens") or 0)
+                    run_usage["cached_tokens"] += int(st_u.get("cached_tokens") or 0)
+                    run_usage["reasoning_tokens"] += int(st_u.get("reasoning_tokens") or 0)
+                    run_usage["total_tokens"] = run_usage["prompt_tokens"] + run_usage["completion_tokens"]
+                    run_usage["requests"] += int(st_u.get("requests") or 0)
+                    if st_u.get("estimated"):
+                        run_usage["estimated"] = True
+                    run_usage["cost_usd"] = aip.calculate_cost_usd(
+                        run_usage["prompt_tokens"],
+                        run_usage["completion_tokens"],
+                        model_pricing,
+                        cached_tokens=run_usage["cached_tokens"],
+                    )
+
+                try:
+                    final_preview = self._build_preview_payload(item)
+                except Exception:
+                    final_preview = None
+
+                if item["status"] in ("done", "stopped"):
+                    try:
+                        self._save_item_to_library(
+                            item,
+                            model=str(stats.get("ai_model_used") or model or ""),
+                            save_mode=save_mode,
+                        )
+                    except Exception:
+                        pass
+
+                self._push_event({
+                    "type": "file_done",
+                    "item": self._serialize_queue_item(item),
+                    "totals": dict(totals),
+                    "ai_usage": item.get("ai_usage"),
+                    "preview": final_preview,
+                    "library": self._list_library(),
+                })
+
+            stopped = self._stop_event.is_set()
+            elapsed = int(max(0, time.monotonic() - self._run_started_at))
+            self._running = False
+            self._push_event({
+                "type": "run_done",
+                "stopped": stopped,
+                "pct": int(round(last_overall_frac * 100)),
+                "used_ai": used_ai_any,
+                "provider_id": provider_id,
+                "model": model if used_ai_any else "",
+                "requested_ai": bool(use_ai),
+                "degraded_reason": degraded_reason,
+                "totals": dict(totals),
+                "ai_usage": dict(run_usage),
+                "elapsed_sec": elapsed,
+                "library": self._list_library(),
+            })
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True}
+
+    def stop_processing(self) -> dict:
+        if self._running:
+            self._stop_event.set()
+            return {"ok": True}
+        return {"ok": False}
+
+
+# ---------------------------------------------------------------------------
+# Запуск WebView2-окна и --self-test
+# ---------------------------------------------------------------------------
+
+def _run_self_test(report_path: str | None = None) -> int:
+    checks: list[str] = []
+    result = {
+        "ok": False,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "webview_ready": False,
+        "checks": checks,
+        "error": None,
+    }
+    try:
+        import webview  # noqa: F401
+
+        result["webview_ready"] = True
+        checks.append("webview_import_ok")
+
+        assets_dir = get_assets_dir()
+        assert (assets_dir / "index.html").is_file(), f"missing index.html in {assets_dir}"
+        assert (assets_dir / "styles.css").is_file(), "missing styles.css"
+        assert (assets_dir / "app.js").is_file(), "missing app.js"
+        checks.append("assets_ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "settings.json"
+            bridge = WebBridge(config_path=cfg_path)
+            st = bridge.save_settings({"api_key": "test-key", "timeout": 150, "batch_size": 20})
+            assert st["settings"]["timeout"] == 150 and st["settings"]["batch_size"] == 20
+            assert json.loads(cfg_path.read_text(encoding="utf-8"))["api_key"] == "test-key"
+            checks.append("settings_persist_ok")
+
+            sample_xml = (
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+                'xmlns:l="http://www.w3.org/1999/xlink">\n'
+                '  <description><title-info><book-title>Тест v2</book-title></title-info></description>\n'
+                '  <body>\n'
+                '    <section><title><p>Глава 1</p></title>\n'
+                '      <p><p>Вложенный текст</p> и <a l:href="#missing">ссылка</a>.</p>\n'
+                '    </section>\n'
+                '    <binary id="c.png" content-type="image/png">QUJD</binary>\n'
+                '  </body>\n'
+                '</FictionBook>\n'
+            )
+            src = tmp_dir / "probe.fb2"
+            src.write_text(sample_xml, encoding="utf-8")
+            add_res = bridge.add_paths([str(src)])
+            assert add_res["added"] == 1 and add_res["preview"]["validation"]["ok"] is True
+            checks.append("bridge_add_preview_ok")
+
+            pf = bridge.preflight_check({"use_ai": True})
+            assert pf["ready"] is False and pf["reason"] == "no_model"
+            checks.append("preflight_ok")
+
+            bridge.start_processing({"use_ai": False, "save_mode": "sidecar"}, force_lxml=True)
+            t_end = time.monotonic() + 15.0
+            events = []
+            done = False
+            while time.monotonic() < t_end and not done:
+                for ev in bridge.poll_events():
+                    events.append(ev)
+                    if ev.get("type") == "run_done":
+                        done = True
+                time.sleep(0.05)
+            assert done, "worker did not finish in time"
+            assert any(ev.get("type") == "edit" and ev["card"].get("before") for ev in events)
+            checks.append("web_bridge_ok")
+
+            item_id = add_res["active_id"]
+            meta_res = bridge.apply_metadata(item_id, "Новое Название v2", "Иван", "Иванов")
+            assert "Новое Название v2" in meta_res["reader_html"]
+            save_res = bridge.save_item_edits(item_id)
+            assert save_res["ok"] and "QUJD" in Path(save_res["path"]).read_text(encoding="utf-8")
+            checks.append("save_binary_ok")
+
+        result["ok"] = True
+        return 0
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return 1
+    finally:
+        if report_path:
+            try:
+                Path(report_path).write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+
+def run_web_app() -> int:
+    """Запускает главное окно FB2 Repair Studio v2 на движке Edge WebView2."""
+    import webview
+    from webview.dom import DOMEventHandler
+
+    settings_path = bc.get_user_settings_path(legacy_dir=ROOT_DIR)
+    bridge = WebBridge(config_path=settings_path)
+    assets_dir = get_assets_dir()
+    index_url = (assets_dir / "index.html").as_uri()
+
+    window = webview.create_window(
+        "FB2 Repair Studio",
+        url=index_url,
+        js_api=bridge,
+        width=1360,
+        height=860,
+        min_size=(1040, 680),
+        background_color="#F8F8F9",
+        text_select=True,
+    )
+    bridge.attach_window(window)
+
+    def on_closing():
+        bridge._stop_event.set()
+        bridge.save_settings({})
+
+    def on_closed():
+        t = threading.Timer(1.2, lambda: os._exit(0))
+        t.daemon = True
+        t.start()
+
+    def on_loaded(win):
+        def handle_dragover(_e):
+            return
+
+        def handle_drop(event):
+            try:
+                files = (event or {}).get("dataTransfer", {}).get("files", [])
+                paths = [
+                    f.get("pywebviewFullPath")
+                    for f in files
+                    if isinstance(f, dict) and f.get("pywebviewFullPath")
+                ]
+                if paths:
+                    res = bridge.add_paths(paths)
+                    bridge._push_event({"type": "queue_dropped", **res})
+            except Exception:
+                pass
+
+        try:
+            win.dom.document.events.dragover += DOMEventHandler(handle_dragover, True, False)
+            win.dom.document.events.drop += DOMEventHandler(handle_drop, True, True)
+        except Exception:
+            pass
+
+    window.events.closing += on_closing
+    window.events.closed += on_closed
+
+    ico = get_icon_path()
+    start_kw = {"gui": "edgechromium"}
+    if ico is not None:
+        start_kw["icon"] = str(ico)
+    webview.start(on_loaded, window, **start_kw)
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            try:
+                stream.flush()
+            except Exception:
+                pass
+    os._exit(0)
+    return 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args and args[0] == "--self-test":
+        report = args[1] if len(args) > 1 else None
+        return _run_self_test(report)
+    return run_web_app()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
