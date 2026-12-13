@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Версия релиза (например, 2.3.1). Должна совпадать с APP_VERSION."
+        description: "Версия релиза (например, 2.3.2). Должна совпадать с APP_VERSION."
         required: false
         type: string
 
@@ -41,6 +41,23 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt "PyInstaller==6.22.3"
+
+      - name: Verify Python / pythonnet compatibility
+        shell: pwsh
+        run: |
+          $code = @'
+          import importlib.metadata as m
+          import sys
+          pyv = sys.version_info[:2]
+          assert (3, 11) <= pyv < (3, 16), f"Неподдерживаемая версия Python: {sys.version}"
+          for pkg in ("pywebview", "pythonnet", "clr_loader"):
+              print(pkg, m.version(pkg))
+          assert m.version("pythonnet") == "3.2.1", m.version("pythonnet")
+          assert m.version("clr_loader") == "0.3.1", m.version("clr_loader")
+          assert m.version("pywebview") == "6.2.1", m.version("pywebview")
+          print("Python/pythonnet compatibility OK:", sys.version.split()[0])
+          '@
+          python -c $code
 
       - name: Determine and validate version
         id: version
@@ -78,6 +95,43 @@ jobs:
       - name: Build onedir app
         shell: pwsh
         run: python studio_v2/build_v2_exe.py --name "${{ steps.version.outputs.exe_name }}" --onedir
+
+      - name: Verify .NET packaging and run CLR smoke test
+        shell: pwsh
+        run: |
+          $exeName = "${{ steps.version.outputs.exe_name }}"
+          $appDir = Join-Path $PWD "studio_v2/$exeName"
+          $exe = Join-Path $appDir "$exeName.exe"
+          if (-not (Test-Path $exe)) { throw "Не найден собранный EXE: $exe" }
+          $configPath = Join-Path $appDir "$exeName.exe.config"
+          if (-not (Test-Path $configPath)) { throw "Нет манифеста .NET рядом с EXE: $configPath" }
+          [xml]$cfg = Get-Content $configPath -Raw -Encoding UTF8
+          $enabled = $cfg.configuration.runtime.loadFromRemoteSources.enabled
+          if ($enabled -ne "true") { throw "В $configPath не включён loadFromRemoteSources (enabled=$enabled)" }
+          $internal = Join-Path $appDir "_internal"
+          $runtimeDll = Get-ChildItem $internal -Recurse -Filter "Python.Runtime.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $runtimeDll) { throw "Python.Runtime.dll не найден в _internal" }
+          Write-Host "Python.Runtime.dll: $($runtimeDll.FullName)"
+          # Воспроизводим скачанный из браузера ZIP: помечаем ключевые DLL Zone.Identifier.
+          $motwText = "[InternetShortcut]`r`nURL=https://example.invalid/release.zip`r`nZoneId=3`r`n"
+          $marked = @($runtimeDll.FullName)
+          $clrDlls = Get-ChildItem (Join-Path $internal "clr_loader") -Recurse -Filter "*.dll" -ErrorAction SilentlyContinue
+          foreach ($dll in $clrDlls) { $marked += $dll.FullName }
+          foreach ($dllPath in $marked) {
+            Set-Content -LiteralPath "${dllPath}:Zone.Identifier" -Value $motwText -Encoding Ascii -Force
+          }
+          Write-Host "Помечено Zone.Identifier файлов: $($marked.Count)"
+          $report = Join-Path $env:RUNNER_TEMP "fb2-smoke-test.json"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", $report -Wait -PassThru -WindowStyle Hidden
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path $report) { Get-Content $report }
+            throw "CLR smoke-test завершился с кодом $($proc.ExitCode)"
+          }
+          Get-Content $report
+          $smoke = Get-Content $report -Raw -Encoding UTF8 | ConvertFrom-Json
+          if (-not $smoke.ok) { throw "CLR smoke-test сообщил ok=false" }
+          if (Test-Path "${runtimeDll}:Zone.Identifier") { throw "Zone.Identifier не снят приложением с Python.Runtime.dll" }
+          Write-Host "CLR smoke-test OK (Zone.Identifier снят, winforms загрузился)"
 
       - name: Self-test built app
         shell: pwsh

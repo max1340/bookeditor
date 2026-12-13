@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import base64
 import email.utils
+import json
 import os
 import sys
 import tempfile
 import time
 import unittest
 import zipfile
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -386,8 +388,89 @@ class ReleaseBuildTests(unittest.TestCase):
             "sha256sums.txt",
             "softprops/action-gh-release@v2",
             "run_tests_v2.py",
+            "Python.Runtime.dll",
+            ".exe.config",
+            "--smoke-test",
+            "Zone.Identifier",
+            "loadFromRemoteSources",
         ):
             self.assertIn(needle, workflow)
+
+    def test_build_command_collects_dotnet_runtime(self):
+        cmd = builder._build_command("FB2RepairStudio_v2.3.2", "--onedir")
+        for pkg in ("webview", "pythonnet", "clr_loader"):
+            idx = cmd.index(pkg)
+            self.assertEqual(cmd[idx - 1], "--collect-all")
+
+    def test_exe_config_written_next_to_exe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "FB2-Repair-Studio.exe"
+            exe.write_bytes(b"MZ")
+            config = builder.write_exe_config(exe)
+            self.assertEqual(config.name, "FB2-Repair-Studio.exe.config")
+            self.assertEqual(config.parent, exe.parent)
+            text = config.read_text(encoding="utf-8")
+            self.assertIn('<loadFromRemoteSources enabled="true"/>', text)
+            root = etree.fromstring(text.encode("utf-8"))
+            self.assertEqual(root.tag, "configuration")
+
+    def test_zone_identifier_strip_runs_before_webview_import(self):
+        text = (STUDIO_DIR / "web_ui.py").read_text(encoding="utf-8")
+        strip_idx = text.index("def _strip_windows_zone_identifier")
+        call_idx = text.index("_strip_windows_zone_identifier()", strip_idx + 10)
+        import_idx = text.index("import webview")
+        self.assertLess(strip_idx, import_idx)
+        self.assertLess(call_idx, import_idx)
+        self.assertIn("Zone.Identifier", text[strip_idx:call_idx])
+        self.assertIn("--smoke-test", text)
+        self.assertIn("webview.platforms.winforms", text)
+
+    def test_strip_removes_only_dotnet_dll_marks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            expected = []
+            for rel in (
+                "pythonnet/runtime/Python.Runtime.dll",
+                "clr_loader/ffi/dlls/amd64/ClrLoader.dll",
+                "webview/platforms/WinForms.dll",
+            ):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"MZ")
+                expected.append(p)
+            other = root / "lxml" / "etree.dll"
+            other.parent.mkdir(parents=True, exist_ok=True)
+            other.write_bytes(b"MZ")
+
+            removed: list[str] = []
+
+            def fake_remove(path):
+                removed.append(str(path))
+                raise FileNotFoundError(path)
+
+            with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "_MEIPASS", str(root), create=True), \
+                mock.patch.object(wu.os, "remove", side_effect=fake_remove):
+                wu._strip_windows_zone_identifier()
+
+            self.assertEqual(len(removed), len(expected))
+            for p in expected:
+                self.assertIn(f"{p}:Zone.Identifier", removed)
+            self.assertTrue(all("lxml" not in r for r in removed))
+
+    def test_smoke_test_loads_clr_winforms_backend(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows .NET backend")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "smoke.json"
+            code = wu._run_smoke_test(str(report))
+            self.assertEqual(code, 0)
+            data = json.loads(report.read_text(encoding="utf-8"))
+            self.assertTrue(data["ok"], data)
+            self.assertIn("python_runtime_dll_found", data["checks"])
+            self.assertIn("clr_import_ok", data["checks"])
+            self.assertIn("winforms_backend_ok", data["checks"])
 
     def test_frontend_checkpoint_block_contract(self):
         app_js = (STUDIO_DIR / "web_assets" / "app.js").read_text(encoding="utf-8")

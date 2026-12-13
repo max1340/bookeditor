@@ -18,6 +18,24 @@ ROOT_DIR = STUDIO_DIR.parent
 
 DEFAULT_EXE_NAME = "FB2RepairStudio_v2"
 
+# .NET Framework по умолчанию отказывается загружать сборки из «недоверенной»
+# зоны (Mark of the Web после распаковки скачанного ZIP). Этот манифест рядом
+# с EXE разрешает загрузку DLL из pythonnet/clr_loader в любом случае.
+DOTNET_EXE_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <loadFromRemoteSources enabled="true"/>
+  </runtime>
+</configuration>
+"""
+
+
+def write_exe_config(exe_path: Path) -> Path:
+    """Пишет <имя_exe>.exe.config рядом с EXE и возвращает его путь."""
+    config_path = Path(str(exe_path) + ".config")
+    config_path.write_text(DOTNET_EXE_CONFIG, encoding="utf-8")
+    return config_path
+
 
 def _exe_name(argv: list[str]) -> str:
     """Имя итогового файла: --name FB2RepairStudio_v2.3.0 собирает отдельную версию, не трогая прежний EXE."""
@@ -134,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
         if not exe_path.is_file() or not (dist_dir / "_internal").is_dir():
             print("Onedir-сборка не создана!")
             return 1
+        config_path = write_exe_config(exe_path)
+        if not config_path.is_file():
+            print(f"Не создан манифест .NET: {config_path}")
+            return 1
         total_size = sum(p.stat().st_size for p in dist_dir.rglob("*") if p.is_file())
         artifact_path = dist_dir
     else:
@@ -141,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         if not exe_path.is_file():
             print("EXE не создан!")
             return 1
+        write_exe_config(exe_path)
         total_size = exe_path.stat().st_size
         artifact_path = exe_path
 

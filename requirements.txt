@@ -3,5 +3,7 @@ lxml>=4.9.0
 charset-normalizer>=3.0.0
 openai>=1.30.0
 Pillow>=10.0
-pywebview>=5.0
+pywebview==6.2.1
+pythonnet==3.2.1
+clr_loader==0.3.1
 pymorphy3>=2.0

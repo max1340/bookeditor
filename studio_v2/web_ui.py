@@ -19,8 +19,49 @@ import urllib.parse
 import webbrowser
 from pathlib import Path
 
-from lxml import etree
-from PIL import Image
+
+def _strip_windows_zone_identifier() -> None:
+    """Снимает Mark of the Web с .NET DLL до импорта webview/clr/pythonnet.
+
+    DLL, скачанные из браузера внутри ZIP, помечаются Zone.Identifier;
+    .NET Framework отказывается загружать такие сборки как удалённые
+    (Failed to resolve Python.Runtime.Loader.Initialize). Функция обязана
+    вызываться до любых импортов webview/clr и никогда не падавать.
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        roots: list[Path] = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            roots.append(Path(meipass))
+        try:
+            roots.append(Path(sys.executable).resolve().parent / "_internal")
+        except Exception:
+            pass
+        seen: set[str] = set()
+        for root in roots:
+            for sub in ("pythonnet", "clr_loader", "webview"):
+                base = root / sub
+                if not base.is_dir():
+                    continue
+                for dll_path in base.rglob("*.dll"):
+                    key = str(dll_path).lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    try:
+                        os.remove(f"{dll_path}:Zone.Identifier")
+                    except (FileNotFoundError, PermissionError, OSError):
+                        pass
+    except Exception:
+        pass
+
+
+_strip_windows_zone_identifier()
+
+from lxml import etree  # noqa: E402
+from PIL import Image  # noqa: E402
 
 STUDIO_DIR = Path(__file__).resolve().parent
 ROOT_DIR = STUDIO_DIR.parent
@@ -3053,12 +3094,90 @@ class WebBridge:
 # Запуск WebView2-окна и --self-test
 # ---------------------------------------------------------------------------
 
+def _find_python_runtime_dll() -> Path | None:
+    """Ищет упакованный Python.Runtime.dll (frozen-сборка или site-packages)."""
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    try:
+        roots.append(Path(sys.executable).resolve().parent / "_internal")
+    except Exception:
+        pass
+    for root in roots:
+        direct = root / "pythonnet" / "runtime" / "Python.Runtime.dll"
+        if direct.is_file():
+            return direct
+        for cand in sorted(root.rglob("Python.Runtime.dll")) if root.is_dir() else []:
+            return cand
+    try:
+        import pythonnet
+
+        cand = Path(pythonnet.__file__).resolve().parent / "runtime" / "Python.Runtime.dll"
+        if cand.is_file():
+            return cand
+    except Exception:
+        pass
+    return None
+
+
+def _run_smoke_test(report_path: str | None = None) -> int:
+    """Короткая проверка загрузки .NET: import clr + webview.platforms.winforms.
+
+    Именно на этом пути падает релиз с Zone.Identifier на DLL из ZIP:
+    clr_loader не может разрешить Python.Runtime.Loader.Initialize.
+    """
+    checks: list[str] = []
+    result = {
+        "ok": False,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "python_version": sys.version.split()[0],
+        "checks": checks,
+        "error": None,
+    }
+    try:
+        runtime_dll = _find_python_runtime_dll()
+        assert runtime_dll is not None, "Python.Runtime.dll не найден в сборке"
+        result["python_runtime_dll"] = str(runtime_dll)
+        checks.append("python_runtime_dll_found")
+
+        # Остались ли отметки загрузки из интернета (информационно: при наличии
+        # .exe.config с loadFromRemoteSources загрузка работает и с ними).
+        result["zone_identifier_remaining"] = bool(
+            os.path.exists(f"{runtime_dll}:Zone.Identifier")
+        )
+
+        import clr  # noqa: F401
+
+        checks.append("clr_import_ok")
+
+        import webview.platforms.winforms  # noqa: F401
+
+        checks.append("winforms_backend_ok")
+
+        result["ok"] = True
+        return 0
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return 1
+    finally:
+        if report_path:
+            try:
+                Path(report_path).write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+
 def _run_self_test(report_path: str | None = None) -> int:
     checks: list[str] = []
     result = {
         "ok": False,
         "frozen": bool(getattr(sys, "frozen", False)),
         "webview_ready": False,
+        "clr_ready": False,
         "checks": checks,
         "error": None,
     }
@@ -3067,6 +3186,14 @@ def _run_self_test(report_path: str | None = None) -> int:
 
         result["webview_ready"] = True
         checks.append("webview_import_ok")
+
+        if sys.platform == "win32":
+            # Полная загрузка .NET-backend: ловит Zone.Identifier и битую упаковку pythonnet.
+            import clr  # noqa: F401
+            import webview.platforms.winforms  # noqa: F401
+
+            result["clr_ready"] = True
+            checks.append("clr_winforms_ok")
 
         assets_dir = get_assets_dir()
         assert (assets_dir / "index.html").is_file(), f"missing index.html in {assets_dir}"
@@ -3236,6 +3363,9 @@ def main() -> int:
     if args and args[0] == "--self-test":
         report = args[1] if len(args) > 1 else None
         return _run_self_test(report)
+    if args and args[0] == "--smoke-test":
+        report = args[1] if len(args) > 1 else None
+        return _run_smoke_test(report)
     return run_web_app()
 
 

@@ -47,21 +47,27 @@ python studio_v2\web_ui.py
 
 Готовый бинарник собирается в `studio_v2\FB2RepairStudio_v2.exe`.
 
-Отдельная версия для распространения (2.3.1) собирается с явным именем — прежние файлы не перезаписываются:
+Отдельная версия для распространения (2.3.2) собирается с явным именем — прежние файлы не перезаписываются:
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.1
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.2
 ```
 
-Результат: `studio_v2\FB2RepairStudio_v2.3.1.exe`.
+Результат: `studio_v2\FB2RepairStudio_v2.3.2.exe`.
 
 Публичный Windows-релиз собирается в режиме `--onedir` (папка с `_internal`, меньше ложных срабатываний Defender):
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.1 --onedir
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.2 --onedir
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) запускается по тегу `v*` или вручную: проверяет тесты, собирает onedir на `windows-latest` с Python 3.14.x, пакует `FB2-Repair-Studio-v{version}-win64.zip`, создаёт `sha256sums.txt` и публикует оба файла в GitHub Release. OTA-обновление по одному нажатию «Скачать и обновить» скачивает архив во временный файл, обязательно проверяет SHA-256 и целостность ZIP, затем внешний установщик ждёт закрытия приложения, заменяет всю папку (включая `_internal`), проверяет новую версию через `--self-test`, запускает её и при ошибке откатывает предыдущую версию. Настройки, библиотека и чекпоинты хранятся в `%APPDATA%\FB2RepairStudio` и не заменяются.
+
+Рядом с EXE в релиз кладётся `<имя>.exe.config` с `loadFromRemoteSources`, а приложение при старте снимает `Zone.Identifier` с DLL pythonnet/clr_loader/webview: иначе после распаковки скачанного из браузера ZIP .NET Framework отказывается загружать `Python.Runtime.dll`. CI перед публикацией помечает DLL меткой Mark of the Web и прогоняет `--smoke-test` (импорт `clr` и `webview.platforms.winforms`), поэтому битая сборка в релиз не попадёт.
+
+### Что нового в 2.3.2
+
+- **Исправлен запуск релиза после скачивания ZIP из браузера**: `Failed to resolve Python.Runtime.Loader.Initialize` больше не возникает — манифест `.NET`, очистка `Zone.Identifier` при старте и обязательный CLR smoke-тест в CI.
 
 ### Что нового в 2.3.1
 
