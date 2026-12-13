@@ -1,0 +1,208 @@
+/* FB2 Repair Studio 2.3: доработки вёрстки и новых блоков. Светлая монохромная палитра основного файла. */
+
+:root {
+  --review-w: 1160px;
+}
+
+/* Смета до запуска: отдельной строкой над кнопками, а не в сетке кнопок.
+   Классы с display на самих блоках сметы не задаём: у них есть .hidden. */
+.sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.sidebar-run-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-2);
+}
+.run-cost-box {
+  padding: 0 2px;
+}
+.run-cost-text {
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+.run-cost-warn {
+  margin-bottom: 0;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--ink-2);
+  border-radius: var(--radius-sm);
+}
+
+/* Карточка прогресса: счётчики правок переносятся, а не обрезаются */
+.proc-det-counts {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.proc-det-counts > span {
+  white-space: nowrap;
+}
+
+/* Карточки провайдеров: описание целиком, до двух строк */
+.provider-card-desc {
+  white-space: normal;
+  overflow: hidden;
+  text-overflow: clip;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* Экран ревью: единая ширина шапки, фильтров и списка */
+.review-nav-bar,
+.edits-toolbar,
+.edits-group-bar,
+.edits-feed {
+  padding-left: max(var(--sp-6), calc((100% - var(--review-w)) / 2));
+  padding-right: max(var(--sp-6), calc((100% - var(--review-w)) / 2));
+}
+.edits-feed-inner {
+  max-width: var(--review-w);
+}
+
+/* Список моделей: рекомендуемые сверху */
+.qm-section-head {
+  padding: 6px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+}
+.qm-section-divider {
+  height: 1px;
+  margin: 4px 10px;
+  background: var(--border);
+}
+.qm-role {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.qm-item.is-recommended .qm-item-id {
+  font-weight: 600;
+}
+
+/* Подсказка «Как получить ключ?» */
+.key-help-wrap {
+  margin-top: 2px;
+}
+.link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.link-btn:hover {
+  color: var(--ink);
+}
+.key-help-pop {
+  margin-top: 8px;
+  padding: 12px 14px;
+  max-width: 420px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+}
+.key-help-title {
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.key-help-steps {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.key-help-steps li + li {
+  margin-top: 4px;
+}
+
+/* Блок «Диагностика» в расширенных настройках */
+.diag-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Сохранённый прогресс в карточке книги: спокойный монохромный блок */
+.q-ckpt-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 7px 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.q-ckpt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.q-ckpt-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+.q-ckpt-btn:hover {
+  background: var(--bg-subtle);
+}
+.q-ckpt-btn.is-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg-surface);
+}
+.q-ckpt-btn.is-primary:hover {
+  opacity: 0.88;
+}

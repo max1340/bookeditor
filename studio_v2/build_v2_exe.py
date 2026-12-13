@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Сборка автономного FB2RepairStudio_v2.exe (WebView2) в папке studio_v2."""
+"""Сборка FB2RepairStudio_v2.exe (WebView2) в папке studio_v2.
+
+По умолчанию сохраняется прежний локальный ``--onefile``. Для публичного
+Windows-релиза GitHub Actions использует ``--onedir``.
+"""
 
 from __future__ import annotations
 
@@ -12,26 +16,38 @@ STUDIO_DIR = Path(__file__).resolve().parent
 ROOT_DIR = STUDIO_DIR.parent
 
 
-def main() -> int:
+DEFAULT_EXE_NAME = "FB2RepairStudio_v2"
+
+
+def _exe_name(argv: list[str]) -> str:
+    """Имя итогового файла: --name FB2RepairStudio_v2.3.0 собирает отдельную версию, не трогая прежний EXE."""
+    if "--name" in argv:
+        idx = argv.index("--name")
+        if idx + 1 < len(argv) and argv[idx + 1].strip():
+            return argv[idx + 1].strip()
+    return DEFAULT_EXE_NAME
+
+
+def _build_mode(argv: list[str]) -> str:
+    return "--onedir" if "--onedir" in argv else "--onefile"
+
+
+def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
     assets_dir = STUDIO_DIR / "web_assets"
-    build_dir = STUDIO_DIR / "build"
+    schemas_dir = STUDIO_DIR / "schemas"
+    build_dir = STUDIO_DIR / "build" / exe_name
     entry = STUDIO_DIR / "web_ui.py"
     icon = ROOT_DIR / "app_icon.ico"
-
-    if not assets_dir.is_dir():
-        print(f"Не найдены web_assets: {assets_dir}")
-        return 1
-
     cmd = [
         sys.executable,
         "-m",
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onefile",
+        mode,
         "--windowed",
         "--name",
-        "FB2RepairStudio_v2",
+        exe_name,
         "--distpath",
         str(STUDIO_DIR),
         "--workpath",
@@ -44,6 +60,8 @@ def main() -> int:
         str(ROOT_DIR),
         "--add-data",
         f"{assets_dir};web_assets",
+        "--add-data",
+        f"{schemas_dir};schemas",
         "--collect-all",
         "webview",
         "--collect-all",
@@ -65,6 +83,10 @@ def main() -> int:
         "--hidden-import",
         "app_meta",
         "--hidden-import",
+        "diagnostics",
+        "--hidden-import",
+        "fb2_schema",
+        "--hidden-import",
         "updater",
         "--hidden-import",
         "bottle",
@@ -82,21 +104,50 @@ def main() -> int:
     if icon.is_file():
         cmd.extend(["--icon", str(icon)])
     cmd.append(str(entry))
+    return cmd
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    exe_name = _exe_name(args)
+    mode = _build_mode(args)
+    assets_dir = STUDIO_DIR / "web_assets"
+    schemas_dir = STUDIO_DIR / "schemas"
+    build_dir = STUDIO_DIR / "build" / exe_name
+
+    if not assets_dir.is_dir():
+        print(f"Не найдены web_assets: {assets_dir}")
+        return 1
+    if not (schemas_dir / "FictionBook.xsd").is_file():
+        print(f"Не найдена схема FictionBook: {schemas_dir / 'FictionBook.xsd'}")
+        return 1
+
+    cmd = _build_command(exe_name, mode)
     print("Запуск PyInstaller:", " ".join(cmd))
     proc = subprocess.run(cmd, check=False)
     if proc.returncode != 0:
         return proc.returncode
 
-    exe_path = STUDIO_DIR / "FB2RepairStudio_v2.exe"
-    if not exe_path.is_file():
-        print("EXE не создан!")
-        return 1
+    if mode == "--onedir":
+        dist_dir = STUDIO_DIR / exe_name
+        exe_path = dist_dir / f"{exe_name}.exe"
+        if not exe_path.is_file() or not (dist_dir / "_internal").is_dir():
+            print("Onedir-сборка не создана!")
+            return 1
+        total_size = sum(p.stat().st_size for p in dist_dir.rglob("*") if p.is_file())
+        artifact_path = dist_dir
+    else:
+        exe_path = STUDIO_DIR / f"{exe_name}.exe"
+        if not exe_path.is_file():
+            print("EXE не создан!")
+            return 1
+        total_size = exe_path.stat().st_size
+        artifact_path = exe_path
 
     if build_dir.is_dir():
         shutil.rmtree(build_dir, ignore_errors=True)
 
-    print(f"Успешно собран: {exe_path} ({exe_path.stat().st_size / (1024 * 1024):.1f} МБ)")
+    print(f"Успешно собран: {artifact_path} ({total_size / (1024 * 1024):.1f} МБ)")
     return 0
 
 

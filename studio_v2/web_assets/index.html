@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FB2 Repair Studio</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles-v23.css">
 </head>
 <body>
   <div class="app-shell">
@@ -151,7 +152,7 @@
               <button class="preset-opt" data-preset="typo" type="button">
                 <span class="preset-opt-title-row">
                   <span class="preset-opt-title">Только типографика</span>
-                  <span class="preset-opt-desc">Без нейросети: тире, кавычки, пробелы и структура</span>
+                  <span class="preset-opt-desc">Работает сразу офлайн, без ключа и нейросети</span>
                 </span>
                 <span class="preset-opt-dot" aria-hidden="true"></span>
               </button>
@@ -262,6 +263,11 @@
         </section>
 
         <footer class="sidebar-footer">
+          <div id="run-cost-box" class="run-cost-box hidden" aria-live="polite">
+            <div id="run-cost-text" class="run-cost-text tabular"></div>
+            <div id="run-cost-warn" class="run-cost-warn hidden"></div>
+          </div>
+          <div class="sidebar-run-actions">
           <button id="btn-run" class="btn btn-primary btn-run" type="button">
             <span id="btn-run-fill" class="btn-run-fill"></span>
             <span class="btn-run-inner">
@@ -279,6 +285,7 @@
             </svg>
             <span>Остановить</span>
           </button>
+          </div>
         </footer>
       </aside>
 
@@ -302,7 +309,7 @@
               <div id="hero-presets" class="hero-presets">
                 <button class="preset-chip is-active" data-preset="fast" type="button" title="Очистка символов, оформление текста и быстрая вычитка спорных абзацев с ИИ">Быстрая починка</button>
                 <button class="preset-chip" data-preset="full" type="button" title="Полная вычитка всей книги с двойной проверкой ИИ, поиском глав и склейкой строк">Полная с ИИ</button>
-                <button class="preset-chip" data-preset="typo" type="button" title="Тире, кавычки, пробелы и структура разметки без обращения к нейросети">Только типографика</button>
+                <button class="preset-chip" data-preset="typo" type="button" title="Работает сразу офлайн: тире, кавычки, пробелы и структура. Ключ API и нейросеть не нужны">Только типографика</button>
               </div>
             </div>
 
@@ -429,7 +436,7 @@
                   </div>
                   <div class="proc-det-cell">
                     <div class="proc-det-label">Правки</div>
-                    <div id="proc-det-edits" class="proc-det-val tabular">Пока нет</div>
+                    <div id="proc-det-edits" class="proc-det-val proc-det-counts tabular">Пока нет</div>
                   </div>
                   <div id="proc-det-cost-cell" class="proc-det-cell">
                     <div class="proc-det-label">Токены</div>
@@ -564,11 +571,11 @@
           <div id="review-nav-bar" class="review-nav-bar">
             <div id="review-main-nav" class="review-nav-left">
               <div id="tabbar" class="seg-group" role="tablist" aria-label="Режим просмотра правок">
-                <button class="tab-btn seg-btn is-active" data-tab="edits" type="button">
+                <button class="tab-btn seg-btn is-active" data-tab="edits" type="button" title="Список: число карточек правок (принятые, отклонённые и спорные)">
                   <span>Список</span>
                   <span id="tab-edits-badge" class="seg-badge tabular">0</span>
                 </button>
-                <button class="tab-btn seg-btn" data-tab="reader" type="button">
+                <button class="tab-btn seg-btn" data-tab="reader" type="button" title="В тексте: число абзацев, которые отличаются от исходника">
                   <span>В тексте</span>
                   <span id="tab-book-badge" class="seg-badge tabular">0</span>
                 </button>
@@ -885,6 +892,10 @@
                 <button id="btn-toggle-key" class="btn btn-ghost btn-sm" type="button">Показать</button>
               </div>
               <span id="set-key-hint" class="field-hint">Ключ сохраняется отдельно для каждого провайдера.</span>
+              <div class="key-help-wrap">
+                <button id="btn-key-help" class="link-btn" type="button" aria-expanded="false" aria-controls="key-help-pop">Как получить ключ?</button>
+                <div id="key-help-pop" class="key-help-pop hidden" role="dialog" aria-label="Как получить ключ"></div>
+              </div>
             </div>
 
             <div class="field-group">
@@ -1105,6 +1116,15 @@
               <div class="setting-row">
                 <div class="setting-row-text"><span class="setting-row-title">Обновления</span></div>
                 <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить обновления</button>
+              </div>
+            </div>
+
+            <div class="diag-section">
+              <span class="field-label">Диагностика</span>
+              <span class="field-hint">Журнал работы хранится на этом ПК и обновляется автоматически. Ключи API в журнал не попадают.</span>
+              <div class="diag-actions">
+                <button id="btn-open-logs" class="btn btn-secondary btn-sm" type="button">Открыть папку с логами</button>
+                <button id="btn-copy-sysinfo" class="btn btn-ghost btn-sm" type="button">Скопировать информацию о системе</button>
               </div>
             </div>
           </div>

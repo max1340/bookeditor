@@ -76,6 +76,23 @@ NS_XLINK = "http://www.w3.org/1999/xlink"
 F = f"{{{NS_FB2}}}"
 L_HREF = f"{{{NS_XLINK}}}href"
 
+OCR_PROTECTED_ANCESTORS = {
+    "poem", "stanza", "v", "table", "binary", "subtitle", "code",
+    "epigraph", "cite",
+}
+
+
+def _is_ocr_protected(el) -> bool:
+    if local_name(el.tag) in OCR_PROTECTED_ANCESTORS:
+        return True
+    for anc in el.iterancestors():
+        if local_name(anc.tag) in OCR_PROTECTED_ANCESTORS:
+            return True
+        if local_name(anc.tag) == "body" and (anc.get("name") or "").strip().lower() == "notes":
+            return True
+    return False
+
+
 def get_app_dir() -> Path:
     """Возвращает каталог рядом с EXE (в frozen-режиме) или со скриптом."""
     if getattr(sys, "frozen", False):
@@ -264,7 +281,40 @@ class FB2RepairEngine:
 
     @staticmethod
     def detect_encoding(raw: bytes) -> str:
-        """Определяет кодировку через charset-normalizer с фолбэками."""
+        """Определяет кодировку: декларация XML, BOM, charset-normalizer, скоринг."""
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return "utf-16"
+        head = raw[:4096]
+        decl = re.search(br"encoding\s*=\s*[\"']([^\"']+)[\"']", head, re.IGNORECASE)
+        if decl:
+            declared = decl.group(1).decode("ascii", errors="ignore").strip().lower().replace("_", "-")
+            aliases = {
+                "utf8": "utf-8",
+                "utf-8-sig": "utf-8",
+                "cp1251": "windows-1251",
+                "windows1251": "windows-1251",
+                "cp1252": "cp1252",
+                "windows1252": "cp1252",
+                "iso-8859-1": "cp1252",
+                "latin1": "cp1252",
+                "koi8r": "koi8-r",
+                "koi8-r": "koi8-r",
+                "ascii": "utf-8",
+            }
+            enc = aliases.get(declared, declared)
+            try:
+                raw.decode(enc)
+                return enc
+            except Exception:
+                pass
+        if raw.startswith(b"\xef\xbb\xbf"):
+            return "utf-8"
+        try:
+            raw.decode("utf-8")
+            # Чистый ASCII/UTF-8 не отдаём эвристикам однобайтовых кодировок.
+            return "utf-8"
+        except UnicodeDecodeError:
+            pass
         try:
             best = charset_normalizer.from_bytes(raw).best()
             if best and best.encoding:
@@ -273,18 +323,64 @@ class FB2RepairEngine:
                     "utf-8-sig": "utf-8",
                     "cp1251": "windows-1251",
                     "ascii": "utf-8",
-                    "iso-8859-1": "windows-1251",
+                    "iso-8859-1": "cp1252",
+                    "iso8859-1": "cp1252",
+                    "windows-1258": "cp1252",
                 }
-                return aliases.get(enc, enc)
+                enc = aliases.get(enc, enc)
+                # charset-normalizer не различает надёжно cp1252 и windows-1251
+                # для коротких фрагментов: проверяем характерные байты/буквы ниже.
+                if enc in {"windows-1251", "cp1252"}:
+                    scored = FB2RepairEngine._score_single_byte_encoding(raw)
+                    if scored:
+                        return scored
+                if enc not in {"utf-8", "utf-16", "windows-1251", "koi8-r", "cp1252"}:
+                    scored = FB2RepairEngine._score_single_byte_encoding(raw)
+                    if scored:
+                        return scored
+                    if len(raw) <= 20000:
+                        return "windows-1251"
+                return enc
         except Exception:
             pass
-        for enc in ("utf-8-sig", "windows-1251", "koi8-r"):
+        return FB2RepairEngine._score_single_byte_encoding(raw) or "windows-1251"
+
+    @staticmethod
+    def _score_single_byte_encoding(raw: bytes) -> str | None:
+        """Выбирает между windows-1251, koi8-r и cp1252 без сети и внешних данных."""
+        sample = raw[:262144]
+        common = (
+            " и ", " в ", " не ", " на ", " что ", " он ", " с ", " к ", " у ", " по ",
+            " была ", " был ", " были ", " когда ", " очень ", " после ", " перед ",
+        )
+        results: list[tuple[int, str]] = []
+        for enc in ("windows-1251", "koi8-r", "cp1252"):
             try:
-                raw.decode(enc)
-                return "utf-8" if enc == "utf-8-sig" else enc
+                text = sample.decode(enc)
             except (UnicodeDecodeError, LookupError):
                 continue
-        return "utf-8"
+            score = 0
+            for word in common:
+                score += text.lower().count(word) * 30
+            cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+            latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+            score += cyr // 20 + latin // 20
+            bad_chars = sum(
+                1 for ch in text
+                if ch in "\ufffd" or ("\ue000" <= ch <= "\uf8ff") or (ch.isalpha() and not (ch.isascii() or "\u0400" <= ch <= "\u04ff" or "\u00c0" <= ch <= "\u024f"))
+            )
+            score -= bad_chars * 5
+            # Буквы из верхней половины KOI8 при неверной windows-кодировке дают
+            # много редких символов; cp1252 имеет специфичную пунктуацию.
+            if enc == "cp1252":
+                score += sum(text.count(ch) for ch in "“”‘’«»—–") * 8
+                if cyr > max(20, latin):
+                    score -= 60
+            results.append((score, enc))
+        if not results:
+            return None
+        results.sort(reverse=True)
+        return results[0][1] if results[0][0] > 0 else None
 
     def load_and_clean(self, path: Path, fix_encoding: bool = True) -> tuple[etree._ElementTree, str]:
         """Читает файл, чинит декларацию и управляющие символы, парсит lxml."""
@@ -1033,12 +1129,13 @@ class FB2RepairEngine:
         """Соседние текстовые <p>: первый кончается строчной/запятой, второй начинается со строчной."""
         pairs = []
         for container in root.iter():
-            if local_name(container.tag) not in ("body", "section", "poem", "cite", "epigraph"):
+            if local_name(container.tag) not in ("body", "section") or _is_ocr_protected(container):
                 continue
             ps = [
                 c for c in container
                 if local_name(c.tag) == "p"
                 and not list(c)
+                and not _is_ocr_protected(c)
                 and not any(a.tag == f"{F}title" for a in c.iterancestors())
             ]
             for a, b in zip(ps, ps[1:]):
@@ -1077,7 +1174,7 @@ class FB2RepairEngine:
 
         def _merge_one(a, b) -> str:
             pa, pb = a.getparent(), b.getparent()
-            if pa is None or pb is None or pa is not pb:
+            if pa is None or pb is None or pa is not pb or _is_ocr_protected(a) or _is_ocr_protected(b):
                 return ""
             ta = "".join(a.itertext()).strip()
             tb = "".join(b.itertext()).strip()
@@ -1723,14 +1820,18 @@ def _fb2_zip_to_fb2(raw: bytes) -> str:
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Повреждённый ZIP-архив: {exc}") from exc
-    fb2_entries = sorted(
-        info.filename
-        for info in zf.infolist()
-        if not info.is_dir() and info.filename.lower().endswith(".fb2")
-    )
-    if not fb2_entries:
+    infos = [
+        info for info in zf.infolist()
+        if not info.is_dir()
+        and info.filename.lower().endswith(".fb2")
+        and "__MACOSX" not in Path(info.filename).parts
+        and not Path(info.filename).name.startswith("._")
+    ]
+    if not infos:
         raise ValueError("ZIP-архив не содержит .fb2-файла")
-    return _normalize_fb2_raw(zf.read(fb2_entries[0]))
+    # Предпочитаем файл в корне, затем самый неглубокий; порядок детерминирован.
+    infos.sort(key=lambda info: (len(Path(info.filename).parts), -info.file_size, info.filename.lower()))
+    return _normalize_fb2_raw(zf.read(infos[0].filename))
 
 
 def convert_to_fb2(raw: bytes, filename: str) -> str:

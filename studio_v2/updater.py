@@ -363,17 +363,102 @@ def _find_exe_in_extracted_dir(extract_dir: Path, preferred_name: str = "FB2Repa
     return exes[0]
 
 
+def _is_onedir_exe(exe_path: Path) -> bool:
+    return (Path(exe_path).parent / "_internal").is_dir()
+
+
+def _unique_sibling_dir(path: Path) -> Path:
+    candidate = Path(path)
+    if not candidate.exists():
+        return candidate
+    for idx in range(2, 1000):
+        candidate = Path(f"{path}-{idx}")
+        if not candidate.exists():
+            return candidate
+    return candidate
+
+
 def build_windows_updater_script(
     *,
     pid: int,
     current_exe: Path,
     staged_exe: Path,
     stage_dir: Path,
+    staged_dir: Path | None = None,
+    target_dir: Path | None = None,
+    launch_exe: Path | None = None,
+    backup_dir: Path | None = None,
 ) -> str:
-    """Генерирует безопасный .bat-скрипт замены exe после выхода текущего процесса."""
+    """Генерирует безопасный .bat-скрипт замены после выхода текущего процесса.
+
+    Без ``staged_dir`` сохраняется legacy-поведение onefile (замена только EXE).
+    С ``staged_dir`` заменяется вся папка onedir-приложения.
+    """
     cur_s = str(current_exe)
     new_s = str(staged_exe)
     stg_s = str(stage_dir)
+    if staged_dir is not None and target_dir is not None:
+        target_s = str(target_dir)
+        staged_s = str(staged_dir)
+        launch_s = str(launch_exe or (Path(target_dir) / Path(staged_exe).name))
+        lines = [
+            "@echo off",
+            "chcp 65001 >nul",
+            "setlocal enableextensions",
+            f'set "TARGET_PID={int(pid)}"',
+            f'set "OLD_EXE={cur_s}"',
+            f'set "TARGET_DIR={target_s}"',
+            f'set "NEW_DIR={staged_s}"',
+            f'set "LAUNCH_EXE={launch_s}"',
+            f'set "STAGE_DIR={stg_s}"',
+        ]
+        if backup_dir is not None:
+            lines.append(f'set "BACKUP_DIR={backup_dir}"')
+        lines.extend([
+            "set /a TRIES=0",
+            ":wait_pid",
+            'tasklist /FI "PID eq %TARGET_PID%" 2>nul | find "%TARGET_PID%" >nul',
+            "if errorlevel 1 goto replace_dir",
+            "set /a TRIES+=1",
+            "if %TRIES% GEQ 60 goto replace_dir",
+            "ping 127.0.0.1 -n 2 >nul",
+            "goto wait_pid",
+            ":replace_dir",
+        ])
+        if backup_dir is not None:
+            lines.extend([
+                'if exist "%BACKUP_DIR%" rd /s /q "%BACKUP_DIR%"',
+                'move "%TARGET_DIR%" "%BACKUP_DIR%" >nul 2>&1',
+                "if errorlevel 1 goto cleanup_only",
+                'move "%NEW_DIR%" "%TARGET_DIR%" >nul 2>&1',
+                "if errorlevel 1 goto rollback",
+            ])
+        else:
+            lines.extend([
+                'if exist "%TARGET_DIR%" goto cleanup_only',
+                'move "%NEW_DIR%" "%TARGET_DIR%" >nul 2>&1',
+                "if errorlevel 1 goto cleanup_only",
+            ])
+        lines.extend([
+            ":launch_app",
+            'start "" "%LAUNCH_EXE%"',
+            "goto cleanup_only",
+            ":rollback",
+            'move "%BACKUP_DIR%" "%TARGET_DIR%" >nul 2>&1',
+            "if errorlevel 1 goto cleanup_only",
+            'start "" "%OLD_EXE%"',
+            ":cleanup_only",
+        ])
+        if backup_dir is not None:
+            lines.append(
+                'start "" /b cmd /c "ping 127.0.0.1 -n 3 >nul & if exist "%BACKUP_DIR%" rd /s /q "%BACKUP_DIR%" & rd /s /q "%STAGE_DIR%"'
+            )
+        else:
+            lines.append(
+                'start "" /b cmd /c "ping 127.0.0.1 -n 3 >nul & rd /s /q "%STAGE_DIR%"'
+            )
+        lines.extend(["endlocal", ""])
+        return "\r\n".join(lines)
     return "\r\n".join([
         "@echo off",
         "chcp 65001 >nul",
@@ -450,11 +535,39 @@ def apply_windows_update(
     else:
         return {"ok": False, "message": f"Неподдерживаемый формат файла обновления: {src.suffix}"}
 
+    staged_app_dir = staged_exe.parent
+    target_app_dir = target_exe.parent
+    staged_is_onedir = _is_onedir_exe(staged_exe)
+    target_is_onedir = _is_onedir_exe(target_exe)
+    update_mode = "onefile"
+    destination_dir: Path | None = None
+    backup_dir: Path | None = None
+    staged_dir_for_script: Path | None = None
+    launch_exe = target_exe
+    if staged_is_onedir:
+        update_mode = "onedir"
+        staged_dir_for_script = staged_app_dir
+        if target_is_onedir:
+            destination_dir = target_app_dir
+            backup_dir = _unique_sibling_dir(target_app_dir.with_name(target_app_dir.name + ".backup-old"))
+        else:
+            destination_dir = _unique_sibling_dir(target_exe.with_name(target_exe.stem + "_app"))
+        launch_exe = destination_dir / staged_exe.name
+    elif target_is_onedir:
+        return {
+            "ok": False,
+            "message": "Пакет обновления не содержит папку _internal и не подходит для onedir-версии. Скачайте полный архив релиза вручную.",
+        }
+
     bat_content = build_windows_updater_script(
         pid=target_pid,
         current_exe=target_exe,
         staged_exe=staged_exe,
         stage_dir=stage_dir,
+        staged_dir=staged_dir_for_script,
+        target_dir=destination_dir,
+        launch_exe=launch_exe,
+        backup_dir=backup_dir,
     )
     bat_path = stage_dir / "apply_update.bat"
     bat_path.write_text(bat_content, encoding="utf-8")
@@ -463,10 +576,15 @@ def apply_windows_update(
         return {
             "ok": True,
             "dry_run": True,
+            "mode": update_mode,
             "script_path": str(bat_path),
             "script_text": bat_content,
             "staged_exe": str(staged_exe),
+            "staged_dir": str(staged_dir_for_script) if staged_dir_for_script else None,
             "target_exe": str(target_exe),
+            "target_dir": str(destination_dir) if destination_dir else None,
+            "launch_exe": str(launch_exe),
+            "backup_dir": str(backup_dir) if backup_dir else None,
         }
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -479,8 +597,11 @@ def apply_windows_update(
     return {
         "ok": True,
         "restarting": True,
+        "mode": update_mode,
         "script_path": str(bat_path),
         "target_exe": str(target_exe),
+        "target_dir": str(destination_dir) if destination_dir else None,
+        "launch_exe": str(launch_exe),
     }
 
 

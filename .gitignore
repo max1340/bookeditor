@@ -10,6 +10,9 @@ __pycache__/
 build/
 dist/
 studio_v2/build/
+studio_v2/FB2RepairStudio_v*/
+studio_v2/release/
+release-assets/
 *.exe
 *.spec
 

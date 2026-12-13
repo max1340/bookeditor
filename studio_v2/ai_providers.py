@@ -24,7 +24,7 @@ PROVIDER_DEFS: dict[str, dict] = {
         "requires_key": False,
         "key_placeholder": "Ключ (если включён в Atomic Chat / LM Studio)",
         "key_hint": "Для локального запуска ключ обычно не нужен (бесплатно).",
-        "description": "Atomic Chat, LM Studio, Ollama и другие локальные серверы на вашем ПК.",
+        "description": "LM Studio, Ollama, Atomic Chat на вашем ПК",
     },
     "openrouter": {
         "id": "openrouter",
@@ -35,7 +35,7 @@ PROVIDER_DEFS: dict[str, dict] = {
         "requires_key": True,
         "key_placeholder": "sk-or-v1-…",
         "key_hint": "Ключ API с openrouter.ai/keys. Цены подтягиваются автоматически.",
-        "description": "Единый API для Gemini, Claude, GPT, DeepSeek и бесплатных моделей.",
+        "description": "Единый ключ для Qwen, DeepSeek, Claude и др.",
     },
     "google": {
         "id": "google",
@@ -46,7 +46,7 @@ PROVIDER_DEFS: dict[str, dict] = {
         "requires_key": True,
         "key_placeholder": "AIza…",
         "key_hint": "Ключ из Google AI Studio (aistudio.google.com/apikey).",
-        "description": "Прямой API Google AI Studio (Gemini Flash / Pro) без посредников.",
+        "description": "Прямой API Google AI Studio",
     },
     "custom": {
         "id": "custom",
@@ -57,7 +57,7 @@ PROVIDER_DEFS: dict[str, dict] = {
         "requires_key": False,
         "key_placeholder": "sk-…",
         "key_hint": "Любой OpenAI-совместимый endpoint (OpenAI, DeepSeek, Groq, Together и др.).",
-        "description": "Произвольный удалённый или сетевой OpenAI-совместимый сервер.",
+        "description": "Любой OpenAI-совместимый сервер",
     },
 }
 
@@ -350,6 +350,180 @@ def resolve_model_pricing(
     }
 
 
+RECOMMENDED_OPENROUTER: tuple[dict, ...] = (
+    {"key": "economy", "ids": ("qwen/qwen4-35b-a3b",), "label": "Экономная · ~$0.01/книга"},
+    {
+        "key": "universal",
+        "ids": ("deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash"),
+        "label": "Универсальная",
+    },
+    {"key": "style", "ids": ("anthropic/claude-haiku-5.5",), "label": "Бережная к стилю"},
+    {"key": "quality", "ids": ("meta/muse-ember-1.1",), "label": "Высокое качество"},
+)
+
+
+def _find_catalog_match(items: list[dict], candidate: str, exclude: set[str]) -> str | None:
+    ids = [str(it.get("id") or "") for it in items if str(it.get("id") or "") not in exclude]
+    if candidate in ids:
+        return candidate
+    prefixes = (f"{candidate}-", f"{candidate}:")
+    matches = [mid for mid in ids if mid and mid.startswith(prefixes)]
+    if not matches:
+        return None
+    non_free = [m for m in matches if not m.endswith(":free")]
+    return max(non_free or matches)
+
+
+def annotate_recommended(items, provider_id: str) -> list[dict]:
+    """Помечает рекомендуемые модели (rec_key, rec_label, rec_order). Отсутствующие пропускаются."""
+    copies = [dict(it) for it in (items or []) if isinstance(it, dict) and it.get("id")]
+    for it in copies:
+        it.pop("rec_key", None)
+        it.pop("rec_label", None)
+        it.pop("rec_order", None)
+    if str(provider_id or "").strip().lower() != "openrouter":
+        return copies
+    used: set[str] = set()
+    for order, spec in enumerate(RECOMMENDED_OPENROUTER):
+        for cand in spec["ids"]:
+            mid = _find_catalog_match(copies, cand, used)
+            if mid is None:
+                continue
+            used.add(mid)
+            for it in copies:
+                if it["id"] == mid:
+                    it["rec_key"] = spec["key"]
+                    it["rec_label"] = spec["label"]
+                    it["rec_order"] = order
+            break
+    return copies
+
+
+ESTIMATE_CHARS_PER_TOKEN = 3.5
+ESTIMATE_SYSTEM_TOKENS = 700
+ESTIMATE_BATCH_OUTPUT_TOKENS = 40
+ESTIMATE_EDIT_OUTPUT_RATIO = 0.12
+ESTIMATE_REASONING_OUTPUT_MULT = 4.0
+ESTIMATE_VERIFY_HIGH = 1.25
+ESTIMATE_SHARE: dict[str, tuple[float, float]] = {
+    "fast": (0.30, 0.35),
+    "full": (1.0, 1.0),
+    "light": (0.05, 0.10),
+}
+EXPENSIVE_INPUT_RATE = 0.50
+EXPENSIVE_BOOK_USD = 0.25
+EXPENSIVE_WARNING_TEXT = (
+    "Выбрана дорогая модель — книга выйдет примерно в ${mid:.2f}. "
+    "Для обычной вычитки обычно достаточно моделей за $0.01–$0.04."
+)
+
+
+def _fmt_usd(value: float) -> str:
+    if value < 0.01:
+        return f"${value:.3f}"
+    return f"${value:.2f}"
+
+
+def estimate_run_cost(
+    *,
+    paragraphs: int,
+    chars: int,
+    mode: str,
+    batch_size: int = 25,
+    fast_no_think: bool = True,
+    pricing: dict | None = None,
+) -> dict:
+    """Ориентировочная смета книги до запуска. mode: offline | fast | full | light.
+
+    Оценка по символам и абзацам: в «быстрой» починке ИИ смотрит примерно 30–35% абзацев
+    (фильтр отбирает подозрительные), в «полной» — все абзацы плюс вторая проверка спорных.
+    """
+    mode_clean = str(mode or "").strip().lower()
+    paras = max(0, int(paragraphs or 0))
+    n_chars = max(0, int(chars or 0))
+    batch = max(5, min(60, int(batch_size or 25)))
+    pr = dict(pricing or {})
+    base = {
+        "mode": mode_clean,
+        "ai": False,
+        "free": True,
+        "portions": 0,
+        "paragraphs_selected": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_low": 0.0,
+        "cost_high": 0.0,
+        "cost_mid": 0.0,
+        "expensive": False,
+        "warning": "",
+    }
+    if mode_clean not in ESTIMATE_SHARE or paras == 0:
+        base["text"] = "Бесплатно, без ИИ · работает офлайн"
+        return base
+
+    share_lo, share_hi = ESTIMATE_SHARE[mode_clean]
+    verify_hi = ESTIMATE_VERIFY_HIGH if mode_clean == "full" else 1.0
+
+    def _side(share: float, verify: float) -> tuple[int, int, float, float]:
+        sel_paras = max(1, round(paras * share))
+        sel_chars = n_chars * share
+        batches = -(-sel_paras // batch)
+        text_tok = sel_chars / ESTIMATE_CHARS_PER_TOKEN
+        in_tok = text_tok * verify + batches * ESTIMATE_SYSTEM_TOKENS
+        out_tok = text_tok * ESTIMATE_EDIT_OUTPUT_RATIO + batches * ESTIMATE_BATCH_OUTPUT_TOKENS
+        if not fast_no_think:
+            out_tok *= ESTIMATE_REASONING_OUTPUT_MULT
+        return sel_paras, batches, in_tok, out_tok
+
+    lo_paras, lo_batches, lo_in, lo_out = _side(share_lo, 1.0)
+    hi_paras, hi_batches, hi_in, hi_out = _side(share_hi, verify_hi)
+    mid_batches = max(1, round((lo_batches + hi_batches) / 2))
+    mid_paras = round((lo_paras + hi_paras) / 2)
+    base.update({
+        "ai": True,
+        "free": False,
+        "portions": mid_batches,
+        "paragraphs_selected": mid_paras,
+        "input_tokens": int(round((lo_in + hi_in) / 2)),
+        "output_tokens": int(round((lo_out + hi_out) / 2)),
+    })
+
+    if pr.get("is_local"):
+        base.update({"free": True, "text": f"Бесплатно · локально · ~{mid_batches} порций", "cost_low": 0.0, "cost_high": 0.0, "cost_mid": 0.0})
+        return base
+
+    in_rate = pr.get("input_per_1m")
+    out_rate = pr.get("output_per_1m")
+    if not isinstance(in_rate, (int, float)) or not isinstance(out_rate, (int, float)):
+        base.update({"free": False, "text": f"Оценка: тариф неизвестен · ~{mid_batches} порций"})
+        return base
+
+    if float(in_rate) == 0 and float(out_rate) == 0:
+        base.update({"free": True, "text": f"Бесплатно по тарифу провайдера · ~{mid_batches} порций"})
+        return base
+
+    def _usd(i_tok: float, o_tok: float) -> float:
+        return (i_tok * float(in_rate) + o_tok * float(out_rate)) / 1_000_000.0
+
+    cost_low = round(_usd(lo_in, lo_out), 4)
+    cost_high = round(_usd(hi_in, hi_out), 4)
+    cost_mid = round((cost_low + cost_high) / 2, 4)
+    lo_txt = _fmt_usd(cost_low)
+    hi_txt = _fmt_usd(cost_high)
+    rng = lo_txt if lo_txt == hi_txt else f"{lo_txt}–{hi_txt}"
+    expensive = float(in_rate) >= EXPENSIVE_INPUT_RATE or cost_mid > EXPENSIVE_BOOK_USD
+    base.update({
+        "free": False,
+        "cost_low": cost_low,
+        "cost_high": cost_high,
+        "cost_mid": cost_mid,
+        "expensive": expensive,
+        "text": f"Оценка: ~{rng} · ~{mid_batches} порций",
+        "warning": EXPENSIVE_WARNING_TEXT.format(mid=cost_mid) if expensive else "",
+    })
+    return base
+
+
 def _http_get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> dict | list:
     req = urllib.request.Request(url, method="GET")
     req.add_header("Accept", "application/json")
@@ -450,7 +624,7 @@ def _parse_models_payload(payload, provider_id: str, base_url: str) -> list[dict
         return (len(_PRIORITY_PREFIXES) + 1, low)
 
     items.sort(key=_sort_key)
-    return items
+    return annotate_recommended(items, provider_id)
 
 
 def fetch_provider_models(

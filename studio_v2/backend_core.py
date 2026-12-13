@@ -24,10 +24,12 @@ import re
 import shutil
 import sys
 import copy
+import email.utils
 import textwrap
 import threading
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -40,8 +42,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import ai_providers as aip  # noqa: E402
+import diagnostics  # noqa: E402
 import fb2_preview as pv  # noqa: E402
 import fb2_repair_app as core  # noqa: E402
+import fb2_schema as fbs  # noqa: E402
 import library_store as lib_store  # noqa: E402
 import proofread_guard as pg  # noqa: E402
 
@@ -116,8 +120,10 @@ def get_checkpoints_dir() -> Path:
     return Path.home() / ".fb2_repair_studio" / "checkpoints"
 
 
-def make_checkpoint_sig(path: Path) -> str:
-    """Возвращает сигнатуру исходного файла для валидации чекпоинта."""
+_CHECKPOINT_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _legacy_checkpoint_sig(path: Path) -> str:
     p = Path(path)
     try:
         st = p.stat()
@@ -126,78 +132,280 @@ def make_checkpoint_sig(path: Path) -> str:
         return str(p)
 
 
-def get_proofread_checkpoint_path(path: Path, checkpoint_dir: Path | None = None) -> Path:
-    """Возвращает путь JSON-файла чекпоинта для исходного файла книги."""
+def _file_sha256(path: Path) -> str:
+    """Потоковый SHA-256 файла с небольшим stat-кэшем для повторных обращений."""
+    p = Path(path)
+    st = p.stat()
+    cache_key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+    cached = _CHECKPOINT_SHA_CACHE.get(cache_key)
+    if cached:
+        return cached
+    digest = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    if len(_CHECKPOINT_SHA_CACHE) > 128:
+        _CHECKPOINT_SHA_CACHE.clear()
+    _CHECKPOINT_SHA_CACHE[cache_key] = value
+    return value
+
+
+def make_checkpoint_sig(path: Path) -> str:
+    """Возвращает SHA-256 содержимого исходного файла для чекпоинта v3."""
+    try:
+        return _file_sha256(Path(path))
+    except OSError:
+        return "sha256:" + hashlib.sha256(str(Path(path).resolve()).encode("utf-8", errors="ignore")).hexdigest()
+
+
+def make_checkpoint_preset_sig(
+    mode: str,
+    batch_size: int | None = None,
+    *,
+    custom_dictionary: list[str] | None = None,
+    verify_review_edits: bool = True,
+    ai_arbiter_enabled: bool = True,
+    arbiter_threshold: int = 15,
+    concurrency: int = 1,
+) -> str:
+    """Канонический отпечаток пресета, влияющего на разбиение и восстановление порций."""
+    preset = {
+        "mode": "full" if str(mode or "smart").lower() == "full" else "smart",
+        "batch_size": max(10, min(60, int(batch_size or 25))),
+        "custom_dictionary": sorted({str(x or "").strip() for x in (custom_dictionary or []) if str(x or "").strip()}),
+        "verify_review_edits": bool(verify_review_edits),
+        "ai_arbiter_enabled": bool(ai_arbiter_enabled),
+        "arbiter_threshold": int(arbiter_threshold or 0),
+        "concurrency": max(1, min(4, int(concurrency or 1))),
+    }
+    return hashlib.sha256(json.dumps(preset, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def get_proofread_checkpoint_path(
+    path: Path,
+    checkpoint_dir: Path | None = None,
+    *,
+    preset_sig: str | None = None,
+) -> Path:
+    """Возвращает путь чекпоинта; при заданном пресете ключ строится от SHA файла и пресета."""
     base_dir = Path(checkpoint_dir) if checkpoint_dir is not None else get_checkpoints_dir()
+    if preset_sig:
+        try:
+            source_sha = _file_sha256(Path(path))
+        except OSError:
+            source_sha = make_checkpoint_sig(path)
+        key = hashlib.sha256(f"{source_sha}|{preset_sig}".encode("utf-8")).hexdigest()[:32]
+        return base_dir / f"proofread_{key}.json"
     key = hashlib.sha1(str(Path(path).resolve()).encode("utf-8", errors="ignore")).hexdigest()[:20]
     return base_dir / f"proofread_{key}.json"
 
 
-def has_proofread_checkpoint(path: Path, checkpoint_dir: Path | None = None) -> bool:
-    """Проверяет наличие сохранённого чекпоинта корректуры для файла."""
-    return get_proofread_checkpoint_pct(path, checkpoint_dir=checkpoint_dir) is not None
-
-
-def get_proofread_checkpoint_pct(path: Path, checkpoint_dir: Path | None = None) -> int | None:
-    """Возвращает процент прогресса сохранённого чекпоинта (или None, если его нет)."""
+def _checkpoint_payload_matches(
+    data: dict,
+    path: Path,
+    *,
+    mode: str | None = None,
+    preset_sig: str | None = None,
+) -> bool:
+    if not isinstance(data, dict):
+        return False
     try:
-        cp = get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir)
-        if not cp.is_file():
+        current_sha = _file_sha256(Path(path))
+    except OSError:
+        return False
+    source_sha = str(data.get("source_sha256") or "").strip().lower()
+    source_sig = str(data.get("source_sig") or "").strip()
+    if source_sha:
+        if source_sha != current_sha:
+            return False
+    elif source_sig not in {current_sha, "sha256:" + current_sha, _legacy_checkpoint_sig(path)}:
+        return False
+    if mode is not None and str(data.get("proofread_mode") or "") != mode:
+        return False
+    # Legacy-чекпоинты пресета не имеют и допускаются при совпадении режима.
+    if preset_sig and data.get("preset_sig") and str(data.get("preset_sig")) != preset_sig:
+        return False
+    return True
+
+
+def _iter_checkpoint_payloads(checkpoint_dir: Path | None = None):
+    base_dir = Path(checkpoint_dir) if checkpoint_dir is not None else get_checkpoints_dir()
+    if not base_dir.is_dir():
+        return
+    files = sorted(base_dir.glob("proofread_*.json"), key=lambda p: p.stat().st_mtime if p.exists() else 0)
+    for cp in files:
+        try:
+            data = json.loads(cp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            yield cp, data
+
+
+def _newest_checkpoint(
+    path: Path,
+    checkpoint_dir: Path | None = None,
+    *,
+    mode: str | None = None,
+    preset_sig: str | None = None,
+) -> tuple[Path, dict] | None:
+    found = None
+    for cp, data in _iter_checkpoint_payloads(checkpoint_dir):
+        if _checkpoint_payload_matches(data, path, mode=mode, preset_sig=preset_sig):
+            found = (cp, data)
+    return found
+
+
+def get_proofread_checkpoint_info(
+    path: Path,
+    checkpoint_dir: Path | None = None,
+    *,
+    preset_sig: str | None = None,
+) -> dict | None:
+    """Возвращает метаданные прогресса чекпоинта, включая счётчики порций."""
+    try:
+        found = _newest_checkpoint(path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
+        if not found:
             return None
-        data = json.loads(cp.read_text(encoding="utf-8"))
-        if not (
-            isinstance(data, dict)
-            and data.get("source_sig") == make_checkpoint_sig(path)
-            and int(data.get("completed_batches", 0)) > 0
-        ):
+        _cp, data = found
+        done = int(data.get("completed_batches", 0) or 0)
+        total = int(data.get("total_batches", 0) or 0)
+        if done <= 0 or total <= 0:
             return None
-        if "pct" in data and data["pct"] is not None:
-            return max(1, min(99, int(data["pct"])))
-        tot = max(1, int(data.get("total_batches", 1)))
-        done_b = int(data.get("completed_batches", 0))
-        return max(1, min(99, int(round((done_b / tot) * 100))))
+        done = min(done, total)
+        updated_at = float(data.get("updated_at") or 0.0)
+        if updated_at and time.time() - updated_at > 7 * 24 * 3600:
+            return None
+        pct = max(1, min(99, int(round((done / total) * 100)) if total else 0))
+        return {
+            "completed_batches": done,
+            "total_batches": total,
+            "pct": pct,
+            "updated_at": updated_at,
+            "proofread_mode": str(data.get("proofread_mode") or ""),
+            "preset_sig": str(data.get("preset_sig") or ""),
+            "version": int(data.get("version") or 0),
+            "text": f"Найден сохранённый прогресс ({done} из {total} порций)",
+        }
     except Exception:
         return None
 
 
-def load_proofread_checkpoint(path: Path, mode: str, checkpoint_dir: Path | None = None) -> dict | None:
-    """Загружает валидный чекпоинт корректуры, если файл и режим совпадают."""
+def has_proofread_checkpoint(path: Path, checkpoint_dir: Path | None = None) -> bool:
+    """Проверяет наличие сохранённого чекпоинта корректуры для файла."""
+    return get_proofread_checkpoint_info(path, checkpoint_dir=checkpoint_dir) is not None
+
+
+def get_proofread_checkpoint_pct(path: Path, checkpoint_dir: Path | None = None) -> int | None:
+    """Возвращает процент прогресса сохранённого чекпоинта (или None, если его нет)."""
+    info = get_proofread_checkpoint_info(path, checkpoint_dir=checkpoint_dir)
+    return int(info["pct"]) if info else None
+
+
+def load_proofread_checkpoint(
+    path: Path,
+    mode: str,
+    checkpoint_dir: Path | None = None,
+    *,
+    preset_sig: str | None = None,
+) -> dict | None:
+    """Загружает валидный чекпоинт корректуры, если файл, режим и пресет совпадают."""
     try:
-        cp = get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir)
-        if not cp.is_file():
+        found = _newest_checkpoint(path, checkpoint_dir=checkpoint_dir, mode=mode, preset_sig=preset_sig)
+        if not found:
             return None
-        data = json.loads(cp.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return None
-        if data.get("source_sig") != make_checkpoint_sig(path):
-            return None
-        if data.get("proofread_mode") != mode:
+        _cp, data = found
+        updated_at = float(data.get("updated_at") or 0.0)
+        if updated_at and time.time() - updated_at > 7 * 24 * 3600:
             return None
         return data
     except Exception:
         return None
 
 
-def save_proofread_checkpoint(path: Path, payload: dict, checkpoint_dir: Path | None = None) -> None:
+def save_proofread_checkpoint(
+    path: Path,
+    payload: dict,
+    checkpoint_dir: Path | None = None,
+    *,
+    preset_sig: str | None = None,
+) -> None:
     """Атомарно сохраняет прогресс корректуры на диск."""
     try:
-        cp = get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir)
+        data = dict(payload or {})
+        data.setdefault("version", 3)
+        if data.get("version", 0) < 3:
+            data["version"] = 3
+        try:
+            data.setdefault("source_sha256", _file_sha256(Path(path)))
+        except OSError:
+            pass
+        data.setdefault("source_sig", data.get("source_sha256") or make_checkpoint_sig(path))
+        eff_preset = str(preset_sig or data.get("preset_sig") or "")
+        if eff_preset:
+            data["preset_sig"] = eff_preset
+        data.setdefault("updated_at", time.time())
+        cp = get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir, preset_sig=eff_preset or None)
         cp.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cp.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp = cp.with_name(cp.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, cp)
     except Exception:
         pass
 
 
-def clear_proofread_checkpoint(path: Path, checkpoint_dir: Path | None = None) -> None:
-    """Удаляет чекпоинт корректуры после успешного завершения."""
+def clear_proofread_checkpoint(
+    path: Path,
+    checkpoint_dir: Path | None = None,
+    *,
+    preset_sig: str | None = None,
+) -> None:
+    """Удаляет чекпоинты файла; без пресета очищает все пресеты этого исходника."""
     try:
-        cp = get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir)
-        if cp.is_file():
-            cp.unlink()
+        targets: set[Path] = {get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir)}
+        if preset_sig:
+            targets.add(get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig))
+        for cp, data in list(_iter_checkpoint_payloads(checkpoint_dir)):
+            if _checkpoint_payload_matches(data, path, preset_sig=preset_sig):
+                targets.add(cp)
+        for cp in targets:
+            try:
+                if cp.is_file():
+                    cp.unlink()
+            except OSError:
+                pass
     except Exception:
         pass
+
+
+def cleanup_stale_checkpoints(
+    checkpoint_dir: Path | None = None,
+    *,
+    max_age_days: int = 7,
+    now_ts: float | None = None,
+) -> int:
+    """Удаляет брошенные чекпоинты старше заданного срока; возвращает число удалённых."""
+    base_dir = Path(checkpoint_dir) if checkpoint_dir is not None else get_checkpoints_dir()
+    if not base_dir.is_dir():
+        return 0
+    cutoff = float(now_ts if now_ts is not None else time.time()) - max(0, int(max_age_days)) * 24 * 3600
+    removed = 0
+    for cp in list(base_dir.glob("proofread_*.json")) + list(base_dir.glob("proofread_*.json.tmp")):
+        try:
+            stamp = cp.stat().st_mtime
+            try:
+                data = json.loads(cp.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("updated_at"):
+                    stamp = float(data["updated_at"])
+            except Exception:
+                pass
+            if stamp < cutoff:
+                cp.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 class SettingsStoreV2:
@@ -224,7 +432,10 @@ class SettingsStoreV2:
             p_key = str(src_p.get("api_key") or "").strip()
             p_model = str(src_p.get("model") or "").strip()
             is_loc = aip.get_provider_def(pid).get("is_local", False)
-            p_cache = aip.sanitize_models_cache(src_p.get("models_cache") or [], is_local=is_loc)
+            p_cache = aip.annotate_recommended(
+                aip.sanitize_models_cache(src_p.get("models_cache") or [], is_local=is_loc),
+                pid,
+            )
             providers_clean[pid] = {
                 "base_url": p_url,
                 "api_key": p_key,
@@ -1091,8 +1302,17 @@ def load_file_as_fb2_xml_v2(path: Path) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 
 _HYPHEN_KEEP_PREFIXES = {"по", "из", "во", "кое", "пол", "экс", "вице", "мини", "топ", "веб"}
-_NON_EDITABLE_P_ANCESTORS = {"title", "description", "code"}
-_PROOFREAD_SKIP_ANCESTORS = {"title", "description", "code", "annotation", "epigraph", "cite", "note"}
+_PROTECTED_ANCESTORS = {"poem", "stanza", "v", "table", "binary", "subtitle", "code"}
+_NON_EDITABLE_P_ANCESTORS = {"title", "description"} | _PROTECTED_ANCESTORS
+_PROOFREAD_SKIP_ANCESTORS = {
+    "title", "description", "annotation", "epigraph", "cite", "note",
+} | _PROTECTED_ANCESTORS
+_TYPOGRAPHY_SKIP_ANCESTORS = {"epigraph", "cite", "note"} | _PROTECTED_ANCESTORS
+
+
+def _is_protected_paragraph(p) -> bool:
+    """True для абзацев внутри стихов, таблиц и прочих защищённых структур."""
+    return any(_local_name(a.tag) in _PROTECTED_ANCESTORS for a in p.iterancestors())
 _TOKEN_RE = re.compile(r"[А-Яа-яЁёA-Za-z0-9]+(?:-[А-Яа-яЁёA-Za-z0-9]+)*[,.;:!?…»)\"”]*|[^\w\s]+|\s+")
 
 # Регулярные выражения для быстрого умного предфильтра корректуры
@@ -1378,6 +1598,109 @@ def _has_repetition_loop(text: str) -> bool:
     return False
 
 
+_NETWORK_RETRY_DELAYS = (2.0, 5.0, 15.0)
+_TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503}
+
+
+def _http_status_code(exc: BaseException) -> int | None:
+    for obj in (
+        exc,
+        getattr(exc, "response", None),
+        getattr(exc, "request", None),
+        getattr(getattr(exc, "response", None), "request", None),
+    ):
+        if obj is None:
+            continue
+        for attr in ("status_code", "status", "code"):
+            try:
+                value = getattr(obj, attr, None)
+            except Exception:
+                continue
+            if isinstance(value, int) and 100 <= value <= 599:
+                return value
+    return None
+
+
+def _header_value(headers, name: str) -> str | None:
+    if headers is None:
+        return None
+    try:
+        value = headers.get(name)  # type: ignore[attr-defined]
+        if value is not None:
+            return str(value)
+    except Exception:
+        pass
+    try:
+        items = headers.items()  # type: ignore[attr-defined]
+    except Exception:
+        return None
+    try:
+        for key, value in items:
+            if str(key).lower() == name.lower():
+                return str(value)
+    except Exception:
+        return None
+    return None
+
+
+def retry_after_seconds(exc: BaseException, *, now: datetime | None = None) -> float | None:
+    """Извлекает Retry-After (секунды или HTTP-date) из исключения либо его ответа."""
+    headers = None
+    for obj in (exc, getattr(exc, "response", None), getattr(exc, "request", None)):
+        if obj is None:
+            continue
+        headers = getattr(obj, "headers", None)
+        value = _header_value(headers, "Retry-After")
+        if value:
+            break
+    else:
+        value = None
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+    except Exception:
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return max(0.0, (parsed - current).total_seconds())
+
+
+def is_transient_network_error(exc: BaseException) -> bool:
+    """Временные сетевые/серверные ошибки, которые безопасно повторять."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if _http_status_code(exc) in _TRANSIENT_HTTP_STATUSES:
+        return True
+    type_name = type(exc).__name__.lower()
+    module_name = type(exc).__module__.lower()
+    markers = (
+        "timeout", "timedout", "connecterror", "connectionerror", "networkerror",
+        "readerror", "writeerror", "remoteprotocolerror", "servererror", "apiconnectionerror",
+        "ratelimit", "rate_limit", "toomanyrequests",
+    )
+    return any(marker in type_name or marker in module_name for marker in markers)
+
+
+def network_retry_delay(exc: BaseException, attempt_index: int) -> float:
+    """Пауза перед повтором: Retry-After провайдера либо 2с -> 5с -> 15с."""
+    retry_after = retry_after_seconds(exc)
+    if retry_after is not None:
+        return min(retry_after, 600.0)
+    idx = max(0, min(int(attempt_index or 0), len(_NETWORK_RETRY_DELAYS) - 1))
+    return float(_NETWORK_RETRY_DELAYS[idx])
+
+
 class FB2RepairEngineV2(core.FB2RepairEngine):
     """Надстройка над FB2RepairEngine: no-think, json_schema, устойчивый парсинг и учёт токенов/стоимости."""
 
@@ -1423,6 +1746,44 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     def get_usage_snapshot(self) -> dict:
         with self._usage_lock:
             return dict(self._usage_totals)
+
+    def _merge_usage_snapshot(self, saved: dict | None) -> None:
+        """Добавляет уже оплаченные токены из чекпоинта к текущему учёту запуска."""
+        if not isinstance(saved, dict):
+            return
+        with self._usage_lock:
+            totals = self._usage_totals
+            for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens", "requests"):
+                try:
+                    totals[key] = int(totals.get(key) or 0) + max(0, int(saved.get(key) or 0))
+                except (TypeError, ValueError):
+                    continue
+            totals["total_tokens"] = int(totals.get("prompt_tokens") or 0) + int(totals.get("completion_tokens") or 0)
+            if saved.get("estimated"):
+                totals["estimated"] = True
+            totals["cost_usd"] = aip.calculate_cost_usd(
+                totals["prompt_tokens"],
+                totals["completion_tokens"],
+                self._active_pricing,
+                cached_tokens=int(totals.get("cached_tokens") or 0),
+            )
+            snap = dict(totals)
+        self._emit_event({"type": "usage", **snap})
+
+    def _wait_network_retry(self, delay_sec: float) -> None:
+        """Прерываемо ждёт между сетевыми повторами через stop_event движка."""
+        deadline = time.monotonic() + max(0.0, float(delay_sec or 0.0))
+        stop_event = getattr(self, "stop_event", None) or getattr(self, "_stop_event", None)
+        while True:
+            self._check_stop()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if stop_event is not None and hasattr(stop_event, "wait"):
+                if stop_event.wait(min(0.05, remaining)):
+                    self._check_stop()
+            else:
+                time.sleep(min(0.05, remaining))
 
     @staticmethod
     def _extract_usage_counts(usage_obj) -> tuple[int, int, int, int]:
@@ -1496,6 +1857,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
     def _log(self, level: str, msg: str, detail: str = ""):
         human_msg, tech_detail = pg.humanize_log_message(level, msg, detail)
+        human_msg = diagnostics.mask_secrets(human_msg)
+        tech_detail = diagnostics.mask_secrets(tech_detail)
         try:
             getattr(core.log, level, core.log.info)(human_msg)
         except Exception:
@@ -1599,7 +1962,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
         def _create_with_fallback(stream_flag: bool, cur_temp: float):
             nonlocal prof_idx, schema_kwargs
-            max_tries = max(len(chain) + 4, 8)
+            network_retries = 0
+            max_tries = max(len(chain) + 4 + len(_NETWORK_RETRY_DELAYS), 8)
             for _ in range(max_tries):
                 prof = chain[min(prof_idx, len(chain) - 1)]
                 call_kw = {
@@ -1628,6 +1992,30 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     kind, msg = core.classify_api_error(exc)
                     if kind == "auth":
                         raise core.AuthFailed(msg) from exc
+                    if is_transient_network_error(exc):
+                        if network_retries >= len(_NETWORK_RETRY_DELAYS):
+                            raise core.ServerUnavailable(str(exc)) from exc
+                        delay_sec = network_retry_delay(exc, network_retries)
+                        status_code = _http_status_code(exc)
+                        network_retries += 1
+                        self._emit_event({
+                            "type": "ai_phase",
+                            "phase": "retry",
+                            "stage": stage_label,
+                            "attempt": network_retries,
+                            "max_attempts": len(_NETWORK_RETRY_DELAYS) + 1,
+                            "detail": (
+                                f"Временная ошибка сети"
+                                + (f" (HTTP {status_code})" if status_code else "")
+                                + f" — повтор через {delay_sec:g} с…"
+                            ),
+                        })
+                        self.warn(
+                            "Временный сбой связи с ИИ — повторяю запрос",
+                            detail=f"{stage_label}: {type(exc).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
+                        )
+                        self._wait_network_retry(delay_sec)
+                        continue
                     if kind == "connection":
                         raise core.ServerUnavailable(str(exc)) from exc
                     err_l = str(exc).lower()
@@ -1707,6 +2095,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         schema_kwargs = {}
                         dropped = True
                     if dropped:
+                        network_retries = 0
                         continue
                     raise
             raise RuntimeError("Не удалось выполнить запрос к ИИ")
@@ -1727,6 +2116,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         cur_temp = float(temperature)
         attempt_idx = 0
         trunc_boosts = 0
+        transport_retries = 0
         while attempt_idx < attempts_n:
             attempt = attempt_idx + 1
             self._check_stop()
@@ -2009,6 +2399,30 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     detail=f"{stage_label}: {type(e).__name__}: {e}",
                 )
             except Exception as e:
+                if is_transient_network_error(e):
+                    if transport_retries >= len(_NETWORK_RETRY_DELAYS):
+                        raise core.ServerUnavailable(str(e)) from e
+                    delay_sec = network_retry_delay(e, transport_retries)
+                    status_code = _http_status_code(e)
+                    transport_retries += 1
+                    self._emit_event({
+                        "type": "ai_phase",
+                        "phase": "retry",
+                        "stage": stage_label,
+                        "attempt": transport_retries,
+                        "max_attempts": len(_NETWORK_RETRY_DELAYS) + 1,
+                        "detail": (
+                            "Связь с ИИ прервалась"
+                            + (f" (HTTP {status_code})" if status_code else "")
+                            + f" — повтор через {delay_sec:g} с…"
+                        ),
+                    })
+                    self.warn(
+                        "Связь с ИИ прервалась — повторяю запрос",
+                        detail=f"{stage_label}: {type(e).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
+                    )
+                    self._wait_network_retry(delay_sec)
+                    continue
                 attempt_idx += 1
                 kind, msg = core.classify_api_error(e)
                 if kind == "auth":
@@ -2222,7 +2636,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
         def _merge_one(a, b) -> tuple[str, str, str, str]:
             pa, pb = a.getparent(), b.getparent()
-            if pa is None or pb is None or pa is not pb:
+            if (
+                pa is None or pb is None or pa is not pb
+                or _is_protected_paragraph(a) or _is_protected_paragraph(b)
+                or any(_local_name(x.tag) in {"epigraph", "cite"} for x in a.iterancestors())
+                or any(_local_name(x.tag) in {"epigraph", "cite"} for x in b.iterancestors())
+            ):
                 return "", "", "", "Общее"
             ch = get_section_title(a)
             ta = "".join(a.itertext()).strip()
@@ -2497,6 +2916,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         sample_cards: list[dict] = []
         ctx_map = build_paragraph_context_map(root)
         for p, info in ctx_map.items():
+            if any(_local_name(a.tag) in _TYPOGRAPHY_SKIP_ANCESTORS for a in p.iterancestors()):
+                continue
+            if any(
+                _local_name(a.tag) == "body" and (a.get("name") or "").strip().lower() == "notes"
+                for a in p.iterancestors()
+            ):
+                continue
             old_txt = p.text or ""
             if not old_txt.strip():
                 continue
@@ -2890,7 +3316,17 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     ) -> int:
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
+        self._proofread_checkpoint_payload = None
         workers = max(1, min(4, int(concurrency or 1)))
+        preset_sig = make_checkpoint_preset_sig(
+            mode,
+            batch_size,
+            custom_dictionary=user_dictionary,
+            verify_review_edits=verify_review_edits,
+            ai_arbiter_enabled=ai_arbiter_enabled,
+            arbiter_threshold=arbiter_threshold,
+            concurrency=workers,
+        )
         ctx_map = build_paragraph_context_map(root)
         all_cands: list[tuple[etree._Element, str, dict]] = []
         for p, info in ctx_map.items():
@@ -2917,7 +3353,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._emit_event({"type": "book_dictionary", "names": book_proper_nouns})
 
         ckpt = (
-            load_proofread_checkpoint(source_path, mode, checkpoint_dir=checkpoint_dir)
+            load_proofread_checkpoint(source_path, mode, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
             if source_path is not None
             else None
         )
@@ -3033,7 +3469,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self.info(f"Умный фильтр корректуры: отобрано {len(cands)} из {len(all_cands)} абзацев")
             if not cands:
                 if source_path is not None:
-                    clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir)
+                    clear_proofread_checkpoint(
+                        source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
+                    )
                 return total_fixed
         else:
             cands = all_cands
@@ -3091,6 +3529,43 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             paras_before_batch[_bi] = _acc_p
             _acc_p += len(_b)
 
+        def _save_proofread_ckpt(completed: int) -> None:
+            if source_path is None:
+                return
+            cur_frac = completed / max(total_batches, 1)
+            if progress_range is not None:
+                p0, p1 = progress_range
+                cur_pct = int(round((p0 + (p1 - p0) * cur_frac) * 100))
+            else:
+                cur_pct = int(round(cur_frac * 100))
+            usage_snap = self.get_usage_snapshot()
+            payload = {
+                "version": 3,
+                "offline_prepass_done": True,
+                "source_sha256": make_checkpoint_sig(source_path),
+                "preset_sig": preset_sig,
+                "proofread_mode": mode,
+                "batch_size": int(batch_size or 25),
+                "total_batches": total_batches,
+                "completed_batches": int(completed),
+                "completed_batch_indexes": list(range(1, int(completed) + 1)),
+                "pct": cur_pct,
+                "applied": copy.deepcopy(applied_map),
+                "pending": copy.deepcopy(pending_records),
+                "book_proper_nouns": list(book_proper_nouns or []),
+                "usage": usage_snap,
+                "ai_usage": dict(usage_snap),
+                "cost_usd": usage_snap.get("cost_usd"),
+                "updated_at": time.time(),
+            }
+            self._proofread_checkpoint_payload = copy.deepcopy(payload)
+            save_proofread_checkpoint(
+                source_path,
+                payload,
+                checkpoint_dir=checkpoint_dir,
+                preset_sig=preset_sig,
+            )
+
         def _batch_chapter(b_list) -> str:
             for _, _, _inf in b_list:
                 ch = str(_inf.get("chapter") or "").strip()
@@ -3111,9 +3586,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         if (
             ckpt
             and int(ckpt.get("total_batches", 0)) == total_batches
-            and 0 < int(ckpt.get("completed_batches", 0)) < total_batches
+            and 0 < int(ckpt.get("completed_batches", 0)) <= total_batches
         ):
             completed_batches = int(ckpt["completed_batches"])
+            self._merge_usage_snapshot(ckpt.get("usage") or ckpt.get("ai_usage"))
             saved_applied = ckpt.get("applied") or {}
             restored_cnt = 0
             for p_idx_str, rec in saved_applied.items():
@@ -3421,28 +3897,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             )
 
                 if source_path is not None:
-                    cur_frac = b_idx / max(total_batches, 1)
-                    if progress_range is not None:
-                        p0, p1 = progress_range
-                        cur_pct = int(round((p0 + (p1 - p0) * cur_frac) * 100))
-                    else:
-                        cur_pct = int(round(cur_frac * 100))
-                    save_proofread_checkpoint(
-                        source_path,
-                        {
-                            "version": 2,
-                            "offline_prepass_done": True,
-                            "source_sig": make_checkpoint_sig(source_path),
-                            "proofread_mode": mode,
-                            "total_batches": total_batches,
-                            "completed_batches": b_idx,
-                            "pct": cur_pct,
-                            "applied": applied_map,
-                            "pending": pending_records,
-                            "updated_at": time.time(),
-                        },
-                        checkpoint_dir=checkpoint_dir,
-                    )
+                    _save_proofread_ckpt(b_idx)
 
                 guard_delta = (int(stats.get("guard_rejected", 0) or 0) - guard_before) if stats is not None else 0
                 if batch_applied or batch_emitted_any or guard_delta > 0:
@@ -3463,6 +3918,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
 
         if deferred_pending:
+            # Финальный чекпоинт должен содержать только ещё не решённые правки,
+            # а не все исходные pending-записи до арбитража.
+            if bool(ai_arbiter_enabled) and client is not None:
+                pending_records = []
             thresh = max(0, int(arbiter_threshold or 0))
             if bool(ai_arbiter_enabled) and client is not None and len(deferred_pending) > thresh:
                 decisions = self._arbitrate_pending_edits_with_llm(
@@ -3490,6 +3949,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 if dec == "accept" and sp_b and cur_para.count(sp_b) == 1 and sp_b != sp_a:
                     next_txt = cur_para.replace(sp_b, sp_a, 1)
                     el.text = next_txt
+                    applied_map[str(info["p_idx"])] = {
+                        "before": cur_para,
+                        "after": next_txt,
+                        "span_before": sp_b,
+                        "span_after": sp_a,
+                        "reason": reason_s,
+                    }
                     arb_acc += 1
                     total_fixed += 1
                     last_arb_txt = next_txt
@@ -3517,6 +3983,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         continue
                     prop_txt = cur_para.replace(sp_b, sp_a, 1)
                     arb_rev += 1
+                    pending_records.append({
+                        "p_idx": info["p_idx"],
+                        "span_before": sp_b,
+                        "span_after": sp_a,
+                        "category": cat_s,
+                        "reason": reason_s,
+                    })
                     if stats is not None:
                         stats["review_pending"] = stats.get("review_pending", 0) + 1
                     _emit_proofread_card(
@@ -3542,7 +4015,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._emit_preview("В работе: ИИ-арбитр", tree, stats, highlight_text=last_arb_txt)
 
         if source_path is not None:
-            clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir)
+            # Standalone proofread_text завершён и очищает свой чекпоинт.
+            # Pipeline сразу восстанавливает финальный payload из памяти, чтобы
+            # прогресс не потерялся при последующей ошибке записи книги.
+            _save_proofread_ckpt(total_batches)
+            clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
         if total_fixed:
             self.info(f"ИИ-корректура: автоматически исправлено абзацев ({total_fixed})")
         if stats is not None and stats.get("review_pending", 0):
@@ -3626,6 +4103,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "typography_fixed": 0,
             "text_corrected": 0,
             "fixed_path": None,
+            "invalid_path": None,
+            "xsd_report_path": None,
+            "xsd_errors": [],
+            "xsd_valid": False,
+            "xsd_fixed": False,
             "book_dir": None,
             "backup_path": None,
             "book_title": "",
@@ -3806,6 +4288,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             ai_arbiter_enabled=ai_arbiter_enabled,
                             concurrency=concurrency,
                         )
+                        _final_ckpt = getattr(self, "_proofread_checkpoint_payload", None)
+                        if isinstance(_final_ckpt, dict) and _final_ckpt:
+                            save_proofread_checkpoint(
+                                path,
+                                copy.deepcopy(_final_ckpt),
+                                checkpoint_dir=checkpoint_dir,
+                                preset_sig=str(_final_ckpt.get("preset_sig") or "") or None,
+                            )
                         self._emit_event({"type": "stage", "stage_id": "proofread", "state": "done"})
                     else:
                         self._emit_event({"type": "stage", "stage_id": "proofread", "state": "skipped"})
@@ -3831,10 +4321,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             xml_text = XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', xml_text, count=1)
             if not xml_text.startswith("<?xml"):
                 xml_text = '<?xml version="1.0" encoding="utf-8"?>\n' + xml_text
-            stats["tree"] = self.build_structure(root)
-            stats["preview_lines"] = xml_text.splitlines()[:150]
-            stats["result_xml"] = xml_text
-
             meta_final = pv.extract_metadata(root)
             final_title = str(meta_final.get("title") or "").strip()
             final_author = " ".join(
@@ -3873,20 +4359,58 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 out_path = path.with_name(f"{stem}_fixed.fb2")
                 stats["book_dir"] = str(out_path.parent)
 
-            out_path.write_bytes(xml_text.encode("utf-8"))
-            stats["fixed_path"] = str(out_path)
-            self._emit_event({"type": "stage", "stage_id": "save", "state": "done"})
-            self._progress(1.0)
-            stats["status"] = "done"
-            self._emit_preview("Готово", tree, stats)
-            usage_final = self.get_usage_snapshot()
-            stats["ai_usage"] = usage_final
-            if int(usage_final.get("reasoning_tokens") or 0) > 0:
-                self.info(
-                    f"Итого по книге: токены рассуждений — {int(usage_final['reasoning_tokens'])} (ответа: {int(usage_final.get('completion_tokens') or 0)})",
-                    detail=f"Промпт: {int(usage_final.get('prompt_tokens') or 0)}, кэш: {int(usage_final.get('cached_tokens') or 0)}",
+            save_result = fbs.write_fb2_file(
+                xml_text,
+                out_path,
+                fallback_title=final_title or stem,
+            )
+            xml_text = save_result.xml_text or xml_text
+            try:
+                final_root = fbs.parse_xml_text(xml_text)
+            except Exception:
+                final_root = root
+            if not final_title:
+                meta_after = pv.extract_metadata(final_root)
+                final_title = str(meta_after.get("title") or "").strip()
+                if final_title:
+                    stats["book_title"] = final_title
+            stats["tree"] = self.build_structure(final_root)
+            stats["preview_lines"] = xml_text.splitlines()[:150]
+            stats["result_xml"] = xml_text
+            stats["xsd_valid"] = bool(save_result.valid)
+            stats["xsd_fixed"] = bool(save_result.fixed)
+            stats["xsd_errors"] = list(save_result.errors)
+            if save_result.ok:
+                stats["fixed_path"] = str(save_result.path or out_path)
+                stats["invalid_path"] = None
+                stats["xsd_report_path"] = None
+                clear_proofread_checkpoint(path, checkpoint_dir=checkpoint_dir)
+                self._emit_event({"type": "stage", "stage_id": "save", "state": "done"})
+                self._progress(1.0)
+                stats["status"] = "done"
+                self._emit_preview("Готово", tree, stats)
+                usage_final = self.get_usage_snapshot()
+                stats["ai_usage"] = usage_final
+                if int(usage_final.get("reasoning_tokens") or 0) > 0:
+                    self.info(
+                        f"Итого по книге: токены рассуждений — {int(usage_final['reasoning_tokens'])} (ответа: {int(usage_final.get('completion_tokens') or 0)})",
+                        detail=f"Промпт: {int(usage_final.get('prompt_tokens') or 0)}, кэш: {int(usage_final.get('cached_tokens') or 0)}",
+                    )
+                self.info(f"Файл обработан → {(save_result.path or out_path).name}")
+            else:
+                stats["fixed_path"] = None
+                stats["invalid_path"] = str(save_result.path) if save_result.path else None
+                stats["xsd_report_path"] = str(save_result.report_path) if save_result.report_path else None
+                stats["status"] = "error"
+                stats["error"] = save_result.message
+                self.error(
+                    save_result.message,
+                    detail=(
+                        "Ошибки XSD: " + " | ".join(list(save_result.errors)[:5])
+                        + (f"; отчёт: {save_result.report_path}" if save_result.report_path else "")
+                    ),
                 )
-            self.info(f"Файл обработан → {out_path.name}")
+                self._emit_preview("Требуется проверка структуры", tree, stats)
         except core.StopRequested:
             stats["status"] = "stopped"
             self.warn("Обработка остановлена по запросу пользователя")

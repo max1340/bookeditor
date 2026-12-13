@@ -1,0 +1,444 @@
+# -*- coding: utf-8 -*-
+"""Тесты релизного бэкенда: XSD, чекпоинты, форматы, защищённые блоки, ретраи, OTA."""
+
+from __future__ import annotations
+
+import base64
+import email.utils
+import os
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+from lxml import etree
+
+STUDIO_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = STUDIO_DIR.parent
+for _p in (str(STUDIO_DIR), str(ROOT_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import backend_core as bc  # noqa: E402
+import build_v2_exe as builder  # noqa: E402
+import fb2_repair_app as core  # noqa: E402
+import fb2_schema as fbs  # noqa: E402
+import updater  # noqa: E402
+import web_ui as wu  # noqa: E402
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\nrelease-binary-fixture"
+PNG_B64 = base64.b64encode(PNG_BYTES).decode("ascii")
+
+
+def _valid_fb2(extra_body: str = "", *, with_binary: bool = False) -> str:
+    binary = ""
+    if with_binary:
+        binary = (
+            '<binary id="cover" content-type="image/png">'
+            f"{PNG_B64[:12]}\n{PNG_B64[12:]}"
+            "</binary>"
+        )
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info>
+      <genre>prose_classic</genre>
+      <author><first-name>Иван</first-name><last-name>Иванов</last-name></author>
+      <book-title>Релизная книга</book-title>
+      <lang>ru</lang>
+    </title-info>
+    <document-info>
+      <author><first-name>Иван</first-name><last-name>Иванов</last-name></author>
+      <date>2024-01-01</date>
+      <id>release-fixture-1</id>
+      <version>1.0</version>
+    </document-info>
+  </description>
+  <body>
+    <section>
+      <title><p>Глава 1</p></title>
+      <p>Обычный абзац релизной книги с достаточным текстом.</p>
+      {extra_body}
+    </section>
+  </body>
+  {binary}
+</FictionBook>
+"""
+
+
+def _broken_fb2() -> str:
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description><title-info><lang>ru</lang><book-title data-fix="x">Сломанная книга</book-title><author><last-name>Петров</last-name></author></title-info></description>
+  <body>
+    <section id="empty"></section>
+    <section><title><p>Глава</p></title>
+      <p>Текст со <a l:href="#missing">битой ссылкой</a> и <a l:href="#note1">живой сноской</a>.</p>
+      <image l:href="#cover"/>
+      <table><p>Ячейка после исправления</p></table>
+    </section>
+  </body>
+  <body name="notes"><section id="note1"><p>Текст примечания</p></section></body>
+  <binary id="cover" content-type="image/png">{PNG_B64[:10]}  {PNG_B64[10:]}</binary>
+</FictionBook>
+"""
+
+
+class SchemaTests(unittest.TestCase):
+    def test_schema_files_are_bundled_locally(self):
+        schema_dir = fbs.get_schema_dir()
+        for name in fbs.SCHEMA_FILES:
+            self.assertTrue((schema_dir / name).is_file(), name)
+
+    def test_valid_fb2_passes_without_fix(self):
+        ok, _xml, errors, fixed, _actions = fbs.validate_or_fix_xml(
+            _valid_fb2(with_binary=True), fallback_title="Книга"
+        )
+        self.assertTrue(ok, errors)
+        self.assertFalse(fixed)
+
+    def test_autofix_repairs_structure_and_preserves_binary_and_note_link(self):
+        ok, xml, errors, fixed, _actions = fbs.validate_or_fix_xml(
+            _broken_fb2(), fallback_title="Сломанная книга"
+        )
+        self.assertTrue(ok, errors)
+        self.assertTrue(fixed)
+        self.assertNotIn("data-fix", xml)
+        self.assertIn("<genre>prose_classic</genre>", xml)
+        self.assertIn("<document-info>", xml)
+        self.assertIn('id="note1"', xml)
+        self.assertIn("#note1", xml)
+        self.assertNotIn("#missing", xml)
+        self.assertNotIn('id="empty"', xml)
+        self.assertIn("Ячейка после исправления", xml)
+        root = fbs.parse_xml_text(xml)
+        binary = next(el for el in root.iter() if fbs._local_name(el.tag) == "binary")
+        self.assertEqual(base64.b64decode("".join((binary.text or "").split())), PNG_BYTES)
+
+    def test_invalid_document_is_isolated_and_original_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "book.fb2"
+            target.write_text("ORIGINAL", encoding="utf-8")
+            result = fbs.write_fb2_file("<FictionBook><body>", target, fallback_title="Book")
+            self.assertFalse(result.ok)
+            self.assertFalse(result.valid)
+            self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL")
+            self.assertIsNotNone(result.path)
+            self.assertTrue(result.path.is_file())
+            self.assertTrue(result.path.name.startswith("book_invalid"))
+            self.assertIsNotNone(result.report_path)
+            self.assertTrue(result.report_path.is_file())
+            self.assertIn("XSD", result.report_path.read_text(encoding="utf-8"))
+
+
+class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.src = self.tmp / "book.fb2"
+        self.src.write_text(_valid_fb2(), encoding="utf-8")
+        self.ckpt_dir = self.tmp / "checkpoints"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _payload(self, preset: str, *, updated_at: float | None = None) -> dict:
+        return {
+            "version": 3,
+            "source_sha256": bc.make_checkpoint_sig(self.src),
+            "preset_sig": preset,
+            "proofread_mode": "smart",
+            "total_batches": 5,
+            "completed_batches": 2,
+            "completed_batch_indexes": [1, 2],
+            "applied": {"0": {"before": "было", "after": "стало", "span_before": "было", "span_after": "стало"}},
+            "pending": [{"p_idx": 1, "span_before": "а", "span_after": "б"}],
+            "book_proper_nouns": ["Велес"],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 30, "requests": 2, "cost_usd": 0.01},
+            "updated_at": updated_at if updated_at is not None else time.time(),
+        }
+
+    def test_save_load_info_and_preset_isolation(self):
+        preset = bc.make_checkpoint_preset_sig("smart", 25)
+        bc.save_proofread_checkpoint(self.src, self._payload(preset), checkpoint_dir=self.ckpt_dir, preset_sig=preset)
+        info = bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertIsNotNone(info)
+        self.assertEqual((info["completed_batches"], info["total_batches"]), (2, 5))
+        loaded = bc.load_proofread_checkpoint(
+            self.src, "smart", checkpoint_dir=self.ckpt_dir, preset_sig=preset
+        )
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["book_proper_nouns"], ["Велес"])
+        self.assertEqual(loaded["usage"]["prompt_tokens"], 120)
+        self.assertIsNone(
+            bc.load_proofread_checkpoint(
+                self.src, "smart", checkpoint_dir=self.ckpt_dir, preset_sig="other-preset"
+            )
+        )
+        self.assertIsNone(bc.load_proofread_checkpoint(self.src, "full", checkpoint_dir=self.ckpt_dir))
+
+    def test_clear_and_ttl_cleanup(self):
+        preset = bc.make_checkpoint_preset_sig("smart", 25)
+        bc.save_proofread_checkpoint(self.src, self._payload(preset), checkpoint_dir=self.ckpt_dir, preset_sig=preset)
+        bc.clear_proofread_checkpoint(self.src, checkpoint_dir=self.ckpt_dir, preset_sig=preset)
+        self.assertIsNone(bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir))
+
+        old = time.time() - 8 * 24 * 3600
+        bc.save_proofread_checkpoint(
+            self.src, self._payload(preset, updated_at=old), checkpoint_dir=self.ckpt_dir, preset_sig=preset
+        )
+        self.assertGreaterEqual(bc.cleanup_stale_checkpoints(self.ckpt_dir, max_age_days=7), 1)
+        self.assertIsNone(bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir))
+
+    def test_bridge_queue_counts_and_discard(self):
+        old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = str(self.tmp / "appdata")
+        try:
+            preset = bc.make_checkpoint_preset_sig("smart", 25)
+            bc.save_proofread_checkpoint(self.src, self._payload(preset), preset_sig=preset)
+            bridge = wu.WebBridge(config_path=self.tmp / "cfg.json", library_data_dir=self.tmp / "lib")
+            added = bridge.add_paths([str(self.src)])
+            self.assertTrue(added["queue"][0]["has_checkpoint"])
+            self.assertEqual(added["queue"][0]["checkpoint_completed"], 2)
+            self.assertEqual(added["queue"][0]["checkpoint_total"], 5)
+            self.assertIn("2 из 5 порций", added["queue"][0]["checkpoint_text"])
+            cleared = bridge.discard_item_checkpoint(added["active_id"])
+            self.assertTrue(cleared["ok"])
+            self.assertFalse(cleared["queue"][0]["has_checkpoint"])
+        finally:
+            if old_appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_appdata
+
+
+class EncodingAndZipTests(unittest.TestCase):
+    def _check_encoding(self, label: str, codec: str, phrase: str) -> None:
+        xml = (
+            f'<?xml version="1.0" encoding="{label}"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description/>'
+            f'<body><section><p>{phrase}</p></section></body></FictionBook>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.fb2"
+            path.write_bytes(xml.encode(codec))
+            loaded, _enc = bc.load_file_as_fb2_xml_v2(path)
+            self.assertIn(phrase, loaded)
+
+    def test_supported_encodings(self):
+        self._check_encoding("windows-1251", "cp1251", "Привет из русской книги")
+        self._check_encoding("koi8-r", "koi8-r", "Привет из русской книги")
+        self._check_encoding("windows-1252", "cp1252", "“Hello” — cp1252")
+        self._check_encoding("utf-8", "utf-8", "Привет из русской книги")
+
+    def test_fb2_zip_windows1251_cover_and_root_choice(self):
+        self.assertEqual(core.FB2RepairEngine.detect_encoding("Привет".encode("cp1251")), "windows-1251")
+        xml = _valid_fb2(with_binary=True).replace(
+            '<?xml version="1.0" encoding="utf-8"?>', '<?xml version="1.0" encoding="windows-1251"?>'
+        )
+        decoy = _valid_fb2().replace("Релизная книга", "Не та книга")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.fb2.zip"
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("nested/decoy.fb2", decoy)
+                zf.writestr("book.fb2", xml.encode("cp1251"))
+            loaded, _enc = bc.load_file_as_fb2_xml_v2(path)
+            self.assertIn("Релизная книга", loaded)
+            self.assertNotIn("Не та книга", loaded)
+            self.assertIn(PNG_B64[:24], "".join(loaded.split()))
+
+
+class ProtectedStructureTests(unittest.TestCase):
+    def _root(self):
+        xml = """<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description><title-info><book-title>Защита</book-title></title-info></description>
+  <body>
+    <section>
+      <title><p>Глава</p></title>
+      <p>Обычная строка ,с запятой</p>
+      <epigraph><p>Эпиграф ,с запятой</p></epigraph>
+      <poem><stanza><v>Первая строка стихотворения ,запятая</v><v>вторая строка продолжается</v></stanza></poem>
+      <table><tr><td><p>Ячейка ,с запятой</p></td></tr></table>
+      <p>Текст <a l:href="#note1">сноска</a> и <a l:href="#missing">битая</a>.</p>
+    </section>
+  </body>
+  <body name="notes"><section id="note1"><p>Примечание к сноске</p></section></body>
+</FictionBook>"""
+        return etree.fromstring(xml.encode("utf-8"))
+
+    def test_protected_paragraphs_are_not_editable_candidates(self):
+        root = self._root()
+        texts = ["".join(p.itertext()) for p in bc.iter_editable_paragraphs(root)]
+        self.assertTrue(any("Обычная строка" in t for t in texts))
+        self.assertFalse(any("Ячейка" in t for t in texts))
+        self.assertFalse(any("Первая строка стихотворения" in t for t in texts))
+
+    def test_ocr_pairs_skip_poem_table_epigraph_and_notes(self):
+        root = self._root()
+        engine = bc.FB2RepairEngineV2()
+        joined = " ".join("".join(a.itertext()) + " " + "".join(b.itertext()) for a, b in engine.collect_ocr_pairs(root))
+        self.assertNotIn("Первая строка стихотворения", joined)
+        self.assertNotIn("вторая строка продолжается", joined)
+        self.assertNotIn("Ячейка", joined)
+        self.assertNotIn("Эпиграф", joined)
+
+    def test_typography_and_broken_links_preserve_valid_note(self):
+        root = self._root()
+        engine = bc.FB2RepairEngineV2()
+        engine.fix_typography_pass(root, {})
+        all_text = "".join(root.itertext())
+        self.assertIn("Эпиграф ,с запятой", all_text)
+        self.assertIn("Ячейка ,с запятой", all_text)
+        self.assertIn("Первая строка стихотворения ,запятая", all_text)
+        removed = engine.fix_broken_links(root)
+        self.assertEqual(removed, 1)
+        hrefs = [a.get(bc.L_HREF) for a in root.iter(f"{bc.F}a")]
+        self.assertEqual(hrefs, ["#note1"])
+        self.assertIn("битая", "".join(root.itertext()))
+
+
+class _FakeHttpResponse:
+    def __init__(self, status: int, headers: dict | None = None):
+        self.status_code = status
+        self.headers = headers or {}
+
+
+class _TransientApiError(Exception):
+    def __init__(self, status: int, headers: dict | None = None):
+        super().__init__(f"HTTP {status}")
+        self.status_code = status
+        self.response = _FakeHttpResponse(status, headers)
+
+
+class _FakeCompletions:
+    def __init__(self, failures: int, status: int = 429):
+        self.calls = 0
+        self.failures = failures
+        self.status = status
+
+    def create(self, **_kwargs):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise _TransientApiError(self.status)
+        message = SimpleNamespace(content='{"ok": true}', finish_reason="stop")
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self):
+        self._old_delays = bc._NETWORK_RETRY_DELAYS
+        bc._NETWORK_RETRY_DELAYS = (0.01, 0.02, 0.03)
+        self.addCleanup(lambda: setattr(bc, "_NETWORK_RETRY_DELAYS", self._old_delays))
+
+    def test_retry_after_seconds_and_http_date(self):
+        self.assertEqual(bc.retry_after_seconds(_TransientApiError(429, {"Retry-After": "7"})), 7.0)
+        now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        future = email.utils.format_datetime(now + timedelta(seconds=9))
+        self.assertEqual(
+            bc.retry_after_seconds(_TransientApiError(503, {"retry-after": future}), now=now),
+            9.0,
+        )
+        self.assertEqual(bc.network_retry_delay(_TransientApiError(503, {"Retry-After": "4"}), 0), 4.0)
+        self.assertTrue(bc.is_transient_network_error(_TransientApiError(503)))
+        self.assertTrue(bc.is_transient_network_error(TimeoutError("x")))
+        self.assertFalse(bc.is_transient_network_error(_TransientApiError(400)))
+
+    def test_429_is_retried_until_success(self):
+        completions = _FakeCompletions(failures=2, status=429)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        engine = bc.FB2RepairEngineV2()
+        result = engine._ask_llm(client, "test-model", "system", "user", stage_label="test", no_think=True)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(completions.calls, 3)
+
+    def test_wait_is_interruptible_by_stop_event(self):
+        import threading
+
+        stop = threading.Event()
+        stop.set()
+        engine = bc.FB2RepairEngineV2(stop_event=stop)
+        with self.assertRaises(core.StopRequested):
+            engine._wait_network_retry(30.0)
+
+
+class ReleaseBuildTests(unittest.TestCase):
+    def test_build_command_onedir_includes_schemas(self):
+        cmd = builder._build_command("FB2RepairStudio_v2.3.0", "--onedir")
+        joined = "\n".join(cmd)
+        self.assertIn("--onedir", cmd)
+        self.assertIn("schemas", joined)
+        self.assertIn("fb2_schema", cmd)
+
+    def test_workflow_contract(self):
+        workflow = (ROOT_DIR / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        for needle in (
+            'tags:\n      - "v*"',
+            "workflow_dispatch",
+            "windows-latest",
+            'python-version: "3.14.x"',
+            "--onedir",
+            "FB2-Repair-Studio-v$version-win64.zip",
+            "sha256sums.txt",
+            "softprops/action-gh-release@v2",
+            "run_tests_v2.py",
+        ):
+            self.assertIn(needle, workflow)
+
+    def test_frontend_checkpoint_block_contract(self):
+        app_js = (STUDIO_DIR / "web_assets" / "app.js").read_text(encoding="utf-8")
+        css = (STUDIO_DIR / "web_assets" / "styles-v23.css").read_text(encoding="utf-8")
+        self.assertIn("Найден сохранённый прогресс", app_js)
+        self.assertIn("data-ckpt-resume", app_js)
+        self.assertIn("data-ckpt-restart", app_js)
+        self.assertIn("checkpoint_action", app_js)
+        self.assertIn(".q-ckpt-block", css)
+
+    def test_ota_onedir_updates_whole_directory_with_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_dir = root / "current" / "FB2RepairStudio_v2.3.0"
+            (current_dir / "_internal").mkdir(parents=True)
+            current_exe = current_dir / "FB2RepairStudio_v2.3.0.exe"
+            current_exe.write_bytes(b"old")
+            (current_dir / "_internal" / "old.txt").write_text("old", encoding="utf-8")
+
+            zip_path = root / "update.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("FB2RepairStudio_v2.4.0.exe", b"new")
+                zf.writestr("_internal/data.txt", "new data")
+
+            result = updater.apply_windows_update(
+                zip_path, current_exe=current_exe, pid=12345, dry_run=True
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["mode"], "onedir")
+            self.assertEqual(result["target_dir"], str(current_dir))
+            self.assertIsNotNone(result["backup_dir"])
+            script = result["script_text"]
+            self.assertIn('move "%TARGET_DIR%" "%BACKUP_DIR%"', script)
+            self.assertIn('move "%NEW_DIR%" "%TARGET_DIR%"', script)
+            self.assertIn("FB2RepairStudio_v2.4.0.exe", result["launch_exe"])
+
+    def test_ota_onefile_zip_keeps_legacy_exe_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_exe = root / "FB2RepairStudio_v2.exe"
+            current_exe.write_bytes(b"old")
+            zip_path = root / "update.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("FB2RepairStudio_v2.exe", b"new")
+            result = updater.apply_windows_update(
+                zip_path, current_exe=current_exe, pid=12345, dry_run=True
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["mode"], "onefile")
+            self.assertIn('copy /Y "%NEW_EXE%" "%TARGET_EXE%"', result["script_text"])
+
+
+if __name__ == "__main__":
+    unittest.main()

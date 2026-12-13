@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import os
 import queue
 import re
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import webbrowser
 from pathlib import Path
 
@@ -29,8 +31,10 @@ for p in (str(STUDIO_DIR), str(ROOT_DIR)):
 import ai_providers as aip  # noqa: E402
 import app_meta  # noqa: E402
 import backend_core as bc  # noqa: E402
+import diagnostics as diag  # noqa: E402
 import fb2_preview as pv  # noqa: E402
 import fb2_repair_app as core  # noqa: E402
+import fb2_schema as fbs  # noqa: E402
 import library_store as lib_store  # noqa: E402
 import proofread_guard as pg  # noqa: E402
 import updater  # noqa: E402
@@ -70,6 +74,11 @@ class WebBridge:
         else:
             self._store = bc.SettingsStoreV2(config_path)
         self._settings: dict = self._store.load()
+        self._register_known_secrets()
+        try:
+            bc.cleanup_stale_checkpoints(max_age_days=7)
+        except Exception:
+            pass
         if config_path is not None:
             cfg_p = Path(config_path)
             raw_has_lib = False
@@ -139,6 +148,12 @@ class WebBridge:
             "repo": app_meta.GITHUB_REPO,
         }
         self._window = None
+
+    def _register_known_secrets(self) -> None:
+        for slot in (self._settings.get("providers") or {}).values():
+            if isinstance(slot, dict):
+                diag.register_secret(slot.get("api_key") or "")
+        diag.register_secret(self._settings.get("api_key") or "")
 
     def _current_provider_id(self) -> str:
         pid = str(self._settings.get("active_provider") or "").strip().lower()
@@ -434,6 +449,7 @@ class WebBridge:
         prev_url = self._settings.get("base_url")
         prev_key = self._settings.get("api_key")
         self._settings = self._store.save(patch or {})
+        self._register_known_secrets()
         new_active = self._current_provider_id()
         if (
             new_active != prev_active
@@ -567,6 +583,8 @@ class WebBridge:
             }
         except Exception as exc:
             kind, msg = core.classify_api_error(exc)
+            if kind != "empty":
+                msg = diag.format_user_error(exc)
             return {"ok": False, "kind": kind, "message": msg, "provider_id": pid}
 
     def get_book_dictionary(self, item_id: str = "") -> dict:
@@ -694,6 +712,13 @@ class WebBridge:
         except Exception as exc:
             latency_ms = int(round((time.perf_counter() - t0) * 1000))
             kind, msg = core.classify_api_error(exc)
+            user_kind = diag.classify_user_error(exc)["kind"]
+            if kind != "empty":
+                msg = diag.format_user_error(exc)
+            if user_kind == "auth":
+                kind = "auth"
+            elif user_kind in ("timeout", "rate_limit", "payment", "not_found"):
+                kind = "connection"
             self._connected_models = []
             self._connection_state = {
                 "connected": False,
@@ -854,7 +879,8 @@ class WebBridge:
             + st.get("typography_fixed", 0)
         )
         pending_rev = sum(1 for c in edits_list if c.get("decision") == "pending")
-        ckpt_pct = bc.get_proofread_checkpoint_pct(Path(it["path"]))
+        ckpt_info = bc.get_proofread_checkpoint_info(Path(it["path"]))
+        ckpt_pct = int(ckpt_info["pct"]) if ckpt_info else None
         ai_usage = st.get("ai_usage") or it.get("ai_usage")
         return {
             "id": it["id"],
@@ -862,8 +888,11 @@ class WebBridge:
             "path": it["path"],
             "ext": it["ext"],
             "size_bytes": int(it.get("size_bytes", 0)),
-            "has_checkpoint": ckpt_pct is not None,
+            "has_checkpoint": ckpt_info is not None,
             "checkpoint_pct": ckpt_pct if ckpt_pct is not None else it.get("last_pct"),
+            "checkpoint_completed": int(ckpt_info.get("completed_batches") or 0) if ckpt_info else 0,
+            "checkpoint_total": int(ckpt_info.get("total_batches") or 0) if ckpt_info else 0,
+            "checkpoint_text": str(ckpt_info.get("text") or "") if ckpt_info else "",
             "pending_review_count": pending_rev,
             "cover_url": it.get("cover_url") or "",
             "book_title": it.get("book_title") or "",
@@ -960,6 +989,7 @@ class WebBridge:
             "book_title": item.get("book_title") or meta.get("title") or "",
             "book_author": item.get("book_author") or "",
             "pending_review_count": pending_rev,
+            "unsaved": bool(item.get("_unsaved")),
             "status": item["status"],
             "status_label": item["status_label"],
             "stage_detail": item["stage_detail"],
@@ -1142,7 +1172,10 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        if not str(editor_xml or "").strip():
+            return {"ok": False, "message": "Пустой XML не применяется — книга не изменена"}
         self._cancel_lib_sync_timer(item_id)
+        self._mark_unsaved(item)
         item["_xml_dirty_decisions"] = False
         item["editor_xml"] = editor_xml
         item["current_full_xml"] = pv.restore_binaries_from_editor(editor_xml, item["bin_map"])
@@ -1155,6 +1188,7 @@ class WebBridge:
             return {"ok": False, "message": "Файл не найден"}
         self._ensure_item_loaded(item)
         self._materialize_pending_xml_decisions(item)
+        self._mark_unsaved(item)
         updated_editor = pv.apply_metadata_to_xml(item["editor_xml"], title, first_name, last_name)
         item["editor_xml"] = updated_editor
         item["current_full_xml"] = pv.restore_binaries_from_editor(updated_editor, item["bin_map"])
@@ -1196,6 +1230,7 @@ class WebBridge:
         if clean_new == old_txt:
             return {"ok": True, "unchanged": True}
 
+        self._mark_unsaved(item)
         p_el.text = clean_new
         updated_full = etree.tostring(
             root.getroottree(), encoding="utf-8", xml_declaration=True, pretty_print=True
@@ -1477,6 +1512,7 @@ class WebBridge:
             )
 
         if updated:
+            self._mark_unsaved(item)
             self._schedule_lib_sync(item)
         return res
 
@@ -1572,6 +1608,7 @@ class WebBridge:
             res = self._batch_decision_summary(item, updated=updated, prev_decisions={})
 
         if updated:
+            self._mark_unsaved(item)
             self._schedule_lib_sync(item)
         return res
 
@@ -1606,6 +1643,7 @@ class WebBridge:
         if card.get("decision", "accepted") == dec:
             return {"ok": True, "unchanged": True, "card": dict(card)}
 
+        self._mark_unsaved(item)
         self._cancel_lib_sync_timer(item_id)
         self._materialize_pending_xml_decisions(item)
 
@@ -1744,6 +1782,7 @@ class WebBridge:
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
         self._cancel_lib_sync_timer(item_id)
+        self._mark_unsaved(item)
         item["_applied_decisions"] = {}
         item["_xml_dirty_decisions"] = False
         item["editor_xml"] = item["baseline_editor_xml"]
@@ -2115,16 +2154,20 @@ class WebBridge:
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
         self._cancel_lib_sync_timer(item_id)
-        if editor_xml is None:
+        explicit_xml = editor_xml is not None and bool(str(editor_xml).strip())
+        if not explicit_xml:
+            # Пустое значение (ленивый редактор скрытой вкладки) — не правка:
+            # сохраняем актуальный XML книги в памяти.
             self._materialize_pending_xml_decisions(item)
         self._ensure_item_loaded(item)
-        if editor_xml is not None:
-            item["editor_xml"] = editor_xml
-            item["_xml_dirty_decisions"] = False
-        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        candidate_xml = str(editor_xml) if explicit_xml else item["editor_xml"]
+        full_xml = pv.restore_binaries_from_editor(candidate_xml, item["bin_map"])
         ok, msg, root = pv.validate_fb2_xml(full_xml)
         if not ok:
             return {"ok": False, "message": msg}
+        if explicit_xml:
+            item["editor_xml"] = candidate_xml
+            item["_xml_dirty_decisions"] = False
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
@@ -2155,16 +2198,171 @@ class WebBridge:
                 target = src.with_name(f"{stem}_fixed.fb2")
             target.parent.mkdir(parents=True, exist_ok=True)
 
-        target.write_bytes(full_xml.encode("utf-8"))
-        item["save_target"] = str(target)
-        item["current_full_xml"] = full_xml
-        item["baseline_editor_xml"] = item["editor_xml"]
+        save_result = fbs.write_fb2_file(
+            full_xml,
+            target,
+            fallback_title=str(item.get("book_title") or stem),
+        )
+        if not save_result.ok:
+            return {
+                "ok": False,
+                "message": save_result.message,
+                "path": str(save_result.path) if save_result.path else None,
+                "invalid_path": str(save_result.path) if save_result.path else None,
+                "report_path": str(save_result.report_path) if save_result.report_path else None,
+                "xsd_errors": list(save_result.errors),
+                "xsd_valid": bool(save_result.valid),
+            }
+        saved_target = save_result.path or target
+        saved_xml = save_result.xml_text or full_xml
+        bc.clear_proofread_checkpoint(src)
+        item["save_target"] = str(saved_target)
+        item["current_full_xml"] = saved_xml
+        stripped_saved, saved_bin_map = pv.strip_binaries_for_editor(saved_xml)
+        item["editor_xml"] = stripped_saved
+        item["bin_map"] = saved_bin_map
+        item["baseline_editor_xml"] = stripped_saved
+        item["_unsaved"] = False
+        if isinstance(item.get("stats"), dict):
+            item["stats"]["xsd_valid"] = True
+            item["stats"]["xsd_fixed"] = bool(save_result.fixed)
+            item["stats"]["xsd_errors"] = []
+            item["stats"]["fixed_path"] = str(saved_target)
         payload = self._build_preview_payload(item)
         lib_list = self._sync_library_if_tracked(item)
-        out = {"ok": True, "path": str(target), "message": f"Сохранено в {target.name}", "preview": payload}
+        out = {
+            "ok": True,
+            "path": str(saved_target),
+            "message": save_result.message or f"Сохранено в {saved_target.name}",
+            "preview": payload,
+            "xsd_valid": True,
+            "xsd_fixed": bool(save_result.fixed),
+        }
         if lib_list is not None:
             out["library"] = lib_list
         return out
+
+    def discard_item_checkpoint(self, item_id: str) -> dict:
+        """Удаляет сохранённый прогресс книги («Начать заново»)."""
+        item = self._items_by_id.get(str(item_id or ""))
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        if self._running:
+            return {"ok": False, "message": "Сначала остановите обработку"}
+        bc.clear_proofread_checkpoint(Path(item["path"]))
+        return {
+            "ok": True,
+            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "active_id": self._active_id,
+        }
+
+    # Совместимое имя для фронтенда и тестов.
+    clear_item_checkpoint = discard_item_checkpoint
+
+    @staticmethod
+    def _mark_unsaved(item: dict) -> None:
+        item["_unsaved"] = True
+
+    def _item_text_stats(self, item: dict) -> tuple[int, int]:
+        self._ensure_item_loaded(item)
+        key = hash(item.get("editor_xml") or "")
+        cached = item.get("_text_stats")
+        if cached and cached[0] == key:
+            return int(cached[1]), int(cached[2])
+        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        _, _, root = pv.validate_fb2_xml(full_xml)
+        n_paras = 0
+        n_chars = 0
+        if root is not None:
+            for p in bc.iter_editable_paragraphs(root):
+                txt = " ".join("".join(p.itertext()).split())
+                if txt:
+                    n_paras += 1
+                    n_chars += len(txt)
+        item["_text_stats"] = (key, n_paras, n_chars)
+        return n_paras, n_chars
+
+    def get_cost_estimate(self, options: dict | None = None) -> dict:
+        """Ориентировочная смета выбранной книги и модели до запуска (без сетевых запросов)."""
+        opts = dict(options or {})
+        pid = self._current_provider_id()
+        model = str(self._settings.get("model") or "").strip()
+        pricing = self._current_pricing(pid, model)
+        use_ai = bool(opts.get("use_ai", self._settings.get("use_ai", True)))
+        ai_stages = any(bool(opts.get(k)) for k in ("ai_metadata", "ai_headings", "ai_ocr", "ai_proofread"))
+        if not use_ai or not ai_stages:
+            mode = "offline"
+        elif opts.get("ai_proofread"):
+            pr_mode = str(opts.get("proofread_mode") or self._settings.get("proofread_mode") or "smart")
+            mode = "full" if pr_mode == "full" else "fast"
+        else:
+            mode = "light"
+
+        item_id = str(opts.get("item_id") or self._active_id or "")
+        item = self._items_by_id.get(item_id)
+        paras, n_chars = 0, 0
+        if item is not None:
+            try:
+                paras, n_chars = self._item_text_stats(item)
+            except Exception:
+                paras, n_chars = 0, 0
+
+        est = aip.estimate_run_cost(
+            paragraphs=paras,
+            chars=n_chars,
+            mode=mode,
+            batch_size=int(self._settings.get("batch_size", 25) or 25),
+            fast_no_think=bool(self._settings.get("fast_no_think", True)),
+            pricing=pricing,
+        )
+        if mode != "offline" and not model:
+            est["text"] = "Выберите модель, чтобы увидеть оценку"
+            est["needs_model"] = True
+        if item is None and mode != "offline":
+            est["text"] = "Добавьте книгу, чтобы увидеть оценку"
+        est.update({
+            "ok": True,
+            "has_book": item is not None,
+            "use_ai": use_ai,
+            "provider_id": pid,
+            "provider_label": aip.get_provider_def(pid).get("title") or pid,
+            "model": model,
+        })
+        return est
+
+    def open_logs_folder(self) -> dict:
+        folder = diag.get_logs_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            diag.setup_file_logging(folder)
+            _, opened = self._open_path_in_explorer(folder, select_file=False)
+            return {"ok": True, "folder": opened}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_system_info(self) -> dict:
+        pid = self._current_provider_id()
+        text = diag.build_system_info(
+            app_version=APP_VERSION,
+            provider_label=aip.get_provider_def(pid).get("title") or pid,
+            model=str(self._settings.get("model") or ""),
+        )
+        return {"ok": True, "text": text}
+
+    _EXTERNAL_HOSTS = ("openrouter.ai", "aistudio.google.com", "github.com", "platform.openai.com")
+
+    def open_external_url(self, url: str) -> dict:
+        raw = str(url or "").strip()
+        host = (urllib.parse.urlsplit(raw).hostname or "").lower()
+        if urllib.parse.urlsplit(raw).scheme != "https" or not any(
+            host == h or host.endswith("." + h) for h in self._EXTERNAL_HOSTS
+        ):
+            return {"ok": False, "message": "Ссылка не разрешена"}
+        try:
+            webbrowser.open(raw)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
 
     def open_item_folder(self, item_id: str) -> dict:
         item = self._items_by_id.get(item_id)
@@ -2297,6 +2495,9 @@ class WebBridge:
         except (TypeError, ValueError):
             ai_concurrency = 1
         custom_dictionary = list(opts.get("custom_dictionary", self._settings.get("custom_dictionary", [])) or [])
+        checkpoint_action = str(opts.get("checkpoint_action") or "resume").strip().lower()
+        if checkpoint_action not in {"resume", "restart"}:
+            checkpoint_action = "resume"
 
         enabled_stages = {"encoding", "save"}
         if flags["fix_structure"] or flags["fix_typography"]:
@@ -2325,6 +2526,9 @@ class WebBridge:
         else:
             pending = list(self._queue)
         total = len(pending)
+        if checkpoint_action == "restart":
+            for it in pending:
+                bc.clear_proofread_checkpoint(Path(it["path"]))
         self._running = True
         self._stop_event.clear()
         self._run_started_at = time.monotonic()
@@ -2641,6 +2845,7 @@ class WebBridge:
                         pass
 
                 st_val = stats.get("status")
+                item["_unsaved"] = False
                 item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
                 item["status_label"] = (
                     "Готово" if item["status"] == "done" else ("Ошибка" if item["status"] == "error" else "Остановлено")
@@ -2821,6 +3026,11 @@ def run_web_app() -> int:
     import webview
     from webview.dom import DOMEventHandler
 
+    try:
+        diag.setup_file_logging()
+        logging.getLogger(diag.LOGGER_NAME).info("Запуск FB2 Repair Studio %s", APP_VERSION)
+    except OSError:
+        pass
     settings_path = bc.get_user_settings_path(legacy_dir=ROOT_DIR)
     bridge = WebBridge(config_path=settings_path)
     assets_dir = get_assets_dir()

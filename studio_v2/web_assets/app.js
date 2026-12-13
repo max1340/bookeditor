@@ -78,6 +78,7 @@
     preset: "fast",
     workspaceForceReview: false,
     lastRunResult: null,
+    checkpointAction: "resume",
     procView: "card",
     procDetailsOpen: false,
     procTelemetry: null,
@@ -93,6 +94,7 @@
     etaText: "расчёт…",
     xmlDebounce: null,
     xmlDirty: false,
+    xmlUserEdited: false,
     logDirty: false,
     rafProcTelemetry: 0,
     rafLivePreview: 0,
@@ -430,12 +432,14 @@
         ? { accepted: Number(t.acceptedCount || 0), review: Number(t.reviewCount || 0) }
         : getLiveEditCounts();
       if (cnt.accepted > 0 || cnt.review > 0 || t.guardRejected > 0) {
-        const parts = [`Применено: ${cnt.accepted}`];
-        if (cnt.review > 0) parts.push(`Проверьте: ${cnt.review}`);
-        if (t.guardRejected > 0) parts.push(`Защита: ${t.guardRejected}`);
-        $("proc-det-edits").textContent = parts.join(" · ");
+        const parts = [`<span>${formatSpacedInt(cnt.accepted)} принято</span>`];
+        if (cnt.review > 0) parts.push(`<span>${formatSpacedInt(cnt.review)} спорных</span>`);
+        if (t.guardRejected > 0) parts.push(`<span>${formatSpacedInt(t.guardRejected)} защита</span>`);
+        $("proc-det-edits").innerHTML = parts.join("");
+        $("proc-det-edits").title = `Принято: ${cnt.accepted}; спорных: ${cnt.review}; отсечено защитой: ${t.guardRejected || 0}`;
       } else {
         $("proc-det-edits").textContent = "Пока нет";
+        $("proc-det-edits").title = "";
       }
     }
 
@@ -1130,7 +1134,21 @@
       )
     );
     const canSave = Boolean(activeQ && (activeQ.status === "done" || hasChanges));
-    $("btn-save-book").classList.toggle("hidden", !canSave);
+    const saveBtn = $("btn-save-book");
+    const unsaved = Boolean(pv && pv.unsaved);
+    // У кнопки сохранения постоянное место в панели: состав панели не «прыгает».
+    saveBtn.classList.remove("hidden");
+    saveBtn.disabled = !canSave || !activeQ || state.running;
+    saveBtn.setAttribute("aria-disabled", String(saveBtn.disabled));
+    saveBtn.classList.toggle("btn-primary", canSave && (unsaved || !pv));
+    saveBtn.classList.toggle("btn-secondary", !unsaved && Boolean(pv));
+    saveBtn.classList.toggle("is-dirty", unsaved);
+    saveBtn.textContent = unsaved
+      ? "● Сохранить"
+      : (pv && canSave ? "Сохранено ✓" : "Сохранить");
+    saveBtn.title = !canSave
+      ? "Сначала запустите обработку книги"
+      : (unsaved ? "Есть правки, которых ещё нет в файле" : "Все правки записаны в файл");
     $("btn-tel-save").classList.add("hidden");
     updateStatsButtonVisibility();
 
@@ -1393,6 +1411,7 @@
     pill.classList.remove("is-idle", "is-ok", "is-busy", "is-warn", "is-err");
 
     syncTaskControlsUI();
+    refreshCostEstimate();
 
     if (!useAi) {
       pill.classList.add("is-idle");
@@ -1439,6 +1458,157 @@
     }
   }
 
+  let costSeq = 0;
+  let costTimer = 0;
+
+  function refreshCostEstimate() {
+    clearTimeout(costTimer);
+    costTimer = setTimeout(runCostEstimate, 120);
+  }
+
+  async function runCostEstimate() {
+    const box = $("run-cost-box");
+    if (!box) return;
+    if (!api() || state.running || !state.queue.length) {
+      box.classList.add("hidden");
+      return;
+    }
+    const seq = ++costSeq;
+    let res = null;
+    try {
+      res = await api().get_cost_estimate(currentRunOptions());
+    } catch (_e) {
+      res = null;
+    }
+    if (seq !== costSeq) return;
+    if (!res || !res.ok) {
+      box.classList.add("hidden");
+      return;
+    }
+    $("run-cost-text").textContent = res.text || "";
+    const warn = $("run-cost-warn");
+    warn.textContent = res.warning || "";
+    warn.classList.toggle("hidden", !res.warning);
+    box.classList.remove("hidden");
+  }
+
+  const KEY_HELP = {
+    openrouter: {
+      steps: [
+        "Откройте страницу ключей OpenRouter и войдите в аккаунт.",
+        "Нажмите «Create Key», задайте имя и скопируйте ключ (он начинается с sk-or-).",
+        "Вставьте ключ в поле выше и нажмите «Проверить подключение».",
+      ],
+      link: "https://openrouter.ai/keys",
+      linkLabel: "Открыть openrouter.ai/keys",
+    },
+    google: {
+      steps: [
+        "Откройте Google AI Studio и войдите в свой аккаунт Google.",
+        "Нажмите «Create API key» и выберите проект.",
+        "Скопируйте ключ (он начинается с AIza) и вставьте его в поле выше.",
+      ],
+      link: "https://aistudio.google.com/apikey",
+      linkLabel: "Открыть Google AI Studio",
+    },
+    local: {
+      steps: [
+        "Установите LM Studio, Ollama или Atomic Chat на этот ПК.",
+        "Запустите сервер и загрузите модель.",
+        "Ключ обычно не нужен — нажмите «Проверить подключение».",
+      ],
+      link: "",
+      linkLabel: "",
+    },
+    custom: {
+      steps: [
+        "Получите ключ в кабинете вашего OpenAI-совместимого сервиса.",
+        "Укажите адрес сервера в «Расширенные → Адрес сервера».",
+        "Вставьте ключ в поле выше и проверьте подключение.",
+      ],
+      link: "",
+      linkLabel: "",
+    },
+  };
+
+  function toggleKeyHelp(forceOpen = null) {
+    const pop = $("key-help-pop");
+    const btn = $("btn-key-help");
+    if (!pop || !btn) return;
+    const next = forceOpen !== null ? Boolean(forceOpen) : pop.classList.contains("hidden");
+    if (next) {
+      const pid = String(state.editingProvider || "local").toLowerCase();
+      const help = KEY_HELP[pid] || KEY_HELP.custom;
+      pop.innerHTML = `
+        <div class="key-help-title">Как получить ключ</div>
+        <ol class="key-help-steps">${help.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ol>
+        ${help.link ? `<button class="btn btn-secondary btn-xs key-help-link" type="button">${escapeHtml(help.linkLabel)}</button>` : ""}`;
+      const linkBtn = pop.querySelector(".key-help-link");
+      if (linkBtn) {
+        linkBtn.addEventListener("click", () => {
+          if (api()) api().open_external_url(help.link);
+        });
+      }
+    }
+    pop.classList.toggle("hidden", !next);
+    btn.setAttribute("aria-expanded", String(next));
+  }
+
+  async function copyPlainText(txt) {
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast("Скопировано в буфер обмена", "ok");
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showToast("Скопировано в буфер обмена", "ok");
+      } catch (__) {
+        showToast("Не удалось скопировать", "warn");
+      } finally {
+        ta.remove();
+      }
+    }
+  }
+
+  function buildModelRowsHtml(list, pdef, selectedId, attrName) {
+    return list.map((m) => {
+      const selected = Boolean(selectedId) && m.id === selectedId;
+      const price = formatCompactPriceTag(m, pdef.is_local);
+      const subParts = [];
+      if (m.name && m.name !== m.id) subParts.push(m.name);
+      if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
+      const role = m.rec_label ? `<span class="qm-role">${escapeHtml(m.rec_label)}</span>` : "";
+      return `<button class="qm-item ${selected ? "is-selected" : ""} ${m.rec_key ? "is-recommended" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
+        <span class="qm-item-main">
+          <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
+          ${role || subParts.length ? `<span class="qm-item-sub">${role}${escapeHtml(subParts.join(" · "))}</span>` : ""}
+        </span>
+        ${price.text ? `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>` : ""}
+      </button>`;
+    }).join("");
+  }
+
+  function buildModelListHtml(list, pdef, selectedId, attrName, query, cap) {
+    const items = Array.isArray(list) ? list : [];
+    if (query) {
+      return buildModelRowsHtml(items.slice(0, cap), pdef, selectedId, attrName);
+    }
+    const rec = items.filter((m) => m.rec_key).sort((a, b) => Number(a.rec_order || 0) - Number(b.rec_order || 0));
+    const rest = items.filter((m) => !m.rec_key);
+    if (!rec.length) {
+      return buildModelRowsHtml(rest.slice(0, cap), pdef, selectedId, attrName);
+    }
+    return `<div class="qm-section-head">Рекомендуемые</div>`
+      + buildModelRowsHtml(rec, pdef, selectedId, attrName)
+      + `<div class="qm-section-divider" role="separator"></div>`
+      + `<div class="qm-section-head">Все модели</div>`
+      + buildModelRowsHtml(rest.slice(0, cap), pdef, selectedId, attrName);
+  }
+
   function renderModelSwitcher() {
     const pop = $("model-switcher-popover");
     const tabsEl = $("quick-provider-tabs");
@@ -1483,21 +1653,14 @@
       return;
     }
 
-    const capped = filtered.slice(0, 100);
-    listEl.innerHTML = capped.map((m) => {
-      const selected = m.id === activeModel && activePid === curQ;
-      const price = formatCompactPriceTag(m, pdef.is_local);
-      const subParts = [];
-      if (m.name && m.name !== m.id) subParts.push(m.name);
-      if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
-      return `<button class="qm-item ${selected ? "is-selected" : ""}" type="button" role="option" aria-selected="${String(selected)}" data-qm-model="${escapeHtml(m.id)}">
-        <span class="qm-item-main">
-          <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
-          ${subParts.length ? `<span class="qm-item-sub">${escapeHtml(subParts.join(" · "))}</span>` : ""}
-        </span>
-        ${price.text ? `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>` : ""}
-      </button>`;
-    }).join("");
+    listEl.innerHTML = buildModelListHtml(
+      filtered,
+      pdef,
+      activePid === curQ ? activeModel : "",
+      "data-qm-model",
+      query,
+      100
+    );
   }
 
   function toggleModelSwitcher(forceOpen = null) {
@@ -1522,6 +1685,7 @@
     updateWorkspaceVisibility();
     updateRunButtonLabel();
     syncActiveBookHeader();
+    refreshCostEstimate();
     const list = $("queue-list");
     const count = state.queue.length;
     const word = count % 10 === 0 || (count % 10 >= 5 && count % 10 <= 9) || (count % 100 >= 11 && count % 100 <= 14)
@@ -1563,6 +1727,19 @@
       const displayTitle = it.book_title || it.name;
       const authorPart = it.book_author ? `${it.book_author} · ` : `${String(it.ext || "").toUpperCase()} · `;
       const subLine = `${authorPart}${sizeStr || it.encoding || "UTF-8"}`;
+      const ckptDone = Number(it.checkpoint_completed || 0);
+      const ckptTotal = Number(it.checkpoint_total || 0);
+      const ckptText = ckptTotal > 0
+        ? `Найден сохранённый прогресс (${ckptDone} из ${ckptTotal} порций)`
+        : `Найден сохранённый прогресс (${Math.round(pct)}%)`;
+      const checkpointHtml = it.has_checkpoint && it.status !== "running" ? `
+            <div class="q-ckpt-block">
+              <span>${escapeHtml(ckptText)}</span>
+              <span class="q-ckpt-actions">
+                <button class="q-ckpt-btn is-primary" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
+                <button class="q-ckpt-btn" type="button" data-ckpt-restart="${escapeHtml(it.id)}">Начать заново</button>
+              </span>
+            </div>` : "";
       return `
         <div class="q-card ${sel}" data-id="${escapeHtml(it.id)}">
           <div class="q-cover-slot" aria-hidden="true">${renderCoverTileHtml(it)}</div>
@@ -1575,6 +1752,7 @@
             <div class="q-meta-row">
               <span class="q-status ${stCls}">${statusIcon}<span>${escapeHtml(shortStatus)}</span></span>
             </div>
+            ${checkpointHtml}
           </div>
         </div>
       `;
@@ -1582,7 +1760,7 @@
 
     list.querySelectorAll(".q-card").forEach((card) => {
       card.addEventListener("click", async (ev) => {
-        if (ev.target && ev.target.closest(".q-rm")) return;
+        if (ev.target && ev.target.closest(".q-rm, .q-ckpt-resume, .q-ckpt-restart")) return;
         const id = card.dataset.id;
         if (id && api()) {
           state.libraryOpen = false;
@@ -1622,6 +1800,24 @@
         }
       });
     });
+    list.querySelectorAll("[data-ckpt-resume]").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (state.running) return;
+        state.activeId = btn.dataset.ckptResume;
+        state.checkpointAction = "resume";
+        await handleRunClick();
+      });
+    });
+    list.querySelectorAll("[data-ckpt-restart]").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (state.running) return;
+        state.activeId = btn.dataset.ckptRestart;
+        state.checkpointAction = "restart";
+        await handleRunClick();
+      });
+    });
   }
 
   function clearPreview(isLoading = false) {
@@ -1632,6 +1828,7 @@
     state.logLines = [];
     state.logEntries = [];
     state.xmlDirty = false;
+    state.xmlUserEdited = false;
     state.logDirty = false;
     if (typeof _xmlWrapMirror !== "undefined" && _xmlWrapMirror) {
       _xmlWrapMirror.innerHTML = "";
@@ -2439,7 +2636,11 @@
     $("xml-right-book").innerHTML = pv.reader_html || "";
     const ed = $("xml-editor");
     if (document.activeElement !== ed || highlightText) {
-      ed.value = pv.editor_xml || "";
+      // Не затираем несохранённую ручную правку XML ленивой гидрацией.
+      if (!(state.xmlUserEdited && ed.value.trim() && !highlightText)) {
+        ed.value = pv.editor_xml || "";
+        state.xmlUserEdited = false;
+      }
       syncXmlHighlight();
     }
     renderDiffLines(pv.diff_lines || [], pv.diff_added || 0, pv.diff_removed || 0);
@@ -2452,6 +2653,7 @@
     state.activePreview = pv;
     updateWorkspaceVisibility();
     syncActiveBookHeader();
+    refreshCostEstimate();
     const bstatModal = $("modal-book-stats");
     if (bstatModal && !bstatModal.classList.contains("hidden") && !state._statsFromLibrary) {
       const liveStats = getActiveBookStats();
@@ -2499,11 +2701,16 @@
       hydrateXmlTabFromPreview(pv, highlightText);
     } else {
       state.xmlDirty = true;
-      $("xml-editor").value = "";
-      $("xml-highlight").innerHTML = "";
-      $("xml-gutter").textContent = "1";
-      $("xml-right-book").innerHTML = "";
-      $("xml-right-diff").innerHTML = "";
+      // Редактор лениво пуст, пока вкладку XML не открыли: пустое значение — не правка,
+      // а несохранённую ручную правку не стираем (её флешит debounce или сохранение).
+      if (!(state.xmlUserEdited && $("xml-editor").value.trim())) {
+        $("xml-editor").value = "";
+        state.xmlUserEdited = false;
+        $("xml-highlight").innerHTML = "";
+        $("xml-gutter").textContent = "1";
+        $("xml-right-book").innerHTML = "";
+        $("xml-right-diff").innerHTML = "";
+      }
     }
 
     // Правки Было -> Стало
@@ -2889,6 +3096,8 @@
 
   function setRunningUI(isRunning) {
     state.running = isRunning;
+    if (isRunning && $("run-cost-box")) $("run-cost-box").classList.add("hidden");
+    if (!isRunning) refreshCostEstimate();
     $("btn-run").disabled = isRunning;
     $("btn-run").classList.toggle("is-busy", isRunning);
     $("btn-stop").disabled = !isRunning;
@@ -3527,20 +3736,7 @@
         listEl.innerHTML = `<div class="qm-empty">${escapeHtml(msg)}</div>`;
       } else {
         const pdef = getProviderDef(pid);
-        listEl.innerHTML = list.slice(0, 300).map((m) => {
-          const isSel = m.id === effSel;
-          const price = formatCompactPriceTag(m, pdef.is_local);
-          const subParts = [];
-          if (m.name && m.name !== m.id) subParts.push(m.name);
-          if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
-          return `<button class="qm-item ${isSel ? "is-selected" : ""}" type="button" role="option" aria-selected="${String(isSel)}" data-set-model="${escapeHtml(m.id)}">
-            <span class="qm-item-main">
-              <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
-              ${subParts.length ? `<span class="qm-item-sub">${escapeHtml(subParts.join(" · "))}</span>` : ""}
-            </span>
-            ${price.text ? `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>` : ""}
-          </button>`;
-        }).join("");
+        listEl.innerHTML = buildModelListHtml(list, pdef, effSel, "data-set-model", query, 300);
       }
     }
     renderSettingsModelPrice();
@@ -4161,8 +4357,10 @@
 
   // Запуск с pre-flight проверкой
   function currentRunOptions() {
+    const checkpointAction = state.checkpointAction || "resume";
     return {
       item_id: state.activeId || "",
+      checkpoint_action: checkpointAction,
       use_ai: $("chk-use-ai").checked,
       fix_encoding: $("chk-encoding").checked,
       fix_structure: $("chk-structure").checked,
@@ -4196,6 +4394,7 @@
     }
     state.libraryOpen = false;
     await api().start_processing(opts, false);
+    state.checkpointAction = "resume";
   }
 
   async function triggerPickFiles() {
@@ -4588,11 +4787,36 @@
         applyPreset("custom", false);
         syncTaskControlsUI();
         syncIdleStepper();
+        refreshCostEstimate();
       });
     });
 
     document.querySelectorAll("#proofread-mode-row [data-pr-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => setProofreadMode(btn.dataset.prMode, true));
+      btn.addEventListener("click", () => {
+        setProofreadMode(btn.dataset.prMode, true);
+        refreshCostEstimate();
+      });
+    });
+
+    $("btn-key-help").addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleKeyHelp();
+    });
+    document.addEventListener("click", (e) => {
+      const pop = $("key-help-pop");
+      if (pop && !pop.classList.contains("hidden") && !pop.contains(e.target) && e.target !== $("btn-key-help")) {
+        toggleKeyHelp(false);
+      }
+    });
+    $("btn-open-logs").addEventListener("click", async () => {
+      if (!api()) return;
+      const res = await api().open_logs_folder();
+      if (!res || !res.ok) showToast((res && res.message) || "Не удалось открыть папку с логами", "warn");
+    });
+    $("btn-copy-sysinfo").addEventListener("click", async () => {
+      if (!api()) return;
+      const res = await api().get_system_info();
+      if (res && res.ok) copyPlainText(res.text);
     });
 
     $("btn-add-files").addEventListener("click", triggerPickFiles);
@@ -4694,6 +4918,7 @@
       if (api()) {
         state.libraryOpen = false;
         await api().start_processing(currentRunOptions(), true);
+        state.checkpointAction = "resume";
       }
     });
 
@@ -4907,7 +5132,24 @@
     const saveCurrent = async () => {
       if (!api() || !state.activeId) return;
       const idNow = state.activeId;
-      const res = await api().save_item_edits(idNow, $("xml-editor").value, state.saveMode);
+      if (state.xmlDebounce) {
+        clearTimeout(state.xmlDebounce);
+        state.xmlDebounce = null;
+      }
+      // Ручную правку XML сначала отправляем в backend; дальше всегда сохраняем
+      // актуальный XML книги (null), а не лениво пустой редактор скрытой вкладки.
+      const xmlEd = $("xml-editor");
+      if (state.xmlUserEdited && xmlEd && xmlEd.value.trim()) {
+        const live = await api().live_edit_xml(idNow, xmlEd.value);
+        if (live && live.ok) {
+          state.xmlUserEdited = false;
+          applyPreviewPayload(live);
+        } else if (live) {
+          showToast(live.message || "Не удалось применить XML перед сохранением", "warn");
+          return;
+        }
+      }
+      const res = await api().save_item_edits(idNow, null, state.saveMode);
       if (res && res.ok) {
         if (res.preview) applyPreviewPayload(res.preview);
         refreshLibraryQuiet();
@@ -5023,12 +5265,17 @@
       if (state.activeTab === "xml") syncXmlGutter();
     });
     xmlEd.addEventListener("input", () => {
+      state.xmlUserEdited = true;
       syncXmlHighlight();
       if (state.xmlDebounce) clearTimeout(state.xmlDebounce);
       state.xmlDebounce = setTimeout(async () => {
         if (!api() || !state.activeId) return;
+        if (!xmlEd.value.trim()) return;
         const res = await api().live_edit_xml(state.activeId, xmlEd.value);
-        if (res && res.ok) applyPreviewPayload(res);
+        if (res && res.ok) {
+          state.xmlUserEdited = false;
+          applyPreviewPayload(res);
+        }
       }, 180);
     });
 

@@ -1,0 +1,129 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия релиза (например, 2.3.0). Должна совпадать с APP_VERSION."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Windows release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.x"
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "PyInstaller==6.22.3"
+
+      - name: Determine and validate version
+        id: version
+        shell: pwsh
+        run: |
+          $rawInput = "${{ inputs.version }}".Trim()
+          $candidate = $rawInput
+          $explicit = -not [string]::IsNullOrWhiteSpace($rawInput)
+          if ([string]::IsNullOrWhiteSpace($candidate) -and $env:GITHUB_REF_TYPE -eq "tag") {
+            $candidate = $env:GITHUB_REF_NAME
+            $explicit = $true
+          }
+          if ([string]::IsNullOrWhiteSpace($candidate)) {
+            $candidate = & python -c "import sys; sys.path.insert(0, 'studio_v2'); import app_meta; print(app_meta.APP_VERSION)"
+          }
+          $version = $candidate.Trim().TrimStart("v", "V")
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Некорректная версия релиза: $version"
+          }
+          $appVersion = & python -c "import sys; sys.path.insert(0, 'studio_v2'); import app_meta; print(app_meta.APP_VERSION)"
+          if ($explicit -and $version -ne $appVersion.Trim()) {
+            throw "Версия релиза ($version) не совпадает с APP_VERSION ($appVersion). Обновите studio_v2/app_meta.py перед публикацией."
+          }
+          $tag = "v$version"
+          $exeName = "FB2RepairStudio_v$version"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "exe_name=$exeName" >> $env:GITHUB_OUTPUT
+          Write-Host "Release version: $version ($tag)"
+
+      - name: Run Studio v2 tests
+        shell: pwsh
+        run: python studio_v2/run_tests_v2.py
+
+      - name: Build onedir app
+        shell: pwsh
+        run: python studio_v2/build_v2_exe.py --name "${{ steps.version.outputs.exe_name }}" --onedir
+
+      - name: Self-test built app
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "studio_v2/${{ steps.version.outputs.exe_name }}/${{ steps.version.outputs.exe_name }}.exe"
+          $report = Join-Path $env:RUNNER_TEMP "fb2-self-test.json"
+          & $exe --self-test $report
+          if ($LASTEXITCODE -ne 0) { throw "Self-test завершился с кодом $LASTEXITCODE" }
+          Get-Content $report
+
+      - name: Package portable ZIP and SHA-256
+        id: package
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $exeName = "${{ steps.version.outputs.exe_name }}"
+          $distDir = Join-Path $PWD "studio_v2/$exeName"
+          if (-not (Test-Path (Join-Path $distDir "$exeName.exe"))) {
+            throw "Не найдена собранная onedir-папка: $distDir"
+          }
+          $releaseDir = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+          $zipName = "FB2-Repair-Studio-v$version-win64.zip"
+          $zipPath = Join-Path $releaseDir $zipName
+          Compress-Archive -Path (Join-Path $distDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path $releaseDir "sha256sums.txt"
+          Set-Content -Path $sumsPath -Value "$hash  $zipName" -Encoding ascii
+          "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
+          "sums_path=$sumsPath" >> $env:GITHUB_OUTPUT
+          Write-Host "SHA-256: $hash"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FB2-Repair-Studio-v${{ steps.version.outputs.version }}-win64
+          path: |
+            ${{ steps.package.outputs.zip_path }}
+            ${{ steps.package.outputs.sums_path }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: FB2 Repair Studio v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.package.outputs.zip_path }}
+            ${{ steps.package.outputs.sums_path }}
