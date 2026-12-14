@@ -231,6 +231,8 @@ class OTAUpdaterTests(unittest.TestCase):
         app_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "js").glob("*.js")))
         html = (_front / "index.html").read_text(encoding="utf-8")
         css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "css").glob("*.css")))
+        notes_js = (_front / "js" / "release_notes.js").read_text(encoding="utf-8")
+        updater_js = (_front / "js" / "updater.js").read_text(encoding="utf-8")
         self.assertIn("download_and_install_update", app_js)
         self.assertIn("cancel_update_download", app_js)
         self.assertIn('id="update-message"', html)
@@ -246,6 +248,36 @@ class OTAUpdaterTests(unittest.TestCase):
         # Ошибки не оставляют вечное busy-состояние:
         self.assertIn("Не удалось проверить обновления", app_js)
         self.assertIn("Не удалось запустить обновление", app_js)
+        # Новое окно: структурная вёрстка вместо сырого <pre> с Markdown.
+        self.assertNotIn('<pre id="update-notes"', html)
+        for needle in (
+            'id="update-versions"',
+            'class="modal-body update-body"',
+            'id="update-notes"',
+            'id="btn-update-notes-toggle"',
+            'id="btn-update-release-page"',
+            'id="update-progress-wrap"',
+            'id="update-stage-label"',
+            'id="update-progress-bytes"',
+            'id="update-step-download"',
+            'id="update-step-verify"',
+            'id="update-step-install"',
+            'class="update-safe"',
+        ):
+            self.assertIn(needle, html)
+        self.assertIn('import { parseReleaseNotes } from "./release_notes.js"', app_js)
+        self.assertIn("parseReleaseNotes", app_js)
+        self.assertIn("closeUpdateModal", app_js)
+        self.assertIn("Показать все изменения", app_js)
+        # Changelog собирается только через DOM API, без innerHTML.
+        self.assertNotIn("innerHTML", notes_js)
+        self.assertNotIn("innerHTML", updater_js)
+        self.assertNotIn("insertAdjacentHTML", updater_js)
+        self.assertIn("update-note-list", notes_js + css)
+        self.assertIn(".update-notes{", css.replace(" ", ""))
+        self.assertIn(".update-notes.is-collapsed", css)
+        self.assertIn(".update-progress-fill.is-indeterminate", css)
+        self.assertIn("overflow-wrap:anywhere", css.replace(" ", ""))
 
 
 class FastBatchAcceptTests(unittest.TestCase):

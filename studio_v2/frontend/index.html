@@ -1150,24 +1150,52 @@
     </div>
   </div>
 
-  <!-- Модальное окно: Справка и рекомендации по режимам, настройкам и моделям ИИ -->
+  <!-- Модальное окно обновления приложения -->
   <div id="modal-update" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="update-title">
     <div class="modal-card update-modal">
-      <div class="modal-head">
-        <h2 id="update-title">Доступно обновление</h2>
+      <div class="modal-head update-head">
+        <div class="update-head-text">
+          <span class="update-eyebrow">Обновление приложения</span>
+          <h2 id="update-title">Доступно обновление</h2>
+          <div id="update-versions" class="update-versions tabular">—</div>
+        </div>
         <button id="btn-close-update" class="btn-icon" type="button" aria-label="Закрыть">✕</button>
       </div>
-      <div id="update-versions" class="update-versions tabular">—</div>
-      <pre id="update-notes" class="update-notes"></pre>
-      <div id="update-message" class="update-message" role="status"></div>
-      <div class="update-hint">Настройки, ключи, библиотека и сохранённый прогресс книг при обновлении не пострадают.</div>
-      <div id="update-progress-wrap" class="update-progress hidden">
-        <div class="update-progress-track"><div id="update-progress-bar" class="update-progress-fill"></div></div>
-        <span id="update-progress-text" class="tabular">0%</span>
+      <div class="modal-body update-body">
+        <div id="update-message" class="update-message" role="status"></div>
+        <div id="update-progress-wrap" class="update-progress hidden">
+          <div class="update-progress-head">
+            <span id="update-stage-label">Загрузка обновления</span>
+            <span id="update-progress-text" class="tabular">0%</span>
+          </div>
+          <div class="update-progress-track"><div id="update-progress-bar" class="update-progress-fill"></div></div>
+          <div class="update-progress-meta">
+            <span id="update-progress-bytes" class="tabular"></span>
+            <ol class="update-steps" aria-label="Этапы обновления">
+              <li id="update-step-download" data-step="download">Загрузка</li>
+              <li id="update-step-verify" data-step="verify">Проверка</li>
+              <li id="update-step-install" data-step="install">Установка</li>
+            </ol>
+          </div>
+        </div>
+        <section id="update-notes-card" class="update-notes-card" aria-labelledby="update-notes-title">
+          <div class="update-notes-head">
+            <span id="update-notes-title" class="update-notes-title">Что нового</span>
+            <div class="update-notes-actions">
+              <button id="btn-update-notes-toggle" class="update-link-btn hidden" type="button">Показать все изменения</button>
+              <button id="btn-update-release-page" class="update-link-btn hidden" type="button">Страница релиза ↗</button>
+            </div>
+          </div>
+          <div id="update-notes" class="update-notes" role="document"></div>
+        </section>
+        <div class="update-safe">
+          <span class="update-safe-icon" aria-hidden="true">✓</span>
+          <p><strong>Ваши данные останутся на месте.</strong> Настройки, ключи, словари, библиотека и прогресс книг хранятся отдельно от программы.</p>
+        </div>
       </div>
-      <div class="modal-foot">
+      <div class="modal-foot update-foot">
         <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button">Позже</button>
-        <button id="btn-update-primary" class="btn btn-primary btn-sm" type="button">Обновить и перезапустить</button>
+        <button id="btn-update-primary" class="btn btn-primary" type="button">Скачать и обновить</button>
       </div>
     </div>
   </div>
