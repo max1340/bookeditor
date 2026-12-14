@@ -7,6 +7,7 @@ import base64
 import email.utils
 import json
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -34,6 +35,17 @@ import web_ui as wu  # noqa: E402
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nrelease-binary-fixture"
 PNG_B64 = base64.b64encode(PNG_BYTES).decode("ascii")
+
+
+def _minimal_pe_bytes(tag: bytes = b"pe64-stub") -> bytes:
+    """Минимальный валидный PE32+ (AMD64) стаб для проверок validate_windows_pe64."""
+    e_lfanew = 0x80
+    stub = bytearray(e_lfanew + 6)
+    stub[0:2] = b"MZ"
+    struct.pack_into("<I", stub, 0x3C, e_lfanew)
+    stub[e_lfanew:e_lfanew + 4] = b"PE\0\0"
+    struct.pack_into("<H", stub, e_lfanew + 4, 0x8664)
+    return bytes(stub) + tag
 
 
 def _valid_fb2(extra_body: str = "", *, with_binary: bool = False) -> str:
@@ -326,6 +338,238 @@ class CheckpointTests(unittest.TestCase):
                 os.environ.pop("APPDATA", None)
             else:
                 os.environ["APPDATA"] = old_appdata
+
+
+class OverallProgressTests(unittest.TestCase):
+    PRELIM = ["encoding", "structure", "ocr", "headings", "metadata"]
+    ALL_WITH_PROOFREAD = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"]
+    ALL_WITHOUT_PROOFREAD = ["encoding", "structure", "ocr", "headings", "metadata", "save"]
+
+    def test_prelim_stages_before_proofread_give_about_18_percent(self):
+        pct = bc.compute_overall_progress(
+            self.PRELIM,
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+            current_stage="proofread",
+            proofread_done=0,
+            proofread_total=5,
+        )
+        self.assertIsInstance(pct, float)
+        self.assertGreaterEqual(pct, 18.0)
+        self.assertLess(pct, 19.0)
+        self.assertNotEqual(round(pct), 1)
+
+    def test_proofread_fraction_increases_progress(self):
+        p_zero = bc.compute_overall_progress(
+            self.PRELIM,
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+            current_stage="proofread",
+            proofread_done=0,
+            proofread_total=5,
+        )
+        p_half = bc.compute_overall_progress(
+            self.PRELIM,
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+            current_stage="proofread",
+            proofread_done=2,
+            proofread_total=5,
+        )
+        p_full = bc.compute_overall_progress(
+            self.PRELIM,
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+            current_stage="proofread",
+            proofread_done=5,
+            proofread_total=5,
+        )
+        self.assertAlmostEqual(p_half, 50.0, places=3)
+        self.assertGreater(p_half, p_zero)
+        self.assertGreater(p_full, p_half)
+        self.assertLessEqual(p_full, 99.0)
+
+    def test_completed_save_is_100_and_unfinished_is_capped_at_99(self):
+        unfinished = bc.compute_overall_progress(
+            ["encoding", "structure", "ocr", "headings", "metadata", "proofread"],
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+            current_stage="save",
+            stage_fraction=1.0,
+        )
+        self.assertEqual(unfinished, 99.0)
+        finished = bc.compute_overall_progress(
+            self.ALL_WITH_PROOFREAD,
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+        )
+        self.assertEqual(finished, 100.0)
+
+    def test_without_proofread_weights_and_disabled_stages(self):
+        p_save_half = bc.compute_overall_progress(
+            self.PRELIM,
+            enabled_stages=self.ALL_WITHOUT_PROOFREAD,
+            current_stage="save",
+            stage_fraction=0.5,
+        )
+        self.assertAlmostEqual(p_save_half, 95.0, places=3)
+        done = bc.compute_overall_progress(
+            self.ALL_WITHOUT_PROOFREAD,
+            enabled_stages=self.ALL_WITHOUT_PROOFREAD,
+        )
+        self.assertEqual(done, 100.0)
+        # Отключённый OCR считается закрытым и не занижает прогресс.
+        disabled = bc.compute_overall_progress(
+            ["encoding", "structure", "headings", "metadata"],
+            enabled_stages=["encoding", "structure", "headings", "metadata", "proofread", "save"],
+            current_stage="proofread",
+            proofread_done=0,
+            proofread_total=5,
+        )
+        self.assertGreaterEqual(disabled, 18.0)
+        self.assertLess(disabled, 19.0)
+        # Для не-proofread этапа используется stage_fraction.
+        stage_partial = bc.compute_overall_progress(
+            ["encoding"],
+            enabled_stages=self.ALL_WITH_PROOFREAD,
+            current_stage="structure",
+            stage_fraction=0.5,
+        )
+        self.assertAlmostEqual(stage_partial, 4.0, places=3)
+
+
+class CheckpointProgressInfoTests(unittest.TestCase):
+    PRELIM = ["encoding", "structure", "ocr", "headings", "metadata"]
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.src = self.tmp / "book.fb2"
+        self.src.write_text(_valid_fb2(), encoding="utf-8")
+        self.ckpt_dir = self.tmp / "checkpoints"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_raw(self, extra: dict, preset: str = "progress-preset") -> Path:
+        payload = {
+            "version": 5,
+            "source_sha256": bc.make_checkpoint_sig(self.src),
+            "preset_sig": preset,
+            "proofread_mode": "smart",
+            "updated_at": time.time(),
+        }
+        payload.update(extra)
+        cp_path = bc.get_proofread_checkpoint_path(
+            self.src, checkpoint_dir=self.ckpt_dir, preset_sig=preset
+        )
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        cp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return cp_path
+
+    def test_old_v5_without_overall_pct_computes_progress_not_one(self):
+        self._write_raw(
+            {
+                "completed_stages": self.PRELIM,
+                "completed_batches": 0,
+                "total_batches": 5,
+            }
+        )
+        info = bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["pct_source"], "computed")
+        self.assertGreaterEqual(info["pct"], 18)
+        self.assertLessEqual(info["pct"], 19)
+        self.assertNotEqual(info["pct"], 1)
+        loaded = bc.load_proofread_checkpoint(
+            self.src, "smart", checkpoint_dir=self.ckpt_dir, preset_sig="progress-preset"
+        )
+        self.assertIsNotNone(loaded)
+
+    def test_new_checkpoint_uses_stored_overall_pct_and_pct_alias(self):
+        self._write_raw(
+            {
+                "completed_stages": self.PRELIM,
+                "completed_batches": 2,
+                "total_batches": 5,
+                "overall_pct": 55.0,
+            }
+        )
+        info = bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["pct_source"], "stored")
+        self.assertEqual(info["pct"], 55)
+        self.assertEqual(info["overall_pct"], 55.0)
+
+        # Старый алиас pct также принимается как сохранённый прогресс.
+        self._write_raw(
+            {
+                "completed_stages": self.PRELIM,
+                "completed_batches": 1,
+                "total_batches": 5,
+                "pct": 37,
+            }
+        )
+        info_alias = bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertIsNotNone(info_alias)
+        self.assertEqual(info_alias["pct"], 37)
+
+    def test_invalid_stored_pct_falls_back_to_computed(self):
+        self._write_raw(
+            {
+                "completed_stages": self.PRELIM,
+                "completed_batches": 0,
+                "total_batches": 5,
+                "overall_pct": 150,
+                "pct": "broken",
+            }
+        )
+        info = bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["pct_source"], "computed")
+        self.assertGreaterEqual(info["pct"], 18)
+        self.assertLessEqual(info["pct"], 19)
+
+    def test_optional_fields_roundtrip_and_backward_compatible_update(self):
+        preset = bc.make_checkpoint_preset_sig("smart", 25)
+        enabled = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"]
+        payload = {
+            "version": 5,
+            "source_sha256": bc.make_checkpoint_sig(self.src),
+            "preset_sig": preset,
+            "proofread_mode": "smart",
+            "total_batches": 5,
+            "completed_batches": 2,
+            "completed_stages": self.PRELIM,
+            "updated_at": time.time(),
+            "overall_pct": 42.5,
+            "enabled_stages": enabled,
+            "current_stage": "proofread",
+            "stage_fraction": 0.25,
+        }
+        bc.save_proofread_checkpoint(self.src, payload, checkpoint_dir=self.ckpt_dir, preset_sig=preset)
+        loaded = bc.load_proofread_checkpoint(
+            self.src, "smart", checkpoint_dir=self.ckpt_dir, preset_sig=preset
+        )
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["overall_pct"], 42.5)
+        self.assertEqual(loaded["pct"], 42.5)
+        self.assertEqual(loaded["enabled_stages"], enabled)
+        self.assertEqual(loaded["current_stage"], "proofread")
+        self.assertEqual(loaded["stage_fraction"], 0.25)
+
+        updated = bc.update_checkpoint_progress(
+            self.src,
+            self.ckpt_dir,
+            preset_sig=preset,
+            completed_stage="metadata",
+            completed_batches=3,
+            total_batches=5,
+            overall_pct=63,
+            enabled_stages=enabled,
+            current_stage="proofread",
+            stage_fraction=0.5,
+        )
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["overall_pct"], 63.0)
+        self.assertEqual(updated["pct"], 63.0)
+        self.assertEqual(updated["enabled_stages"], enabled)
+        self.assertEqual(updated["current_stage"], "proofread")
+        self.assertEqual(updated["stage_fraction"], 0.5)
 
 
 class EncodingAndZipTests(unittest.TestCase):
@@ -639,12 +883,12 @@ class ReleaseBuildTests(unittest.TestCase):
             current_dir = root / "current" / "FB2RepairStudio_v2.3.0"
             (current_dir / "_internal").mkdir(parents=True)
             current_exe = current_dir / "FB2RepairStudio_v2.3.0.exe"
-            current_exe.write_bytes(b"old")
+            current_exe.write_bytes(_minimal_pe_bytes(b"old"))
             (current_dir / "_internal" / "old.txt").write_text("old", encoding="utf-8")
 
             zip_path = root / "update.zip"
             with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("FB2RepairStudio_v2.4.0.exe", b"new")
+                zf.writestr("FB2RepairStudio_v2.4.0.exe", _minimal_pe_bytes(b"new"))
                 zf.writestr("_internal/data.txt", "new data")
 
             result = updater.apply_windows_update(
@@ -669,10 +913,10 @@ class ReleaseBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             current_exe = root / "FB2RepairStudio_v2.exe"
-            current_exe.write_bytes(b"old")
+            current_exe.write_bytes(_minimal_pe_bytes(b"old"))
             zip_path = root / "update.zip"
             with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("FB2RepairStudio_v2.exe", b"new")
+                zf.writestr("FB2RepairStudio_v2.exe", _minimal_pe_bytes(b"new"))
             result = updater.apply_windows_update(
                 zip_path, current_exe=current_exe, pid=12345, dry_run=True
             )
@@ -686,10 +930,10 @@ class ReleaseBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             current_exe = root / "FB2RepairStudio_v2.3.0.exe"
-            current_exe.write_bytes(b"old-onefile")
+            current_exe.write_bytes(_minimal_pe_bytes(b"old-onefile"))
             zip_path = root / "update.zip"
             with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("FB2RepairStudio_v2.3.1.exe", b"new")
+                zf.writestr("FB2RepairStudio_v2.3.1.exe", _minimal_pe_bytes(b"new"))
                 zf.writestr("_internal/data.txt", "new data")
             result = updater.apply_windows_update(
                 zip_path, current_exe=current_exe, pid=12345, dry_run=True
@@ -703,10 +947,10 @@ class ReleaseBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             current_exe = root / "FB2RepairStudio_v2.exe"
-            current_exe.write_bytes(b"old")
+            current_exe.write_bytes(_minimal_pe_bytes(b"old"))
             zip_path = root / "update.zip"
             with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("FB2RepairStudio_v2.exe", b"new")
+                zf.writestr("FB2RepairStudio_v2.exe", _minimal_pe_bytes(b"new"))
                 zf.writestr("../evil.exe", b"evil")
             result = updater.apply_windows_update(
                 zip_path, current_exe=current_exe, pid=12345, dry_run=True
@@ -719,7 +963,7 @@ class ReleaseBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             current_exe = root / "FB2RepairStudio_v2.exe"
-            current_exe.write_bytes(b"old")
+            current_exe.write_bytes(_minimal_pe_bytes(b"old"))
             zip_path = root / "update.zip"
             zip_path.write_bytes(b"not a zip")
             result = updater.apply_windows_update(
@@ -733,10 +977,15 @@ class Sub11AuthorAndEventsContractTests(unittest.TestCase):
     def test_normalize_author_display_placeholders_and_real_author(self):
         from app.core import library as lib_mod
 
-        for raw in ("", "   ", "Unknown", "UNKNOWN", "неизвестен", "Неизвестно",
-                    "Неизвестный автор", "n/a", "N/A", "none", "None", "-"):
+        for raw in ("", "   ", None, "Unknown", "UNKNOWN", "неизвестен", "Неизвестно",
+                    "Неизвестный автор", "n/a", "N/A", "na", "none", "None", "null", "-",
+                    "Unknown Unknown", "Неизвестен Неизвестен", "unknown, unknown",
+                    "  Неизвестный   Неизвестный  ", "без автора", "Без автора",
+                    "Unknown.", "—", "«Unknown»"):
             self.assertEqual(lib_mod.normalize_author_display(raw), "Без автора", raw)
-        self.assertEqual(lib_mod.normalize_author_display("Иван Иванов"), "Иван Иванов")
+        for raw in ("Иван Иванов", "Лев Толстой", "Unknown Иван", "Иван Unknown"):
+            expected = raw if raw == raw.strip() else raw.strip()
+            self.assertEqual(lib_mod.normalize_author_display(raw), expected, raw)
         self.assertEqual(lib_mod.normalize_author_display("  Лев Толстой  "), "Лев Толстой")
 
     def test_library_entry_has_author_display_without_mutating_raw_author(self):
@@ -746,11 +995,21 @@ class Sub11AuthorAndEventsContractTests(unittest.TestCase):
             store = lib_mod.LibraryStore(Path(tmp) / "lib")
             store.upsert_entry({"id": "lib_unknown", "author": "Unknown", "title": "Книга 1"})
             store.upsert_entry({"id": "lib_real", "author": "Иван Иванов", "title": "Книга 2"})
+            store.upsert_entry(
+                {"id": "lib_double_unknown", "author": "Unknown Unknown", "title": "Книга 3"}
+            )
+            store.upsert_entry(
+                {"id": "lib_mixed", "author": "Unknown Иван", "title": "Книга 4"}
+            )
             by_id = {e["id"]: e for e in store.list_entries()}
             self.assertEqual(by_id["lib_unknown"]["author"], "Unknown")
             self.assertEqual(by_id["lib_unknown"]["author_display"], "Без автора")
+            self.assertEqual(by_id["lib_double_unknown"]["author"], "Unknown Unknown")
+            self.assertEqual(by_id["lib_double_unknown"]["author_display"], "Без автора")
             self.assertEqual(by_id["lib_real"]["author"], "Иван Иванов")
             self.assertEqual(by_id["lib_real"]["author_display"], "Иван Иванов")
+            self.assertEqual(by_id["lib_mixed"]["author"], "Unknown Иван")
+            self.assertEqual(by_id["lib_mixed"]["author_display"], "Unknown Иван")
 
     def test_queue_and_preview_contain_book_author_display(self):
         with tempfile.TemporaryDirectory() as tmp:

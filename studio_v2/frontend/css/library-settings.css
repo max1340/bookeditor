@@ -623,10 +623,13 @@
 }
 .bstat-kpi-sub {
   font-size: 11px;
+  line-height: 1.35;
   color: var(--ink-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .bstat-section {
   border: 1px solid var(--border);
@@ -1012,6 +1015,17 @@
 }
 .settings-foot {
   justify-content: flex-end;
+}
+/* Числовые поля в «Расширенных»: единая рамка фокуса без двойного outline */
+#settings-panel-advanced input[type="number"] {
+  outline: none;
+  box-shadow: none;
+}
+#settings-panel-advanced input[type="number"]:focus,
+#settings-panel-advanced input[type="number"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--border-strong);
 }
 
 /* Унифицированные плоские строки настроек с тумблером */
@@ -1465,9 +1479,42 @@
 }
 
 /* --- OTA / accept-all / lazy categories --- */
-.update-badge-btn{position:relative;display:inline-flex;align-items:center;gap:6px;max-width:280px;border:1px solid var(--border,#e4e4e7);background:var(--bg-surface,#fff);color:var(--ink,#18181b);border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer;overflow:hidden;transition:background .15s,border-color .15s,color .15s}
-.update-badge-btn:hover{background:var(--bg-app,#f4f4f5)}
-.update-badge-btn.is-progress::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:var(--update-pct,0%);background:var(--ink,#18181b);opacity:.65;transition:width .2s ease-out}
+.update-badge-btn {
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: min(280px, 34vw);
+  border: 1px solid var(--border, #e4e4e7);
+  background: var(--bg-surface, #fff);
+  color: var(--ink, #18181b);
+  border-radius: 999px;
+  padding: 4px 12px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.update-badge-btn:hover {
+  background: var(--bg-app, #f4f4f5);
+}
+.update-badge-btn.is-progress::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: var(--update-pct, 0%);
+  background: var(--ink, #18181b);
+  border-radius: 999px;
+  opacity: .65;
+  transition: width .2s ease-out;
+}
 .update-badge-btn.is-ready{background:var(--ink,#18181b);border-color:var(--ink,#18181b);color:var(--bg-surface,#fff)}
 .update-badge-btn.is-ready:hover{background:var(--ink-2,#525760)}
 .btn-accept-all{font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -1529,7 +1576,24 @@
 .update-safe p{margin:0;font-size:var(--text-xs,12px);line-height:1.5;color:var(--ink-2,#525760)}
 .update-safe strong{color:var(--ink,#111214);font-weight:700}
 .update-foot{padding:14px 24px}
+/* Порядок кнопок обновления: отмена слева, «Свернуть в фон»/«Позже» правее, primary — крайняя правая */
+.update-foot #btn-update-cancel-download{order:1}
+.update-foot #btn-update-later{order:2}
+.update-foot #btn-update-primary{order:3}
 #btn-update-primary{min-width:164px;justify-content:center}
+/* Во время загрузки «Свернуть в фон» становится главной тёмной кнопкой, как .btn-primary */
+#btn-update-later.is-primary-action{
+  background:var(--ink,#18181b);
+  border-color:var(--ink,#18181b);
+  color:var(--bg-surface,#fff);
+  border-radius:var(--radius-sm,6px);
+  box-shadow:var(--shadow-xs);
+}
+#btn-update-later.is-primary-action:hover:not(:disabled){
+  background:var(--ink-2,#525760);
+  border-color:var(--ink-2,#525760);
+  color:var(--bg-surface,#fff);
+}
 .settings-update-actions{display:inline-flex;gap:8px;align-items:center}
 #settings-update-message{margin:0 2px;padding:0;border:0;background:none;font-size:var(--text-xs,12px)}
 #settings-update-message.is-error{color:var(--err,#991b1b);background:none}

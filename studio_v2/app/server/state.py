@@ -394,18 +394,21 @@ class WebBridge:
 
     def _list_library(self) -> list[dict]:
         entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
-        if not self._running:
-            return entries
         for entry in entries:
-            item = self._processing_entry_match(
-                str(entry.get("id") or ""),
-                str(entry.get("source_path") or ""),
-            )
-            if item is None:
-                continue
-            pct = int(item.get("last_pct") or entry.get("checkpoint_pct") or 0)
-            entry["is_processing"] = True
-            entry["processing_pct"] = max(0, min(100, pct))
+            pct = WebBridge._normalize_pct_value(entry.get("checkpoint_pct"))
+            if self._running:
+                item = self._processing_entry_match(
+                    str(entry.get("id") or ""),
+                    str(entry.get("source_path") or ""),
+                )
+                if item is not None:
+                    pct = WebBridge._unified_item_pct(item)
+                    entry["is_processing"] = True
+                    entry["processing_pct"] = pct
+            entry_pct = pct if pct is not None else 0
+            entry["checkpoint_pct"] = entry_pct
+            entry["item_pct"] = entry_pct
+            entry["progress_pct"] = entry_pct
         return entries
 
     def get_initial_state(self) -> dict:
@@ -707,22 +710,54 @@ class WebBridge:
                         self._update_state["downloaded_bytes"] = int(dl_b)
                         self._update_state["total_bytes"] = int(tot_b)
                         self._update_state["progress_pct"] = int(pct)
-                        self._update_state["phase"] = "downloading"
+                        # Финальный on_progress(100) приходит уже после проверки SHA-256;
+                        # он не должен откатывать фазу preparing обратно в downloading.
+                        if self._update_state.get("phase") != "preparing":
+                            self._update_state["phase"] = "downloading"
+                        phase = str(self._update_state.get("phase") or "downloading")
                     self._push_event({
                         "type": "update_progress",
                         "item_id": "ota",
-                        "phase": "downloading",
+                        "phase": phase,
                         "downloaded_bytes": int(dl_b),
                         "total_bytes": int(tot_b),
                         "progress_pct": int(pct),
+                    })
+
+                def on_phase(phase_name: str):
+                    if str(phase_name or "") != "preparing":
+                        return
+                    if self._update_stop_event.is_set():
+                        return
+                    self._set_update_state(
+                        downloading=True,
+                        installing=False,
+                        ready_to_install=False,
+                        phase="preparing",
+                        error="",
+                        message="Проверяем размер, контрольную сумму SHA-256 и заголовок PE…",
+                    )
+                    snap = self._push_update_status(manual=False)
+                    self._push_event({
+                        "type": "update_progress",
+                        "item_id": "ota",
+                        "phase": "preparing",
+                        "downloaded_bytes": int(snap.get("downloaded_bytes") or 0),
+                        "total_bytes": int(snap.get("total_bytes") or 0),
+                        "progress_pct": int(snap.get("progress_pct") or 0),
                     })
 
                 target_path = updater.download_update_asset(
                     asset_copy,
                     tmp_dir,
                     on_progress=on_prog,
+                    on_phase=on_phase,
                     stop_event=self._update_stop_event,
                 )
+                if self._update_stop_event.is_set():
+                    raise InterruptedError("Проверка обновления отменена")
+                if not Path(target_path).is_file():
+                    raise RuntimeError("Скачанный файл обновления не найден после проверки")
                 self._set_update_state(
                     downloading=False,
                     installing=False,
@@ -1251,6 +1286,43 @@ class WebBridge:
         }
 
     @staticmethod
+    def _normalize_pct_value(value) -> int | None:
+        """Приводит процент к целому 0..100 (None для пустых/невалидных значений)."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        if num != num:  # NaN
+            return None
+        return max(0, min(100, int(round(num))))
+
+    @staticmethod
+    def _unified_item_pct(it: dict, ckpt_info: dict | None = None) -> int:
+        """Единый процент книги: сохранённый в чекпоинте overall_pct/pct,
+        иначе overall_pct/last_pct самого элемента (без пересчёта по порциям)."""
+        if not isinstance(ckpt_info, dict):
+            ckpt_info = None
+            raw_path = str((it or {}).get("path") or "")
+            if raw_path:
+                try:
+                    ckpt_info = bc.get_proofread_checkpoint_info(Path(raw_path))
+                except Exception:
+                    ckpt_info = None
+        if isinstance(ckpt_info, dict):
+            for key in ("pct", "overall_pct"):
+                pct = WebBridge._normalize_pct_value(ckpt_info.get(key))
+                if pct is not None:
+                    return pct
+        item = it if isinstance(it, dict) else {}
+        for key in ("overall_pct", "last_pct"):
+            pct = WebBridge._normalize_pct_value(item.get(key))
+            if pct is not None:
+                return pct
+        return 0
+
+    @staticmethod
     def _serialize_queue_item(it: dict) -> dict:
         st = it.get("stats") or {}
         edits_list = it.get("edits") or []
@@ -1265,7 +1337,14 @@ class WebBridge:
         )
         pending_rev = sum(1 for c in edits_list if c.get("decision") == "pending")
         ckpt_info = bc.get_proofread_checkpoint_info(Path(it["path"]))
-        ckpt_pct = int(ckpt_info["pct"]) if ckpt_info else None
+        ckpt_pct = WebBridge._normalize_pct_value(ckpt_info.get("pct")) if ckpt_info else None
+        item_pct = WebBridge._unified_item_pct(it, ckpt_info)
+        has_pct_source = (
+            ckpt_info is not None
+            or ckpt_pct is not None
+            or it.get("last_pct") is not None
+            or it.get("overall_pct") is not None
+        )
         ai_usage = st.get("ai_usage") or it.get("ai_usage")
         return {
             "id": it["id"],
@@ -1274,7 +1353,9 @@ class WebBridge:
             "ext": it["ext"],
             "size_bytes": int(it.get("size_bytes", 0)),
             "has_checkpoint": ckpt_info is not None,
-            "checkpoint_pct": ckpt_pct if ckpt_pct is not None else it.get("last_pct"),
+            "checkpoint_pct": item_pct if has_pct_source else None,
+            "item_pct": item_pct,
+            "progress_pct": item_pct,
             "checkpoint_completed": int(ckpt_info.get("completed_batches") or 0) if ckpt_info else 0,
             "checkpoint_total": int(ckpt_info.get("total_batches") or 0) if ckpt_info else 0,
             "checkpoint_text": str(ckpt_info.get("text") or "") if ckpt_info else "",
@@ -1545,6 +1626,7 @@ class WebBridge:
         )
         structure = bc.FB2RepairEngineV2.build_structure(root) if root is not None else []
         pending_rev = sum(1 for c in item["edits"] if c.get("decision") == "pending")
+        item_pct = WebBridge._unified_item_pct(item)
         return {
             "ok": True,
             "id": item["id"],
@@ -1566,6 +1648,9 @@ class WebBridge:
             "resumed": bool(item.get("resumed")),
             "completed_stages": list(item.get("completed_stages") or []),
             "resume_pct": item.get("resume_pct"),
+            "checkpoint_pct": item_pct,
+            "item_pct": item_pct,
+            "progress_pct": item_pct,
             "save_target": item["save_target"],
             "editor_xml": item["editor_xml"],
             "reader_html": reader_html,
@@ -2405,6 +2490,7 @@ class WebBridge:
                 pass
 
         ckpt_pct = bc.get_proofread_checkpoint_pct(src)
+        item_pct = WebBridge._unified_item_pct(item)
         status = str(item.get("status") or "done")
         if ckpt_pct is not None and status != "done":
             status = "stopped"
@@ -2438,7 +2524,9 @@ class WebBridge:
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
             "status": status if status in ("done", "stopped", "error") else "done",
-            "checkpoint_pct": ckpt_pct if ckpt_pct is not None else int(item.get("last_pct") or 0),
+            "checkpoint_pct": item_pct,
+            "item_pct": item_pct,
+            "progress_pct": item_pct,
             "save_mode": eff_save_mode,
             "model": eff_model,
             "used_ai": bool(summary.get("used_ai") or st.get("used_ai") or item.get("used_ai")),
@@ -2667,6 +2755,7 @@ class WebBridge:
 
         item_id = f"item_{self._next_id}"
         self._next_id += 1
+        item_pct = WebBridge._normalize_pct_value(entry.get("checkpoint_pct")) or 0
         item = {
             "id": item_id,
             "library_id": entry_id,
@@ -2680,7 +2769,8 @@ class WebBridge:
                 f"Сохранено → {Path(out_s).name}" if out_s and Path(out_s).is_file() else ""
             ),
             "encoding": enc,
-            "last_pct": int(entry.get("checkpoint_pct") or 0),
+            "last_pct": item_pct,
+            "overall_pct": float(item_pct),
             "original_full_xml": "",
             "current_full_xml": cur_full_xml,
             "baseline_editor_xml": baseline_xml,
@@ -3291,6 +3381,7 @@ class WebBridge:
             if keep_resume_state:
                 # Продолжение: сохраняем накопленные правки и счётчики до прихода resume_info/checkpoint.
                 it["completed_stages"] = canonical_stage_order(it.get("completed_stages") or [])
+                it["overall_pct"] = float(it.get("overall_pct") or it.get("last_pct") or 0.0)
                 it["_edit_keys"] = {
                     self._edit_stable_key(c): idx
                     for idx, c in enumerate(it.get("edits") or [])
@@ -3298,6 +3389,7 @@ class WebBridge:
                 }
             else:
                 it["last_pct"] = 0
+                it["overall_pct"] = 0.0
                 it["edits"] = []
                 it["_applied_decisions"] = {}
                 it["_xml_dirty_decisions"] = False
@@ -3337,10 +3429,12 @@ class WebBridge:
             used_ai_any = False
             degraded_reason = None
             last_overall_frac = 0.0
+            last_active_item = None
 
             for idx, item in enumerate(pending):
                 if self._stop_event.is_set():
                     break
+                last_active_item = item
                 item["status"] = "running"
                 item["status_label"] = "В работе…"
                 item["stage_detail"] = "Подготовка…"
@@ -3361,9 +3455,11 @@ class WebBridge:
 
                 def on_progress(frac: float, i=idx, it=item):
                     nonlocal last_overall_frac
-                    overall = max(0.0, min(1.0, (i + frac) / max(total, 1)))
+                    book_frac = max(0.0, min(1.0, frac))
+                    overall = max(0.0, min(1.0, (i + book_frac) / max(total, 1)))
                     last_overall_frac = overall
-                    it["last_pct"] = int(round(max(0.0, min(1.0, frac)) * 100))
+                    it["last_pct"] = int(round(book_frac * 100))
+                    it["overall_pct"] = round(book_frac * 100.0, 1)
                     eta_sec, eta_text = self._eta.estimate(overall)
                     elapsed = int(max(0, time.monotonic() - self._run_started_at))
                     self._push_event(
@@ -3394,6 +3490,7 @@ class WebBridge:
                         it["chunk_index"] = info.get("chunk_index", 0)
                         it["resume_pct"] = float(info.get("pct") or 0.0)
                         it["last_pct"] = int(round(float(info.get("pct") or 0.0)))
+                        it["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
                         usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
                         if usage:
                             it["ai_usage"] = dict(usage)
@@ -3630,6 +3727,7 @@ class WebBridge:
                     item["resumed"] = True
                     item["completed_stages"] = canonical_stage_order(info.get("completed_stages") or [])
                     item["resume_pct"] = info.get("pct")
+                    item["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
                     item["current_batch"] = info.get("current_batch")
                 item["used_ai"] = bool(stats.get("used_ai"))
                 item["model"] = str(stats.get("ai_model_used") or "")
@@ -3723,9 +3821,11 @@ class WebBridge:
                     except Exception:
                         pass
 
+                serialized_item = self._serialize_queue_item(item)
                 self._push_event({
                     "type": "file_done",
-                    "item": self._serialize_queue_item(item),
+                    "item": serialized_item,
+                    "item_pct": serialized_item.get("item_pct", 0),
                     "totals": dict(totals),
                     "ai_usage": item.get("ai_usage"),
                     "preview": final_preview,
@@ -3737,10 +3837,23 @@ class WebBridge:
             self._running = False
             with self._update_lock:
                 self._run_item_ids.clear()
+            queue_pct = int(round(last_overall_frac * 100))
+            current_item_pct = (
+                WebBridge._unified_item_pct(last_active_item)
+                if isinstance(last_active_item, dict)
+                else 0
+            )
             self._push_event({
                 "type": "run_done",
                 "stopped": stopped,
-                "pct": int(round(last_overall_frac * 100)),
+                "pct": queue_pct,
+                "queue_pct": queue_pct,
+                "item_pct": current_item_pct,
+                "item_id": (
+                    str(last_active_item.get("id") or "")
+                    if isinstance(last_active_item, dict)
+                    else ""
+                ),
                 "used_ai": used_ai_any,
                 "provider_id": provider_id,
                 "model": model if used_ai_any else "",

@@ -27,28 +27,71 @@ _WIN_RESERVED_NAMES = frozenset({
 })
 
 # Плейсхолдеры, которые в метаданных означают отсутствие автора.
-_AUTHOR_PLACEHOLDERS = frozenset({
+# Согласовано с AUTHOR_PLACEHOLDER_PHRASES / AUTHOR_PLACEHOLDER_TOKENS в frontend/js/utils.js.
+_AUTHOR_PLACEHOLDER_PHRASES = frozenset({
     "",
     "unknown",
     "неизвестен",
     "неизвестно",
+    "неизвестный",
+    "неизвестная",
     "неизвестный автор",
+    "неизвестно кто",
     "n/a",
+    "na",
     "none",
+    "null",
+    "без автора",
     "-",
+    "—",
+    "–",
 })
+_AUTHOR_PLACEHOLDER_TOKENS = frozenset({
+    "unknown",
+    "неизвестен",
+    "неизвестно",
+    "неизвестный",
+    "неизвестная",
+    "неизвестное",
+    "неизвестные",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "без",
+    "автора",
+    "-",
+    "—",
+    "–",
+})
+_AUTHOR_TOKEN_SPLIT_RE = re.compile(r"[\s,;()\"'«»]+")
+_AUTHOR_TOKEN_EDGE_RE = re.compile(r"^[.:!?_\[\]{}]+|[.:!?_\[\]{}]+$")
 _AUTHOR_DISPLAY_FALLBACK = "Без автора"
 
 
 def normalize_author_display(author) -> str:
     """Возвращает человекочитаемое имя автора для показа в UI.
 
-    Пустые значения и типичные плейсхолдеры (``unknown``, ``Неизвестный автор``,
-    ``n/a`` и т.п., без учёта регистра) заменяются на «Без автора».
+    Пустые значения и строки, все токены которых являются плейсхолдерами
+    (``unknown``, ``Неизвестен Неизвестен``, ``Неизвестный автор``, ``n/a``,
+    ``без автора`` и т.п., без учёта регистра и пунктуации), заменяются на
+    «Без автора». Реальные и смешанные имена сохраняются.
     Сырое поле ``author`` не изменяется: оно используется для путей и поиска.
     """
-    text = str(author or "").strip()
-    if _WHITESPACE_RE.sub(" ", text).strip().casefold() in _AUTHOR_PLACEHOLDERS:
+    text = _WHITESPACE_RE.sub(" ", str(author or "")).strip()
+    if not text:
+        return _AUTHOR_DISPLAY_FALLBACK
+    lower = text.casefold()
+    if lower in _AUTHOR_PLACEHOLDER_PHRASES:
+        return _AUTHOR_DISPLAY_FALLBACK
+    tokens = []
+    for token in _AUTHOR_TOKEN_SPLIT_RE.split(lower):
+        cleaned = _AUTHOR_TOKEN_EDGE_RE.sub("", token)
+        if cleaned:
+            tokens.append(cleaned)
+    if not tokens:
+        return _AUTHOR_DISPLAY_FALLBACK
+    if all(token in _AUTHOR_PLACEHOLDER_TOKENS for token in tokens):
         return _AUTHOR_DISPLAY_FALLBACK
     return text
 

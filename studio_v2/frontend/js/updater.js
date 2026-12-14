@@ -417,28 +417,44 @@ export function renderUpdateModal() {
 
   modal.querySelector(".modal-card")?.setAttribute("aria-busy", busy ? "true" : "false");
 
+  // Готовность к установке определяется только серверным статусом ready_to_install,
+  // а не progress==100 в фазах downloading/preparing.
+  const readyToInstall = phase === "ready"
+    || (Boolean(i.ready_to_install)
+      && phase !== "downloading" && phase !== "preparing" && phase !== "cancelling"
+      && phase !== "stopping" && phase !== "installing");
+  const canBackground = phase === "downloading" || phase === "preparing" || phase === "cancelling";
+  const canCancel = phase === "downloading" || phase === "preparing" || phase === "cancelling";
+
   const primary = $("btn-update-primary");
   if (primary) {
-    primary.textContent = !frozen || !hasAsset ? "Открыть страницу релиза"
-      : phase === "downloading" ? "Загрузка…"
-      : phase === "preparing" ? "Проверка…"
-      : phase === "cancelling" ? "Отмена…"
-      : phase === "stopping" ? "Останавливаем обработку…"
-      : phase === "installing" ? "Установка…"
-      : phase === "ready" || i.ready_to_install ? "Перезапустить и установить"
-      : "Обновить сейчас";
+    let label = "Обновить сейчас";
+    let hide = false;
+    if (!frozen || !hasAsset) {
+      label = "Открыть страницу релиза";
+    } else if (canBackground) {
+      // В downloading/preparing главная активная кнопка — «Свернуть в фон».
+      hide = true;
+    } else if (phase === "stopping") {
+      label = "Останавливаем обработку…";
+    } else if (phase === "installing") {
+      label = "Установка…";
+    } else if (readyToInstall) {
+      label = "Перезапустить и установить";
+    }
+    primary.textContent = label;
+    primary.classList.toggle("hidden", hide);
     primary.disabled = busy || phase === "checking";
   }
 
   const laterBtn = $("btn-update-later");
   if (laterBtn) {
-    const canBackground = phase === "downloading" || phase === "preparing" || phase === "cancelling";
     laterBtn.textContent = canBackground ? "Свернуть в фон" : "Позже";
+    laterBtn.classList.toggle("is-primary-action", canBackground);
     laterBtn.disabled = phase === "stopping" || phase === "installing";
   }
   const cancelBtn = $("btn-update-cancel-download");
   if (cancelBtn) {
-    const canCancel = phase === "downloading" || phase === "preparing";
     cancelBtn.textContent = phase === "cancelling" ? "Отмена…" : "Отменить загрузку";
     cancelBtn.classList.toggle("hidden", !canCancel);
     cancelBtn.disabled = phase === "cancelling";
@@ -548,13 +564,42 @@ export async function handleUpdatePrimaryAction() {
   }
 }
 
+// Кнопка «Обновить» в «Настройки → Расширенные».
+// Доступное и ещё не скачанное обновление стартует загрузку сразу (без промежуточной
+// модалки с повторной кнопкой), но окно прогресса открывается единое.
+export async function handleSettingsUpdateAction(trigger = null) {
+  const i = updateUi.info;
+  const phase = updatePhase(i);
+  const frozen = Boolean(i.is_frozen !== undefined ? i.is_frozen : updateUi.frozen);
+  const hasAsset = Boolean(i.asset && i.asset.browser_download_url);
+  if (!frozen || !hasAsset) {
+    if (api()) api().open_release_page(i.release_url || "");
+    return;
+  }
+  // Готово к установке — открываем модалку подтверждения установки.
+  if (phase === "ready" || Boolean(i.ready_to_install)) {
+    openUpdateModal(trigger, { manual: true });
+    return;
+  }
+  // Уже идёт скачивание/проверка/установка/проверка обновлений — показываем статус.
+  if (updateBusy(i) || phase === "downloading" || phase === "preparing"
+    || phase === "stopping" || phase === "installing" || phase === "cancelling"
+    || phase === "checking") {
+    openUpdateModal(trigger, { manual: true });
+    return;
+  }
+  // idle/проверено/error: закрываем настройки и сразу запускаем скачивание.
+  closeSettingsBeforeUpdate();
+  await handleUpdatePrimaryAction();
+  openUpdateModal(trigger, { manual: true });
+}
+
 export function initUpdateUi() {
   const badge = $("btn-update-badge");
   const settingsAction = $("btn-settings-update-action");
   if (badge) badge.addEventListener("click", () => openUpdateModal(badge));
   if (settingsAction) settingsAction.addEventListener("click", () => {
-    closeSettingsBeforeUpdate();
-    openUpdateModal(settingsAction, { manual: true });
+    handleSettingsUpdateAction(settingsAction);
   });
 
   const closeBtn = $("btn-close-update");

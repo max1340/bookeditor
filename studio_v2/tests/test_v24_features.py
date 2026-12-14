@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -24,6 +26,7 @@ import backend_core as bc  # noqa: E402
 import proofread_guard as pg  # noqa: E402
 import web_ui as wu  # noqa: E402
 from app.core.pipeline import checkpoints as cp  # noqa: E402
+from app.core.pipeline import engine as engine_mod  # noqa: E402
 from app.core.providers import openrouter_endpoints as ope  # noqa: E402
 from test_studio_v2 import _MockLLMServer  # noqa: E402
 
@@ -280,8 +283,12 @@ class ResumeV24Tests(unittest.TestCase):
                 })
         return {"edits": edits}
 
-    def _process(self, fp, srv, ckpt_dir, *, stop_event=None, on_event=None, batch_size=10):
-        eng = bc.FB2RepairEngineV2(stop_event=stop_event, on_event=on_event)
+    def _process(self, fp, srv, ckpt_dir, *, stop_event=None, on_event=None, on_progress=None, batch_size=10):
+        eng = bc.FB2RepairEngineV2(
+            stop_event=stop_event,
+            on_event=on_event,
+            on_progress=on_progress,
+        )
         return eng.process_file(
             fp,
             use_ai=True,
@@ -346,6 +353,7 @@ class ResumeV24Tests(unittest.TestCase):
             ckpt_dir = Path(tmp) / "ckpts"
 
             run_events: list[list[dict]] = [[], [], []]
+            run_progress: list[float] = []
             with _MockLLMServer(expected_key="k", proofread_handler=self._handler) as srv:
                 stop1 = threading.Event()
 
@@ -363,6 +371,10 @@ class ResumeV24Tests(unittest.TestCase):
                     info.get("completed_stages", []),
                     ["encoding", "structure", "ocr", "headings", "metadata"],
                 )
+                paused_pct = float(info.get("overall_pct"))
+                self.assertGreaterEqual(paused_pct, 18.0)
+                self.assertLessEqual(paused_pct, 99.0)
+                self.assertNotEqual(info.get("pct"), 1)
                 active_stages = [
                     ev.get("stage_id")
                     for ev in run_events[0]
@@ -392,6 +404,16 @@ class ResumeV24Tests(unittest.TestCase):
                     st2 = self._process(fp, srv, ckpt_dir, stop_event=stop2, on_event=on_ev2)
                 self.assertEqual(st2["status"], "stopped")
                 self.assertTrue(cp.has_proofread_checkpoint(fp, checkpoint_dir=ckpt_dir))
+                resume_ev1 = next(
+                    (ev for ev in run_events[1] if ev.get("type") == "resume_info"),
+                    None,
+                )
+                self.assertIsNotNone(resume_ev1)
+                self.assertAlmostEqual(
+                    float(resume_ev1.get("pct")),
+                    round(paused_pct, 1),
+                    places=1,
+                )
 
                 # Третий цикл: добираем оставшиеся батчи, снова без предварительных этапов.
                 with ExitStack() as stack:
@@ -402,9 +424,19 @@ class ResumeV24Tests(unittest.TestCase):
                                 name,
                                 side_effect=AssertionError(f"этап {name} не должен вызываться при Resume"),
                             ))
-                    st3 = self._process(fp, srv, ckpt_dir, on_event=run_events[2].append)
+                    st3 = self._process(
+                        fp,
+                        srv,
+                        ckpt_dir,
+                        on_event=run_events[2].append,
+                        on_progress=run_progress.append,
+                    )
                 self.assertEqual(st3["status"], "done")
                 self.assertFalse(cp.has_proofread_checkpoint(fp, checkpoint_dir=ckpt_dir))
+                self.assertTrue(run_progress)
+                self.assertAlmostEqual(run_progress[-1], 1.0, places=6)
+                for prev, cur in zip(run_progress, run_progress[1:]):
+                    self.assertLessEqual(prev, cur + 1e-9)
 
                 proof_requests = [
                     r for r in srv.requests
@@ -434,6 +466,190 @@ class ResumeV24Tests(unittest.TestCase):
                     seen.add(key)
             # Офлайн-правка (двойной пробел) присутствует в итоговом наборе один раз.
             self.assertEqual(len({k for k in unique_keys if k[0] == "typography"}), 1)
+
+    def test_pause_before_first_proofread_batch_preserves_18_percent_not_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "pause0.fb2"
+            fp.write_text(self._resume_fb2(), encoding="utf-8")
+            ckpt_dir = Path(tmp) / "ckpts"
+            stop = threading.Event()
+            events: list[dict] = []
+
+            def on_ev(ev):
+                events.append(ev)
+                if (
+                    ev.get("type") == "stage"
+                    and ev.get("stage_id") == "metadata"
+                    and ev.get("state") == "done"
+                ):
+                    stop.set()
+
+            with _MockLLMServer(expected_key="k", proofread_handler=self._handler) as srv:
+                st = self._process(fp, srv, ckpt_dir, stop_event=stop, on_event=on_ev)
+            self.assertEqual(st["status"], "stopped")
+
+            info = cp.get_proofread_checkpoint_info(fp, checkpoint_dir=ckpt_dir)
+            self.assertIsNotNone(info)
+            self.assertEqual(
+                info["completed_stages"],
+                ["encoding", "structure", "ocr", "headings", "metadata"],
+            )
+            self.assertEqual(info["completed_batches"], 0)
+            self.assertEqual(info["pct_source"], "stored")
+            self.assertGreaterEqual(info["overall_pct"], 18.0)
+            self.assertLess(info["overall_pct"], 19.0)
+            self.assertGreaterEqual(info["pct"], 18)
+            self.assertLessEqual(info["pct"], 19)
+            self.assertNotEqual(info["pct"], 1)
+            self.assertEqual(info["current_stage"], "proofread")
+            self.assertIn("proofread", info["enabled_stages"])
+
+            raw = cp.load_resume_checkpoint(fp, checkpoint_dir=ckpt_dir)
+            self.assertIsNotNone(raw)
+            self.assertEqual(raw.get("overall_pct"), info["overall_pct"])
+            self.assertEqual(raw.get("pct"), raw.get("overall_pct"))
+            self.assertEqual(raw.get("current_stage"), "proofread")
+            self.assertAlmostEqual(float(raw.get("stage_fraction") or 0.0), 0.0, places=6)
+            self.assertIn("proofread", raw.get("enabled_stages") or [])
+            expected_pct = bc.compute_overall_progress(
+                ["encoding", "structure", "ocr", "headings", "metadata"],
+                enabled_stages=raw.get("enabled_stages"),
+                current_stage="proofread",
+                stage_fraction=0.0,
+                proofread_done=0,
+                proofread_total=int(raw.get("total_batches") or 0),
+            )
+            self.assertAlmostEqual(info["overall_pct"], expected_pct, places=3)
+
+            eng = bc.FB2RepairEngineV2()
+            resume_info = eng._build_resume_info(raw)
+            self.assertEqual(resume_info["completed_stages"], info["completed_stages"])
+            self.assertEqual(resume_info["pct"], round(info["overall_pct"], 1))
+            self.assertNotEqual(resume_info["pct"], 1.0)
+
+    def test_checkpoint_progress_calls_use_unified_calculator(self):
+        calls: list[dict] = []
+        real_update = engine_mod.update_checkpoint_progress
+
+        def recording_update(path, checkpoint_dir=None, **kwargs):
+            calls.append(dict(kwargs))
+            return real_update(path, checkpoint_dir, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "progress.fb2"
+            fp.write_text(self._resume_fb2(), encoding="utf-8")
+            ckpt_dir = Path(tmp) / "ckpts"
+            with _MockLLMServer(expected_key="k", proofread_handler=self._handler) as srv:
+                stop = threading.Event()
+
+                def on_ev(ev):
+                    if (
+                        ev.get("type") == "batch"
+                        and ev.get("stage_id") == "proofread"
+                        and ev.get("batch_idx") == 2
+                    ):
+                        stop.set()
+
+                with mock.patch.object(
+                    engine_mod,
+                    "update_checkpoint_progress",
+                    side_effect=recording_update,
+                ):
+                    st = self._process(fp, srv, ckpt_dir, stop_event=stop, on_event=on_ev)
+                self.assertEqual(st["status"], "stopped")
+
+        self.assertTrue(calls)
+        for call in calls:
+            for key in ("overall_pct", "enabled_stages", "current_stage", "stage_fraction"):
+                self.assertIn(key, call)
+            self.assertIsNotNone(call.get("overall_pct"))
+            self.assertLessEqual(float(call["overall_pct"]), 99.0)
+            self.assertIn("proofread", call.get("enabled_stages") or [])
+
+        order = ["encoding", "structure", "ocr", "headings", "metadata"]
+        expected_by_stage = {
+            "encoding": 2.0,
+            "structure": 6.0,
+            "ocr": 12.0,
+            "headings": 16.0,
+            "metadata": 18.0,
+        }
+        prelim_calls = [c for c in calls if c.get("completed_stage")]
+        by_stage = {c["completed_stage"]: c for c in prelim_calls}
+        for stage_id, expected in expected_by_stage.items():
+            self.assertIn(stage_id, by_stage)
+            call = by_stage[stage_id]
+            self.assertAlmostEqual(float(call["overall_pct"]), expected, places=1)
+            idx = order.index(stage_id)
+            self.assertAlmostEqual(
+                float(call["overall_pct"]),
+                bc.compute_overall_progress(
+                    order[: idx + 1],
+                    enabled_stages=call["enabled_stages"],
+                    current_stage=call["current_stage"],
+                    stage_fraction=call["stage_fraction"],
+                ),
+                places=3,
+            )
+
+        boundary_calls = [
+            c
+            for c in calls
+            if c.get("completed_stage") is None
+            and c.get("completed_batches") is None
+            and c.get("current_stage") == "proofread"
+        ]
+        self.assertTrue(boundary_calls)
+        self.assertAlmostEqual(float(boundary_calls[-1]["overall_pct"]), 18.0, places=1)
+
+        proof_calls = [
+            c for c in calls if c.get("current_stage") == "proofread" and c.get("completed_batches")
+        ]
+        self.assertTrue(proof_calls)
+        last_proof = proof_calls[-1]
+        self.assertAlmostEqual(
+            float(last_proof["overall_pct"]),
+            bc.compute_overall_progress(
+                order,
+                enabled_stages=last_proof["enabled_stages"],
+                current_stage="proofread",
+                stage_fraction=last_proof["stage_fraction"],
+                proofread_done=int(last_proof["completed_batches"]),
+                proofread_total=int(last_proof["total_batches"]),
+            ),
+            places=3,
+        )
+        self.assertGreater(float(last_proof["overall_pct"]), 18.0)
+
+    def test_overall_progress_100_after_save_and_capped_on_pause(self):
+        all_stages = [
+            "encoding", "structure", "ocr", "headings", "metadata", "proofread", "save",
+        ]
+        done = bc.compute_overall_progress(all_stages, enabled_stages=all_stages)
+        self.assertEqual(done, 100.0)
+        paused = bc.compute_overall_progress(
+            ["encoding", "structure", "ocr", "headings", "metadata", "proofread"],
+            enabled_stages=all_stages,
+            current_stage="save",
+            stage_fraction=1.0,
+        )
+        self.assertLessEqual(paused, 99.0)
+        zero = bc.compute_overall_progress(
+            ["encoding", "structure", "ocr", "headings", "metadata"],
+            enabled_stages=all_stages,
+            current_stage="proofread",
+            proofread_done=0,
+            proofread_total=4,
+        )
+        self.assertGreaterEqual(zero, 18.0)
+        self.assertLess(zero, 19.0)
+        eng = bc.FB2RepairEngineV2()
+        self.assertEqual(
+            eng._build_resume_info(
+                {"completed_stages": all_stages, "total_batches": 0}
+            )["pct"],
+            100.0,
+        )
 
     def test_checkpoint_is_invalidated_when_source_file_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -469,6 +685,313 @@ class ResumeV24Tests(unittest.TestCase):
                 preset_sig=preset,
                 preprocess_fingerprint="pre2:abc",
             ))
+
+
+class QueueProgressV24Tests(unittest.TestCase):
+    _ALL_STAGES = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"]
+    _PRELIM = ["encoding", "structure", "ocr", "headings", "metadata"]
+
+    @classmethod
+    def _boundary_payload(cls, path: Path) -> dict:
+        overall_pct = bc.compute_overall_progress(
+            cls._PRELIM,
+            enabled_stages=cls._ALL_STAGES,
+            current_stage="proofread",
+            stage_fraction=0.0,
+            proofread_done=0,
+            proofread_total=4,
+        )
+        return {
+            "version": cp.CHECKPOINT_VERSION,
+            "proofread_mode": "full",
+            "source_sha256": cp.make_checkpoint_sig(path),
+            "completed_stages": list(cls._PRELIM),
+            "completed_batches": 0,
+            "total_batches": 4,
+            "overall_pct": overall_pct,
+            "enabled_stages": list(cls._ALL_STAGES),
+            "current_stage": "proofread",
+            "stage_fraction": 0.0,
+            "preprocess_fingerprint": "pre2:test",
+        }
+
+    @staticmethod
+    def _drain_until_done(bridge, timeout: float = 10.0) -> list[dict]:
+        events: list[dict] = []
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            events.extend(bridge.poll_events())
+            if any(e.get("type") == "run_done" for e in events):
+                return events
+            time.sleep(0.01)
+        raise AssertionError("Timeout waiting for run_done")
+
+    @staticmethod
+    def _base_stats(status: str) -> dict:
+        return {
+            "status": status,
+            "error": "",
+            "paragraphs_fixed": 0,
+            "headings_found": 0,
+            "ocr_merged": 0,
+            "broken_links_removed": 0,
+            "metadata_restored": 0,
+            "fixed_path": None,
+            "used_ai": False,
+        }
+
+    def test_queue_and_library_serialization_use_unified_checkpoint_pct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "paused.fb2"
+            src.write_text(_simple_fb2(), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPDATA": str(tmp_path / "appdata")}):
+                cp.save_proofread_checkpoint(src, self._boundary_payload(src))
+                bridge = wu.WebBridge(
+                    config_path=tmp_path / "cfg.json",
+                    library_data_dir=tmp_path / "lib",
+                )
+                added = bridge.add_paths([str(src)])
+                item = bridge._items_by_id[added["active_id"]]
+                item["status"] = "stopped"
+                item["status_label"] = "Остановлено"
+                item["last_pct"] = 1
+                item["overall_pct"] = 1.0
+
+                serialized = bridge._serialize_queue_item(item)
+                self.assertGreaterEqual(serialized["checkpoint_pct"], 18)
+                self.assertLess(serialized["checkpoint_pct"], 19)
+                self.assertEqual(serialized["item_pct"], serialized["checkpoint_pct"])
+                self.assertEqual(serialized["progress_pct"], serialized["item_pct"])
+                self.assertNotEqual(serialized["item_pct"], 1)
+
+                bridge._save_item_to_library(item)
+                entries = bridge._list_library()
+                entry = next(e for e in entries if e["source_path"] == str(src.resolve()))
+                self.assertGreaterEqual(entry["checkpoint_pct"], 18)
+                self.assertLess(entry["checkpoint_pct"], 19)
+                self.assertEqual(entry["item_pct"], entry["checkpoint_pct"])
+                self.assertEqual(entry["progress_pct"], entry["item_pct"])
+                self.assertNotEqual(entry["item_pct"], 1)
+
+    def test_queue_serialization_falls_back_to_stored_overall_pct_without_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "stored.fb2"
+            src.write_text(_simple_fb2(), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPDATA": str(tmp_path / "appdata")}):
+                bridge = wu.WebBridge(
+                    config_path=tmp_path / "cfg.json",
+                    library_data_dir=tmp_path / "lib",
+                )
+                added = bridge.add_paths([str(src)])
+                item = bridge._items_by_id[added["active_id"]]
+                item["status"] = "stopped"
+                item["last_pct"] = 1
+                item["overall_pct"] = 18.4
+                serialized = bridge._serialize_queue_item(item)
+                self.assertEqual(serialized["item_pct"], 18)
+                self.assertEqual(serialized["checkpoint_pct"], 18)
+                self.assertEqual(serialized["progress_pct"], 18)
+                self.assertNotEqual(serialized["item_pct"], 1)
+
+    def _start_opts(self, **extra) -> dict:
+        opts = {
+            "use_ai": True,
+            "fix_structure": True,
+            "fix_typography": True,
+            "ai_metadata": True,
+            "ai_headings": True,
+            "ai_ocr": True,
+            "ai_proofread": True,
+            "proofread_mode": "full",
+            "save_mode": "sidecar",
+        }
+        opts.update(extra)
+        return opts
+
+    def test_stop_before_first_proofread_batch_reports_item_pct_18(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "pause0.fb2"
+            src.write_text(_simple_fb2(), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPDATA": str(tmp_path / "appdata")}):
+                bridge = wu.WebBridge(
+                    config_path=tmp_path / "cfg.json",
+                    library_data_dir=tmp_path / "lib",
+                )
+                bridge.save_settings({
+                    "api_key": "k",
+                    "model": "qwen-test",
+                    "base_url": "http://127.0.0.1:1",
+                })
+                added = bridge.add_paths([str(src)])
+                item_id = added["active_id"]
+
+                def fake_process(engine_self, path, **kwargs):
+                    p = Path(path)
+                    payload = self._boundary_payload(p)
+                    cp.save_proofread_checkpoint(p, payload)
+                    info = cp.get_proofread_checkpoint_info(p)
+                    resume_pct = float(info["overall_pct"]) if info else float(payload["overall_pct"])
+                    if kwargs.get("checkpoint_action") == "resume" and info:
+                        engine_self._emit_event({
+                            "type": "resume_info",
+                            "resumed": True,
+                            "pct": round(resume_pct, 1),
+                            "completed_stages": list(payload["completed_stages"]),
+                            "completed_batches": 0,
+                            "total_batches": 4,
+                            "current_batch": 1,
+                            "auto_dictionary": [],
+                        })
+                    engine_self._progress(resume_pct / 100.0)
+                    engine_self._emit_event({
+                        "type": "stage",
+                        "stage_id": "metadata",
+                        "state": "done",
+                    })
+                    bridge.stop_processing()
+                    return self._base_stats("stopped")
+
+                with mock.patch.object(engine_mod.FB2RepairEngineV2, "process_file", fake_process):
+                    started = bridge.start_processing(self._start_opts(item_id=item_id))
+                    self.assertTrue(started.get("ok"), started)
+                    events = self._drain_until_done(bridge)
+
+                run_done = next(e for e in events if e["type"] == "run_done")
+                self.assertTrue(run_done["stopped"])
+                self.assertEqual(run_done["item_id"], item_id)
+                self.assertGreaterEqual(run_done["item_pct"], 18)
+                self.assertLess(run_done["item_pct"], 19)
+                self.assertEqual(run_done["pct"], run_done["item_pct"])
+                self.assertEqual(run_done["queue_pct"], run_done["pct"])
+                self.assertNotEqual(run_done["item_pct"], 1)
+
+                file_done = next(e for e in events if e["type"] == "file_done")
+                self.assertGreaterEqual(file_done["item_pct"], 18)
+                self.assertLess(file_done["item_pct"], 19)
+                self.assertEqual(file_done["item"]["item_pct"], file_done["item_pct"])
+
+                state = bridge.get_initial_state()
+                q_item = next(it for it in state["queue"] if it["id"] == item_id)
+                self.assertGreaterEqual(q_item["item_pct"], 18)
+                self.assertLess(q_item["item_pct"], 19)
+                self.assertEqual(q_item["checkpoint_pct"], q_item["item_pct"])
+                self.assertEqual(q_item["progress_pct"], q_item["item_pct"])
+                self.assertNotEqual(q_item["item_pct"], 1)
+
+                lib_entry = next(
+                    e for e in state["library"] if e["source_path"] == str(src.resolve())
+                )
+                self.assertGreaterEqual(lib_entry["item_pct"], 18)
+                self.assertLess(lib_entry["item_pct"], 19)
+                self.assertEqual(lib_entry["checkpoint_pct"], lib_entry["item_pct"])
+                self.assertEqual(lib_entry["progress_pct"], lib_entry["item_pct"])
+                self.assertNotEqual(lib_entry["item_pct"], 1)
+
+                # Повторный запуск (Resume) не должен сбрасывать процент до 1.
+                with mock.patch.object(engine_mod.FB2RepairEngineV2, "process_file", fake_process):
+                    started2 = bridge.start_processing(
+                        self._start_opts(item_id=item_id, checkpoint_action="resume")
+                    )
+                    self.assertTrue(started2.get("ok"), started2)
+                    events2 = self._drain_until_done(bridge)
+
+                run_done2 = next(e for e in events2 if e["type"] == "run_done")
+                self.assertGreaterEqual(run_done2["item_pct"], 18)
+                self.assertLess(run_done2["item_pct"], 19)
+                self.assertNotEqual(run_done2["item_pct"], 1)
+
+                state2 = bridge.get_initial_state()
+                q_item2 = next(it for it in state2["queue"] if it["id"] == item_id)
+                self.assertGreaterEqual(q_item2["item_pct"], 18)
+                self.assertLess(q_item2["item_pct"], 19)
+                self.assertEqual(q_item2["checkpoint_pct"], q_item2["item_pct"])
+                self.assertNotEqual(q_item2["item_pct"], 1)
+                self.assertIsNotNone(q_item2.get("resume_pct"))
+                self.assertGreaterEqual(float(q_item2["resume_pct"]), 18.0)
+                self.assertLess(float(q_item2["resume_pct"]), 19.0)
+                self.assertNotEqual(float(q_item2["resume_pct"]), 1.0)
+
+    def test_multi_book_queue_progress_and_item_pct_are_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            paths: list[Path] = []
+            for idx in range(3):
+                fp = tmp_path / f"book_{idx}.fb2"
+                fp.write_text(_simple_fb2(title=f"Книга {idx}"), encoding="utf-8")
+                paths.append(fp)
+            with mock.patch.dict(os.environ, {"APPDATA": str(tmp_path / "appdata")}):
+                bridge = wu.WebBridge(
+                    config_path=tmp_path / "cfg.json",
+                    library_data_dir=tmp_path / "lib",
+                )
+                bridge.save_settings({
+                    "api_key": "k",
+                    "model": "qwen-test",
+                    "base_url": "http://127.0.0.1:1",
+                })
+                added = bridge.add_paths([str(p) for p in paths])
+                item_ids = [q["id"] for q in added["queue"]]
+
+                def fake_process(engine_self, path, **kwargs):
+                    p = Path(path)
+                    if p.name == "book_2.fb2":
+                        payload = self._boundary_payload(p)
+                        cp.save_proofread_checkpoint(p, payload)
+                        engine_self._progress(float(payload["overall_pct"]) / 100.0)
+                        engine_self._emit_event({
+                            "type": "stage", "stage_id": "metadata", "state": "done"
+                        })
+                        bridge.stop_processing()
+                        return self._base_stats("stopped")
+                    engine_self._progress(1.0)
+                    engine_self._emit_event({
+                        "type": "stage", "stage_id": "save", "state": "done"
+                    })
+                    return self._base_stats("done")
+
+                with mock.patch.object(engine_mod.FB2RepairEngineV2, "process_file", fake_process):
+                    started = bridge.start_processing(self._start_opts(run_all=True))
+                    self.assertTrue(started.get("ok"), started)
+                    events = self._drain_until_done(bridge)
+
+                run_done = next(e for e in events if e["type"] == "run_done")
+                overall_pct = float(self._boundary_payload(paths[2])["overall_pct"])
+                expected_queue_pct = int(round(((2 + overall_pct / 100.0) / 3.0) * 100))
+                self.assertEqual(run_done["pct"], expected_queue_pct)
+                self.assertEqual(run_done["queue_pct"], expected_queue_pct)
+                self.assertGreaterEqual(run_done["item_pct"], 18)
+                self.assertLess(run_done["item_pct"], 19)
+                self.assertEqual(run_done["item_id"], item_ids[2])
+                self.assertNotEqual(run_done["pct"], run_done["item_pct"])
+
+                file_done_by_id = {
+                    e["item"]["id"]: e for e in events if e.get("type") == "file_done"
+                }
+                self.assertEqual(file_done_by_id[item_ids[0]]["item_pct"], 100)
+                self.assertEqual(file_done_by_id[item_ids[1]]["item_pct"], 100)
+                self.assertGreaterEqual(file_done_by_id[item_ids[2]]["item_pct"], 18)
+                self.assertLess(file_done_by_id[item_ids[2]]["item_pct"], 19)
+
+                state = bridge.get_initial_state()
+                q_by_id = {it["id"]: it for it in state["queue"]}
+                self.assertEqual(q_by_id[item_ids[0]]["item_pct"], 100)
+                self.assertEqual(q_by_id[item_ids[1]]["item_pct"], 100)
+                self.assertGreaterEqual(q_by_id[item_ids[2]]["item_pct"], 18)
+                self.assertLess(q_by_id[item_ids[2]]["item_pct"], 19)
+                self.assertEqual(
+                    q_by_id[item_ids[2]]["checkpoint_pct"], q_by_id[item_ids[2]]["item_pct"]
+                )
+
+                paused_entry = next(
+                    e for e in state["library"]
+                    if e["source_path"] == str(paths[2].resolve())
+                )
+                self.assertGreaterEqual(paused_entry["item_pct"], 18)
+                self.assertLess(paused_entry["item_pct"], 19)
+                self.assertNotEqual(paused_entry["item_pct"], 1)
 
 
 class StatusSyncAndEstimateV24Tests(unittest.TestCase):

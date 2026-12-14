@@ -24,6 +24,7 @@ from lxml import etree  # noqa: E402
 
 import backend_core as bc  # noqa: E402
 from app.core.pipeline import engine as engine_mod  # noqa: E402
+from app.core.providers import catalog as provider_catalog  # noqa: E402
 from app.core.providers.http_runtime import (  # noqa: E402
     AdaptiveRequestGate,
     create_pooled_httpx_client,
@@ -364,18 +365,27 @@ def _make_capturing_llm_client(base_url: str, responder):
     return client, calls
 
 
-def _ok_llm_resp(content: str):
+def _ok_llm_resp(
+    content: str,
+    *,
+    reasoning_content: str | None = None,
+    reasoning_tokens: int = 0,
+    finish_reason: str = "stop",
+):
     usage = SimpleNamespace(
         prompt_tokens=10,
         completion_tokens=5,
         prompt_tokens_details=SimpleNamespace(cached_tokens=0),
-        completion_tokens_details=SimpleNamespace(reasoning_tokens=0),
+        completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning_tokens),
     )
     return SimpleNamespace(
         choices=[
             SimpleNamespace(
-                message=SimpleNamespace(content=content),
-                finish_reason="stop",
+                message=SimpleNamespace(
+                    content=content,
+                    reasoning_content=reasoning_content,
+                ),
+                finish_reason=finish_reason,
             )
         ],
         usage=usage,
@@ -417,6 +427,17 @@ class EngineGateAndReasoningTests(unittest.TestCase):
         self.assertIsNotNone(rate_ev)
         self.assertIn("limit", rate_ev)
         self.assertIn("delay", rate_ev)
+        self.assertEqual(rate_ev.get("reason_code"), "http_error")
+        self.assertEqual(rate_ev.get("http_status"), 429)
+        for field in (
+            "reason_code",
+            "http_status",
+            "finish_reason",
+            "provider_tag",
+            "reasoning_profile",
+            "attempt",
+        ):
+            self.assertIn(field, rate_ev)
 
         # 4 успеха подряд восстанавливают лимит на +1
         for _ in range(4):
@@ -430,30 +451,37 @@ class EngineGateAndReasoningTests(unittest.TestCase):
         self.assertEqual(eng._request_gate.limit, 3)
 
     def test_reasoning_effort_by_stage_and_openrouter_host_preserved(self):
+        provider_catalog.clear_reasoning_caches()
+        self.addCleanup(provider_catalog.clear_reasoning_caches)
         eng = bc.FB2RepairEngineV2()
         client, calls = _make_capturing_llm_client(
             "https://openrouter.ai/api/v1",
             lambda _kw, _c: _ok_llm_resp('{"edits": []}'),
         )
-        # Вычитка/арбитр при fast_no_think стартуют с low
+        # Даже явный stage_effort="low" в fast-режиме стартует с disabled-профиля.
         eng._ask_llm(
             client, "m", "S", "U", no_think=True, stage_effort="low", temperature=0.0
         )
         self.assertEqual(
-            calls[-1].get("extra_body"), {"reasoning": {"effort": "low", "exclude": True}}
+            calls[-1].get("extra_body"),
+            {"reasoning": {"enabled": False, "exclude": True}},
         )
-        # Остальные этапы — none
+        # Остальные этапы — явно отключённые рассуждения (enabled: false)
         eng._ask_llm(
             client, "m", "S", "U", no_think=True, stage_effort="none", temperature=0.0
         )
         self.assertEqual(
-            calls[-1].get("extra_body"), {"reasoning": {"effort": "none", "exclude": True}}
+            calls[-1].get("extra_body"),
+            {"reasoning": {"enabled": False, "exclude": True}},
         )
-        # fast_no_think выключен — прежняя medium-цепочка
+        # fast_no_think выключен — явно включённая medium-цепочка
         eng._ask_llm(
             client, "m", "S", "U", no_think=False, stage_effort="low", temperature=0.0
         )
-        self.assertEqual(calls[-1].get("extra_body"), {"reasoning": {"effort": "medium"}})
+        self.assertEqual(
+            calls[-1].get("extra_body"),
+            {"reasoning": {"enabled": True, "effort": "medium", "exclude": False}},
+        )
 
         # Выбор хоста OpenRouter не перезаписывает reasoning
         eng._openrouter_provider_tag = "sail-research"
@@ -462,7 +490,9 @@ class EngineGateAndReasoningTests(unittest.TestCase):
             client, "m", "S", "U", no_think=True, stage_effort="low", temperature=0.0
         )
         eb = calls[-1].get("extra_body") or {}
-        self.assertEqual(eb.get("reasoning", {}).get("effort"), "low")
+        self.assertEqual(
+            eb.get("reasoning"), {"enabled": False, "exclude": True}
+        )
         self.assertEqual(
             eb.get("provider"), {"only": ["sail-research"], "allow_fallbacks": False}
         )
@@ -519,8 +549,339 @@ class EngineGateAndReasoningTests(unittest.TestCase):
             no_think=True,
         )
         self.assertEqual(decisions[0][0], "accept")
-        self.assertEqual(captured.get("stage_effort"), "low")
+        self.assertEqual(captured.get("stage_effort"), "none")
         self.assertEqual(engine_mod._STAGE_REASONING_EFFORT["ocr"], "none")
+        self.assertEqual(engine_mod._STAGE_REASONING_EFFORT["proofread"], "none")
+        self.assertEqual(engine_mod._STAGE_REASONING_EFFORT["arbiter"], "none")
+
+
+class EngineReasoningAndRetryDiagnosticsTests(unittest.TestCase):
+    OR_URL = "https://openrouter.ai/api/v1"
+
+    def setUp(self):
+        provider_catalog.clear_reasoning_caches()
+
+    def tearDown(self):
+        provider_catalog.clear_reasoning_caches()
+
+    def test_fast_proofread_starts_from_disabled_profile_and_max_tokens_floor(self):
+        eng = bc.FB2RepairEngineV2()
+        client, calls = _make_capturing_llm_client(
+            self.OR_URL,
+            lambda _kw, _c: _ok_llm_resp('{"edits": []}'),
+        )
+        eng._configure_runtime(
+            "proofread-model", base_url=self.OR_URL, provider_id="openrouter"
+        )
+        out = eng._ask_llm(
+            client,
+            "proofread-model",
+            "Системный промпт",
+            "0|Текст",
+            stage_label="Корректура (1/1)",
+            no_think=True,
+            stage_effort=engine_mod._STAGE_REASONING_EFFORT["proofread"],
+            temperature=0.0,
+            max_tokens=512,
+        )
+        self.assertEqual(out, {"edits": []})
+        self.assertEqual(
+            calls[-1].get("extra_body"),
+            {"reasoning": {"enabled": False, "exclude": True}},
+        )
+        self.assertNotEqual(
+            calls[-1].get("extra_body"),
+            {"reasoning": {"effort": "low", "exclude": True}},
+        )
+        self.assertGreaterEqual(
+            int(calls[-1].get("max_tokens") or 0),
+            provider_catalog.FAST_REASONING_MIN_MAX_TOKENS,
+        )
+        self.assertGreaterEqual(int(calls[-1].get("max_tokens") or 0), 2048)
+
+    def test_reasoning_ignored_switches_profile_once_and_keeps_provider_payload(self):
+        events: list[dict] = []
+        eng = bc.FB2RepairEngineV2(on_event=events.append)
+        eng._openrouter_provider_tag = "sail-research"
+        eng._openrouter_allow_fallbacks = False
+
+        def responder(_kw, all_calls):
+            if len(all_calls) == 1:
+                return _ok_llm_resp('{"edits": []}', reasoning_tokens=300)
+            return _ok_llm_resp('{"edits": []}')
+
+        client, calls = _make_capturing_llm_client(self.OR_URL, responder)
+        out = eng._ask_llm(
+            client,
+            "reason-model",
+            "Система",
+            "Текст",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+        )
+        self.assertEqual(out, {"edits": []})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[0].get("extra_body", {}).get("reasoning"),
+            {"enabled": False, "exclude": True},
+        )
+        self.assertEqual(
+            calls[1].get("extra_body", {}).get("reasoning"),
+            {"effort": "none", "exclude": True},
+        )
+        for call in calls:
+            self.assertEqual(
+                call.get("extra_body", {}).get("provider"),
+                {"only": ["sail-research"], "allow_fallbacks": False},
+            )
+
+        ignored = [
+            ev
+            for ev in events
+            if ev.get("type") == "ai_phase"
+            and ev.get("phase") == "retry"
+            and ev.get("reason_code") == "reasoning_ignored"
+        ]
+        self.assertEqual(len(ignored), 1)
+        self.assertEqual(ignored[0].get("reasoning_profile"), "or_disabled")
+        self.assertEqual(ignored[0].get("attempt"), 1)
+        self.assertIn("finish_reason", ignored[0])
+        self.assertIn("provider_tag", ignored[0])
+        # На повторе не должно быть второго generic prefill.
+        phases = [
+            ev.get("phase")
+            for ev in events
+            if ev.get("type") == "ai_phase"
+        ]
+        self.assertEqual(phases, ["prefill", "retry"])
+
+    def test_reasoning_ignored_chain_is_bounded(self):
+        events: list[dict] = []
+        eng = bc.FB2RepairEngineV2(on_event=events.append)
+
+        def responder(_kw, _all_calls):
+            return _ok_llm_resp('{"edits": []}', reasoning_tokens=50)
+
+        client, calls = _make_capturing_llm_client(self.OR_URL, responder)
+        out = eng._ask_llm(
+            client,
+            "always-reasoning-model",
+            "Система",
+            "Текст",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+            max_attempts=2,
+        )
+        self.assertEqual(out, {"edits": []})
+        chain_len = len(
+            provider_catalog.build_reasoning_fallback_chain(
+                self.OR_URL, "always-reasoning-model", fast_no_think=True
+            )
+        )
+        self.assertLessEqual(len(calls), chain_len)
+        ignored = [
+            ev
+            for ev in events
+            if ev.get("type") == "ai_phase" and ev.get("reason_code") == "reasoning_ignored"
+        ]
+        self.assertLessEqual(len(ignored), chain_len)
+        # Каждый запрещённый профиль посещается не более одного раза.
+        seen_profiles = [ev.get("reasoning_profile") for ev in ignored]
+        self.assertEqual(len(seen_profiles), len(set(seen_profiles)))
+
+    def test_retry_event_keeps_machine_fields_and_is_not_overwritten_by_prefill(self):
+        events: list[dict] = []
+        eng = bc.FB2RepairEngineV2(on_event=events.append)
+        state = {"n": 0}
+
+        def responder(_kw, _all_calls):
+            state["n"] += 1
+            if state["n"] == 1:
+                return _ok_llm_resp("совсем не json")
+            return _ok_llm_resp('{"edits": []}')
+
+        client, calls = _make_capturing_llm_client(self.OR_URL, responder)
+        out = eng._ask_llm(
+            client,
+            "json-retry-model",
+            "Система",
+            "Текст",
+            stage_label="Корректура (1/1)",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+            max_attempts=2,
+        )
+        self.assertEqual(out, {"edits": []})
+        self.assertEqual(len(calls), 2)
+        retry_events = [
+            ev
+            for ev in events
+            if ev.get("type") == "ai_phase" and ev.get("phase") == "retry"
+        ]
+        self.assertEqual(len(retry_events), 1)
+        ev = retry_events[0]
+        self.assertEqual(ev.get("reason_code"), "json_parse")
+        self.assertIn("JSON", ev.get("detail"))
+        for field in (
+            "reason_code",
+            "http_status",
+            "finish_reason",
+            "provider_tag",
+            "reasoning_profile",
+            "attempt",
+        ):
+            self.assertIn(field, ev)
+        self.assertEqual(ev.get("reasoning_profile"), "or_disabled")
+        phases = [
+            e.get("phase")
+            for e in events
+            if e.get("type") == "ai_phase"
+        ]
+        # prefill отправляется один раз; причина retry не затирается generic prefill.
+        self.assertEqual(phases, ["prefill", "retry"])
+        retry_idx = next(
+            i
+            for i, e in enumerate(events)
+            if e.get("type") == "ai_phase" and e.get("phase") == "retry"
+        )
+        after = [
+            e
+            for e in events[retry_idx + 1:]
+            if e.get("type") in ("ai_phase", "stream")
+        ]
+        self.assertTrue(after, "после retry ожидался успешный первый токен")
+        self.assertEqual(after[0].get("type"), "stream")
+        self.assertEqual(after[0].get("phase"), "generating")
+
+    def test_length_retry_exposes_reason_code_and_keeps_retry_phase(self):
+        events: list[dict] = []
+        eng = bc.FB2RepairEngineV2(on_event=events.append)
+        state = {"n": 0}
+
+        def responder(_kw, _all_calls):
+            state["n"] += 1
+            if state["n"] == 1:
+                return _ok_llm_resp('{"edits": []}', finish_reason="length")
+            return _ok_llm_resp('{"edits": []}')
+
+        client, calls = _make_capturing_llm_client(self.OR_URL, responder)
+        out = eng._ask_llm(
+            client,
+            "length-retry-model",
+            "Система",
+            "Текст",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+            max_attempts=2,
+            max_tokens=512,
+        )
+        self.assertEqual(out, {"edits": []})
+        self.assertEqual(
+            [int(c.get("max_tokens") or 0) for c in calls],
+            [2048, 4096],
+        )
+        retry = [
+            ev
+            for ev in events
+            if ev.get("type") == "ai_phase" and ev.get("phase") == "retry"
+        ]
+        self.assertTrue(retry)
+        length_ev = next(
+            (ev for ev in retry if ev.get("reason_code") == "length"), None
+        )
+        self.assertIsNotNone(length_ev)
+        self.assertEqual(length_ev.get("finish_reason"), "length")
+        self.assertIn("max_tokens", str(length_ev.get("detail")))
+        phases = [
+            e.get("phase")
+            for e in events
+            if e.get("type") == "ai_phase"
+        ]
+        self.assertEqual(phases, ["prefill", "retry"])
+
+    def test_timeout_retry_has_human_readable_reason(self):
+        events: list[dict] = []
+        eng = bc.FB2RepairEngineV2(on_event=events.append)
+
+        class _FakeTimeoutError(TimeoutError):
+            def __init__(self):
+                super().__init__("Request timed out")
+                self.headers = {"Retry-After": "0"}
+
+        state = {"n": 0}
+
+        def responder(_kw, _all_calls):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise _FakeTimeoutError()
+            return _ok_llm_resp('{"edits": []}')
+
+        client, _calls = _make_capturing_llm_client(self.OR_URL, responder)
+        out = eng._ask_llm(
+            client,
+            "timeout-model",
+            "Система",
+            "Текст",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+        )
+        self.assertEqual(out, {"edits": []})
+        retry = [
+            ev
+            for ev in events
+            if ev.get("type") == "ai_phase" and ev.get("phase") == "retry"
+        ]
+        timeout_ev = next(
+            (ev for ev in retry if ev.get("reason_code") == "timeout"), None
+        )
+        self.assertIsNotNone(timeout_ev)
+        self.assertIn("Таймаут", str(timeout_ev.get("detail")))
+
+    def test_system_message_stays_static_across_reasoning_retry_and_batches(self):
+        eng = bc.FB2RepairEngineV2()
+        logic = {"n": 0}
+
+        def responder(_kw, all_calls):
+            logic["n"] += 1
+            if logic["n"] == 1:
+                return _ok_llm_resp('{"edits": []}', reasoning_tokens=10)
+            return _ok_llm_resp('{"edits": []}')
+
+        client, calls = _make_capturing_llm_client(self.OR_URL, responder)
+        system = (
+            "Осторожный корректор.\n\n"
+            "Автословарь книги (имена и термины, НЕ МЕНЯТЬ): Велес, Хакайн"
+        )
+        eng._ask_llm(
+            client,
+            "cache-model",
+            system,
+            "Порция 1",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+        )
+        eng._ask_llm(
+            client,
+            "cache-model",
+            system,
+            "Порция 2",
+            no_think=True,
+            stage_effort="none",
+            temperature=0.0,
+        )
+        self.assertGreaterEqual(len(calls), 3)
+        system_messages = [c["messages"][0] for c in calls]
+        for msg in system_messages:
+            self.assertEqual(msg, system_messages[0])
+            self.assertEqual(msg.get("role"), "system")
+            self.assertEqual(msg.get("content"), system)
+        self.assertEqual(calls[-1]["messages"][1]["content"], "Порция 2")
 
 
 class EnginePromptCacheAndWarmupTests(unittest.TestCase):
@@ -568,7 +929,7 @@ class EnginePromptCacheAndWarmupTests(unittest.TestCase):
         for entry in seen:
             self.assertNotIn("Имена и термины книги (НЕ МЕНЯТЬ)", entry["user"])
             self.assertRegex(entry["user"], r"(?m)^0\|")
-            self.assertEqual(entry["kw"].get("stage_effort"), "low")
+            self.assertEqual(entry["kw"].get("stage_effort"), "none")
 
     def test_first_batch_warmup_is_sequential_before_pool(self):
         paras = [
@@ -688,6 +1049,158 @@ class EngineVerifyBatchingTests(unittest.TestCase):
                 object(), "m", "Абзац", {"before": "а", "after": "б"}, no_think=True
             )
         )
+
+
+class OpenRouterReasoningChainTests(unittest.TestCase):
+    OR_URL = "https://openrouter.ai/api/v1"
+
+    @staticmethod
+    def _reasoning(profile: dict):
+        return ((profile.get("call_kwargs") or {}).get("extra_body") or {}).get("reasoning")
+
+    @staticmethod
+    def _has_openrouter_fields(value) -> bool:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if key in ("enabled", "exclude"):
+                    return True
+                if OpenRouterReasoningChainTests._has_openrouter_fields(nested):
+                    return True
+            return False
+        if isinstance(value, list):
+            return any(
+                OpenRouterReasoningChainTests._has_openrouter_fields(item)
+                for item in value
+            )
+        return False
+
+    def test_fast_chain_starts_with_enabled_false_and_compat_fallbacks(self):
+        for model in (
+            "anthropic/claude-sonnet-4.5",
+            "google/gemini-2.5-flash",
+            "qwen/qwen3-32b",
+        ):
+            chain = provider_catalog.build_reasoning_fallback_chain(
+                self.OR_URL, model, fast_no_think=True
+            )
+            self.assertEqual(
+                chain[0]["call_kwargs"],
+                {"extra_body": {"reasoning": {"enabled": False, "exclude": True}}},
+            )
+            self.assertEqual(
+                [self._reasoning(p) for p in chain],
+                [
+                    {"enabled": False, "exclude": True},
+                    {"effort": "none", "exclude": True},
+                    {"effort": "minimal", "exclude": True},
+                    {"effort": "low", "exclude": True},
+                    None,
+                ],
+            )
+            self.assertEqual(
+                [p["id"] for p in chain],
+                ["or_disabled", "or_none", "or_minimal", "or_low", "none"],
+            )
+            self.assertEqual(chain[-1]["call_kwargs"], {})
+            self.assertTrue(
+                all(p.get("append_system_suffix", "") == "" for p in chain)
+            )
+
+    def test_enabled_chain_uses_enabled_true_medium_then_low(self):
+        chain = provider_catalog.build_reasoning_fallback_chain(
+            self.OR_URL, "anthropic/claude-sonnet-4.5", fast_no_think=False
+        )
+        self.assertEqual(
+            [self._reasoning(p) for p in chain],
+            [
+                {"enabled": True, "effort": "medium", "exclude": False},
+                {"enabled": True, "effort": "low", "exclude": False},
+                None,
+            ],
+        )
+        self.assertEqual(chain[-1]["call_kwargs"], {})
+
+    def test_provider_payload_preserved_for_every_reasoning_profile(self):
+        for fast in (True, False):
+            chain = provider_catalog.build_reasoning_fallback_chain(
+                self.OR_URL, "m", fast_no_think=fast
+            )
+            for profile in chain:
+                body = copy.deepcopy(
+                    (profile.get("call_kwargs") or {}).get("extra_body") or {}
+                )
+                before = copy.deepcopy(body)
+                strict = provider_catalog.apply_openrouter_provider_payload(
+                    body, "sail-research", False
+                )
+                self.assertEqual(
+                    strict.get("provider"),
+                    {"only": ["sail-research"], "allow_fallbacks": False},
+                )
+                self.assertEqual(strict.get("reasoning"), before.get("reasoning"))
+                fallback = provider_catalog.apply_openrouter_provider_payload(
+                    body, "sail-research", True
+                )
+                self.assertEqual(
+                    fallback.get("provider"),
+                    {"order": ["sail-research"], "allow_fallbacks": True},
+                )
+                self.assertEqual(fallback.get("reasoning"), before.get("reasoning"))
+                auto = provider_catalog.apply_openrouter_provider_payload(
+                    body, "", False
+                )
+                self.assertNotIn("provider", auto)
+                self.assertEqual(auto.get("reasoning"), before.get("reasoning"))
+                # Исходный extra_body не мутируется.
+                self.assertEqual(body, before)
+
+    def test_non_openrouter_chains_have_no_openrouter_fields(self):
+        cases = [
+            ("local", "http://127.0.0.1:1234/v1", "qwen/qwen3.5-35b-a3b"),
+            ("openai", "https://api.openai.com/v1", "gpt-5"),
+            (
+                "google",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "gemini-2.5-flash",
+            ),
+            ("custom", "https://api.deepseek.com/v1", "deepseek-chat"),
+        ]
+        for provider_id, url, model in cases:
+            chain = provider_catalog.build_reasoning_fallback_chain(
+                url, model, fast_no_think=True, provider_id=provider_id
+            )
+            for profile in chain:
+                extra = (profile.get("call_kwargs") or {}).get("extra_body") or {}
+                self.assertNotIn("reasoning", extra, f"{provider_id}: {profile}")
+                self.assertFalse(
+                    self._has_openrouter_fields(profile.get("call_kwargs")),
+                    f"{provider_id} получил OpenRouter-поля: {profile}",
+                )
+            if provider_id in ("openai", "custom"):
+                self.assertEqual(
+                    chain[0]["call_kwargs"], {"reasoning_effort": "none"}
+                )
+            if provider_id == "local":
+                self.assertEqual(
+                    chain[0]["call_kwargs"],
+                    {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+                )
+            if provider_id == "google":
+                self.assertEqual(
+                    chain[0]["call_kwargs"], {"reasoning_effort": "none"}
+                )
+
+    def test_fast_max_tokens_floor_is_reasonable(self):
+        minimum = provider_catalog.FAST_REASONING_MIN_MAX_TOKENS
+        self.assertIsInstance(minimum, int)
+        self.assertGreaterEqual(minimum, 2048)
+        self.assertLessEqual(minimum, 4096)
+        ensure = provider_catalog.ensure_fast_max_tokens
+        self.assertEqual(ensure(None), minimum)
+        self.assertEqual(ensure(0), minimum)
+        self.assertEqual(ensure(512), minimum)
+        self.assertEqual(ensure(3000), 3000)
+        self.assertEqual(ensure(8192), 8192)
 
 
 if __name__ == "__main__":

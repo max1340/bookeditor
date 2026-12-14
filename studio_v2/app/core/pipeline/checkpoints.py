@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -35,6 +36,39 @@ from ..config import get_checkpoints_dir
 CHECKPOINT_VERSION = 5
 DEFAULT_CHECKPOINT_TTL_DAYS = 7
 DEFAULT_SNAPSHOT_STAGE = "preprocess"
+
+# Порядок этапов пайплайна и их веса для расчёта общего прогресса.
+# Значения синхронизированы с _run_pipeline в engine.py:
+# * с активной Вычиткой (proofread): 2 + 4 + 6 + 4 + 2 + 80 + 2 = 100;
+# * без Вычитки: 5 + 25 + 30 + 20 + 10 + 10 = 100.
+STAGE_ORDER: tuple[str, ...] = (
+    "encoding",
+    "structure",
+    "ocr",
+    "headings",
+    "metadata",
+    "proofread",
+    "save",
+)
+
+STAGE_WEIGHTS_WITH_PROOFREAD: dict[str, float] = {
+    "encoding": 2.0,
+    "structure": 4.0,
+    "ocr": 6.0,
+    "headings": 4.0,
+    "metadata": 2.0,
+    "proofread": 80.0,
+    "save": 2.0,
+}
+
+STAGE_WEIGHTS_WITHOUT_PROOFREAD: dict[str, float] = {
+    "encoding": 5.0,
+    "structure": 25.0,
+    "ocr": 30.0,
+    "headings": 20.0,
+    "metadata": 10.0,
+    "save": 10.0,
+}
 
 _CHECKPOINT_SHA_CACHE: dict[tuple[str, int, int], str] = {}
 
@@ -150,6 +184,137 @@ def _normalize_string_list(value: Any) -> list[str]:
             seen.add(text)
             out.append(text)
     return out
+
+
+def _normalize_stage_set(stages: Any) -> set[str] | None:
+    """Приводит перечень этапов к множеству строк; None означает «не задано»."""
+    if stages is None:
+        return None
+    if isinstance(stages, str):
+        raw: list[Any] = [stages]
+    else:
+        try:
+            raw = list(stages)
+        except TypeError:
+            return None
+    out: set[str] = set()
+    for item in raw:
+        text = str(item or "").strip()
+        if text:
+            out.add(text)
+    return out
+
+
+def _clamp_fraction(value: Any) -> float:
+    """Безопасно приводит локальную долю этапа к диапазону 0..1."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        fraction = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(fraction):
+        return 0.0
+    return max(0.0, min(1.0, fraction))
+
+
+def _coerce_pct(value: Any) -> float | None:
+    """Возвращает валидный процент 0..100 или None для некорректного значения."""
+    if isinstance(value, bool):
+        return None
+    try:
+        pct = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(pct) or pct < 0.0 or pct > 100.0:
+        return None
+    return pct
+
+
+def _safe_nonneg_int(value: Any) -> int:
+    """Безопасно приводит значение к неотрицательному целому."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def stage_weights_for(enabled_stages: Any = None) -> dict[str, float]:
+    """Возвращает карту весов этапов для набора enabled-этапов.
+
+    Если ``enabled_stages`` не задан или содержит ``proofread``, используется
+    карта с весом Вычитки 80%. Если Вычитка отключена — карта без неё.
+    """
+    enabled = _normalize_stage_set(enabled_stages)
+    if enabled is None or "proofread" in enabled:
+        return dict(STAGE_WEIGHTS_WITH_PROOFREAD)
+    return dict(STAGE_WEIGHTS_WITHOUT_PROOFREAD)
+
+
+def compute_overall_progress(
+    completed_stages,
+    *,
+    enabled_stages=None,
+    current_stage=None,
+    stage_fraction=0.0,
+    proofread_done=0,
+    proofread_total=0,
+) -> float:
+    """Вычисляет общий прогресс обработки книги в процентах (0..100, float).
+
+    Сигнатура:
+        ``compute_overall_progress(completed_stages, *, enabled_stages=None,
+        current_stage=None, stage_fraction=0.0, proofread_done=0,
+        proofread_total=0) -> float``
+
+    Правила:
+    * веса этапов синхронизированы с ``engine._run_pipeline`` (с Вычиткой и без);
+    * disabled/skipped этап считается закрытым: его вес засчитывается, а веса
+      учитываемых этапов нормализуются к 100% (сумма карты равна 100);
+    * завершённые этапы из ``completed_stages`` дают полный вес;
+    * для активного ``current_stage`` добавляется ``вес * локальная доля``:
+      для ``proofread`` это ``proofread_done / proofread_total`` (при
+      ``proofread_total > 0``), для остальных этапов — ``stage_fraction``;
+    * завершённый этап ``save`` всегда даёт 100.0; незавершённый run
+      ограничен 99.0%.
+    """
+    completed = _normalize_stage_set(completed_stages) or set()
+    enabled = _normalize_stage_set(enabled_stages)
+    weights = stage_weights_for(enabled)
+    if enabled is None:
+        enabled = set(STAGE_ORDER)
+
+    total_weight = sum(weights.values())
+    if total_weight <= 0.0:
+        return 100.0 if "save" in completed else 0.0
+
+    eff_current = str(current_stage or "").strip()
+
+    def _local_fraction(stage: str) -> float:
+        if stage == "proofread":
+            total_b = _safe_nonneg_int(proofread_total)
+            done_b = _safe_nonneg_int(proofread_done)
+            if total_b > 0:
+                return max(0.0, min(1.0, done_b / total_b))
+            return _clamp_fraction(stage_fraction)
+        return _clamp_fraction(stage_fraction)
+
+    accumulated = 0.0
+    for stage, weight in weights.items():
+        if stage not in enabled:
+            # Отключённый/пропущенный этап считается закрытым.
+            accumulated += weight
+        elif stage in completed:
+            accumulated += weight
+        elif stage == eff_current:
+            accumulated += weight * _local_fraction(stage)
+
+    if "save" in completed:
+        return 100.0
+    pct = (accumulated / total_weight) * 100.0
+    return max(0.0, min(99.0, pct))
 
 
 def _normalize_fingerprint(value: Any) -> str:
@@ -339,6 +504,21 @@ def _prepare_checkpoint_payload(
         data["snapshot_path"] = str(data.get("snapshot_path") or "")
     if data.get("snapshot_stage") is not None:
         data["snapshot_stage"] = str(data.get("snapshot_stage") or "")
+
+    # Необязательные поля общего прогресса (обратносовместимо с v5).
+    # ``pct`` остаётся алиасом ``overall_pct``.
+    overall_pct = _coerce_pct(data.get("overall_pct"))
+    if overall_pct is None:
+        overall_pct = _coerce_pct(data.get("pct"))
+    if overall_pct is not None:
+        data["overall_pct"] = overall_pct
+        data["pct"] = overall_pct
+    if "enabled_stages" in data:
+        data["enabled_stages"] = _normalize_string_list(data.get("enabled_stages"))
+    if "current_stage" in data:
+        data["current_stage"] = str(data.get("current_stage") or "").strip()
+    if "stage_fraction" in data:
+        data["stage_fraction"] = _clamp_fraction(data.get("stage_fraction"))
     return data
 
 
@@ -624,7 +804,14 @@ def get_proofread_checkpoint_info(
     preprocess_fingerprint: str | None = None,
     settings_fingerprint: str | None = None,
 ) -> dict | None:
-    """Возвращает метаданные прогресса чекпоинта, включая счётчики порций и этапов."""
+    """Возвращает метаданные прогресса чекпоинта, включая счётчики порций и этапов.
+
+    Процент общего прогресса берётся из сохранённого ``overall_pct``/``pct``
+    (если значение валидно), иначе вычисляется через
+    :func:`compute_overall_progress` по ``completed_stages`` и прогрессу порций
+    Вычитки. Поля ``enabled_stages``/``current_stage``/``stage_fraction``
+    учитываются при наличии и остаются обратносовместимыми для старых v5.
+    """
     try:
         found = _newest_checkpoint(
             path,
@@ -638,50 +825,70 @@ def get_proofread_checkpoint_info(
             return None
         _cp, data = found
         completed_stages = _normalize_string_list(data.get("completed_stages"))
-        done = int(data.get("completed_batches", 0) or 0)
-        total = int(data.get("total_batches", 0) or 0)
-        if done <= 0 or total <= 0:
-            if not completed_stages:
-                return None
-            updated_at = float(data.get("updated_at") or 0.0)
-            if updated_at and time.time() - updated_at > DEFAULT_CHECKPOINT_TTL_DAYS * 24 * 3600:
-                return None
-            return {
-                "completed_batches": 0,
-                "total_batches": 0,
-                "pct": 1,
-                "updated_at": updated_at,
-                "proofread_mode": str(data.get("proofread_mode") or ""),
-                "preset_sig": str(data.get("preset_sig") or ""),
-                "version": int(data.get("version") or 0),
-                "completed_stages": completed_stages,
-                "preprocess_fingerprint": str(
-                    data.get("preprocess_fingerprint") or data.get("settings_fingerprint") or ""
-                ),
-                "snapshot_path": str(data.get("snapshot_path") or ""),
-                "offline_edits_count": len(_normalize_edit_list(data.get("offline_edits"))),
-                "text": f"Найден сохранённый прогресс (этапов: {len(completed_stages)})",
-            }
-        done = min(done, total)
+        done = _safe_nonneg_int(data.get("completed_batches", 0))
+        total = _safe_nonneg_int(data.get("total_batches", 0))
+        if total > 0:
+            done = min(done, total)
+        else:
+            done = 0
+        has_batch_progress = done > 0 and total > 0
+        if not has_batch_progress and not completed_stages:
+            return None
         updated_at = float(data.get("updated_at") or 0.0)
         if updated_at and time.time() - updated_at > DEFAULT_CHECKPOINT_TTL_DAYS * 24 * 3600:
             return None
-        pct = max(1, min(99, int(round((done / total) * 100)) if total else 0))
+
+        enabled_stages = _normalize_string_list(data.get("enabled_stages"))
+        stage_fraction = _clamp_fraction(data.get("stage_fraction"))
+        current_stage = str(data.get("current_stage") or "").strip()
+        if not current_stage and has_batch_progress:
+            current_stage = "proofread"
+
+        stored_overall = _coerce_pct(data.get("overall_pct"))
+        if stored_overall is None:
+            stored_overall = _coerce_pct(data.get("pct"))
+        if stored_overall is not None:
+            overall_pct = stored_overall
+            pct_source = "stored"
+        else:
+            overall_pct = compute_overall_progress(
+                completed_stages,
+                enabled_stages=enabled_stages or None,
+                current_stage=current_stage or None,
+                stage_fraction=stage_fraction,
+                proofread_done=done,
+                proofread_total=total,
+            )
+            pct_source = "computed"
+
+        pct = max(0, min(100, int(round(overall_pct))))
+        if has_batch_progress:
+            text = f"Найден сохранённый прогресс ({done} из {total} порций)"
+            total_out = total
+        else:
+            text = f"Найден сохранённый прогресс (этапов: {len(completed_stages)})"
+            total_out = 0
+
         return {
             "completed_batches": done,
-            "total_batches": total,
+            "total_batches": total_out,
             "pct": pct,
+            "overall_pct": float(overall_pct),
+            "pct_source": pct_source,
             "updated_at": updated_at,
             "proofread_mode": str(data.get("proofread_mode") or ""),
             "preset_sig": str(data.get("preset_sig") or ""),
             "version": int(data.get("version") or 0),
             "completed_stages": completed_stages,
+            "enabled_stages": enabled_stages,
+            "current_stage": current_stage,
+            "stage_fraction": stage_fraction,
             "preprocess_fingerprint": str(
                 data.get("preprocess_fingerprint") or data.get("settings_fingerprint") or ""
             ),
             "snapshot_path": str(data.get("snapshot_path") or ""),
             "offline_edits_count": len(_normalize_edit_list(data.get("offline_edits"))),
-            "text": f"Найден сохранённый прогресс ({done} из {total} порций)",
+            "text": text,
         }
     except Exception:
         return None
@@ -767,6 +974,10 @@ def update_checkpoint_progress(
     total_batches: int | None = None,
     batch_index: int | None = None,
     chunk_index: int | None = None,
+    overall_pct: float | None = None,
+    enabled_stages: list[str] | None = None,
+    current_stage: str | None = None,
+    stage_fraction: float | None = None,
     extra: dict | None = None,
 ) -> dict | None:
     """Инкрементально обновляет чекпоинт, не теряя уже сохранённые данные.
@@ -871,6 +1082,17 @@ def update_checkpoint_progress(
                 payload["chunk_index"] = max(0, int(chunk_index))
             except (TypeError, ValueError):
                 pass
+        if overall_pct is not None:
+            pct_val = _coerce_pct(overall_pct)
+            if pct_val is not None:
+                payload["overall_pct"] = pct_val
+                payload["pct"] = pct_val
+        if enabled_stages is not None:
+            payload["enabled_stages"] = _normalize_string_list(enabled_stages)
+        if current_stage is not None:
+            payload["current_stage"] = str(current_stage or "").strip()
+        if stage_fraction is not None:
+            payload["stage_fraction"] = _clamp_fraction(stage_fraction)
         if extra:
             for key, value in extra.items():
                 if value is not None:

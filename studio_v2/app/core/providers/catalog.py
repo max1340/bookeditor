@@ -1183,6 +1183,23 @@ _REASONING_CACHE_LOCK = threading.Lock()
 _REASONING_PROFILE_CACHE: dict[tuple[str, str, bool], int] = {}
 _FORCED_MAX_TOKENS_CACHE: dict[tuple[str, str], int] = {}
 
+# Минимальный разумный лимит max_tokens для JSON-ответа (proofread/verify/arbiter)
+# в fast-режиме. Страхует от обрезания ответа при отключённых рассуждениях.
+FAST_REASONING_MIN_MAX_TOKENS = 2048
+
+
+def ensure_fast_max_tokens(
+    value: int | None,
+    *,
+    minimum: int = FAST_REASONING_MIN_MAX_TOKENS,
+) -> int:
+    """Возвращает max_tokens не ниже разумного минимума для fast-режима."""
+    try:
+        v = int(value) if value is not None else 0
+    except (TypeError, ValueError):
+        v = 0
+    return max(v, int(minimum))
+
 
 def is_qwen3_model(model: str) -> bool:
     """Проверяет, относится ли модель к семейству Qwen 3 / 3.5 / 3.6 / 3.7."""
@@ -1217,7 +1234,11 @@ def build_reasoning_fallback_chain(
 
     if fast_no_think:
         if kind == "openrouter":
+            # Первый профиль реально отключает рассуждения на стороне OpenRouter
+            # (exclude: true лишь скрывает reasoning из ответа). Остальные —
+            # совместимые фолбэки для моделей, не принимающих enabled: false.
             return [
+                {"id": "or_disabled", "call_kwargs": {"extra_body": {"reasoning": {"enabled": False, "exclude": True}}}, "append_system_suffix": ""},
                 {"id": "or_none", "call_kwargs": {"extra_body": {"reasoning": {"effort": "none", "exclude": True}}}, "append_system_suffix": ""},
                 {"id": "or_minimal", "call_kwargs": {"extra_body": {"reasoning": {"effort": "minimal", "exclude": True}}}, "append_system_suffix": ""},
                 {"id": "or_low", "call_kwargs": {"extra_body": {"reasoning": {"effort": "low", "exclude": True}}}, "append_system_suffix": ""},
@@ -1250,8 +1271,8 @@ def build_reasoning_fallback_chain(
     # fast_no_think = False -> явное включение рассуждений
     if kind == "openrouter":
         return [
-            {"id": "or_medium", "call_kwargs": {"extra_body": {"reasoning": {"effort": "medium"}}}, "append_system_suffix": ""},
-            {"id": "or_low", "call_kwargs": {"extra_body": {"reasoning": {"effort": "low"}}}, "append_system_suffix": ""},
+            {"id": "or_medium", "call_kwargs": {"extra_body": {"reasoning": {"enabled": True, "effort": "medium", "exclude": False}}}, "append_system_suffix": ""},
+            {"id": "or_low", "call_kwargs": {"extra_body": {"reasoning": {"enabled": True, "effort": "low", "exclude": False}}}, "append_system_suffix": ""},
             {"id": "none", "call_kwargs": {}, "append_system_suffix": ""},
         ]
     if kind == "local":

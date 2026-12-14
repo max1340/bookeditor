@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,42 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertEqual(chosen["sha256_name"], "sha256sums.txt")
             self.assertEqual(chosen["sha256_url"], "https://x/sha256sums.txt")
 
+    @staticmethod
+    def _minimal_pe_bytes(machine: int = 0x8664, e_lfanew: int = 0x40) -> bytes:
+        buf = bytearray(0x40)
+        buf[0:2] = b"MZ"
+        struct.pack_into("<I", buf, 0x3C, e_lfanew)
+        if e_lfanew == 0x40:
+            buf += b"PE\0\0" + struct.pack("<H", machine) + b"\x00" * 2
+        return bytes(buf)
+
+    def test_validate_windows_pe64_accepts_valid_and_rejects_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            valid = root / "valid.exe"
+            valid.write_bytes(self._minimal_pe_bytes(0x8664))
+            updater.validate_windows_pe64(valid)
+
+            garbage = root / "garbage.exe"
+            garbage.write_bytes(b"this is not an executable at all" * 4)
+            with self.assertRaises(ValueError):
+                updater.validate_windows_pe64(garbage)
+
+            short = root / "short.exe"
+            short.write_bytes(b"MZ")
+            with self.assertRaises(ValueError):
+                updater.validate_windows_pe64(short)
+
+            pe32 = root / "pe32.exe"
+            pe32.write_bytes(self._minimal_pe_bytes(0x014C))
+            with self.assertRaises(ValueError):
+                updater.validate_windows_pe64(pe32)
+
+            bad_lfanew = root / "bad-lfanew.exe"
+            bad_lfanew.write_bytes(self._minimal_pe_bytes(0x8664, e_lfanew=0xFFFF0))
+            with self.assertRaises(ValueError):
+                updater.validate_windows_pe64(bad_lfanew)
+
     def test_inno_setup_silent_update_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -63,7 +100,7 @@ class OTAUpdaterTests(unittest.TestCase):
             current_exe.write_bytes(b"old")
             (root / "unins000.exe").write_bytes(b"uninstall")
             setup = root / "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
-            setup.write_bytes(b"setup")
+            setup.write_bytes(self._minimal_pe_bytes(0x8664))
             result = updater.apply_windows_update(
                 setup, current_exe=current_exe, pid=4321, dry_run=True
             )
@@ -179,6 +216,63 @@ class OTAUpdaterTests(unittest.TestCase):
                     updater.download_update_asset(asset, Path(tmp))
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_download_without_manifest_uses_digest_and_reports_preparing_phase(self):
+        payload = b"update-payload-no-manifest"
+        digest = hashlib.sha256(payload).hexdigest()
+        asset = {
+            "name": "FB2-Repair-Studio-v9.9.9-win64.zip",
+            "browser_download_url": "https://example.invalid/update.zip",
+            "size": len(payload),
+            "sha256_expected": digest,
+        }
+        phases: list[str] = []
+        progress: list[int] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload):
+                target = updater.download_update_asset(
+                    asset,
+                    Path(tmp),
+                    on_progress=lambda _done, _total, pct: progress.append(pct),
+                    on_phase=phases.append,
+                )
+            self.assertTrue(target.is_file())
+            self.assertGreater(target.stat().st_size, 0)
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertFalse(Path(str(target) + ".part").exists())
+            self.assertEqual(phases, ["preparing"])
+            self.assertEqual(progress[-1], 100)
+
+    def test_download_cancelled_during_verification_leaves_no_files(self):
+        payload = b"update-payload-cancel"
+        digest = hashlib.sha256(payload).hexdigest()
+        name = "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
+        asset = {
+            "name": name,
+            "browser_download_url": "https://example.invalid/setup.exe",
+            "size": len(payload),
+            "sha256_url": "https://example.invalid/sha256sums.txt",
+        }
+        manifest = f"{digest}  {name}\n"
+        stop_event = threading.Event()
+
+        def fake_get_text(*_args, **_kwargs):
+            stop_event.set()
+            return 200, manifest
+
+        phases: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload), \
+                mock.patch.object(updater, "_http_get_text", side_effect=fake_get_text):
+                with self.assertRaises(InterruptedError):
+                    updater.download_update_asset(
+                        asset,
+                        Path(tmp),
+                        on_phase=phases.append,
+                        stop_event=stop_event,
+                    )
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.assertEqual(phases, ["preparing"])
+
     def _prepare_ready_update(self, tmp: str, *, downloaded: bool = False):
         root = Path(tmp)
         bridge = wu.WebBridge(config_path=root / "cfg.json")
@@ -203,10 +297,12 @@ class OTAUpdaterTests(unittest.TestCase):
             bridge, downloaded = self._prepare_ready_update(tmp)
             seen = {}
 
-            def fake_download(asset, dest_dir, on_progress=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
                 seen["download"] = dict(asset)
                 if on_progress:
                     on_progress(3, 3, 100)
+                if on_phase:
+                    on_phase("preparing")
                 return downloaded
 
             with mock.patch.object(sys, "frozen", True, create=True), \
@@ -225,6 +321,136 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertFalse(state["installing"])
             self.assertFalse(state["downloading"])
             self.assertEqual(state["downloaded_path"], str(downloaded))
+
+    def test_bridge_download_phase_machine_downloading_preparing_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp)
+            observed = {}
+
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+                if on_progress:
+                    on_progress(2, 3, 66)
+                if on_phase:
+                    on_phase("preparing")
+                observed["preparing"] = bridge.get_update_state()
+                # Финальный on_progress(100) приходит после проверки SHA-256
+                # и не должен откатывать фазу preparing обратно в downloading.
+                if on_progress:
+                    on_progress(3, 3, 100)
+                observed["after_final_progress"] = bridge.get_update_state()
+                return downloaded
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                self.assertFalse(bridge._update_thread.is_alive())
+                state = bridge.get_update_state()
+                events = bridge.poll_events()
+            apply_mock.assert_not_called()
+            preparing = observed["preparing"]
+            self.assertEqual(preparing["phase"], "preparing")
+            self.assertTrue(preparing["downloading"])
+            self.assertFalse(preparing["ready_to_install"])
+            self.assertFalse(preparing["installing"])
+            self.assertEqual(observed["after_final_progress"]["phase"], "preparing")
+            self.assertEqual(state["phase"], "ready_to_install")
+            self.assertTrue(state["ready_to_install"])
+            self.assertFalse(state["downloading"])
+            self.assertEqual(state["progress_pct"], 100)
+            self.assertEqual(state["downloaded_path"], str(downloaded))
+            status_phases = [e.get("phase") for e in events if e.get("type") == "update_status"]
+            self.assertIn("downloading", status_phases)
+            self.assertIn("preparing", status_phases)
+            self.assertEqual(status_phases[-1], "ready_to_install")
+            progress_phases = [e.get("phase") for e in events if e.get("type") == "update_progress"]
+            self.assertIn("preparing", progress_phases)
+
+    def test_bridge_download_without_manifest_reaches_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp)
+            seen = {}
+
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+                seen["asset"] = dict(asset)
+                if on_phase:
+                    on_phase("preparing")
+                return downloaded
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                self.assertFalse(bridge._update_thread.is_alive())
+                state = bridge.get_update_state()
+            apply_mock.assert_not_called()
+            self.assertNotIn("sha256_url", seen["asset"])
+            self.assertNotIn("sha256_expected", seen["asset"])
+            self.assertEqual(state["phase"], "ready_to_install")
+            self.assertTrue(state["ready_to_install"])
+            self.assertFalse(state["downloading"])
+            self.assertEqual(state["error"], "")
+            self.assertEqual(state["downloaded_path"], str(downloaded))
+
+    def test_bridge_download_worker_exception_sets_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, _downloaded = self._prepare_ready_update(tmp)
+
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+                if on_phase:
+                    on_phase("preparing")
+                raise RuntimeError("network exploded")
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                self.assertFalse(bridge._update_thread.is_alive())
+                state = bridge.get_update_state()
+            apply_mock.assert_not_called()
+            self.assertEqual(state["phase"], "error")
+            self.assertFalse(state["ready_to_install"])
+            self.assertFalse(state["downloading"])
+            self.assertFalse(state["installing"])
+            self.assertIn("network exploded", state["error"])
+            self.assertTrue(state["message"])
+
+    def test_bridge_download_cancelled_during_preparing_not_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp)
+
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+                if on_phase:
+                    on_phase("preparing")
+                # Мок игнорирует stop_event и возвращает файл — worker обязан сам
+                # проверить отмену и не переводить состояние в ready_to_install.
+                if stop_event is not None:
+                    stop_event.set()
+                return downloaded
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                self.assertFalse(bridge._update_thread.is_alive())
+                state = bridge.get_update_state()
+            apply_mock.assert_not_called()
+            self.assertEqual(state["phase"], "cancelled")
+            self.assertFalse(state["ready_to_install"])
+            self.assertFalse(state["downloading"])
+            self.assertEqual(state["downloaded_path"], "")
 
     def test_bridge_install_requires_explicit_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -255,7 +481,9 @@ class OTAUpdaterTests(unittest.TestCase):
             bridge._running = True
             bridge._stop_event = threading.Event()
 
-            def fake_download(asset, dest_dir, on_progress=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+                if on_phase:
+                    on_phase("preparing")
                 return downloaded
 
             with mock.patch.object(sys, "frozen", True, create=True), \

@@ -59,6 +59,8 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .ai-pill {

@@ -96,6 +96,7 @@ from .checkpoints import (
     append_checkpoint_edits,
     clear_proofread_checkpoint,
     cleanup_stale_checkpoints,
+    compute_overall_progress,
     get_proofread_checkpoint_info,
     get_proofread_checkpoint_path,
     get_proofread_checkpoint_pct,
@@ -193,7 +194,7 @@ class HeadingCandidate:
     def __repr__(self) -> str:
         return f"HeadingCandidate(text={self.text!r}, section_start={self.section_start})"
 _PREPROCESS_ALGORITHM_VERSION = 2
-_HARD_WRAP_RULES_VERSION = 2
+_HARD_WRAP_RULES_VERSION = 3
 # Счётчики статистики, которые сохраняются как «сделано препроцессингом»
 # и восстанавливаются при Resume без повторного прогона этапов.
 _PRELIM_STATS_KEYS = (
@@ -271,6 +272,10 @@ class _LLMLengthTruncatedError(ValueError):
     """Внутреннее исключение при обрыве ответа по max_tokens (finish_reason == 'length')."""
 
 
+class _ReasoningIgnoredError(ValueError):
+    """Провайдер вернул рассуждения, несмотря на отключающий их профиль."""
+
+
 def _has_repetition_loop(text: str) -> bool:
     """True, если хвост генерации зациклился на повторяющихся фрагментах или пустом шуме."""
     if not text:
@@ -316,13 +321,15 @@ VERIFY_EDIT_BATCH_SIZE = 40
 ARBITER_BATCH_SIZE = 45
 
 # Стартовый effort рассуждений по этапам при включённом fast_no_think.
+# В быстром режиме UI обещает «Рассуждения: Отключены», поэтому все этапы,
+# включая вычитку и арбитра, стартуют с первого disabled-профиля цепочки.
 _STAGE_REASONING_EFFORT = {
     "ocr": "none",
     "headings": "none",
     "metadata": "none",
     "verify": "none",
-    "proofread": "low",
-    "arbiter": "low",
+    "proofread": "none",
+    "arbiter": "none",
 }
 
 
@@ -425,6 +432,49 @@ def _reasoning_profile_effort(prof: dict | None) -> str:
     if ck.get("reasoning_effort"):
         return str(ck.get("reasoning_effort")).strip().lower()
     return ""
+
+
+def _reasoning_profile_disables(prof: dict | None) -> bool:
+    """True, если профиль явно отключает рассуждения на стороне провайдера."""
+    if not isinstance(prof, dict):
+        return False
+    ck = prof.get("call_kwargs") or {}
+    if not isinstance(ck, dict):
+        return False
+    eb = ck.get("extra_body") or {}
+    if isinstance(eb, dict):
+        reason = eb.get("reasoning")
+        if isinstance(reason, dict):
+            if reason.get("enabled") is False:
+                return True
+            if str(reason.get("effort") or "").strip().lower() == "none":
+                return True
+        google = eb.get("google")
+        if isinstance(google, dict):
+            tcfg = google.get("thinking_config")
+            if isinstance(tcfg, dict) and tcfg.get("thinking_budget") in (0, "0"):
+                return True
+        ctk = eb.get("chat_template_kwargs")
+        if isinstance(ctk, dict) and ctk.get("enable_thinking") is False:
+            return True
+    if str(ck.get("reasoning_effort") or "").strip().lower() == "none":
+        return True
+    return False
+
+
+def _response_has_think_tag(text: str | None) -> bool:
+    low = str(text or "").lower()
+    return any(tag in low for tag in ("<think>", "<|thought|>", "<thought>"))
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    type_name = type(exc).__name__.lower()
+    if "timeout" in type_name or "timedout" in type_name:
+        return True
+    low = str(exc or "").lower()
+    return "timed out" in low or "timeout" in low
 
 
 def _http_status_code(exc: BaseException) -> int | None:
@@ -567,6 +617,40 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._resume_usage_merged: bool = False
         self._prelim_stats_snapshot: dict | None = None
         self._resume_info: dict | None = None
+
+    def _sync_progress_floor(self, frac: float) -> None:
+        """Поднимает нижнюю границу прогресса, не позволяя проценту откатываться."""
+        try:
+            value = max(0.0, min(1.0, float(frac)))
+        except (TypeError, ValueError):
+            return
+        floor = getattr(self, "_progress_floor", None)
+        if floor is None or value > floor:
+            self._progress_floor = value
+
+    @staticmethod
+    def _enabled_stages_for_run(
+        *,
+        fix_structure: bool,
+        ai_ocr: bool,
+        ai_headings: bool,
+        ai_metadata: bool,
+        ai_proofread: bool,
+    ) -> list[str]:
+        """Возвращает этапы, запланированные к выполнению в текущем прогоне."""
+        stages = ["encoding"]
+        if fix_structure:
+            stages.append("structure")
+        if ai_ocr:
+            stages.append("ocr")
+        if ai_headings:
+            stages.append("headings")
+        if ai_metadata:
+            stages.append("metadata")
+        if ai_proofread:
+            stages.append("proofread")
+        stages.append("save")
+        return stages
 
     @staticmethod
     def _normalize_edit_records(value) -> list[dict]:
@@ -775,16 +859,44 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             total = max(0, int(ckpt.get("total_batches") or 0))
         except (TypeError, ValueError):
             total = 0
-        pct_raw = ckpt.get("pct")
+
+        enabled_stages = [
+            str(s) for s in (ckpt.get("enabled_stages") or []) if str(s)
+        ]
+        current_stage = str(ckpt.get("current_stage") or "").strip()
+        if not current_stage and total > 0:
+            current_stage = "proofread"
         try:
-            pct_val = float(pct_raw) if pct_raw is not None else None
+            stage_fraction = float(ckpt.get("stage_fraction") or 0.0)
         except (TypeError, ValueError):
-            pct_val = None
+            stage_fraction = 0.0
+        if stage_fraction != stage_fraction:  # NaN
+            stage_fraction = 0.0
+        stage_fraction = max(0.0, min(1.0, stage_fraction))
+
+        def _valid_pct(value) -> float | None:
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                pct = float(value)
+            except (TypeError, ValueError):
+                return None
+            if pct != pct or pct < 0.0 or pct > 100.0:
+                return None
+            return pct
+
+        pct_val = _valid_pct(ckpt.get("overall_pct"))
         if pct_val is None:
-            if total > 0 and done > 0:
-                pct_val = round((done / total) * 100.0, 1)
-            else:
-                pct_val = 1.0 if completed_stages else 0.0
+            pct_val = _valid_pct(ckpt.get("pct"))
+        if pct_val is None:
+            pct_val = compute_overall_progress(
+                completed_stages,
+                enabled_stages=enabled_stages or None,
+                current_stage=current_stage or None,
+                stage_fraction=stage_fraction,
+                proofread_done=done,
+                proofread_total=total,
+            )
         usage = ckpt.get("usage") if isinstance(ckpt.get("usage"), dict) else {}
         if not usage and isinstance(ckpt.get("ai_usage"), dict):
             usage = ckpt.get("ai_usage") or {}
@@ -1195,15 +1307,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         chain = aip.build_reasoning_fallback_chain(
             eff_base_url, model, fast_no_think=bool(no_think), provider_id=eff_pid
         )
-        stage_effort_norm = str(stage_effort or "").strip().lower()
+        # Быстрый режим всегда стартует с первого disabled-профиля цепочки.
         stage_key = "base"
         initial_idx = 0
-        if no_think and stage_effort_norm == "low":
-            stage_key = "low"
-            for _i, _prof in enumerate(chain):
-                if _reasoning_profile_effort(_prof) == "low":
-                    initial_idx = _i
-                    break
         cache_key = (
             str(eff_base_url or "").strip().rstrip("/").lower(),
             str(model or "").strip().lower(),
@@ -1239,7 +1345,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             base_mt = int(max_tokens) if (max_tokens is not None and int(max_tokens) > 0) else 0
             cached_mt = int(aip.get_cached_forced_max_tokens(eff_base_url, model) or 0)
             combined_mt = max(base_mt, cached_mt)
-            cur_max_tokens = combined_mt if combined_mt > 0 else None
+            # В fast-режиме не занижаем max_tokens: JSON-ответ не должен обрезаться.
+            cur_max_tokens = aip.ensure_fast_max_tokens(combined_mt if combined_mt > 0 else None)
 
         use_schema = bool(json_schema is not None and getattr(self, "_json_schema_supported", True))
         schema_kwargs = (
@@ -1263,6 +1370,52 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 {"role": "user", "content": user},
             ]
 
+        last_retry_ev: dict | None = None
+        reasoning_ignored_seen: set[int] = set()
+        reasoning_exhausted_warned = False
+
+        def _current_profile() -> dict:
+            return chain[max(0, min(int(prof_idx), len(chain) - 1))]
+
+        def _emit_retry(
+            reason_code: str,
+            *,
+            attempt: int,
+            max_attempts: int,
+            detail: str,
+            http_status: int | None = None,
+            finish_reason: str | None = None,
+            extra: dict | None = None,
+        ) -> dict:
+            nonlocal last_retry_ev
+            prof_now = _current_profile()
+            ev = {
+                "type": "ai_phase",
+                "phase": "retry",
+                "stage": stage_label,
+                "attempt": int(attempt),
+                "max_attempts": int(max_attempts),
+                "detail": detail,
+                "reason_code": str(reason_code or ""),
+                "http_status": http_status,
+                "finish_reason": finish_reason,
+                "provider_tag": str(getattr(self, "_openrouter_provider_tag", "") or ""),
+                "reasoning_profile": str(prof_now.get("id", "") or ""),
+            }
+            if extra:
+                ev.update(extra)
+            last_retry_ev = ev
+            self._emit_event(ev)
+            return ev
+
+        def _should_switch_profile_for_reasoning() -> bool:
+            idx = max(0, min(int(prof_idx), len(chain) - 1))
+            return (
+                _reasoning_profile_disables(chain[idx])
+                and idx < len(chain) - 1
+                and idx not in reasoning_ignored_seen
+            )
+
         def _create_with_fallback(stream_flag: bool, cur_temp: float):
             nonlocal prof_idx, schema_kwargs
             network_retries = 0
@@ -1279,7 +1432,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     if getattr(self, "_stream_usage_supported", True):
                         call_kw["stream_options"] = {"include_usage": True}
                 if cur_max_tokens is not None and int(cur_max_tokens) > 0:
-                    call_kw["max_tokens"] = int(cur_max_tokens)
+                    mt_val = int(cur_max_tokens)
+                    if no_think:
+                        mt_val = aip.ensure_fast_max_tokens(mt_val)
+                    call_kw["max_tokens"] = mt_val
                 prof_kw = prof.get("call_kwargs")
                 if isinstance(prof_kw, dict) and prof_kw:
                     for k_p, v_p in prof_kw.items():
@@ -1326,32 +1482,36 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         status_code = _http_status_code(exc)
                         network_retries += 1
                         is_rate = status_code == 429
-                        detail_txt = (
-                            (
+                        is_timeout = _is_timeout_error(exc)
+                        if is_rate:
+                            detail_txt = (
                                 f"Лимит запросов провайдера (HTTP 429) — пауза {delay_sec:g} с"
                                 + (f", параллельность {gate.limit}" if gate is not None else "")
                                 + "…"
                             )
-                            if is_rate
-                            else (
-                                f"Временная ошибка сети"
+                        elif is_timeout:
+                            detail_txt = (
+                                f"Таймаут ответа ИИ — повтор через {delay_sec:g} с…"
+                            )
+                        else:
+                            detail_txt = (
+                                "Временная ошибка сети"
                                 + (f" (HTTP {status_code})" if status_code else "")
                                 + f" — повтор через {delay_sec:g} с…"
                             )
-                        )
-                        retry_ev = {
-                            "type": "ai_phase",
-                            "phase": "retry",
-                            "stage": stage_label,
-                            "attempt": network_retries,
-                            "max_attempts": len(_NETWORK_RETRY_DELAYS) + 1,
-                            "detail": detail_txt,
-                        }
+                        retry_extra = {}
                         if is_rate:
-                            retry_ev["delay"] = delay_sec
+                            retry_extra["delay"] = delay_sec
                             if gate is not None:
-                                retry_ev["limit"] = gate.limit
-                        self._emit_event(retry_ev)
+                                retry_extra["limit"] = gate.limit
+                        _emit_retry(
+                            "timeout" if is_timeout else "http_error",
+                            attempt=network_retries,
+                            max_attempts=len(_NETWORK_RETRY_DELAYS) + 1,
+                            detail=detail_txt,
+                            http_status=status_code,
+                            extra=retry_extra,
+                        )
                         self.warn(
                             "Временный сбой связи с ИИ — повторяю запрос",
                             detail=f"{stage_label}: {type(exc).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
@@ -1468,6 +1628,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 else None
             )
             resp = None
+            finish_reason = None
             try:
                 t0 = time.perf_counter()
                 t_first_tok: float | None = None
@@ -1482,20 +1643,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 last_emit = 0.0
                 thinking = False
                 in_think_tag = False
-                finish_reason = None
 
-                self._emit_event({
-                    "type": "ai_phase",
-                    "phase": "prefill",
-                    "stage": stage_label,
-                    "attempt": attempt,
-                    "max_attempts": attempts_n,
-                    "detail": (
-                        f"Повтор запроса в ИИ ({attempt}/{attempts_n})…"
-                        if attempt > 1
-                        else "Отправляю фрагмент в ИИ…"
-                    ),
-                })
+                if last_retry_ev is None:
+                    # Generic prefill отправляем только для первого запроса;
+                    # на повторе сохраняем подробную причину фазы retry до первого токена.
+                    self._emit_event({
+                        "type": "ai_phase",
+                        "phase": "prefill",
+                        "stage": stage_label,
+                        "attempt": attempt,
+                        "max_attempts": attempts_n,
+                        "detail": "Отправляю фрагмент в ИИ…",
+                    })
 
                 try:
                     resp = _create_with_fallback(True, cur_temp)
@@ -1504,11 +1663,23 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 except Exception:
                     resp = _create_with_fallback(False, cur_temp)
 
+                prof_now = _current_profile()
+                prof_id_now = str(prof_now.get("id", "") or "")
+                prof_disables = _reasoning_profile_disables(prof_now)
+
                 if hasattr(resp, "choices"):
                     content = ""
+                    msg_reason = None
                     if getattr(resp, "choices", None):
                         ch_ns = resp.choices[0]
-                        content = ch_ns.message.content or ""
+                        msg_ns = getattr(ch_ns, "message", None)
+                        content = (getattr(msg_ns, "content", None) if msg_ns is not None else None) or ""
+                        msg_reason = (
+                            getattr(msg_ns, "reasoning_content", None)
+                            or getattr(msg_ns, "reasoning", None)
+                            if msg_ns is not None
+                            else None
+                        )
                         finish_reason = getattr(ch_ns, "finish_reason", None)
                     u_p, u_c, u_cached, u_reason = self._extract_usage_counts(getattr(resp, "usage", None))
                     api_cost = self._extract_usage_cost(getattr(resp, "usage", None))
@@ -1533,6 +1704,25 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         stage_label=stage_label,
                         api_cost_usd=api_cost,
                     )
+                    if prof_disables and (msg_reason or u_reason > 0 or _response_has_think_tag(content)):
+                        if _should_switch_profile_for_reasoning():
+                            raise _ReasoningIgnoredError(
+                                f"Ответ содержит рассуждения при отключённом профиле {prof_id_now}"
+                            )
+                        if not reasoning_exhausted_warned:
+                            reasoning_exhausted_warned = True
+                            self.warn(
+                                "Провайдер игнорирует отключение рассуждений — цепочка профилей исчерпана",
+                                detail=f"{stage_label}: профиль {prof_id_now}, finish_reason={finish_reason}, reasoning_tokens={u_reason}",
+                            )
+                    if prof_disables and not content and finish_reason != "length":
+                        self.warn(
+                            "Пустой ответ ИИ при отключённых рассуждениях",
+                            detail=(
+                                f"{stage_label}: профиль {prof_id_now}, finish_reason={finish_reason}, "
+                                f"max_tokens={cur_max_tokens}, reasoning_tokens={u_reason}"
+                            ),
+                        )
                     if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                         raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
                     try:
@@ -1582,6 +1772,19 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     else:
                         rc = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                         cc = getattr(delta, "content", None)
+                    if prof_disables and (
+                        rc or (cc and _response_has_think_tag(cc))
+                    ):
+                        if _should_switch_profile_for_reasoning():
+                            raise _ReasoningIgnoredError(
+                                f"Поток содержит рассуждения при отключённом профиле {prof_id_now}"
+                            )
+                        if not reasoning_exhausted_warned:
+                            reasoning_exhausted_warned = True
+                            self.warn(
+                                "Провайдер игнорирует отключение рассуждений — цепочка профилей исчерпана",
+                                detail=f"{stage_label}: профиль {prof_id_now}, finish_reason={finish_reason}",
+                            )
                     if rc:
                         if t_first_tok is None:
                             t_first_tok = time.perf_counter()
@@ -1599,6 +1802,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         if any(tag in c_low for tag in ("</think>", "</|thought|>", "</thought>", "<|end_of_thought|>")):
                             in_think_tag = False
                         thinking = in_think_tag
+                    if rc or cc:
+                        # Первый токен успешно вышел из фазы retry.
+                        last_retry_ev = None
 
                     now = time.perf_counter()
                     toks_cur = usage_tokens or chunks_n
@@ -1635,6 +1841,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         })
 
                 full_content = "".join(content_parts)
+                full_reason = "".join(reason_parts)
                 now = time.perf_counter()
                 dt = max(now - t0, 0.001)
                 gen_dt = (
@@ -1662,6 +1869,32 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     stage_label=stage_label,
                     api_cost_usd=usage_cost,
                 )
+                if prof_disables and (
+                    full_reason
+                    or usage_reasoning > 0
+                    or _response_has_think_tag(full_content)
+                ):
+                    if _should_switch_profile_for_reasoning():
+                        raise _ReasoningIgnoredError(
+                            f"Ответ содержит рассуждения при отключённом профиле {prof_id_now}"
+                        )
+                    if not reasoning_exhausted_warned:
+                        reasoning_exhausted_warned = True
+                        self.warn(
+                            "Провайдер игнорирует отключение рассуждений — цепочка профилей исчерпана",
+                            detail=(
+                                f"{stage_label}: профиль {prof_id_now}, finish_reason={finish_reason}, "
+                                f"reasoning_tokens={usage_reasoning}"
+                            ),
+                        )
+                if prof_disables and not full_content and finish_reason != "length":
+                    self.warn(
+                        "Пустой ответ ИИ при отключённых рассуждениях",
+                        detail=(
+                            f"{stage_label}: профиль {prof_id_now}, finish_reason={finish_reason}, "
+                            f"max_tokens={cur_max_tokens}, reasoning_tokens={usage_reasoning}"
+                        ),
+                    )
                 if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                     raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
                 try:
@@ -1672,12 +1905,79 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     raise
             except (core.StopRequested, core.ServerUnavailable, core.AuthFailed):
                 raise
+            except _ReasoningIgnoredError as e:
+                if resp is not None:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+                cur_idx = max(0, min(int(prof_idx), len(chain) - 1))
+                cur_prof = chain[cur_idx]
+                cur_id = str(cur_prof.get("id", "") or "")
+                if cur_idx < len(chain) - 1 and cur_idx not in reasoning_ignored_seen:
+                    reasoning_ignored_seen.add(cur_idx)
+                    next_idx = cur_idx + 1
+                    next_prof = chain[next_idx]
+                    next_id = str(next_prof.get("id", "") or "")
+                    prof_idx = next_idx
+                    _remember_profile(prof_idx)
+                    self._no_think_mode = next_id
+                    to_default = next_idx == len(chain) - 1 and next_id == "none"
+                    detail_txt = (
+                        f"Провайдер игнорирует отключение рассуждений ({cur_id}) — "
+                        f"перехожу к профилю по умолчанию ({next_id})…"
+                        if to_default
+                        else f"Провайдер игнорирует отключение рассуждений ({cur_id}) — "
+                        f"перехожу к профилю {next_id}…"
+                    )
+                    _emit_retry(
+                        "reasoning_ignored",
+                        attempt=attempt,
+                        max_attempts=attempts_n,
+                        detail=detail_txt,
+                        finish_reason=finish_reason,
+                        extra={
+                            "reasoning_profile": cur_id,
+                            "from_profile": cur_id,
+                            "to_profile": next_id,
+                        },
+                    )
+                    self.warn(
+                        "Провайдер игнорирует отключение рассуждений — переключаю профиль",
+                        detail=f"{stage_label}: {cur_id} → {next_id}; {e}",
+                    )
+                    continue
+                # Цепочка исчерпана: ограниченный переход не зацикливаем.
+                if not reasoning_exhausted_warned:
+                    reasoning_exhausted_warned = True
+                    self.warn(
+                        "Провайдер игнорирует отключение рассуждений — цепочка профилей исчерпана",
+                        detail=f"{stage_label}: профиль {cur_id}, продолжаю без переключения; {e}",
+                    )
+                attempt_idx += 1
+                _emit_retry(
+                    "reasoning_ignored",
+                    attempt=attempt,
+                    max_attempts=attempts_n,
+                    detail=(
+                        "Цепочка профилей рассуждений исчерпана — "
+                        f"продолжаю ограниченный default-запрос ({attempt}/{attempts_n})…"
+                    ),
+                    finish_reason=finish_reason,
+                    extra={
+                        "reasoning_profile": cur_id,
+                        "from_profile": cur_id,
+                        "to_profile": cur_id,
+                    },
+                )
+                continue
             except _LLMLengthTruncatedError as e:
                 if resp is not None:
                     try:
                         resp.close()
                     except Exception:
                         pass
+                cur_prof_id = str(_current_profile().get("id", "") or "")
                 cur_mt_val = int(cur_max_tokens or 0)
                 if cur_mt_val < 4096 and trunc_boosts < 2:
                     new_mt = min(4096, max(2048, cur_mt_val * 2 if cur_mt_val > 0 else 2048))
@@ -1685,32 +1985,37 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     aip.set_cached_forced_max_tokens(eff_base_url, model, new_mt)
                     wall_limit = max(wall_limit, 150.0)
                     trunc_boosts += 1
-                    self._emit_event({
-                        "type": "ai_phase",
-                        "phase": "retry",
-                        "stage": stage_label,
-                        "attempt": attempt,
-                        "max_attempts": attempts_n,
-                        "detail": f"Модель рассуждает (finish_reason=length) — поднимаю max_tokens до {new_mt}…",
-                    })
+                    _emit_retry(
+                        "length",
+                        attempt=attempt,
+                        max_attempts=attempts_n,
+                        detail=(
+                            "Лимит токенов: модель рассуждает (finish_reason=length) — "
+                            f"поднимаю max_tokens до {new_mt}…"
+                        ),
+                        finish_reason="length",
+                        extra={"max_tokens": new_mt},
+                    )
                     self.warn(
                         f"Модель потратила лимит токенов на рассуждения — увеличиваю max_tokens до {new_mt} и повторяю запрос",
-                        detail=f"{stage_label}: {e}",
+                        detail=f"{stage_label}: {e}; профиль={cur_prof_id}, finish_reason=length",
                     )
                     continue
                 attempt_idx += 1
                 cur_temp = min(0.25, max(cur_temp, float(temperature)) + 0.15)
-                self._emit_event({
-                    "type": "ai_phase",
-                    "phase": "retry",
-                    "stage": stage_label,
-                    "attempt": attempt,
-                    "max_attempts": attempts_n,
-                    "detail": f"Прерываю обрезанный ответ, повторяю ({attempt}/{attempts_n})…",
-                })
+                _emit_retry(
+                    "length",
+                    attempt=attempt,
+                    max_attempts=attempts_n,
+                    detail=(
+                        "Обрыв ответа по лимиту токенов (finish_reason=length), "
+                        f"повтор ({attempt}/{attempts_n})…"
+                    ),
+                    finish_reason="length",
+                )
                 self.warn(
                     f"Ответ модели обрезан по лимиту длины — повторяю запрос ({attempt} из {attempts_n})",
-                    detail=f"{stage_label}: {e}",
+                    detail=f"{stage_label}: {e}; профиль={cur_prof_id}, finish_reason=length, max_tokens={cur_max_tokens}",
                 )
             except _LLMRunawayError as e:
                 attempt_idx += 1
@@ -1720,14 +2025,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     except Exception:
                         pass
                 cur_temp = min(0.25, max(cur_temp, float(temperature)) + 0.15)
-                self._emit_event({
-                    "type": "ai_phase",
-                    "phase": "retry",
-                    "stage": stage_label,
-                    "attempt": attempt,
-                    "max_attempts": attempts_n,
-                    "detail": f"Прерываю длинный/зацикленный ответ, повторяю ({attempt}/{attempts_n})…",
-                })
+                _emit_retry(
+                    "length" if "лимит" in str(e).lower() else "runaway",
+                    attempt=attempt,
+                    max_attempts=attempts_n,
+                    detail=(
+                        "Прерываю длинный/зацикленный ответ, "
+                        f"повтор ({attempt}/{attempts_n})…"
+                    ),
+                    finish_reason=finish_reason,
+                )
                 self.warn(
                     f"Модель зациклилась или превысила лимит — повторяю запрос ({attempt} из {attempts_n})",
                     detail=f"{stage_label}: {e}",
@@ -1735,14 +2042,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             except (json.JSONDecodeError, ValueError) as e:
                 attempt_idx += 1
                 cur_temp = min(0.25, max(cur_temp, float(temperature)) + 0.15)
-                self._emit_event({
-                    "type": "ai_phase",
-                    "phase": "retry",
-                    "stage": stage_label,
-                    "attempt": attempt,
-                    "max_attempts": attempts_n,
-                    "detail": f"ИИ ответил некорректно, повторяю ({attempt}/{attempts_n})…",
-                })
+                _emit_retry(
+                    "json_parse",
+                    attempt=attempt,
+                    max_attempts=attempts_n,
+                    detail=(
+                        f"Ответ ИИ оборван или некорректный JSON ({type(e).__name__}), "
+                        f"повтор ({attempt}/{attempts_n})…"
+                    ),
+                    finish_reason=finish_reason,
+                )
                 self.warn(
                     f"ИИ ответил некорректно, повторяю запрос ({attempt} из {attempts_n})",
                     detail=f"{stage_label}: {type(e).__name__}: {e}",
@@ -1755,6 +2064,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     status_code = _http_status_code(e)
                     transport_retries += 1
                     is_rate = status_code == 429
+                    is_timeout = _is_timeout_error(e)
                     if is_rate and self._request_gate is not None:
                         self._request_gate.report_rate_limit(
                             retry_after=retry_after_seconds(e)
@@ -1769,25 +2079,30 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             f"Лимит запросов провайдера (HTTP 429) — пауза {delay_sec:g} с"
                             f"{_lim}…"
                         )
+                    elif is_timeout:
+                        _detail = (
+                            f"Таймаут ответа ИИ — повтор через {delay_sec:g} с…"
+                        )
                     else:
                         _detail = (
                             "Связь с ИИ прервалась"
                             + (f" (HTTP {status_code})" if status_code else "")
                             + f" — повтор через {delay_sec:g} с…"
                         )
-                    _ev = {
-                        "type": "ai_phase",
-                        "phase": "retry",
-                        "stage": stage_label,
-                        "attempt": transport_retries,
-                        "max_attempts": len(_NETWORK_RETRY_DELAYS) + 1,
-                        "detail": _detail,
-                    }
+                    _extra = {}
                     if is_rate:
-                        _ev["delay"] = delay_sec
+                        _extra["delay"] = delay_sec
                         if self._request_gate is not None:
-                            _ev["limit"] = self._request_gate.limit
-                    self._emit_event(_ev)
+                            _extra["limit"] = self._request_gate.limit
+                    _emit_retry(
+                        "timeout" if is_timeout else "http_error",
+                        attempt=transport_retries,
+                        max_attempts=len(_NETWORK_RETRY_DELAYS) + 1,
+                        detail=_detail,
+                        http_status=status_code,
+                        finish_reason=finish_reason,
+                        extra=_extra,
+                    )
                     self.warn(
                         "Связь с ИИ прервалась — повторяю запрос",
                         detail=f"{stage_label}: {type(e).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
@@ -1800,14 +2115,24 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     raise core.AuthFailed(msg) from e
                 if kind == "connection":
                     raise core.ServerUnavailable(str(e)) from e
-                self._emit_event({
-                    "type": "ai_phase",
-                    "phase": "retry",
-                    "stage": stage_label,
-                    "attempt": attempt,
-                    "max_attempts": attempts_n,
-                    "detail": f"Ошибка ответа модели, повторяю ({attempt}/{attempts_n})…",
-                })
+                status_code = _http_status_code(e)
+                is_timeout = _is_timeout_error(e)
+                _emit_retry(
+                    "timeout" if is_timeout else "http_error",
+                    attempt=attempt,
+                    max_attempts=attempts_n,
+                    detail=(
+                        (
+                            "Таймаут ответа модели"
+                            if is_timeout
+                            else "Ошибка ответа модели"
+                            + (f" (HTTP {status_code})" if status_code else "")
+                        )
+                        + f", повтор ({attempt}/{attempts_n})…"
+                    ),
+                    http_status=status_code,
+                    finish_reason=finish_reason,
+                )
                 self.warn(
                     f"Ошибка ответа модели, повторяю ({attempt} из {attempts_n})",
                     detail=f"{stage_label}: {type(e).__name__}: {e}",
@@ -2343,19 +2668,22 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             total_batches = len(batches)
             system = (
                 "Часть абзацев была разорвана при OCR или жёстком переносе строк. "
-                "Для каждой пары реши, являются ли левый и правый фрагменты одним предложением. "
-                'Ответь СТРОГО JSON: {"results": [{"pair_id": "...", "merge": true, '
-                '"join": "space"}]}. '
-                'join: "space" — склеить через пробел, "dehyphen" — убрать дефис переноса. '
-                "Без другого текста."
+                "Стыки заданы компактно как [id, tail, head]: id — номер стыка, "
+                "tail — конец левого абзаца, head — начало правого абзаца. "
+                'Верни ТОЛЬКО JSON вида {"merge": [id, ...]} — идентификаторы стыков, '
+                "которые являются одним непрерывным предложением и их нужно склеить. "
+                "Если сомневаешься — не включай id. "
+                "Не повторяй тексты и не добавляй пояснений."
             )
-            all_pairs_by_id = {p.pair_id: p for p in plan.ambiguous_pairs}
+            id_map = hw.build_ai_id_map(plan.ambiguous_pairs)
             for b_idx, batch in enumerate(batches, start=1):
                 self._check_stop()
-                batch_ids = [item["pair_id"] for item in batch.get("pairs", [])]
-                batch_pairs = [
-                    all_pairs_by_id[pid] for pid in batch_ids if pid in all_pairs_by_id
+                batch_ids = [
+                    item[0]
+                    for item in batch.get("pairs", [])
+                    if isinstance(item, (list, tuple)) and item
                 ]
+                batch_pairs = [id_map[aid] for aid in batch_ids if aid in id_map]
                 if not batch_pairs:
                     continue
                 self._emit_event({
@@ -3060,6 +3388,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         preliminary_stages: list[str] | None = None,
         preset_sig_override: str | None = None,
         resume_snapshot_restored: bool | None = None,
+        enabled_stages: list[str] | None = None,
     ) -> int:
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
@@ -3359,20 +3688,43 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         stages_to_mark = list(preliminary_stages or [])
         if not stages_to_mark and isinstance(ckpt, dict):
             stages_to_mark = [str(s) for s in (ckpt.get("completed_stages") or []) if str(s)]
+        eff_enabled_stages = list(enabled_stages or [])
+        if not eff_enabled_stages and isinstance(ckpt, dict):
+            eff_enabled_stages = [
+                str(s) for s in (ckpt.get("enabled_stages") or []) if str(s)
+            ]
+        eff_enabled_stages = eff_enabled_stages or None
+
+        def _overall_progress_for(completed: int) -> float:
+            done_now = (
+                max(0, min(int(completed), int(total_batches)))
+                if total_batches > 0
+                else 0
+            )
+            frac_now = (done_now / total_batches) if total_batches > 0 else 0.0
+            return compute_overall_progress(
+                stages_to_mark,
+                enabled_stages=eff_enabled_stages,
+                current_stage="proofread",
+                stage_fraction=frac_now,
+                proofread_done=done_now,
+                proofread_total=total_batches,
+            )
 
         def _save_proofread_ckpt(completed: int) -> None:
             if source_path is None:
                 return
-            cur_frac = completed / max(total_batches, 1)
-            if progress_range is not None:
-                p0, p1 = progress_range
-                cur_pct = int(round((p0 + (p1 - p0) * cur_frac) * 100))
-            else:
-                cur_pct = int(round(cur_frac * 100))
+            done_now = (
+                max(0, min(int(completed), int(total_batches)))
+                if total_batches > 0
+                else 0
+            )
+            cur_frac = (done_now / total_batches) if total_batches > 0 else 0.0
+            overall_pct = _overall_progress_for(done_now)
+            self._sync_progress_floor(overall_pct / 100.0)
             usage_snap = self.get_usage_snapshot()
             extra = {
                 "offline_prepass_done": True,
-                "pct": cur_pct,
                 "applied": copy.deepcopy(applied_map),
                 "pending": copy.deepcopy(pending_records),
                 "completed_batch_indexes": list(range(1, int(completed) + 1)),
@@ -3395,6 +3747,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 total_batches=total_batches,
                 batch_index=int(completed) if int(completed) > 0 else None,
                 chunk_index=int(completed),
+                overall_pct=overall_pct,
+                enabled_stages=eff_enabled_stages,
+                current_stage="proofread",
+                stage_fraction=cur_frac,
                 extra=extra,
             )
             if isinstance(data, dict):
@@ -3404,6 +3760,17 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             """Снапшот и накопленные офлайн-данные до старта первой порции ИИ."""
             if source_path is None:
                 return
+            resumed_done = 0
+            if isinstance(ckpt, dict) and total_batches > 0:
+                try:
+                    ck_total = int(ckpt.get("total_batches") or 0)
+                    ck_done = max(0, int(ckpt.get("completed_batches") or 0))
+                except (TypeError, ValueError):
+                    ck_total, ck_done = 0, 0
+                if ck_total == total_batches:
+                    resumed_done = min(ck_done, total_batches)
+            overall_pct = _overall_progress_for(resumed_done)
+            self._sync_progress_floor(overall_pct / 100.0)
             extra = {
                 "offline_prepass_done": True,
                 "source_path": str(source_path),
@@ -3422,6 +3789,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 replace_auto_dictionary=False,
                 set_usage=copy.deepcopy(self.get_usage_snapshot()),
                 total_batches=total_batches,
+                overall_pct=overall_pct,
+                enabled_stages=eff_enabled_stages,
+                current_stage="proofread",
+                stage_fraction=(resumed_done / total_batches) if total_batches > 0 else 0.0,
                 extra=extra,
             )
             try:
@@ -4123,11 +4494,32 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 initial_frac = 0.02
             self._load_offline_edits_from_checkpoint(resume_ckpt)
 
+        enabled_stages = self._enabled_stages_for_run(
+            fix_structure=bool(fix_structure or fix_typography),
+            ai_ocr=bool(ai_ocr),
+            ai_headings=bool(ai_headings),
+            ai_metadata=bool(ai_metadata),
+            ai_proofread=bool(ai_proofread),
+        )
+
         def _save_prelim_checkpoint(stage_id: str) -> None:
             if stage_id not in completed_prelim_stages:
                 completed_prelim_stages.append(stage_id)
             if path is None or not preset_sig:
                 return
+            next_stage = ""
+            for _candidate in enabled_stages:
+                if _candidate in completed_prelim_stages:
+                    continue
+                next_stage = _candidate
+                break
+            overall_pct = compute_overall_progress(
+                completed_prelim_stages,
+                enabled_stages=enabled_stages,
+                current_stage=next_stage or None,
+                stage_fraction=0.0,
+            )
+            self._sync_progress_floor(overall_pct / 100.0)
             prelim_stats = {k: int(stats.get(k, 0) or 0) for k in _PRELIM_STATS_KEYS}
             self._prelim_stats_snapshot = copy.deepcopy(prelim_stats)
             extra = {
@@ -4146,6 +4538,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     completed_stage=stage_id,
                     set_edits=copy.deepcopy(self._offline_edits),
                     set_usage=copy.deepcopy(self.get_usage_snapshot()),
+                    overall_pct=overall_pct,
+                    enabled_stages=enabled_stages,
+                    current_stage=next_stage,
+                    stage_fraction=0.0,
                     extra=extra,
                 )
             except Exception:
@@ -4394,6 +4790,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             preliminary_stages=list(completed_prelim_stages),
                             preset_sig_override=preset_sig,
                             resume_snapshot_restored=bool(snapshot_restored),
+                            enabled_stages=list(enabled_stages),
                         )
                         _final_ckpt = getattr(self, "_proofread_checkpoint_payload", None)
                         if isinstance(_final_ckpt, dict) and _final_ckpt:

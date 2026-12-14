@@ -654,6 +654,8 @@ class StudioV2ReaderAndEngineTests(unittest.TestCase):
                 timeout=45.0,
                 batch_size=2,
                 save_mode="sidecar",
+                ai_proofread=True,
+                proofread_mode="full",
             )
 
             self.assertEqual(stats["status"], "done")
@@ -757,7 +759,7 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             bridge.remove_item(second_id)
 
             bridge.save_settings({"batch_size": 5, "timeout": 30})
-            start = bridge.start_processing({"use_ai": True, "save_mode": "sidecar"})
+            start = bridge.start_processing({"use_ai": True, "save_mode": "sidecar", "ai_proofread": True, "proofread_mode": "full"})
             self.assertTrue(start["ok"])
             events = self._drain_until_done(bridge)
 
@@ -1763,10 +1765,10 @@ class StudioV2SpeedupAndBackendSupportTests(unittest.TestCase):
                 self.assertEqual(stats["status"], "done")
                 self.assertEqual(stats["text_corrected"], 1)
                 self.assertEqual(stats["review_pending"], 1)
-                # Всего 1 LLM-запрос вместо 2! Вычитка при fast_no_think стартует с effort=low.
+                # Всего 1 LLM-запрос вместо 2! Вычитка при fast_no_think стартует с reasoning disabled / enable_thinking=False.
                 self.assertEqual(len(srv.requests), 1)
-                self.assertEqual(srv.requests[0].get("reasoning_effort"), "low")
-                self.assertNotIn("chat_template_kwargs", srv.requests[0])
+                self.assertIsNone(srv.requests[0].get("reasoning_effort"))
+                self.assertEqual(srv.requests[0].get("chat_template_kwargs"), {"enable_thinking": False})
 
             pr_cards = [ev for ev in events if ev.get("type") == "edit" and ev.get("kind") == "proofread"]
             self.assertEqual(len(pr_cards), 2)
@@ -2648,8 +2650,9 @@ class StudioV2TelemetryTests(unittest.TestCase):
 
     def test_runaway_loop_detection_max_tokens_and_nothink_fallback(self):
         # 1. Зацикленный стрим должен прерываться рано, включать temp>0 на повторе и передавать max_tokens;
-        # 2. При отказе chat_template_kwargs остаётся reasoning_effort="none" (не сбрасываются оба);
+        # 2. Локальная fast-цепочка gemma: local_ctk_false -> (400) effort_none -> (reasoning_ignored) effort_minimal;
         # 3. Распознаются маркеры мыслей Gemma 4 (delta.reasoning и <|thought|>).
+        aip.clear_reasoning_caches()
         calls = {"n": 0}
         loop_block = '{"paragraph_id": 0, "before": "слово", "after": "слово,", "category": "пунктуация", "reason": "повтор"}, '
 
@@ -2695,21 +2698,49 @@ class StudioV2TelemetryTests(unittest.TestCase):
                 verify_review_edits=False,
             )
 
-        # Вычитка при fast_no_think стартует с reasoning_effort="low" (без chat_template_kwargs);
-        # запрос #0 обрывается из-за зацикливания, запрос #1 идёт с temperature > 0 и завершается успехом.
+        # Локальная fast-цепочка: #0 local_ctk_false (400) -> #1 effort_none (runaway) ->
+        # #2 effort_none (reasoning_ignored) -> #3 effort_minimal (успех). srv.requests содержит и отклонённые запросы.
         post_reqs = srv.requests
-        self.assertGreaterEqual(len(post_reqs), 2)
-        self.assertEqual(post_reqs[0].get("reasoning_effort"), "low")
-        self.assertNotIn("chat_template_kwargs", post_reqs[0])
-        self.assertIn("max_tokens", post_reqs[0])
-        self.assertGreater(int(post_reqs[0]["max_tokens"]), 0)
+        self.assertEqual(len(post_reqs), 4)
+
+        self.assertEqual(post_reqs[0].get("chat_template_kwargs"), {"enable_thinking": False})
+        self.assertIsNone(post_reqs[0].get("reasoning_effort"))
         self.assertEqual(post_reqs[0].get("temperature"), 0.0)
-        self.assertGreater(float(post_reqs[1].get("temperature", 0.0)), 0.0)
+        self.assertEqual(post_reqs[0].get("max_tokens"), 2048)
+
+        self.assertEqual(post_reqs[1].get("reasoning_effort"), "none")
+        self.assertNotIn("chat_template_kwargs", post_reqs[1])
+        self.assertEqual(post_reqs[1].get("temperature"), 0.0)
+        self.assertEqual(post_reqs[1].get("max_tokens"), 2048)
+
+        self.assertEqual(post_reqs[2].get("reasoning_effort"), "none")
+        self.assertNotIn("chat_template_kwargs", post_reqs[2])
+        self.assertGreater(float(post_reqs[2].get("temperature", 0.0)), 0.0)
+        self.assertEqual(post_reqs[2].get("max_tokens"), 2048)
+
+        self.assertEqual(post_reqs[3].get("reasoning_effort"), "minimal")
+        self.assertNotIn("chat_template_kwargs", post_reqs[3])
+        self.assertGreater(float(post_reqs[3].get("temperature", 0.0)), 0.0)
+        self.assertEqual(post_reqs[3].get("max_tokens"), 2048)
 
         stream_phases = [e for e in events if e.get("type") == "stream"]
         self.assertTrue(any(e.get("thinking") is True and e.get("phase") == "thinking" for e in stream_phases))
         retry_phases = [e for e in events if e.get("type") == "ai_phase" and e.get("phase") == "retry"]
-        self.assertTrue(retry_phases)
+        self.assertEqual(len(retry_phases), 2)
+
+        runaway_ev = retry_phases[0]
+        self.assertEqual(runaway_ev.get("reason_code"), "runaway")
+        self.assertEqual(runaway_ev.get("attempt"), 1)
+        self.assertEqual(runaway_ev.get("max_attempts"), 2)
+        self.assertEqual(runaway_ev.get("reasoning_profile"), "effort_none")
+
+        ignored_ev = retry_phases[1]
+        self.assertEqual(ignored_ev.get("reason_code"), "reasoning_ignored")
+        self.assertEqual(ignored_ev.get("attempt"), 2)
+        self.assertEqual(ignored_ev.get("max_attempts"), 2)
+        self.assertEqual(ignored_ev.get("from_profile"), "effort_none")
+        self.assertEqual(ignored_ev.get("to_profile"), "effort_minimal")
+        self.assertEqual(ignored_ev.get("reasoning_profile"), "effort_none")
 
     def test_extract_proper_nouns_filters_dialogue_stopwords(self):
         paragraphs = [
@@ -3378,13 +3409,36 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
         # OpenRouter (Claude, Gemini, Qwen) + fast_no_think=True
         for m_name in ("anthropic/claude-sonnet-4.5", "google/gemini-2.5-flash", "qwen/qwen3-32b"):
             chain = aip.build_reasoning_fallback_chain("https://openrouter.ai/api/v1", m_name, fast_no_think=True)
-            self.assertEqual(chain[0]["call_kwargs"], {"extra_body": {"reasoning": {"effort": "none", "exclude": True}}})
+            self.assertEqual(chain[0]["call_kwargs"], {"extra_body": {"reasoning": {"enabled": False, "exclude": True}}})
             self.assertEqual(chain[0]["append_system_suffix"], "")
-            self.assertEqual([c["id"] for c in chain], ["or_none", "or_minimal", "or_low", "none"])
+            self.assertEqual(
+                [c["id"] for c in chain],
+                ["or_disabled", "or_none", "or_minimal", "or_low", "none"],
+            )
+            self.assertEqual(
+                [(c["call_kwargs"].get("extra_body") or {}).get("reasoning") for c in chain],
+                [
+                    {"enabled": False, "exclude": True},
+                    {"effort": "none", "exclude": True},
+                    {"effort": "minimal", "exclude": True},
+                    {"effort": "low", "exclude": True},
+                    None,
+                ],
+            )
+            self.assertEqual(chain[-1]["call_kwargs"], {})
 
         # OpenRouter + fast_no_think=False
         chain_on = aip.build_reasoning_fallback_chain("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5", fast_no_think=False)
-        self.assertEqual(chain_on[0]["call_kwargs"], {"extra_body": {"reasoning": {"effort": "medium"}}})
+        self.assertEqual(
+            chain_on[0]["call_kwargs"],
+            {"extra_body": {"reasoning": {"enabled": True, "effort": "medium", "exclude": False}}},
+        )
+        self.assertEqual(
+            chain_on[1]["call_kwargs"],
+            {"extra_body": {"reasoning": {"enabled": True, "effort": "low", "exclude": False}}},
+        )
+        self.assertEqual(chain_on[2]["call_kwargs"], {})
+        self.assertEqual([c["id"] for c in chain_on], ["or_medium", "or_low", "none"])
 
         # Локальные серверы (LM Studio / Ollama / llama.cpp / LAN IP) + Qwen3/3.5/3.6/3.7 vs non-Qwen3
         for loc_url in ("http://127.0.0.1:1234/v1", "http://localhost:11434/v1", "http://192.168.1.55:8080/v1"):
@@ -3422,14 +3476,17 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
             )
             out1 = eng._ask_llm(client, model_id, "Системный промпт", "Текст", no_think=True, temperature=0.0, max_tokens=512)
             self.assertEqual(out1, {"edits": []})
-            self.assertEqual(calls[-1].get("extra_body"), {"reasoning": {"effort": "none", "exclude": True}})
-            self.assertEqual(calls[-1].get("max_tokens"), 512)
+            self.assertEqual(calls[-1].get("extra_body"), {"reasoning": {"enabled": False, "exclude": True}})
+            self.assertEqual(calls[-1].get("max_tokens"), 2048)
             self.assertEqual(calls[-1].get("temperature"), 0.0)
             self.assertNotIn("/no_think", calls[-1]["messages"][0]["content"])
 
             out2 = eng._ask_llm(client, model_id, "Системный промпт", "Текст", no_think=False, temperature=0.0, max_tokens=512)
             self.assertEqual(out2, {"edits": []})
-            self.assertEqual(calls[-1].get("extra_body"), {"reasoning": {"effort": "medium"}})
+            self.assertEqual(
+                calls[-1].get("extra_body"),
+                {"reasoning": {"enabled": True, "effort": "medium", "exclude": False}},
+            )
             self.assertEqual(calls[-1].get("max_tokens"), 2048)
 
         # 2) Локальный LM Studio + Qwen3.5
@@ -3440,7 +3497,7 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
         eng._ask_llm(loc_client, "qwen/qwen3.5-35b-a3b", "Осторожный корректор.", "0|Текст", no_think=True, temperature=0.0, max_tokens=600)
         self.assertEqual(loc_calls[-1].get("extra_body"), {"chat_template_kwargs": {"enable_thinking": False}})
         self.assertTrue(loc_calls[-1]["messages"][0]["content"].endswith("\n/no_think"))
-        self.assertEqual(loc_calls[-1].get("max_tokens"), 600)
+        self.assertEqual(loc_calls[-1].get("max_tokens"), 2048)
 
         eng._ask_llm(loc_client, "qwen/qwen3.5-35b-a3b", "Осторожный корректор.", "0|Текст", no_think=False, temperature=0.0, max_tokens=600)
         self.assertEqual(loc_calls[-1].get("extra_body"), {"chat_template_kwargs": {"enable_thinking": True}})
@@ -3448,13 +3505,17 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
         self.assertEqual(loc_calls[-1].get("max_tokens"), 2048)
 
     def test_http_400_reasoning_downgrade_and_session_cache(self):
-        # OpenRouter deepseek/deepseek-r1 отклоняет none и minimal (400), принимает low и кэширует на сессию
+        # OpenRouter deepseek/deepseek-r1 отклоняет disabled/none/minimal (400), принимает low и кэширует на сессию
         eng = bc.FB2RepairEngineV2()
         seen_efforts: list[str] = []
 
         def _or_400_responder(call_kw, _all):
             eb = call_kw.get("extra_body") or {}
-            eff = ((eb.get("reasoning") or {}).get("effort")) if isinstance(eb, dict) else None
+            reasoning = (eb.get("reasoning") or {}) if isinstance(eb, dict) else {}
+            if isinstance(reasoning, dict) and reasoning.get("enabled") is False:
+                seen_efforts.append("disabled")
+                raise _FakeHttpStatusError(400, "reasoning.enabled=false is not supported by model deepseek-r1")
+            eff = reasoning.get("effort") if isinstance(reasoning, dict) else None
             seen_efforts.append(str(eff))
             if eff in ("none", "minimal"):
                 raise _FakeHttpStatusError(400, f"reasoning.effort='{eff}' is not supported by model deepseek-r1")
@@ -3463,14 +3524,20 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
         or_client, or_calls = self._make_capturing_client("https://openrouter.ai/api/v1", _or_400_responder)
         out1 = eng._ask_llm(or_client, "deepseek/deepseek-r1", "Сист", "Юзер", no_think=True, temperature=0.0)
         self.assertEqual(out1, {"edits": []})
-        self.assertEqual(seen_efforts, ["none", "minimal", "low"])
-        self.assertEqual(len(or_calls), 3)
+        self.assertEqual(seen_efforts, ["disabled", "none", "minimal", "low"])
+        self.assertEqual(len(or_calls), 4)
+        for call_i in range(3):
+            self.assertEqual(or_calls[call_i]["extra_body"]["reasoning"]["exclude"], True)
+        for call_i in range(4):
+            self.assertEqual(or_calls[call_i].get("max_tokens"), 2048)
 
         # Второй запрос к той же паре (base_url, model) сразу идёт с effort="low" (кэш сессии!)
         out2 = eng._ask_llm(or_client, "deepseek/deepseek-r1", "Сист", "Юзер 2", no_think=True, temperature=0.0)
         self.assertEqual(out2, {"edits": []})
-        self.assertEqual(len(or_calls), 4)
+        self.assertEqual(len(or_calls), 5)
         self.assertEqual(seen_efforts[-1], "low")
+        self.assertEqual(or_calls[-1].get("extra_body"), {"reasoning": {"effort": "low", "exclude": True}})
+        self.assertEqual(or_calls[-1].get("max_tokens"), 2048)
 
         # Прямой Google gemini-2.5-pro: reasoning_effort="none" -> 400 -> фолбэк на google.thinking_config.thinking_budget=0 + кэш
         g_seen: list[tuple] = []
@@ -3494,13 +3561,14 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
 
     def test_forced_thinking_length_truncation_boosts_max_tokens_and_caches(self):
         logs: list[str] = []
-        eng = bc.FB2RepairEngineV2(on_log=logs.append)
+        events: list[dict] = []
+        eng = bc.FB2RepairEngineV2(on_log=logs.append, on_event=events.append)
         mt_history: list[int | None] = []
 
         def _forced_think_responder(call_kw, _all):
             mt = call_kw.get("max_tokens")
             mt_history.append(mt)
-            if mt is not None and int(mt) < 2048:
+            if mt is not None and int(mt) < 4096:
                 return self._ok_resp(
                     '<think>Модель принудительно рассуждает и съела лимит...\n{"edits": [',
                     finish_reason="length",
@@ -3527,11 +3595,32 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
             max_tokens=512,
         )
         self.assertEqual(out1, {"edits": []})
-        self.assertEqual(mt_history, [512, 2048])
-        self.assertEqual(calls[1].get("temperature"), 0.0)
-        self.assertTrue(any("max_tokens до 2048" in ln for ln in logs))
+        # Два перехода reasoning_ignored (local_ctk_false -> effort_none -> effort_minimal),
+        # затем length boost 2048 -> 4096 и успешный ответ на 4096.
+        self.assertEqual(mt_history, [2048, 2048, 2048, 4096])
+        self.assertTrue(all(c.get("temperature") == 0.0 for c in calls))
+        self.assertTrue(any("max_tokens до 4096" in ln for ln in logs))
 
-        # Следующий батч для той же пары (base_url, model) сразу стартует с max_tokens=2048 без обрезания!
+        retry_evs = [
+            e for e in events
+            if e.get("type") == "ai_phase" and e.get("phase") == "retry"
+        ]
+        self.assertEqual(
+            [e.get("reason_code") for e in retry_evs],
+            ["reasoning_ignored", "reasoning_ignored", "length"],
+        )
+        self.assertTrue(all(e.get("finish_reason") == "length" for e in retry_evs))
+        self.assertTrue(all(e.get("max_attempts") == 2 for e in retry_evs))
+        self.assertEqual(retry_evs[0].get("from_profile"), "local_ctk_false")
+        self.assertEqual(retry_evs[0].get("to_profile"), "effort_none")
+        self.assertEqual(retry_evs[0].get("reasoning_profile"), "local_ctk_false")
+        self.assertEqual(retry_evs[1].get("from_profile"), "effort_none")
+        self.assertEqual(retry_evs[1].get("to_profile"), "effort_minimal")
+        self.assertEqual(retry_evs[1].get("reasoning_profile"), "effort_none")
+        self.assertEqual(retry_evs[2].get("reasoning_profile"), "effort_minimal")
+        self.assertEqual(retry_evs[2].get("max_tokens"), 4096)
+
+        # Следующий батч для той же пары (base_url, model) сразу стартует с max_tokens=4096 без обрезания!
         out2 = eng._ask_llm(
             client,
             "forced-think-model",
@@ -3544,7 +3633,8 @@ class StudioV2ReasoningControlTests(unittest.TestCase):
             max_tokens=512,
         )
         self.assertEqual(out2, {"edits": []})
-        self.assertEqual(mt_history, [512, 2048, 2048])
+        self.assertEqual(mt_history, [2048, 2048, 2048, 4096, 4096])
+        self.assertTrue(all(c.get("temperature") == 0.0 for c in calls))
 
     def test_unclosed_think_strip_and_reasoning_tokens_logging(self):
         # Незакрытый <think> без JSON удаляется полностью и вызывает чистый ValueError
@@ -3669,7 +3759,7 @@ class StudioV2PersistentStatsTests(unittest.TestCase):
                     "ai_ocr": False,
                     "ai_proofread": True,
                     "proofread_mode": "full",
-                    "fast_no_think": True,
+                    "fast_no_think": False,
                     "verify_review_edits": False,
                     "save_mode": "library",
                 })

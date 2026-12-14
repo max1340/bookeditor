@@ -458,17 +458,29 @@ class RussianMorph:
     def has_dictionary(self) -> bool:
         return self._analyzer is not None
 
+    def parse(self, word: str) -> list[Any]:
+        """Безопасная обёртка над анализатором: список разборов или []."""
+        clean = str(word or "").strip().lower()
+        if not clean or self._analyzer is None:
+            return []
+        try:
+            return list(self._analyzer.parse(clean))
+        except Exception:
+            return []
+
     @lru_cache(maxsize=8192)
     def is_known(self, word: str) -> bool:
-        clean = str(word or "").strip()
+        clean = str(word or "").strip().lower()
         if not clean:
             return False
-        if self._analyzer is not None:
-            try:
-                return bool(self._analyzer.word_is_known(clean) or self._analyzer.word_is_known(clean.lower()))
-            except Exception:
-                return False
-        return False
+        if re.search(r"[А-Яа-яЁё]", clean) is None:
+            return False
+        if self._analyzer is None:
+            return False
+        try:
+            return any(getattr(p, "is_known", False) for p in self.parse(clean))
+        except Exception:
+            return False
 
     @lru_cache(maxsize=8192)
     def pos_tags(self, word: str) -> frozenset[str]:

@@ -14,18 +14,35 @@ function httpMode() {
   return window.location.protocol === "http:" || window.location.protocol === "https:";
 }
 
-async function requestJson(url, body) {
+const REQUEST_TIMEOUT_MS = 15000;
+const POLL_REQUEST_TIMEOUT_MS = 5000;
+const POLL_INTERVAL_MS = 1000;
+const POLL_MAX_RUNTIME_MS = 5 * 60 * 1000;
+const SSE_RECONNECT_DELAY_MS = 5000;
+
+async function requestJson(url, body, timeoutMs) {
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REQUEST_TIMEOUT_MS;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timer = null;
+  if (controller) {
+    timer = setTimeout(() => {
+      try { controller.abort(); } catch (_e) { /* уже прервано */ }
+    }, timeout);
+  }
   try {
     const res = await fetch(url, {
       method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body || {}),
+      signal: controller ? controller.signal : undefined,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok && data.ok === undefined) data.ok = false;
     return data;
   } catch (_e) {
     return { ok: false, message: "Локальный сервер недоступен" };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -33,25 +50,117 @@ function post(path, body) {
   return requestJson(path, body === undefined ? {} : body);
 }
 
-// SSE-очередь: события копятся и отдаются прежнему poll_events() в progress.js.
+// Очередь событий: наполняется либо SSE, либо REST-fallback (/api/events/poll).
+// Источники эксклюзивны: одновременно активен только один из них.
 let eventsSource = null;
 let eventQueue = [];
+let pollTimer = null;
+let pollStartedAt = 0;
+let pollInFlight = false;
+let sseRetryTimer = null;
 
-function ensureEvents() {
-  if (eventsSource || typeof EventSource === "undefined") return;
+function enqueueEvents(events) {
+  if (!Array.isArray(events) || !events.length) return;
+  for (const ev of events) {
+    if (ev && typeof ev === "object") eventQueue.push(ev);
+  }
+  if (eventQueue.length > 5000) eventQueue.splice(0, eventQueue.length - 5000);
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  pollStartedAt = 0;
+  pollInFlight = false;
+}
+
+async function pollEventsOnce() {
+  if (eventsSource || pollInFlight) return;
+  pollInFlight = true;
   try {
-    eventsSource = new EventSource("/api/events");
-    eventsSource.onmessage = (e) => {
+    const res = await requestJson("/api/events/poll", undefined, POLL_REQUEST_TIMEOUT_MS);
+    // Ответ уже забрал события с сервера — доставляем их всегда, даже если
+    // параллельно успел открыться SSE (повторной выдачи сервер не делает).
+    if (res && res.ok && Array.isArray(res.events)) enqueueEvents(res.events);
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function scheduleSseReconnect() {
+  if (sseRetryTimer) return;
+  sseRetryTimer = setTimeout(() => {
+    sseRetryTimer = null;
+    if (eventsSource || !pollTimer) return;
+    // Эксклюзивное переключение: сначала полностью останавливаем REST-polling.
+    stopPolling();
+    openEventSource();
+  }, SSE_RECONNECT_DELAY_MS);
+}
+
+function startPolling() {
+  if (pollTimer || eventsSource) return;
+  pollStartedAt = Date.now();
+  pollTimer = setInterval(() => {
+    if (eventsSource) {
+      stopPolling();
+      return;
+    }
+    if (Date.now() - pollStartedAt > POLL_MAX_RUNTIME_MS) {
+      // Ограниченное окно fallback: пробуем вернуться к SSE.
+      stopPolling();
+      openEventSource();
+      scheduleSseReconnect();
+      return;
+    }
+    pollEventsOnce();
+  }, POLL_INTERVAL_MS);
+  pollEventsOnce();
+  scheduleSseReconnect();
+}
+
+function openEventSource() {
+  if (eventsSource || typeof EventSource === "undefined") {
+    if (typeof EventSource === "undefined") startPolling();
+    return;
+  }
+  // Эксклюзивность: SSE открывается только при остановленном REST-polling.
+  stopPolling();
+  try {
+    const source = new EventSource("/api/events");
+    eventsSource = source;
+    source.onopen = () => {
+      if (eventsSource !== source) return;
+      stopPolling();
+    };
+    source.onmessage = (e) => {
+      if (eventsSource !== source) return;
       try {
-        eventQueue.push(JSON.parse(e.data));
-        if (eventQueue.length > 5000) eventQueue.splice(0, eventQueue.length - 5000);
+        enqueueEvents([JSON.parse(e.data)]);
       } catch (_err) {
         return;
       }
     };
+    source.onerror = () => {
+      if (eventsSource !== source) return;
+      try { source.close(); } catch (_e) { /* уже закрыт */ }
+      eventsSource = null;
+      startPolling();
+    };
   } catch (_e) {
+    eventsSource = null;
+    startPolling();
+  }
+}
+
+function ensureEvents() {
+  if (eventsSource || pollTimer || typeof EventSource === "undefined") {
+    if (!eventsSource && !pollTimer && typeof EventSource === "undefined") startPolling();
     return;
   }
+  openEventSource();
 }
 
 // Браузерный fallback выбора файлов: системный диалог недоступен без pywebview.

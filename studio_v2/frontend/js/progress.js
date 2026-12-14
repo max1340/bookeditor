@@ -692,6 +692,47 @@ function isResumeItemLoose(item) {
   return Boolean(item.has_checkpoint && Number(item.checkpoint_pct || 0) > 0);
 }
 
+const BOOK_PCT_KEYS = ["item_pct", "checkpoint_pct", "overall_pct", "resume_pct", "resumePct", "progress_pct"];
+
+function normalizeBookPct(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function hasBookPctField(source) {
+  const s = source && typeof source === "object" ? source : {};
+  return BOOK_PCT_KEYS.some((key) => normalizeBookPct(s[key]) != null);
+}
+
+function resolveBookPct(source, fallback = null) {
+  const s = source && typeof source === "object" ? source : {};
+  let best = null;
+  for (const key of BOOK_PCT_KEYS) {
+    const pct = normalizeBookPct(s[key]);
+    if (pct == null) continue;
+    if (best == null || pct > best) best = pct;
+  }
+  if (best != null) return best;
+  const fb = normalizeBookPct(fallback);
+  return fb != null ? fb : 0;
+}
+
+function resolveActiveRunItem(ev) {
+  const evId = ev && ev.item_id != null ? String(ev.item_id) : "";
+  if (evId) {
+    const byEvent = state.queue.find((x) => x && x.id === evId);
+    if (byEvent) return byEvent;
+  }
+  const runId = state.runItemId || state.activeId;
+  if (runId) {
+    const byRun = state.queue.find((x) => x && x.id === runId);
+    if (byRun) return byRun;
+  }
+  return state.queue.find((x) => x && x.status === "stopped") || state.queue[0] || null;
+}
+
 function recomputeEditCountersFromPreview(t) {
   const edits = (state.activePreview && Array.isArray(state.activePreview.edits))
     ? state.activePreview.edits
@@ -803,17 +844,18 @@ export function restoreResumePayload(payload, options = {}) {
     });
   }
 
-  const rpRaw = p.resume_pct != null
-    ? Number(p.resume_pct)
-    : (p.resumePct != null
-      ? Number(p.resumePct)
-      : (p.checkpoint_pct != null ? Number(p.checkpoint_pct) : NaN));
-  const pctNum = p.pct != null ? Number(p.pct) : NaN;
-  const pctExactNum = p.pct_exact != null ? Number(p.pct_exact) : pctNum;
+  // Согласованный процент книги: item_pct/checkpoint_pct/overall_pct из payload
+  // важнее общего/очередного pct и не подменяется долей порций.
   let targetPct = 0;
-  if (Number.isFinite(rpRaw)) targetPct = Math.max(targetPct, rpRaw);
-  if (Number.isFinite(pctExactNum)) targetPct = Math.max(targetPct, pctExactNum);
-  if (Number.isFinite(pctNum)) targetPct = Math.max(targetPct, pctNum);
+  if (hasBookPctField(p)) {
+    targetPct = resolveBookPct(p, 0);
+  } else {
+    const pctNum = p.pct != null ? Number(p.pct) : NaN;
+    const pctExactNum = p.pct_exact != null ? Number(p.pct_exact) : pctNum;
+    if (Number.isFinite(pctExactNum)) targetPct = Math.max(targetPct, pctExactNum);
+    if (Number.isFinite(pctNum)) targetPct = Math.max(targetPct, pctNum);
+    targetPct = Math.max(0, Math.min(100, Math.round(targetPct)));
+  }
   if (targetPct > 0) {
     t.basePctExact = Math.max(Number(t.basePctExact || 0), targetPct);
     t.displayPctExact = Math.max(Number(t.displayPctExact || 0), targetPct);
@@ -1571,7 +1613,30 @@ export async function pollEvents() {
       if (ev.elapsed_sec != null && $("proc-top-timer")) {
         $("proc-top-timer").textContent = formatTimer(ev.elapsed_sec);
       }
-      const pctNow = Math.max(0, Math.min(100, Number(ev.pct != null ? ev.pct : state.lastPct || 0)));
+      const doneItem = resolveActiveRunItem(ev);
+      const evHasBookPct = hasBookPctField(ev);
+      let pctNow;
+      if (evHasBookPct) {
+        pctNow = resolveBookPct(ev, state.lastPct || 0);
+      } else if (doneItem && hasBookPctField(doneItem)) {
+        pctNow = resolveBookPct(doneItem, state.lastPct || 0);
+      } else {
+        const queueFallback = ev.pct != null
+          ? ev.pct
+          : (ev.queue_pct != null ? ev.queue_pct : state.lastPct);
+        const normalized = normalizeBookPct(queueFallback);
+        pctNow = normalized != null ? normalized : (normalizeBookPct(state.lastPct) || 0);
+      }
+      pctNow = Math.max(0, Math.min(100, Math.round(Number(pctNow) || 0)));
+      if (ev.stopped && doneItem) {
+        const bookPct = evHasBookPct ? resolveBookPct(ev, pctNow) : pctNow;
+        doneItem.item_pct = bookPct;
+        doneItem.checkpoint_pct = bookPct;
+        doneItem.progress_pct = bookPct;
+        doneItem.last_pct = bookPct;
+        doneItem.overall_pct = bookPct;
+        needQueueRender = true;
+      }
       if (!ev.stopped) {
         document.querySelectorAll("#stepper .step-pill.is-active").forEach((pill) => {
           if (pill.dataset.stage) setStageState(pill.dataset.stage, "done");

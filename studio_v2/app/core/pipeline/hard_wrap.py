@@ -5,10 +5,13 @@
 русская морфология). Никаких зависимостей от server/desktop/GUI/сети.
 
 Две ступени:
-* Ступень A — детерминированная склейка без ИИ (дефисный перенос по
-  словарю, обычный разрыв в режиме ``is_hard_wrap``).
-* Ступень B — отбор спорных стыков, компактные окна 100/100 и разбор
-  ответа ИИ с локальной проверкой ``dehyphen`` по морфологии.
+* Ступень A — детерминированная склейка без ИИ: безопасные обычные
+  разрывы внутри предложения (независимо от глобального порога
+  ``is_hard_wrap``) и дефисные переносы по строгому словарю.
+* Ступень B — отбор спорных стыков и ультракомпактный контракт обмена:
+  запрос ``{"pairs": [[id, tail, head], ...]}`` (размер батча 80),
+  ответ ``{"merge": [ids]}`` (алиас ``{"m": [ids]}``) с локальной
+  mandatory-проверкой и строгой морфологией для ``dehyphen``.
 """
 
 from __future__ import annotations
@@ -107,18 +110,37 @@ HYPHEN_KEEP_PREFIXES = frozenset(
         "из",
         "во",
         "пол",
+        "полу",
         "экс",
         "вице",
         "мини",
         "топ",
         "веб",
+        "ярко",
+        "тёмно",
+        "светло",
+        "бледно",
+        "нежно",
     }
 )
 HYPHEN_KEEP_SUFFIXES = frozenset({"то", "либо", "нибудь", "таки", "ка", "де", "с"})
 
+
+def _norm_hyphen_part(value: str) -> str:
+    """Нормализация части дефисного слова: нижний регистр, ``ё -> е``, без дефисов."""
+    return str(value or "").strip("-").strip().lower().replace("ё", "е")
+
+
+_HYPHEN_KEEP_PREFIXES_NORM = frozenset(
+    _norm_hyphen_part(w) for w in HYPHEN_KEEP_PREFIXES
+)
+_HYPHEN_KEEP_SUFFIXES_NORM = frozenset(
+    _norm_hyphen_part(w) for w in HYPHEN_KEEP_SUFFIXES
+)
+
 _LIST_RE = re.compile(r"^\s*(?:[•*·▪▫◦‣]|\d{1,3}[.)]|[A-Za-zА-Яа-яЁё][.)])\s+")
 _FOOTNOTE_RE = re.compile(r"^\s*(?:\[\d+\]|[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[*†‡])\s*")
-_RIGHT_PLAIN_RE = re.compile(r"^[\s]*[\"'«„]?[a-zа-яё,;:)\]]")
+_RIGHT_PLAIN_RE = re.compile(r"^[\s]*[\"'«„]?[a-zа-яё,;:()\[\]]")
 _RIGHT_UPPER_RE = re.compile(r"^\s*[\"'«„]?[A-ZА-ЯЁ]")
 _HYPHEN_LEFT_RE = re.compile(r"([A-Za-zА-Яа-яЁё]{2,})-$")
 _HYPHEN_RIGHT_RE = re.compile(r"^([a-zа-яё]+)")
@@ -160,6 +182,7 @@ class WrapPair:
     left_window: str = ""
     right_window: str = ""
     kind: str = "plain"
+    ai_id: int = -1
 
 
 @dataclass
@@ -580,10 +603,14 @@ def hyphen_word_parts(left_text: str, right_text: str) -> tuple[str, str] | None
 
 
 def is_mandatory_hyphen(left_word: str, right_word: str) -> bool:
-    """True для слов с обязательным дефисом (кое-кто, кто-то, -либо и т.п.)."""
-    lw = str(left_word or "").strip("-").lower()
-    rw = str(right_word or "").strip("-").lower()
-    return lw in HYPHEN_KEEP_PREFIXES or rw in HYPHEN_KEEP_SUFFIXES
+    """True для слов с обязательным дефисом (кое-кто, кто-то, ярко-красный и т.п.).
+
+    Сравнение ведётся по нормализованной форме (нижний регистр, ``ё -> е``),
+    чтобы «темно-» и «тёмно-» одинаково защищались.
+    """
+    lw = _norm_hyphen_part(left_word)
+    rw = _norm_hyphen_part(right_word)
+    return lw in _HYPHEN_KEEP_PREFIXES_NORM or rw in _HYPHEN_KEEP_SUFFIXES_NORM
 
 
 def _left_ends_terminal(text: str) -> bool:
@@ -680,6 +707,8 @@ def plan_hard_wrap(
         parts = hyphen_word_parts(left.text, right.text)
         if parts is not None:
             left_word, right_word = parts
+            # Mandatory-защита приоритетнее словаря: даже если склеенная форма
+            # есть в OpenCorpora (например, «яркокрасный»), дефис сохраняем.
             if is_mandatory_hyphen(left_word, right_word):
                 plan.skipped_keep_hyphen += 1
                 continue
@@ -693,32 +722,43 @@ def plan_hard_wrap(
                 )
                 continue
             if known is None:
-                plan.ambiguous_pairs.append(_make_pair(left, right, "hyphen"))
+                # Морфология недоступна: спорный случай. В ИИ — только при
+                # подтверждённом hard-wrap, иначе не трогаем.
+                if stats.is_hard_wrap:
+                    plan.ambiguous_pairs.append(_make_pair(left, right, "hyphen"))
+                else:
+                    plan.skipped_not_wrap += 1
                 continue
             plan.skipped_unknown_word += 1
             continue
 
-        # Обычный разрыв строки.
+        # Обычный разрыв строки: безопасная локальная склейка выполняется
+        # независимо от глобального порога is_hard_wrap.
         if _is_plain_break(left.text, right.text):
-            if stats.is_hard_wrap:
-                pair = _make_pair(left, right, "plain")
-                plan.deterministic_pairs.append(pair)
-                plan.deterministic_decisions.append(
-                    _deterministic_merge(pair, "space", "жёсткий перенос строк")
-                )
-            else:
-                plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            pair = _make_pair(left, right, "plain")
+            plan.deterministic_pairs.append(pair)
+            plan.deterministic_decisions.append(
+                _deterministic_merge(pair, "space", "жёсткий перенос строк")
+            )
             continue
 
         # Ступень B: обрыв без терминальной пунктуации перед заглавной буквой.
+        # В ИИ — только при подтверждённом hard-wrap.
         if _is_uppercase_break(left.text, right.text):
-            plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            if stats.is_hard_wrap:
+                plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            else:
+                plan.skipped_not_wrap += 1
             continue
 
-        # Ступень B: для hard-wrap разрыв с точкой, а следующая строка
-        # продолжается со строчной буквы (сокращение/продолжение мысли).
-        if stats.is_hard_wrap and _is_dot_continuation(left.text, right.text):
-            plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+        # Ступень B: разрыв с точкой, следующая строка продолжается со строчной
+        # буквы (сокращение/продолжение мысли). Только при подтверждённом
+        # hard-wrap.
+        if _is_dot_continuation(left.text, right.text):
+            if stats.is_hard_wrap:
+                plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            else:
+                plan.skipped_not_wrap += 1
             continue
 
         plan.skipped_not_wrap += 1
@@ -731,10 +771,32 @@ def plan_hard_wrap(
 # ---------------------------------------------------------------------------
 
 
+def _pair_ai_id(pair: WrapPair, fallback_index: int) -> int:
+    ai_id = getattr(pair, "ai_id", -1)
+    if isinstance(ai_id, int) and not isinstance(ai_id, bool) and ai_id >= 0:
+        return ai_id
+    return fallback_index
+
+
+def build_ai_id_map(pairs: Sequence[WrapPair]) -> dict[int, WrapPair]:
+    """Сопоставление числового ``id`` -> :class:`WrapPair` для разбора ответа ИИ."""
+    return {_pair_ai_id(pair, idx): pair for idx, pair in enumerate(pairs)}
+
+
 def build_ai_batches(
     pairs: Sequence[WrapPair], batch_size: int = AI_BATCH_SIZE
 ) -> list[dict[str, Any]]:
-    """Разбить спорные пары на JSON-сериализуемые батчи (по умолчанию 80)."""
+    """Разбить спорные пары на ультракомпактные JSON-батчи (по умолчанию 80).
+
+    Новый контракт ступени B:
+    * каждой паре присваивается стабильный числовой ``ai_id`` (индекс в
+      переданном списке ``pairs``); он сохраняется в :attr:`WrapPair.ai_id`;
+    * батч имеет вид ``{"pairs": [[id, tail, head], ...]}``, где ``tail`` —
+      последние ~100 символов левого фрагмента (``left_window``), ``head`` —
+      первые ~100 символов правого (``right_window``);
+    * ``kind`` (``plain``/``hyphen``) и ``pair_id`` в JSON не передаются и
+      остаются в :class:`WrapPair` / доступны через :func:`build_ai_id_map`.
+    """
     try:
         size = int(batch_size)
     except (TypeError, ValueError):
@@ -745,16 +807,14 @@ def build_ai_batches(
     batches: list[dict[str, Any]] = []
     for start in range(0, len(pairs), size):
         chunk = pairs[start : start + size]
-        items = [
-            {
-                "pair_id": p.pair_id,
-                "left": p.left_window or _left_window(p.left_text),
-                "right": p.right_window or _right_window(p.right_text),
-                "kind": p.kind,
-            }
-            for p in chunk
-        ]
-        batches.append({"pairs": items})
+        compact: list[list[Any]] = []
+        for offset, pair in enumerate(chunk):
+            ai_id = start + offset
+            pair.ai_id = ai_id
+            tail = pair.left_window or _left_window(pair.left_text)
+            head = pair.right_window or _right_window(pair.right_text)
+            compact.append([ai_id, tail, head])
+        batches.append({"pairs": compact})
     return batches
 
 
@@ -774,81 +834,99 @@ def _load_ai_payload(response: Any) -> dict[str, Any]:
     return {}
 
 
+def _extract_merge_ids(payload: Mapping[str, Any]) -> list[Any]:
+    for key in ("merge", "m"):
+        if key in payload:
+            raw = payload.get(key)
+            return raw if isinstance(raw, list) else []
+    return []
+
+
+def _coerce_ai_id(value: Any) -> int | None:
+    """Привести элемент ``merge`` к неотрицательному int; иначе ``None``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if value.is_integer() and value >= 0 else None
+    if isinstance(value, str):
+        txt = value.strip()
+        return int(txt) if txt.isdigit() else None
+    return None
+
+
 def parse_ai_response(
     response: Any,
     pairs: Sequence[WrapPair],
     *,
     morph: Any = _UNSET,
 ) -> list[MergeDecision]:
-    """Разобрать ответ ИИ ``{"results": [...]}`` в решения по запрошенным парам.
+    """Разобрать компактный ответ ИИ ``{"merge": [ids]}`` (алиас ``{"m": [...]}``).
 
     Возвращает по одному :class:`MergeDecision` (``source="ai"``) на каждую
-    переданную пару в исходном порядке. Неизвестные ID игнорируются;
-    отсутствующие, дублирующиеся, с неподдерживаемым ``join`` и
-    неподтверждённые морфологией ``dehyphen`` получают ``action="skip"``.
+    переданную пару в исходном порядке. ``id`` пары — её :attr:`WrapPair.ai_id`
+    (присвоен :func:`build_ai_batches`), либо позиция в ``pairs``.
+
+    Правила разбора:
+    * модель перечисляет только числовые id пар, которые нужно склеить;
+    * неизвестные, нечисловые и повторяющиеся id игнорируются;
+    * отсутствующие в списке id получают ``action="skip"``;
+    * ``kind="plain"`` -> ``join="space"``;
+    * ``kind="hyphen"`` -> ``join="dehyphen"`` только после повторной
+      mandatory-проверки и строгой морфологии ``is_known()``;
+    * некорректный JSON не поднимает исключение — все пары получают ``skip``.
+
+    В ответе модели не должно быть ``results``/``join``/``pair_id``.
     """
     if morph is _UNSET:
         morph = default_morph()
     payload = _load_ai_payload(response)
-    raw_results = payload.get("results")
-    if not isinstance(raw_results, list):
-        raw_results = []
+    raw_merge = _extract_merge_ids(payload)
 
-    counts: dict[str, int] = {}
-    first_by_id: dict[str, Mapping[str, Any]] = {}
-    for entry in raw_results:
-        if not isinstance(entry, Mapping):
-            continue
-        pid = entry.get("pair_id")
-        if not isinstance(pid, str) or not pid:
-            continue
-        counts[pid] = counts.get(pid, 0) + 1
-        if counts[pid] == 1:
-            first_by_id[pid] = entry
+    requested: set[int] = set()
+    for entry in raw_merge:
+        ai_id = _coerce_ai_id(entry)
+        if ai_id is not None:
+            requested.add(ai_id)
 
-    pair_ids = {p.pair_id for p in pairs}
     decisions: list[MergeDecision] = []
-
-    for pair in pairs:
+    for idx, pair in enumerate(pairs):
         pid = pair.pair_id
-        if pid not in pair_ids:  # pragma: no cover - защита от странных входов
-            continue
-        count = counts.get(pid, 0)
-        if count == 0:
-            decisions.append(
-                MergeDecision(pid, "skip", "space", "ai", "missing_decision")
-            )
-            continue
-        if count > 1:
-            decisions.append(
-                MergeDecision(pid, "skip", "space", "ai", "duplicate_id")
-            )
-            continue
-
-        entry = first_by_id.get(pid, {})
-        if entry.get("merge") is not True:
+        aid = _pair_ai_id(pair, idx)
+        if aid not in requested:
             decisions.append(
                 MergeDecision(pid, "skip", "space", "ai", "not_merged")
             )
             continue
-        join = entry.get("join", "space")
-        if join not in SUPPORTED_JOINS:
-            decisions.append(
-                MergeDecision(pid, "skip", "space", "ai", "unsupported_join")
-            )
-            continue
-        if join == "dehyphen":
+
+        kind = str(getattr(pair, "kind", "plain") or "plain")
+        if kind == "hyphen":
             parts = hyphen_word_parts(pair.left_text, pair.right_text)
-            known = False
-            if parts is not None:
-                known = _word_known(morph, parts[0] + parts[1]) is True
+            if parts is None:
+                decisions.append(
+                    MergeDecision(pid, "skip", "space", "ai", "not_hyphen_break")
+                )
+                continue
+            left_word, right_word = parts
+            if is_mandatory_hyphen(left_word, right_word):
+                decisions.append(
+                    MergeDecision(pid, "skip", "space", "ai", "mandatory_hyphen")
+                )
+                continue
+            known = _word_known(morph, left_word + right_word) is True
             if not known:
                 decisions.append(
                     MergeDecision(pid, "skip", "space", "ai", "dehyphen_unverified")
                 )
                 continue
+            decisions.append(
+                MergeDecision(pid, "merge", "dehyphen", "ai", "ai_confirmed")
+            )
+            continue
+
         decisions.append(
-            MergeDecision(pid, "merge", join, "ai", "ai_confirmed")
+            MergeDecision(pid, "merge", "space", "ai", "ai_confirmed")
         )
 
     return decisions

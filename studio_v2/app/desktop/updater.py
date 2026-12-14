@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -350,6 +351,7 @@ def download_update_asset(
     dest_dir: Path,
     *,
     on_progress: Callable[[int, int, int], None] | None = None,
+    on_phase: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
     timeout: float = 45.0,
 ) -> Path:
@@ -410,12 +412,20 @@ def download_update_asset(
         raise
 
     try:
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Проверка обновления отменена")
+        if on_phase is not None:
+            on_phase("preparing")
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Проверка обновления отменена")
         if expected_size > 0 and downloaded != expected_size:
             raise ValueError(
                 f"Размер скачанного файла не совпадает с релизом (ожидалось {expected_size}, получено {downloaded})"
             )
 
         expected_sha = _resolve_expected_sha256(asset, raw_name, timeout)
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Проверка обновления отменена")
         if not expected_sha:
             raise ValueError(
                 "Не удалось получить контрольную сумму SHA-256 релиза — обновление без проверки не устанавливается"
@@ -425,6 +435,8 @@ def download_update_asset(
             raise ValueError(
                 f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)"
             )
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Проверка обновления отменена")
     except BaseException:
         part_path.unlink(missing_ok=True)
         target.unlink(missing_ok=True)
@@ -438,6 +450,41 @@ def download_update_asset(
 
 _MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
 _IGNORED_EXE_NAMES = {"uninstall.exe", "unins000.exe", "setup.exe", "otar.exe"}
+
+
+_PE_MACHINE_AMD64 = 0x8664
+_PE_MACHINE_I386 = 0x014C
+
+
+def validate_windows_pe64(path: Path) -> None:
+    """Проверяет, что файл — корректный PE32+ (AMD64) исполняемый файл Windows.
+
+    Читает DOS-заголовок (``MZ`` и ``e_lfanew``), сигнатуру ``PE\\0\\0`` и
+    поле Machine == 0x8664. При любой невалидности выбрасывает ValueError.
+    """
+    file_path = Path(path)
+    try:
+        with open(file_path, "rb") as fh:
+            dos_header = fh.read(0x40)
+            if len(dos_header) < 0x40:
+                raise ValueError(f"Файл {file_path.name} слишком короткий для PE-заголовка")
+            if dos_header[:2] != b"MZ":
+                raise ValueError(f"Файл {file_path.name} не является исполняемым файлом Windows (нет сигнатуры MZ)")
+            e_lfanew = struct.unpack_from("<I", dos_header, 0x3C)[0]
+            if e_lfanew < 0x40:
+                raise ValueError(f"Файл {file_path.name} содержит некорректное смещение PE-заголовка: {e_lfanew}")
+            fh.seek(e_lfanew)
+            pe_header = fh.read(6)
+    except OSError as exc:
+        raise ValueError(f"Не удалось прочитать файл {file_path.name}: {exc}") from exc
+
+    if len(pe_header) < 6 or pe_header[:4] != b"PE\0\0":
+        raise ValueError(f"Файл {file_path.name} не содержит корректной сигнатуры PE-заголовка")
+    machine = struct.unpack_from("<H", pe_header, 4)[0]
+    if machine == _PE_MACHINE_I386:
+        raise ValueError(f"Файл {file_path.name} собран для x86 (PE32), требуется 64-битная сборка AMD64")
+    if machine != _PE_MACHINE_AMD64:
+        raise ValueError(f"Файл {file_path.name} имеет неподдерживаемую архитектуру PE: 0x{machine:04x}")
 
 
 def _find_exe_in_extracted_dir(extract_dir: Path, preferred_name: str = "FB2RepairStudio_v2.exe") -> Path | None:
@@ -870,6 +917,10 @@ def apply_windows_update(
                 "ok": False,
                 "message": "Для установленной версии нужен FB2-Repair-Studio-Setup-v*-win64.exe. Откройте страницу релиза.",
             }
+        try:
+            validate_windows_pe64(src)
+        except ValueError as exc:
+            return {"ok": False, "message": f"Установщик обновления не прошёл проверку: {exc}"}
         command = build_inno_setup_command(src, pid=target_pid)
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if dry_run:
@@ -919,8 +970,10 @@ def apply_windows_update(
             found_exe = _find_exe_in_extracted_dir(unpack_dir, target_exe.name)
             if found_exe is None:
                 return {"ok": False, "message": "Внутри ZIP-архива не найден исполняемый файл (.exe)"}
+            validate_windows_pe64(found_exe)
             staged_exe = found_exe
         elif src.suffix.lower() == ".exe":
+            validate_windows_pe64(src)
             staged_exe = src
         else:
             return {"ok": False, "message": f"Неподдерживаемый формат файла обновления: {src.suffix}"}

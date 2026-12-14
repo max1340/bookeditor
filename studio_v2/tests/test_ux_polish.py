@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -296,6 +298,43 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn('data-lib-action="remove"', main_js)
         self.assertIn('aria-label="Убрать книгу с полки"', main_js)
 
+    def test_paused_checkpoint_actions_fill_row_without_left_gap(self):
+        v23_css = (STUDIO_DIR / "frontend" / "css" / "v23.css").read_text(encoding="utf-8")
+        review_js = (STUDIO_DIR / "frontend" / "js" / "review.js").read_text(encoding="utf-8")
+
+        def rule(selector: str) -> str:
+            match = re.search(rf"(?:^|\n){re.escape(selector)}\s*\{{([^}}]*)\}}", v23_css)
+            self.assertIsNotNone(match, f"правило {selector} должно существовать в v23.css")
+            return match.group(1)
+
+        block = rule(".q-ckpt-block")
+        self.assertRegex(block, r"flex-direction\s*:\s*column", "meta и кнопки — отдельные строки")
+        self.assertIn("align-items: stretch", block)
+
+        actions = rule(".q-ckpt-actions")
+        self.assertRegex(
+            actions,
+            r"(display\s*:\s*(?:grid|flex)|grid-template-columns\s*:\s*1fr\s+1fr|flex\s*:\s*1)",
+            ".q-ckpt-actions должен раскладывать кнопки равномерно",
+        )
+        if re.search(r"display\s*:\s*grid", actions):
+            self.assertRegex(actions, r"grid-template-columns\s*:\s*1fr\s+1fr")
+        else:
+            self.assertRegex(actions, r"flex\s*:\s*1")
+        self.assertRegex(actions, r"margin-left\s*:\s*0\b", "не должно быть пустой дыры слева")
+        self.assertRegex(actions, r"width\s*:\s*100%")
+
+        btn = rule(".q-ckpt-btn")
+        self.assertRegex(btn, r"min-width\s*:\s*0\b")
+        self.assertRegex(btn, r"overflow\s*:\s*hidden")
+        self.assertRegex(btn, r"text-overflow\s*:\s*ellipsis")
+        self.assertRegex(btn, r"padding\s*:\s*0\s+[0-8]px\b", "уменьшенный horizontal padding")
+
+        self.assertIn("data-ckpt-resume=", review_js)
+        self.assertIn(">Продолжить</button>", review_js)
+        self.assertIn("data-ckpt-restart=", review_js)
+        self.assertIn(">Начать заново</button>", review_js)
+
     def test_help_modal_fixed_size_and_current_copy(self):
         html, _js, css = self._assets()
         start = html.find('<div id="modal-guide"')
@@ -349,6 +388,36 @@ class FrontendUxContractTests(unittest.TestCase):
             "overflow-y: auto",
         ):
             self.assertIn(css_marker, css)
+
+    def test_ai_task_toggles_follow_pipeline_order(self):
+        """Тумблеры «С нейросетью» идут в порядке пайплайна:
+        OCR (склейка строк) -> главы -> данные книги -> вычитка."""
+        html, _js, _css = self._assets()
+        start = html.find('id="tasks-ai-group"')
+        self.assertGreater(start, 0)
+        footer = html.find('class="sidebar-footer"', start)
+        block = html[start:footer] if footer > start else html[start:]
+        expected_ids = (
+            "chk-ai-ocr",
+            "chk-ai-headings",
+            "chk-ai-meta",
+            "chk-ai-proofread",
+        )
+        positions = [block.find(f'id="{toggle_id}"') for toggle_id in expected_ids]
+        self.assertTrue(all(pos > 0 for pos in positions), positions)
+        self.assertEqual(positions, sorted(positions))
+        # Подписи идут в том же порядке, независимо от форматирования разметки.
+        labels = (
+            "Склеить разорванные строки",
+            "Оформить главы",
+            "Заполнить данные о книге",
+            "Проверить орфографию и запятые",
+        )
+        label_positions = [block.find(label) for label in labels]
+        self.assertTrue(all(pos > 0 for pos in label_positions), label_positions)
+        self.assertEqual(label_positions, sorted(label_positions))
+        # Состояние по умолчанию «склейки строк» — выключено.
+        self.assertNotRegex(block, r'id="chk-ai-ocr"[^>]*\bchecked\b')
 
 
 class CenteredEditSnippetTests(unittest.TestCase):
@@ -448,6 +517,187 @@ class CenteredEditSnippetTests(unittest.TestCase):
         self.assertEqual(res["after"], "")
         self.assertEqual(res["before_html"], "")
         self.assertEqual(res["after_html"], "")
+
+
+class BookStatsAuthorAndKpiSubTests(unittest.TestCase):
+    """Окно статистики: сохранение display-автора и title для подписи KPI."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.settings_js = (STUDIO_DIR / "frontend" / "js" / "settings.js").read_text(
+            encoding="utf-8"
+        )
+
+    def _function_slice(self, name: str) -> str:
+        match = re.search(rf"(?:export\s+)?function\s+{re.escape(name)}\s*\(", self.settings_js)
+        self.assertIsNotNone(match, f"функция {name} должна существовать в settings.js")
+        start = match.start()
+        tail = self.settings_js[match.end():]
+        next_fn = re.search(r"\n(?:export\s+)?(?:async\s+)?function\s+\w+\s*\(", tail)
+        end = match.end() + next_fn.start() if next_fn else len(self.settings_js)
+        return self.settings_js[start:end]
+
+    def test_build_book_stats_keeps_display_author_fields(self):
+        fn = self._function_slice("buildBookStatsFromLibraryEntry")
+        self.assertIn("book_author_display:", fn)
+        self.assertIn("author_display:", fn)
+        self.assertRegex(
+            fn,
+            r"e\.author_display\s*\|\|\s*e\.book_author_display\s*\|\|\s*e\.author",
+            "display-автор должен браться из entry с приоритетом display-поля",
+        )
+        # Сырой author для путей/поиска не подменяется.
+        self.assertIn('book_author: e.author || ""', fn)
+
+    def test_render_stats_uses_normalize_author_with_display_priority(self):
+        fn = self._function_slice("renderBookStatsModal")
+        self.assertRegex(
+            fn,
+            r"normalizeAuthorDisplay\(\s*s\.book_author_display\s*\|\|\s*s\.author_display\s*\|\|\s*s\.book_author",
+            "display-поля автора имеют приоритет перед сырым book_author",
+        )
+
+    def test_kpi_sub_has_full_text_title_attribute(self):
+        fn = self._function_slice("renderBookStatsModal")
+        self.assertIn(
+            'class="bstat-kpi-sub" title="${escapeHtml(sub)}"',
+            fn,
+            ".bstat-kpi-sub должен получать полный текст подписи в title",
+        )
+
+
+class RunDoneBookPctContractTests(unittest.TestCase):
+    """Пауза/завершение показывают согласованный процент книги, а не очереди."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.progress_js = (STUDIO_DIR / "frontend" / "js" / "progress.js").read_text(encoding="utf-8")
+
+    def _run_done_branch(self) -> str:
+        start = self.progress_js.find('ev.type === "run_done"')
+        self.assertGreater(start, 0, "ветка run_done должна существовать в progress.js")
+        end = self.progress_js.find("if (needQueueRender) renderQueue();", start)
+        self.assertGreater(end, start)
+        return self.progress_js[start:end]
+
+    def _function_slice(self, name: str) -> str:
+        match = re.search(rf"(?:export\s+)?function\s+{re.escape(name)}\s*\(", self.progress_js)
+        self.assertIsNotNone(match, f"функция {name} должна существовать в progress.js")
+        start = match.start()
+        tail = self.progress_js[match.end():]
+        next_fn = re.search(r"\n(?:export\s+)?function\s+\w+\s*\(", tail)
+        end = match.end() + next_fn.start() if next_fn else len(self.progress_js)
+        return self.progress_js[start:end]
+
+    def test_run_done_uses_item_pct_for_book_percentage(self):
+        branch = self._run_done_branch()
+        self.assertIn("item_pct", branch)
+        self.assertIn("resolveBookPct", branch)
+        self.assertRegex(branch, r"(?:const|let)\s+pctNow\b")
+        # Старая логика брала только ev.pct; не допускаем возврата.
+        self.assertNotIn("ev.pct != null ? ev.pct : state.lastPct", branch)
+
+    def test_pause_title_and_toast_use_book_percentage(self):
+        branch = self._run_done_branch()
+        self.assertGreaterEqual(
+            branch.count("Приостановлено на ${pctNow}%"),
+            2,
+            "заголовок и toast паузы должны использовать pctNow",
+        )
+        self.assertIn('$("tel-title").textContent', branch)
+        self.assertIn('showToast(`Приостановлено на ${pctNow}%`', branch)
+
+    def test_stopped_branch_updates_queue_item_pct(self):
+        branch = self._run_done_branch()
+        self.assertIn("ev.stopped", branch)
+        for field in ("item_pct", "checkpoint_pct", "progress_pct"):
+            self.assertIn(field, branch)
+
+    def test_restore_resume_payload_uses_book_pct_keys(self):
+        self.assertIn("BOOK_PCT_KEYS", self.progress_js)
+        fn = self._function_slice("restoreResumePayload")
+        self.assertIn("hasBookPctField(p)", fn)
+        self.assertIn("resolveBookPct(p", fn)
+        # Процент чекпоинта не должен подменяться на 1%.
+        self.assertNotRegex(fn, r"targetPct\s*=\s*1\b")
+
+    def test_successful_run_done_still_shows_100_percent(self):
+        branch = self._run_done_branch()
+        self.assertIn("!ev.stopped", branch)
+        self.assertRegex(
+            branch,
+            r"ev\.stopped\s*\?\s*`\$\{pctNow\}%`\s*:\s*\"100%\"",
+            "при успешном завершении прогресс/процент должны быть 100%",
+        )
+
+
+class AuthorPlaceholderNormalizationTests(unittest.TestCase):
+    """normalizeAuthorDisplay: повторённые placeholder-токены -> «Без автора»."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.utils_path = STUDIO_DIR / "frontend" / "js" / "utils.js"
+        cls.utils_js = cls.utils_path.read_text(encoding="utf-8")
+
+    def test_utils_source_contains_placeholder_set_and_all_tokens_logic(self):
+        self.assertIn("AUTHOR_PLACEHOLDER_PHRASES", self.utils_js)
+        self.assertIn("AUTHOR_PLACEHOLDER_TOKENS", self.utils_js)
+        for token in ('"unknown"', '"неизвестен"', '"n/a"', '"none"', '"без автора"'):
+            self.assertIn(token, self.utils_js)
+        fn_start = self.utils_js.find("export function normalizeAuthorDisplay")
+        self.assertGreater(fn_start, 0)
+        fn = self.utils_js[fn_start:fn_start + 1400]
+        self.assertIn("replace(/\\s+/g", fn)
+        self.assertIn("AUTHOR_PLACEHOLDER_TOKENS.has", fn)
+        self.assertRegex(fn, r"tokens\.every\s*\(")
+        self.assertIn('return "Без автора"', fn)
+        self.assertIn("return clean;", fn)
+
+    @unittest.skipUnless(NODE, "Node.js недоступен — JS-проверка автора пропущена")
+    def test_normalize_author_display_in_node(self):
+        script = r"""
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.env.UTILS_PATH).href);
+const f = mod.normalizeAuthorDisplay;
+const cases = [
+  ["", "Без автора"],
+  ["   ", "Без автора"],
+  [null, "Без автора"],
+  [undefined, "Без автора"],
+  ["Unknown Unknown", "Без автора"],
+  ["Unknown Unknown Unknown", "Без автора"],
+  ["Неизвестен Неизвестен", "Без автора"],
+  ["неизвестно, неизвестно.", "Без автора"],
+  ["N/A n/a", "Без автора"],
+  ["none none", "Без автора"],
+  ["Без автора Без автора", "Без автора"],
+  ["  Иван   Петров  ", "Иван Петров"],
+  ["Unknown Иван", "Unknown Иван"],
+  ["Иван Петров", "Иван Петров"],
+  ["Лев Толстой", "Лев Толстой"],
+];
+for (const [input, expected] of cases) {
+  const actual = f(input);
+  if (actual !== expected) {
+    console.error(`FAIL ${JSON.stringify(input)}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+    process.exit(1);
+  }
+}
+console.log("author_normalize: ok");
+"""
+        env = dict(os.environ, UTILS_PATH=str(self.utils_path))
+        proc = subprocess.run(
+            [NODE, "--input-type=module", "-e", script],
+            cwd=str(ROOT_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        self.assertIn("author_normalize: ok", proc.stdout)
 
 
 @unittest.skipUnless(NODE and CASES.is_file(), "Node.js недоступен — JS-проверка дат пропущена")

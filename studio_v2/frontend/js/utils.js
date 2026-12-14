@@ -135,12 +135,54 @@ export function formatShortModelName(raw) {
   return tail.length > 22 ? tail.slice(0, 20) + "…" : tail;
 }
 
+const AUTHOR_PLACEHOLDER_PHRASES = new Set([
+  "unknown",
+  "неизвестен",
+  "неизвестно",
+  "неизвестный",
+  "неизвестная",
+  "неизвестный автор",
+  "неизвестно кто",
+  "n/a",
+  "na",
+  "none",
+  "null",
+  "без автора",
+  "-",
+  "—",
+  "–",
+]);
+
+const AUTHOR_PLACEHOLDER_TOKENS = new Set([
+  "unknown",
+  "неизвестен",
+  "неизвестно",
+  "неизвестный",
+  "неизвестная",
+  "неизвестное",
+  "неизвестные",
+  "n/a",
+  "na",
+  "none",
+  "null",
+  "без",
+  "автора",
+  "-",
+  "—",
+  "–",
+]);
+
 export function normalizeAuthorDisplay(author) {
-  const clean = String(author == null ? "" : author).trim();
+  const clean = String(author == null ? "" : author).replace(/\s+/g, " ").trim();
   if (!clean) return "Без автора";
-  if (/^(unknown|неизвестен|неизвестно|неизвестный автор|n\/a|none|-)$/i.test(clean)) {
-    return "Без автора";
-  }
+  const lower = clean.toLowerCase();
+  if (AUTHOR_PLACEHOLDER_PHRASES.has(lower)) return "Без автора";
+  const tokens = lower
+    .split(/[\s,;()"'«»]+/)
+    .map((t) => t.replace(/^[.:!?_\[\]{}]+|[.:!?_\[\]{}]+$/g, ""))
+    .filter(Boolean);
+  if (!tokens.length) return "Без автора";
+  if (tokens.every((t) => AUTHOR_PLACEHOLDER_TOKENS.has(t))) return "Без автора";
   return clean;
 }
 

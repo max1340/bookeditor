@@ -1159,9 +1159,12 @@ export function buildBookStatsFromLibraryEntry(e) {
   const pen = Number(e.pending_review_count || 0);
   const rej = Number(e.rejected_count || 0);
   const totEd = Number(e.edits_total || (acc + pen + rej));
+  const authorDisplay = e.author_display || e.book_author_display || e.author || "";
   return {
     book_title: e.title || "Книга",
     book_author: e.author || "",
+    book_author_display: authorDisplay,
+    author_display: authorDisplay,
     status: e.status || "done",
     elapsed_sec: Number(e.elapsed_sec || 0),
     finished_at: Number(e.finished_at || e.updated_at || 0),
@@ -1233,7 +1236,7 @@ export function renderBookStatsModal(s) {
   if (!s) return;
   const u = s.ai_usage && typeof s.ai_usage === "object" ? s.ai_usage : null;
   const authorDisplay = normalizeAuthorDisplay(
-    s.book_author_display || s.author_display || s.book_author
+    s.book_author_display || s.author_display || s.book_author || s.author
   );
   const subParts = [s.book_title || "Книга", authorDisplay];
   if (s.finished_at) subParts.push(formatLibDate(s.finished_at));
@@ -1255,7 +1258,7 @@ export function renderBookStatsModal(s) {
   const tokSub = hasTokens && Number(u.requests || 0) > 0 ? `${u.requests} запр.` : (s.used_ai ? "0 запр." : "без ИИ");
   const edTotal = Number(s.edits_total || 0);
   const edSub = edTotal > 0
-    ? `${s.accepted_count} принт. · ${s.rejected_count} откл.${s.pending_count ? ` · ${s.pending_count} пров.` : ""}`
+    ? `${formatSpacedInt(s.accepted_count)} принт. · ${formatSpacedInt(s.rejected_count)} откл.${s.pending_count ? ` · ${formatSpacedInt(s.pending_count)} пров.` : ""}`
     : "без правок";
 
   $("bstat-kpi-grid").innerHTML = [
@@ -1267,7 +1270,7 @@ export function renderBookStatsModal(s) {
     <div class="bstat-kpi">
       <span class="bstat-kpi-lbl">${escapeHtml(lbl)}</span>
       <span class="bstat-kpi-val tabular" title="${escapeHtml(val)}">${escapeHtml(val)}</span>
-      <span class="bstat-kpi-sub">${escapeHtml(sub)}</span>
+      <span class="bstat-kpi-sub" title="${escapeHtml(sub)}">${escapeHtml(sub)}</span>
     </div>
   `).join("");
 
