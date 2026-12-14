@@ -692,3 +692,13 @@
   font-weight: 700;
 }
 
+/* Resume: этапы и галочки применяются одномоментно, без «перекручивания» анимаций */
+.is-resumed-instant .step-pill,
+.is-resumed-instant .step-node,
+.is-resumed-instant .step-line,
+.is-resumed-instant .proc-step-item,
+.is-resumed-instant .proc-step-dot {
+transition: none !important;
+animation: none !important;
+}
+

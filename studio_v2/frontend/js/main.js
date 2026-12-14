@@ -4,9 +4,9 @@
 import { $, state } from "./state.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeDateMs, pluralRu } from "./utils.js";
 import { api } from "./api.js";
-import { pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, tickRunClock, updateCounters } from "./progress.js";
+import { applyCompletedStages, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
-import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, getActiveBookStats, handleRunClick, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
+import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
 
 export function applyPreset(presetId, syncCheckboxes = true) {
@@ -151,15 +151,23 @@ export function renderLibraryCardHtml(e) {
 
   const badges = [];
   if (e.status === "done") {
-    badges.push('<span class="lib-status-pill is-done">Готово</span>');
+    if (pendingN > 0) {
+      badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
+    } else {
+      badges.push('<span class="lib-status-pill is-done">✓ Готово</span>');
+    }
   } else if (e.status === "error") {
     badges.push('<span class="lib-status-pill is-err">Ошибка</span>');
+    if (pendingN > 0) {
+      badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
+    }
   } else {
     badges.push(`<span class="lib-status-pill is-warn">На паузе · ${pct}%</span>`);
+    if (pendingN > 0) {
+      badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
+    }
   }
-  if (pendingN > 0) {
-    badges.push(`<span class="lib-status-pill is-warn">Проверьте: ${pendingN}</span>`);
-  } else if (acceptedN > 0) {
+  if (pendingN === 0 && acceptedN > 0) {
     badges.push(`<span class="lib-status-pill">Правок: ${acceptedN}</span>`);
   }
   if (e.backup_exists) {
@@ -203,12 +211,16 @@ export function renderLibraryCardHtml(e) {
         <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="open" aria-label="${escapeHtml(openLabel)}">${escapeHtml(openLabel)}</button>
         <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">Папка книги</button>
         <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги" aria-label="Открыть файл книги">Файл</button>
-        <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки" title="Статистика обработки">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки книги" title="Статистика обработки книги">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
           </svg>
         </button>
-        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove" aria-label="Убрать с полки" title="Убрать с полки (файлы на диске не удаляются)">×</button>
+        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove" aria-label="Убрать книгу с полки" title="Убрать с полки (файлы на диске не удаляются)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
       </div>
     </article>
   `;
@@ -337,6 +349,7 @@ export async function openLibraryBook(entryId) {
   renderQueue();
   if (res.preview && res.preview.ok) {
     applyPreviewPayload(res.preview);
+    syncResumePreviewDisplay(res.preview, res.preview.id || res.active_id || state.activeId);
   } else {
     clearPreview(false);
   }
@@ -365,7 +378,11 @@ export function updateWorkspaceVisibility() {
     mode = "review";
   }
 
-  $("workspace-empty-hero").classList.toggle("hidden", mode !== "empty");
+  const heroBox = $("workspace-empty-hero");
+  if (heroBox) {
+    heroBox.classList.toggle("has-queue", state.queue.length > 0);
+    heroBox.classList.toggle("hidden", mode !== "empty");
+  }
   $("workspace-processing").classList.toggle("hidden", mode !== "processing");
   $("workspace-result").classList.toggle("hidden", mode !== "result");
   $("workspace-active").classList.toggle("hidden", mode !== "review");
@@ -550,8 +567,10 @@ export async function triggerPickFiles() {
     state.queue = res.queue || [];
     state.activeId = res.active_id;
     renderQueue();
-    if (res.preview && res.preview.ok) applyPreviewPayload(res.preview);
-    else clearPreview(false);
+    if (res.preview && res.preview.ok) {
+      applyPreviewPayload(res.preview);
+      syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
+    } else clearPreview(false);
     showToast(`Добавлено книг: ${res.added}`, "ok");
   }
 }
@@ -568,8 +587,10 @@ export async function triggerPickFolder() {
     state.queue = res.queue || [];
     state.activeId = res.active_id;
     renderQueue();
-    if (res.preview && res.preview.ok) applyPreviewPayload(res.preview);
-    else if (res.added > 0) clearPreview(false);
+    if (res.preview && res.preview.ok) {
+      applyPreviewPayload(res.preview);
+      syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
+    } else if (res.added > 0) clearPreview(false);
     if (res.added > 0) showToast(`Добавлено из папки: ${res.added}`, "ok");
     else showToast("Поддерживаемых книг в папке не найдено", "warn");
   }
@@ -660,6 +681,10 @@ export function bindEvents() {
         state.models = res.models || state.models;
         if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
         if (res.active_pricing) state.activePricing = res.active_pricing;
+        state.openrouterProvider = String((state.settings && state.settings.openrouter_provider) || "").trim().toLowerCase();
+        state.openrouterProviderName = String((state.settings && state.settings.openrouter_provider_name) || "");
+        state.openrouterAllowFallbacks = Boolean(state.settings && state.settings.openrouter_allow_fallbacks);
+        if (pid === "openrouter" && modelId) loadOpenRouterEndpoints(modelId, false);
         toggleModelSwitcher(false);
         renderHeaderAiStatus();
         showToast(`Выбрана модель: ${formatShortModelName(modelId)}`, "ok");
@@ -834,6 +859,21 @@ export function bindEvents() {
       renderSettingsModelOptions();
     });
   }
+  if ($("set-or-provider")) {
+    $("set-or-provider").addEventListener("change", (e) => {
+      setOpenRouterProvider(e.target.value || "");
+    });
+  }
+  if ($("set-or-allow-fallbacks")) {
+    $("set-or-allow-fallbacks").addEventListener("change", (e) => {
+      setOpenRouterAllowFallbacks(Boolean(e.target.checked));
+    });
+  }
+  if ($("btn-refresh-or-providers")) {
+    $("btn-refresh-or-providers").addEventListener("click", () => {
+      refreshOpenRouterProviders();
+    });
+  }
   const setContentEl = document.querySelector("#modal-settings .settings-content");
   if (setContentEl) {
     setContentEl.addEventListener("scroll", () => {
@@ -882,6 +922,13 @@ export function bindEvents() {
     $("set-dict-auto-search").addEventListener("input", (e) => {
       state.settingsDictAutoQuery = e.target.value || "";
       renderAutoDictPills();
+    });
+  }
+  if ($("set-dict-auto")) {
+    $("set-dict-auto").addEventListener("click", (e) => {
+      const rm = e.target.closest("[data-auto-rm]");
+      if (!rm) return;
+      excludeAutoDictTerm(rm.dataset.autoRm);
     });
   }
   if ($("btn-dict-auto-reset")) {
@@ -1321,7 +1368,10 @@ export function bindEvents() {
       const sc = btn.dataset.bookScope;
       if (sc === "all" && state.activePreview && state.activePreview.compare_is_light && !state.running && api() && state.activeId) {
         const full = await api().select_item(state.activeId);
-        if (full && full.ok) applyPreviewPayload(full);
+        if (full && full.ok) {
+          applyPreviewPayload(full);
+          syncResumePreviewDisplay(full, state.activeId);
+        }
       }
       setBookScope(sc);
     });
@@ -1339,7 +1389,10 @@ export function bindEvents() {
         }
         if (state.activePreview && state.activePreview.compare_is_light && api() && state.activeId) {
           const full = await api().select_item(state.activeId);
-          if (full && full.ok) applyPreviewPayload(full);
+          if (full && full.ok) {
+            applyPreviewPayload(full);
+            syncResumePreviewDisplay(full, state.activeId);
+          }
         }
         setBookScope("all");
       }
@@ -1513,6 +1566,9 @@ export async function bootstrap() {
   state.connection = init.connection || state.connection;
   state.quickProvider = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
   state.editingProvider = state.quickProvider;
+  state.openrouterProvider = String((state.settings && state.settings.openrouter_provider) || "").trim().toLowerCase();
+  state.openrouterProviderName = String((state.settings && state.settings.openrouter_provider_name) || "");
+  state.openrouterAllowFallbacks = Boolean(state.settings && state.settings.openrouter_allow_fallbacks);
   state.queue = init.queue || [];
   state.library = Array.isArray(init.library) ? init.library : [];
   state.activeId = init.active_id || null;
@@ -1532,6 +1588,37 @@ export async function bootstrap() {
   renderModelSwitcher();
   renderQueue();
   syncIdleStepper();
+  const resumeItemLoose = (x) => Boolean(x && (
+    x.resumed === true
+    || (Array.isArray(x.completed_stages) && x.completed_stages.length > 0)
+    || Number(x.resume_pct || 0) > 0
+    || (x.has_checkpoint && Number(x.checkpoint_pct || 0) > 0)
+  ));
+  const resumeQueueItem = state.queue.find((x) => x && x.id === state.activeId && resumeItemLoose(x))
+    || state.queue.find(resumeItemLoose);
+  if (resumeQueueItem) {
+    applyCompletedStages(resumeQueueItem.completed_stages || []);
+    restoreResumePayload({
+      item_id: resumeQueueItem.id,
+      resumed: true,
+      completed_stages: resumeQueueItem.completed_stages || [],
+      resume_pct: resumeQueueItem.resume_pct != null
+        ? resumeQueueItem.resume_pct
+        : (resumeQueueItem.checkpoint_pct != null ? resumeQueueItem.checkpoint_pct : 0),
+      current_batch: resumeQueueItem.current_batch,
+      total_batches: Number(resumeQueueItem.checkpoint_total || 0) > 0
+        ? resumeQueueItem.checkpoint_total
+        : undefined,
+      completed_batches: resumeQueueItem.checkpoint_completed,
+      usage: resumeQueueItem.ai_usage || undefined,
+    }, {
+      itemId: resumeQueueItem.id,
+      skipStages: true,
+      skipEdits: true,
+      resetPhrase: true,
+    });
+    updateRunButtonLabel();
+  }
   setPollRate(750);
 
   // Автопроверка подключения при старте (если включена и есть URL)

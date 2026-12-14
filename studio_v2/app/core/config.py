@@ -14,7 +14,7 @@ from . import library as lib_store
 from .providers import catalog as aip
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.3.9"
+APP_VERSION = "2.4.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -32,6 +32,9 @@ DEFAULT_SETTINGS_V2 = {
     "base_url": DEFAULT_BASE_URL,
     "api_key": "",
     "model": "",
+    "openrouter_provider": "",
+    "openrouter_provider_name": "",
+    "openrouter_allow_fallbacks": False,
     "use_ai": True,
     "timeout": 120,
     "batch_size": 25,
@@ -47,6 +50,21 @@ DEFAULT_SETTINGS_V2 = {
     "check_updates_on_start": True,
     "ai_arbiter_enabled": True,
 }
+
+
+def _coerce_bool(raw_val, default: bool = False) -> bool:
+    """Мягко приводит значение к bool, не падая на мусоре."""
+    if isinstance(raw_val, bool):
+        return raw_val
+    if isinstance(raw_val, (int, float)):
+        return bool(raw_val)
+    if isinstance(raw_val, str):
+        s = raw_val.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off", ""):
+            return False
+    return default
 
 
 def get_user_settings_path(legacy_dir: Path | None = None) -> Path:
@@ -144,6 +162,22 @@ class SettingsStoreV2:
         out["base_url"] = providers_clean[active_pid]["base_url"]
         out["api_key"] = providers_clean[active_pid]["api_key"]
         out["model"] = providers_clean[active_pid]["model"]
+
+        # Выбор провайдера-хоста OpenRouter (tag эндпоинта; "" = «Авто»)
+        raw_or_tag = raw.get("openrouter_provider")
+        if raw_or_tag is None:
+            out["openrouter_provider"] = ""
+        elif isinstance(raw_or_tag, str):
+            out["openrouter_provider"] = raw_or_tag.strip().lower()
+        else:
+            out["openrouter_provider"] = ""
+        raw_or_name = raw.get("openrouter_provider_name")
+        if isinstance(raw_or_name, str):
+            out["openrouter_provider_name"] = raw_or_name.strip()
+        else:
+            out["openrouter_provider_name"] = ""
+        if "openrouter_allow_fallbacks" in raw:
+            out["openrouter_allow_fallbacks"] = _coerce_bool(raw.get("openrouter_allow_fallbacks"), False)
 
         if "use_ai" in raw:
             out["use_ai"] = bool(raw.get("use_ai"))

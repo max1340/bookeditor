@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from app.core.providers import openrouter_endpoints
+
 Handler = Callable[..., dict]
 
 
@@ -60,6 +62,46 @@ def _system_info(service, p, body, q):
     return service.get_system_info()
 
 
+def _resolve_openrouter_api_key(service) -> str:
+    """Ключ OpenRouter из настроек сервиса (providers.openrouter.api_key или api_key)."""
+    settings = getattr(service, "_settings", None)
+    if isinstance(settings, dict):
+        providers = settings.get("providers")
+        if isinstance(providers, dict):
+            slot = providers.get("openrouter")
+            if isinstance(slot, dict):
+                key = str(slot.get("api_key") or "").strip()
+                if key:
+                    return key
+        key = str(settings.get("api_key") or "").strip()
+        if key:
+            return key
+    return ""
+
+
+@route("GET", r"/api/openrouter/endpoints")
+def _openrouter_model_endpoints(service, p, body, q):
+    query = q if isinstance(q, dict) else {}
+    model = str(query.get("model") or "").strip()
+    if not model:
+        return 400, {"ok": False, "message": "Не указана модель: используйте ?model=author/slug"}
+    refresh_raw = str(query.get("refresh") or "").strip().lower()
+    force_refresh = refresh_raw in ("1", "true", "yes", "on")
+    try:
+        result = openrouter_endpoints.fetch_openrouter_endpoints(
+            model,
+            api_key=_resolve_openrouter_api_key(service),
+            force_refresh=force_refresh,
+        )
+    except openrouter_endpoints.OpenRouterEndpointsError as exc:
+        return exc.status_code, {"ok": False, "message": exc.message}
+    except Exception as exc:
+        return 502, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+    payload = {"ok": True}
+    payload.update(result)
+    return payload
+
+
 @route("POST", r"/api/settings")
 def _save_settings(service, p, body, q):
     b = _body_dict(body)
@@ -99,6 +141,15 @@ def _test_connection(service, p, body, q):
 def _dict_book(service, p, body, q):
     b = _body_dict(body)
     return service.get_book_dictionary(str(b.get("item_id") or ""))
+
+
+@route("POST", r"/api/book/auto-terms/exclude")
+def _exclude_auto_term(service, p, body, q):
+    b = _body_dict(body)
+    return service.exclude_book_auto_term(
+        str(b.get("term") or ""),
+        str(b.get("item_id") or ""),
+    )
 
 
 @route("POST", r"/api/dictionary/custom")
@@ -364,6 +415,13 @@ def dispatch(service, method: str, path: str, body: Any = None, query: dict | No
                 result = fn(service, match.groupdict(), body, query or {})
             except Exception as exc:  # прежний RPC отдавал dict с ok=False
                 return 500, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+            if (
+                isinstance(result, tuple)
+                and len(result) == 2
+                and isinstance(result[0], int)
+                and isinstance(result[1], dict)
+            ):
+                return result
             if isinstance(result, dict):
                 return 200, result
             return 200, {"ok": True, "result": result}

@@ -106,18 +106,12 @@
   box-shadow: var(--shadow-xs);
 }
 .q-card.is-selected {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  border: 1.5px solid var(--accent);
+  box-shadow: var(--shadow-xs);
 }
 .q-card.is-selected::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
+  content: none;
+  display: none;
 }
 .q-top {
   display: flex;
@@ -199,6 +193,11 @@
 .q-status.is-done {
   background: var(--ok-bg);
   color: var(--ok);
+}
+.q-status.is-review {
+  background: var(--review-bg);
+  color: var(--review);
+  border: 1px solid var(--review-border);
 }
 .q-status.is-error {
   background: var(--err-bg);

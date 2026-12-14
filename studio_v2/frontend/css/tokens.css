@@ -67,6 +67,12 @@
   --warn-border: #FDE68A;
   --warn-dot: #D97706;
 
+  /* Приглушённый тёплый статус «нужно проверить» (без яркого жёлтого) */
+  --review: #5B5145;
+  --review-bg: #F4F0E8;
+  --review-border: #E3DACB;
+  --review-dot: #8B7A63;
+
   --err: #991B1B;
   --err-bg: #FEF2F2;
   --err-border: #FECACA;

@@ -343,6 +343,18 @@ _RU_SUFFIXES = (
     "ем", "ишь", "ешь", "ите", "ете",
 )
 
+# Граммемы pymorphy3, обозначающие имена собственные
+_PROPER_GRAMMEMES: frozenset[str] = frozenset({"Name", "Surn", "Patr", "Geox", "Orgn"})
+
+# Падежные окончания для группировки вымышленных/иностранных имён вне словаря
+_RU_CASE_ENDINGS: frozenset[str] = frozenset({
+    "", "а", "я", "у", "ю", "ом", "ем", "ой", "ей", "е", "и", "ы",
+    "ов", "ев", "ам", "ям", "ами", "ями", "ах", "ях", "ь", "й",
+})
+
+# Связка между двумя именами в конструкции «Имя и Имя» / «Имя Имя»
+_NAME_COMBO_GAP_RE = re.compile(r"^[\s-]*(?:[а-яё]{1,3}[\s-]+)?[\s-]*$", re.IGNORECASE)
+
 
 def levenshtein(a: str, b: str) -> int:
     """Расстояние Левенштейна между двумя строками."""
@@ -508,6 +520,36 @@ class RussianMorph:
                 forms.add(stem + suf)
         return frozenset(forms)
 
+    @lru_cache(maxsize=8192)
+    def known_proper_lemma(self, word: str) -> str | None:
+        """Нормальная форма слова, если pymorphy3 знает его как имя собственное."""
+        clean = str(word or "").strip().lower()
+        if not clean or self._analyzer is None:
+            return None
+        try:
+            for p in self._analyzer.parse(clean):
+                if not getattr(p, "is_known", False):
+                    continue
+                if set(getattr(p.tag, "grammemes", ())) & _PROPER_GRAMMEMES:
+                    return str(p.normal_form or "")
+        except Exception:
+            pass
+        return None
+
+    @lru_cache(maxsize=8192)
+    def known_lemma(self, word: str) -> str | None:
+        """Нормальная форма по первому реальному (словарному) разбору pymorphy3."""
+        clean = str(word or "").strip().lower()
+        if not clean or self._analyzer is None:
+            return None
+        try:
+            for p in self._analyzer.parse(clean):
+                if getattr(p, "is_known", False) and p.normal_form:
+                    return str(p.normal_form)
+        except Exception:
+            pass
+        return None
+
     def same_lemma_diff_form(self, w1: str, w2: str) -> bool:
         """True, если w1 и w2 — разные грамматические формы одного слова (не ё/е)."""
         n1, n2 = _norm_yo(w1), _norm_yo(w2)
@@ -596,6 +638,78 @@ def _expand_protected_token(word: str, morph: RussianMorph) -> set[str]:
     return forms
 
 
+def _same_declension_form(a: str, b: str) -> bool:
+    """True, если две словоформы похожи на склонения одного имени (общая основа + окончание)."""
+    if not a or not b or a == b:
+        return False
+    if abs(len(a) - len(b)) > 3:
+        return False
+    pref = _common_prefix_len(a, b)
+    if pref < 3:
+        return False
+    tail_a = a[pref:]
+    tail_b = b[pref:]
+    if tail_a not in _RU_CASE_ENDINGS or tail_b not in _RU_CASE_ENDINGS:
+        return False
+    # Короткая основа (3 буквы) допустима только если одна из форм — именительная (без окончания)
+    if pref == 3 and tail_a and tail_b:
+        return False
+    return True
+
+
+def _nominative_rank(low: str) -> int:
+    """Условный ранг «именительности» окончания: меньше — вероятнее именительный падеж."""
+    if not low:
+        return 3
+    if low.endswith(("й", "ь")) or low[-1] not in "аяоеиыуею":
+        return 0  # нулевое окончание / -й / -ь
+    if low.endswith(("а", "я", "о", "е")):
+        return 1
+    return 2  # -у / -ю / -ы / -и
+
+
+def _heuristic_surface_score(item: tuple[str, int]) -> tuple[int, int, int, str]:
+    """Ключ выбора канонической формы: короче, ближе к именительному падежу, чаще."""
+    s, cnt = item
+    low = _norm_yo(s.lower())
+    return (len(low), _nominative_rank(low), -cnt, low)
+
+
+def _group_canonical_display(group: dict[str, Any]) -> str:
+    """Каноническая форма имени (именительный падеж, ед. ч.) для группы словоформ."""
+    surfaces: Counter[str] = group["surfaces"]
+    if group["proper"] and group["raw_lemmas"]:
+        raw_lemma = max(group["raw_lemmas"].items(), key=lambda kv: (kv[1], kv[0]))[0]
+        lemma_norm = _norm_yo(str(raw_lemma).lower())
+        matching = [s for s in surfaces if _norm_yo(s.lower()) == lemma_norm]
+        if matching:
+            return max(matching, key=lambda s: (surfaces[s], s))
+        raw_lemma = str(raw_lemma)
+        return raw_lemma[:1].upper() + raw_lemma[1:]
+    return min(surfaces.items(), key=_heuristic_surface_score)[0]
+
+
+def _group_hits_lowercase(
+    group: dict[str, Any],
+    lowercase_forms: set[str],
+    morph: RussianMorph,
+) -> bool:
+    """True, если словарно-нарицательная группа встречается в книге в нижнем регистре."""
+    if not lowercase_forms:
+        return False
+    probe: set[str] = set()
+    lemma_name = str(group.get("lemma_name") or "")
+    if lemma_name:
+        probe.add(_norm_yo(lemma_name.lower()))
+    for surf in group["surfaces"]:
+        ns = _norm_yo(surf.lower())
+        probe.add(ns)
+        if morph.has_dictionary:
+            probe.update(morph.all_forms_of(ns))
+    probe.discard("")
+    return bool(probe & lowercase_forms)
+
+
 def extract_book_proper_nouns(
     paragraphs: list[str],
     user_terms: list[str] | None = None,
@@ -603,15 +717,46 @@ def extract_book_proper_nouns(
 ) -> tuple[set[str], list[str]]:
     """Строит (набор_защищённых_словоформ, список_канонических_имён) по книге и пользовательскому словарю."""
     m = morph or _DEFAULT_MORPH
-    lemma_to_surface: dict[str, Counter[str]] = {}
-    lemma_mid_counts: Counter[str] = Counter()
-    lemma_all_cap_counts: Counter[str] = Counter()
+    records: list[dict[str, Any]] = []
+    lowercase_forms: set[str] = set()
+    unknown_norms: set[str] = set()
 
     for p in paragraphs or []:
         if not p:
             continue
-        for match in _CAP_WORD_RE.finditer(p):
-            tok = match.group(1)
+        # Нижний регистр — доказательство нарицательности словарного слова
+        for wm in _WORD_RE.finditer(p):
+            wtok = wm.group(0)
+            if wtok and wtok[0].islower():
+                lowercase_forms.add(_norm_yo(wtok.lower()))
+
+        cap_matches = list(_CAP_WORD_RE.finditer(p))
+        if not cap_matches:
+            continue
+        mid_flags = [_is_mid_sentence_cap(p, cm.start(1)) for cm in cap_matches]
+        combo_flags = [False] * len(cap_matches)
+        for idx, cm in enumerate(cap_matches):
+            if mid_flags[idx]:
+                continue
+            tok_low = cm.group(1).lower()
+            if tok_low in _PROPER_NOUN_STOPWORDS or _norm_yo(tok_low) in _PROPER_NOUN_STOPWORDS:
+                continue
+            for nb in (idx - 1, idx + 1):
+                if nb < 0 or nb >= len(cap_matches) or not mid_flags[nb]:
+                    continue
+                nb_low = cap_matches[nb].group(1).lower()
+                if nb_low in _PROPER_NOUN_STOPWORDS or _norm_yo(nb_low) in _PROPER_NOUN_STOPWORDS:
+                    continue
+                if nb < idx:
+                    gap = p[cap_matches[nb].end(1): cm.start(1)]
+                else:
+                    gap = p[cm.end(1): cap_matches[nb].start(1)]
+                if _NAME_COMBO_GAP_RE.fullmatch(gap):
+                    combo_flags[idx] = True
+                    break
+
+        for idx, cm in enumerate(cap_matches):
+            tok = cm.group(1)
             if len(tok) < 2 or tok.isdigit():
                 continue
             low = tok.lower()
@@ -622,37 +767,179 @@ def extract_book_proper_nouns(
                 pos_set = m.pos_tags(low)
                 if pos_set and pos_set.issubset(_NON_PROPER_POS):
                     continue
-            nfs = m.normal_forms(low) if m.has_dictionary else frozenset([norm_low])
-            keys = sorted(nfs) if nfs else [norm_low]
-            # Обновляем счётчики по всем нормальным формам слова (связывает "Велес" в начале и "Велеса" в середине)
-            primary_key = keys[0]
-            for k in keys:
-                lemma_all_cap_counts[k] += 1
-            if _is_mid_sentence_cap(p, match.start(1)):
-                for k in keys:
-                    lemma_mid_counts[k] += 1
-                    lemma_to_surface.setdefault(k, Counter())[tok] += 1
-                if primary_key not in keys:
-                    lemma_to_surface.setdefault(primary_key, Counter())[tok] += 1
+
+            proper_lemma = m.known_proper_lemma(low) if m.has_dictionary else None
+            common_lemma = None
+            if proper_lemma is None and m.has_dictionary and m.is_known(low):
+                common_lemma = m.known_lemma(low)
+            if proper_lemma:
+                rec_kind = "proper"
+                lemma_raw = proper_lemma
+                rec_key: str | None = "lemma:" + _norm_yo(proper_lemma)
+            elif common_lemma:
+                rec_kind = "common"
+                lemma_raw = common_lemma
+                rec_key = "lemma:" + _norm_yo(common_lemma)
+            else:
+                rec_kind = "unknown"
+                lemma_raw = None
+                rec_key = None
+                unknown_norms.add(norm_low)
+
+            records.append({
+                "surface": tok,
+                "norm": norm_low,
+                "key": rec_key,
+                "kind": rec_kind,
+                "lemma_raw": lemma_raw,
+                "mid": bool(mid_flags[idx]),
+                "combo": bool(combo_flags[idx]) and not bool(mid_flags[idx]),
+            })
+
+    # Неизвестные словарю формы объединяем по общей основе и русским падежным окончаниям
+    parent: dict[str, str] = {s: s for s in unknown_norms}
+
+    def _find(x: str) -> str:
+        root = x
+        while parent[root] != root:
+            root = parent[root]
+        while parent[x] != root:
+            parent[x], x = root, parent[x]
+        return root
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    buckets: dict[str, list[str]] = {}
+    for s in unknown_norms:
+        if len(s) >= 3:
+            buckets.setdefault(s[:3], []).append(s)
+    for bucket in buckets.values():
+        bucket.sort()
+        for i in range(len(bucket)):
+            for j in range(i + 1, len(bucket)):
+                if _same_declension_form(bucket[i], bucket[j]):
+                    _union(bucket[i], bucket[j])
+
+    components: dict[str, list[str]] = {}
+    for s in unknown_norms:
+        components.setdefault(_find(s), []).append(s)
+
+    proper_keys_by_lemma: dict[str, str] = {}
+    for rec in records:
+        if rec["kind"] == "proper" and rec["key"]:
+            proper_keys_by_lemma[rec["key"].split(":", 1)[1]] = rec["key"]
+    proper_bucket: dict[str, list[str]] = {}
+    for lemma_norm in proper_keys_by_lemma:
+        proper_bucket.setdefault(lemma_norm[:3], []).append(lemma_norm)
+
+    unknown_group_key: dict[str, str] = {}
+    for comp_surfaces in components.values():
+        target_key: str | None = None
+        best_pref = -1
+        for surf in comp_surfaces:
+            if len(surf) < 3:
+                continue
+            for lemma_norm in proper_bucket.get(surf[:3], []):
+                if _same_declension_form(surf, lemma_norm):
+                    pref = _common_prefix_len(surf, lemma_norm)
+                    if pref > best_pref:
+                        best_pref = pref
+                        target_key = proper_keys_by_lemma[lemma_norm]
+        if target_key is None:
+            target_key = "heur:" + min(comp_surfaces)
+        for surf in comp_surfaces:
+            unknown_group_key[surf] = target_key
+
+    groups: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        key = rec["key"] or unknown_group_key.get(rec["norm"])
+        if not key:
+            continue
+        g = groups.get(key)
+        if g is None:
+            g = {
+                "surfaces": Counter(),
+                "raw_lemmas": Counter(),
+                "total": 0,
+                "mid": 0,
+                "evidence": 0,
+                "proper": False,
+                "unknown": False,
+                "lemma_name": "",
+            }
+            groups[key] = g
+        g["surfaces"][rec["surface"]] += 1
+        if rec["lemma_raw"]:
+            g["raw_lemmas"][rec["lemma_raw"]] += 1
+            g["lemma_name"] = _norm_yo(str(rec["lemma_raw"]))
+        g["total"] += 1
+        if rec["mid"]:
+            g["mid"] += 1
+        if rec["mid"] or rec["combo"]:
+            g["evidence"] += 1
+        if rec["kind"] == "proper":
+            g["proper"] = True
+        elif rec["kind"] == "unknown":
+            g["unknown"] = True
+
+    # Отсекаем обычные словарные слова, известные НЕ как имена, если они есть в нижнем регистре
+    filtered_groups: list[dict[str, Any]] = []
+    for g in groups.values():
+        if m.has_dictionary and not g["proper"] and not g["unknown"]:
+            if _group_hits_lowercase(g, lowercase_forms, m):
+                continue
+        filtered_groups.append(g)
+
+    # Позиционная проверка: начало абзаца/предложения/реплики само по себе — не доказательство имени
+    candidate_groups = [
+        g for g in filtered_groups
+        if g["evidence"] >= 2 or (g["evidence"] >= 1 and g["total"] >= 2)
+    ]
+
+    # Защита от OCR-опечаток: редкий кандидат (1–3 раза), отличающийся на 1 букву
+    # от высокочастотного имени этой же книги (в >= 5 раз чаще), исключается
+    display_by_id = {id(g): _group_canonical_display(g) for g in candidate_groups}
+    drop_ids: set[int] = set()
+    for g in candidate_groups:
+        if g["total"] > 3:
+            continue
+        rare_norm = _norm_yo(display_by_id[id(g)].lower())
+        if len(rare_norm) < 3:
+            continue
+        for other in candidate_groups:
+            if other is g or id(other) in drop_ids:
+                continue
+            if other["total"] < 5 or other["total"] < 5 * g["total"]:
+                continue
+            other_norm = _norm_yo(display_by_id[id(other)].lower())
+            if len(other_norm) < 3:
+                continue
+            if levenshtein(rare_norm, other_norm) == 1:
+                drop_ids.add(id(g))
+                break
+    kept_groups = [g for g in candidate_groups if id(g) not in drop_ids]
 
     protected: set[str] = set()
     canonical_scores: list[tuple[int, str]] = []
     seen_surf: set[str] = set()
 
-    for key, mid_cnt in lemma_mid_counts.items():
-        if _norm_yo(key) in _PROPER_NOUN_STOPWORDS:
-            continue
-        surf_counter = lemma_to_surface.get(key, Counter())
-        total_forms_cap = lemma_all_cap_counts.get(key, 0)
-        if mid_cnt >= 2 or (mid_cnt >= 1 and total_forms_cap >= 2):
-            best_surface = surf_counter.most_common(1)[0][0]
-            norm_surf = _norm_yo(best_surface.lower())
-            if norm_surf not in seen_surf:
-                seen_surf.add(norm_surf)
-                canonical_scores.append((mid_cnt + total_forms_cap, best_surface))
-            protected.update(_expand_protected_token(key, m))
-            for surf in surf_counter:
-                protected.update(_expand_protected_token(surf, m))
+    for g in kept_groups:
+        display = _group_canonical_display(g)
+        norm_display = _norm_yo(display.lower())
+        if norm_display and norm_display not in seen_surf:
+            seen_surf.add(norm_display)
+            canonical_scores.append((g["evidence"] + g["total"], display))
+        protected.update(_expand_protected_token(display, m))
+        for surf in g["surfaces"]:
+            protected.update(_expand_protected_token(surf, m))
+        for raw_lemma in g["raw_lemmas"]:
+            protected.update(_expand_protected_token(raw_lemma, m))
 
     # Также учитываем явно добавленные пользователем термины/имена
     custom_clean: list[str] = []
@@ -668,6 +955,88 @@ def extract_book_proper_nouns(
     canonical_scores.sort(key=lambda x: (-x[0], x[1].lower()))
     canonical_names = [name for _, name in canonical_scores[:60]]
     return protected, canonical_names
+
+
+def normalize_term_key(term: str) -> str:
+    """Канонический ключ термина для регистронезависимого сравнения (ё → е, пробелы)."""
+    return _norm_yo(" ".join(str(term or "").split()).strip().lower())
+
+
+def normalize_excluded_terms(terms: list[str] | None) -> list[str]:
+    """Уникальные очищенные термины пользователя без потери исходного написания."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in terms or []:
+        clean = " ".join(str(raw or "").split()).strip()
+        key = normalize_term_key(clean)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(clean)
+    return out
+
+
+def filter_auto_names(
+    canonical_names: list[str] | None,
+    excluded_terms: list[str] | None,
+    *,
+    user_terms: list[str] | None = None,
+) -> list[str]:
+    """Исключает из автословаря книги термины, удалённые пользователем."""
+    names = list(canonical_names or [])
+    excluded_keys = {
+        normalize_term_key(t) for t in (excluded_terms or []) if normalize_term_key(t)
+    }
+    if not excluded_keys:
+        return names
+    user_keys = {
+        normalize_term_key(t) for t in (user_terms or []) if normalize_term_key(t)
+    }
+    return [
+        name
+        for name in names
+        if normalize_term_key(name) not in excluded_keys
+        or normalize_term_key(name) in user_keys
+    ]
+
+
+def apply_excluded_auto_terms(
+    protected_forms: set[str] | None,
+    canonical_names: list[str] | None,
+    excluded_terms: list[str] | None,
+    *,
+    user_terms: list[str] | None = None,
+    morph: RussianMorph | None = None,
+) -> tuple[set[str], list[str]]:
+    """Убирает исключённые автотермины из промпт-списка и guard-набора словоформ."""
+    m = morph or _DEFAULT_MORPH
+    forms = set(protected_forms or set())
+    names = list(canonical_names or [])
+    excluded = normalize_excluded_terms(excluded_terms)
+    if not excluded:
+        return forms, names
+    user_keys = {
+        normalize_term_key(t) for t in (user_terms or []) if normalize_term_key(t)
+    }
+    excluded_keys = {normalize_term_key(t) for t in excluded}
+    kept_names = filter_auto_names(names, excluded, user_terms=user_terms)
+
+    removed_forms: set[str] = set()
+    for term in excluded:
+        if normalize_term_key(term) in user_keys:
+            continue
+        removed_forms.add(normalize_term_key(term))
+        parts = _WORD_RE.findall(term) or [term]
+        for part in parts:
+            removed_forms.update(_expand_protected_token(part, m))
+
+    kept_forms_guard: set[str] = set()
+    for name in kept_names:
+        parts = _WORD_RE.findall(name) or [name]
+        for part in parts:
+            kept_forms_guard.update(_expand_protected_token(part, m))
+    forms -= removed_forms - kept_forms_guard
+    return forms, kept_names
 
 
 def _extract_token_spans(paragraph: str) -> list[tuple[str, int, int]]:

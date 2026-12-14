@@ -502,6 +502,394 @@ export function setStageState(stageId, st) {
   syncProcStepperList();
 }
 
+export const STAGE_ORDER = ["encoding", "structure", "metadata", "headings", "ocr", "proofread", "save"];
+
+export function editStableKey(card) {
+  if (!card || typeof card !== "object") return "";
+  const rawId = card.id;
+  if (rawId !== undefined && rawId !== null && String(rawId).trim() !== "") {
+    return String(rawId);
+  }
+  const pIdx = card.p_idx != null ? String(card.p_idx) : "";
+  const spanBefore = card.span_before != null
+    ? card.span_before
+    : (card.before != null ? card.before : "");
+  const spanAfter = card.span_after != null
+    ? card.span_after
+    : (card.after != null ? card.after : "");
+  return `${pIdx}|${String(spanBefore)}=>${String(spanAfter)}`;
+}
+
+export function applyCompletedStages(completedStages, options = {}) {
+  if (typeof document === "undefined") return "";
+  const pills = Array.from(document.querySelectorAll("#stepper .step-pill"));
+  if (!pills.length) {
+    syncProcStepperList();
+    return "";
+  }
+  const rawStageStates = options.stageStates || options.stage_states || null;
+  const stageStates = rawStageStates && typeof rawStageStates === "object" ? rawStageStates : {};
+  const enabledList = Array.isArray(options.enabledStages) && options.enabledStages.length
+    ? options.enabledStages
+    : (Array.isArray(options.enabled_stages) && options.enabled_stages.length
+      ? options.enabled_stages
+      : null);
+  const enabledSet = enabledList ? new Set(enabledList.map(String)) : null;
+
+  const byStage = new Map();
+  for (const pill of pills) {
+    const sid = String(pill.dataset.stage || "");
+    if (sid) byStage.set(sid, pill);
+  }
+
+  const skipped = new Set();
+  if (enabledSet) {
+    for (const sid of byStage.keys()) {
+      if (!enabledSet.has(sid)) skipped.add(sid);
+    }
+  } else {
+    for (const [sid, pill] of byStage) {
+      if (pill.classList.contains("is-skipped")) skipped.add(sid);
+    }
+  }
+  for (const [sid, st] of Object.entries(stageStates)) {
+    if (st === "skipped") skipped.add(String(sid));
+  }
+
+  const completed = new Set();
+  if (Array.isArray(completedStages)) {
+    for (const s of completedStages) {
+      if (s) completed.add(String(s));
+    }
+  }
+  for (const [sid, st] of Object.entries(stageStates)) {
+    if (st === "done") completed.add(String(sid));
+  }
+  // Продолжение: не сбрасываем уже отмеченные done, если сервер не прислал их снова.
+  for (const [sid, pill] of byStage) {
+    if (!pill.classList.contains("is-done") || skipped.has(sid)) continue;
+    const explicit = stageStates[sid];
+    if (explicit === undefined || explicit === "done") completed.add(sid);
+  }
+
+  const nonSave = STAGE_ORDER.filter((s) => s !== "save");
+  const othersDone = nonSave.every((s) => completed.has(s) || skipped.has(s));
+  const canActivate = (sid) => Boolean(
+    sid
+    && byStage.has(sid)
+    && !skipped.has(sid)
+    && !completed.has(sid)
+    && (sid !== "save" || othersDone)
+  );
+
+  let explicitActive = options.currentStage ? String(options.currentStage) : "";
+  if (!explicitActive) {
+    for (const sid of STAGE_ORDER) {
+      if (stageStates[sid] === "active") {
+        explicitActive = sid;
+        break;
+      }
+    }
+    if (!explicitActive) {
+      for (const [sid, st] of Object.entries(stageStates)) {
+        if (st === "active") {
+          explicitActive = String(sid);
+          break;
+        }
+      }
+    }
+  }
+
+  let activeStage = "";
+  if (canActivate(explicitActive)) {
+    activeStage = explicitActive;
+  } else {
+    for (const sid of STAGE_ORDER) {
+      if (sid === "save" && !othersDone) continue;
+      if (skipped.has(sid) || completed.has(sid)) continue;
+      if (!byStage.has(sid)) continue;
+      activeStage = sid;
+      break;
+    }
+  }
+
+  const instantEls = [$("stepper"), $("proc-stepper-list")].filter(Boolean);
+  for (const el of instantEls) el.classList.add("is-resumed-instant");
+
+  for (const pill of pills) {
+    const sid = String(pill.dataset.stage || "");
+    const isSkipped = skipped.has(sid);
+    const isDone = !isSkipped && completed.has(sid);
+    const isActive = !isSkipped && !isDone && sid === activeStage;
+    pill.classList.toggle("is-skipped", isSkipped);
+    pill.classList.toggle("is-done", isDone);
+    pill.classList.toggle("is-active", isActive);
+    const glyph = pill.querySelector(".step-glyph");
+    if (glyph) glyph.innerHTML = isDone ? SVG_CHECK_XS : "";
+  }
+  syncProcStepperList();
+  if (instantEls.length) {
+    const cleanup = () => {
+      for (const el of instantEls) el.classList.remove("is-resumed-instant");
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(cleanup);
+    else cleanup();
+  }
+  return activeStage;
+}
+
+export function isResumeItem(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.resumed === true) return true;
+  if (Array.isArray(item.completed_stages) && item.completed_stages.length > 0) return true;
+  if (Number(item.resume_pct || 0) > 0) return true;
+  return false;
+}
+
+function isResumeItemLoose(item) {
+  if (isResumeItem(item)) return true;
+  if (!item || typeof item !== "object") return false;
+  return Boolean(item.has_checkpoint && Number(item.checkpoint_pct || 0) > 0);
+}
+
+function recomputeEditCountersFromPreview(t) {
+  const edits = (state.activePreview && Array.isArray(state.activePreview.edits))
+    ? state.activePreview.edits
+    : [];
+  const groups = Object.create(null);
+  let accepted = 0;
+  let review = 0;
+  for (const card of edits) {
+    if (!card || typeof card !== "object") continue;
+    if (card.decision === "pending") review += 1;
+    else if (card.decision !== "rejected") accepted += 1;
+    const lbl = card.group_label || KIND_LABELS[card.kind] || "Правка";
+    groups[lbl] = (groups[lbl] || 0) + 1;
+  }
+  t.acceptedCount = accepted;
+  t.reviewCount = review;
+  t.liveGroupCounts = groups;
+  if (edits.length && !t.lastEdit) t.lastEdit = edits[edits.length - 1];
+}
+
+function mergeEditsIntoActivePreview(itemId, incomingEdits) {
+  if (!Array.isArray(incomingEdits)) return { changed: false, editsCount: 0 };
+  const targetId = itemId || (state.activePreview && state.activePreview.id) || state.activeId;
+  if (!targetId) return { changed: false, editsCount: 0 };
+  if (incomingEdits.length === 0 && (!state.activePreview || state.activePreview.id !== targetId)) {
+    return { changed: false, editsCount: 0 };
+  }
+  if (!state.activePreview || state.activePreview.id !== targetId) {
+    state.activePreview = { ok: true, id: targetId, edits: [], metadata: {} };
+  } else if (!Array.isArray(state.activePreview.edits)) {
+    state.activePreview.edits = [];
+  }
+  const edits = state.activePreview.edits;
+  const keyToIdx = new Map();
+  edits.forEach((c, i) => {
+    const k = editStableKey(c);
+    if (k && !keyToIdx.has(k)) keyToIdx.set(k, i);
+  });
+  let changed = false;
+  for (const raw of incomingEdits) {
+    if (!raw || typeof raw !== "object") continue;
+    const key = editStableKey(raw);
+    if (!key) continue;
+    if (keyToIdx.has(key)) {
+      const existing = edits[keyToIdx.get(key)];
+      if (existing && typeof existing === "object") {
+        let updated = false;
+        for (const [k, v] of Object.entries(raw)) {
+          if (k === "decision" || k === "id") continue;
+          if (v === undefined || v === null) continue;
+          if (existing[k] === undefined || existing[k] === null || existing[k] === "") {
+            existing[k] = v;
+            updated = true;
+          }
+        }
+        if (updated) changed = true;
+      }
+    } else {
+      edits.push(raw);
+      keyToIdx.set(key, edits.length - 1);
+      changed = true;
+    }
+  }
+  const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
+  if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
+  if (incomingEdits.length > 0) recomputeEditCountersFromPreview(t);
+  if ($("proc-live-badge")) $("proc-live-badge").textContent = String(edits.length);
+  if (state.procView === "live") {
+    if (typeof requestAnimationFrame === "function") scheduleLivePreviewRender();
+    else renderProcLivePreview();
+  }
+  if ((changed || incomingEdits.length > 0) && !state.running && typeof document !== "undefined") {
+    renderEditsFeed();
+  }
+  return { changed, editsCount: edits.length };
+}
+
+export function restoreResumePayload(payload, options = {}) {
+  const p = payload && typeof payload === "object" ? payload : {};
+  const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
+  if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
+  const itemId = options.itemId || p.item_id || p.id || state.activeId || null;
+
+  const completedStages = Array.isArray(p.completed_stages)
+    ? p.completed_stages
+    : (Array.isArray(p.completedStages) ? p.completedStages : []);
+  const stageStates = p.stage_states && typeof p.stage_states === "object"
+    ? p.stage_states
+    : (p.stageStates && typeof p.stageStates === "object" ? p.stageStates : null);
+  const hasStageInfo = completedStages.length > 0
+    || Boolean(stageStates && Object.keys(stageStates).length > 0)
+    || p.resumed === true
+    || p.resume_pct != null
+    || p.resumePct != null
+    || options.forceStages === true
+    || (Array.isArray(options.enabledStages) && options.enabledStages.length > 0);
+
+  let activeStage = "";
+  if (options.skipStages) {
+    if (typeof document !== "undefined") {
+      const ap = document.querySelector("#stepper .step-pill.is-active");
+      activeStage = ap && ap.dataset ? String(ap.dataset.stage || "") : "";
+    }
+  } else if (hasStageInfo) {
+    activeStage = applyCompletedStages(completedStages, {
+      stageStates: stageStates || undefined,
+      currentStage: options.currentStage || p.current_stage || "",
+      enabledStages: options.enabledStages || options.enabled_stages || undefined,
+    });
+  }
+
+  const rpRaw = p.resume_pct != null
+    ? Number(p.resume_pct)
+    : (p.resumePct != null
+      ? Number(p.resumePct)
+      : (p.checkpoint_pct != null ? Number(p.checkpoint_pct) : NaN));
+  const pctNum = p.pct != null ? Number(p.pct) : NaN;
+  const pctExactNum = p.pct_exact != null ? Number(p.pct_exact) : pctNum;
+  let targetPct = 0;
+  if (Number.isFinite(rpRaw)) targetPct = Math.max(targetPct, rpRaw);
+  if (Number.isFinite(pctExactNum)) targetPct = Math.max(targetPct, pctExactNum);
+  if (Number.isFinite(pctNum)) targetPct = Math.max(targetPct, pctNum);
+  if (targetPct > 0) {
+    t.basePctExact = Math.max(Number(t.basePctExact || 0), targetPct);
+    t.displayPctExact = Math.max(Number(t.displayPctExact || 0), targetPct);
+  }
+  state.lastPct = Math.max(Number(state.lastPct || 0), Math.round(Number(t.displayPctExact || 0)));
+
+  if (p.total_batches != null) {
+    const tb = Number(p.total_batches);
+    if (Number.isFinite(tb)) t.batchTotal = tb;
+  }
+  const curRaw = p.current_batch != null
+    ? p.current_batch
+    : (p.batch_index != null ? p.batch_index : p.completed_batches);
+  if (curRaw != null) {
+    const cb = Number(curRaw);
+    if (Number.isFinite(cb)) t.batchIdx = cb;
+  }
+  if (p.chunk_index != null) {
+    const ci = Number(p.chunk_index);
+    if (Number.isFinite(ci)) t.chunkIndex = ci;
+  }
+
+  if (p.usage && typeof p.usage === "object" && Object.keys(p.usage).length > 0) {
+    const u = p.usage;
+    const prev = t.usage && typeof t.usage === "object" ? t.usage : {};
+    t.usage = {
+      prompt_tokens: Number(u.prompt_tokens != null ? u.prompt_tokens : (prev.prompt_tokens || 0)),
+      completion_tokens: Number(u.completion_tokens != null ? u.completion_tokens : (prev.completion_tokens || 0)),
+      cached_tokens: Number(u.cached_tokens != null ? u.cached_tokens : (prev.cached_tokens || 0)),
+      reasoning_tokens: Number(u.reasoning_tokens != null ? u.reasoning_tokens : (prev.reasoning_tokens || 0)),
+      total_tokens: Number(u.total_tokens != null ? u.total_tokens : (prev.total_tokens || 0)),
+      cost_usd: u.cost_usd != null
+        ? u.cost_usd
+        : (p.cost_usd != null ? p.cost_usd : prev.cost_usd),
+      is_local: u.is_local != null ? Boolean(u.is_local) : Boolean(prev.is_local),
+      estimated: u.estimated != null ? Boolean(u.estimated) : Boolean(prev.estimated),
+      input_per_1m: u.input_per_1m != null ? u.input_per_1m : prev.input_per_1m,
+      output_per_1m: u.output_per_1m != null ? u.output_per_1m : prev.output_per_1m,
+    };
+  } else if (p.cost_usd != null) {
+    const prev = t.usage && typeof t.usage === "object" ? t.usage : {};
+    t.usage = { ...prev, cost_usd: p.cost_usd };
+  }
+  if (Array.isArray(p.auto_dictionary) && p.auto_dictionary.length > 0) {
+    t.autoDictionary = p.auto_dictionary.slice();
+  }
+
+  let editsChanged = false;
+  if (!options.skipEdits && Array.isArray(p.edits)) {
+    const merged = mergeEditsIntoActivePreview(itemId, p.edits);
+    editsChanged = Boolean(merged && merged.changed);
+  } else if (!options.skipEdits && itemId && state.activePreview && state.activePreview.id === itemId) {
+    const count = Array.isArray(state.activePreview.edits) ? state.activePreview.edits.length : 0;
+    if ($("proc-live-badge")) $("proc-live-badge").textContent = String(count);
+  }
+
+  if (activeStage) {
+    t.stageId = activeStage;
+  } else if (p.stage_id === "proofread" || (stageStates && stageStates.proofread === "active")) {
+    t.stageId = "proofread";
+  }
+  if (t.stageId === "proofread" && Number(t.batchTotal || 0) > 0) {
+    const remBatches = Math.max(1, t.batchTotal - Number(t.batchIdx || 0) + 1);
+    const batchSpan = Math.min(18, Math.max(0.4, (98 - t.basePctExact) / remBatches));
+    t.nextBatchPctExact = Math.min(
+      98.5,
+      Math.max(Number(t.nextBatchPctExact || 0), t.basePctExact + batchSpan)
+    );
+  }
+
+  const barW = `${Math.min(100, Number(t.displayPctExact || 0)).toFixed(1)}%`;
+  if ($("proc-progress-bar")) $("proc-progress-bar").style.width = barW;
+  if ($("tel-progress-bar")) $("tel-progress-bar").style.width = barW;
+  const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct || 0);
+  if ($("tel-pct")) $("tel-pct").textContent = pctStr;
+  if ($("btn-run-fill")) $("btn-run-fill").style.width = `${state.lastPct || 0}%`;
+  if ($("btn-run-label")) $("btn-run-label").textContent = `Обработка · ${state.lastPct || 0}%`;
+
+  const phraseEl = $("proc-human-phrase");
+  if (phraseEl) {
+    let phrase = options.resetPhrase ? "" : (phraseEl.dataset.phrase || "");
+    if (!phrase) {
+      const sid = activeStage || t.stageId || "";
+      phrase = sid ? humanStagePhrase(sid) : "Подготовка";
+      phraseEl.dataset.phrase = phrase;
+    }
+    phraseEl.textContent = `${phrase} · ${pctStr}`;
+  }
+
+  if (typeof document !== "undefined") {
+    if (typeof requestAnimationFrame === "function") scheduleProcTelemetryRender();
+    else renderProcTelemetry();
+  }
+
+  return {
+    resumed: Boolean(p.resumed || options.resumed || hasStageInfo),
+    editsChanged,
+    activeStage,
+    itemId,
+  };
+}
+
+export function syncResumePreviewDisplay(preview, itemId) {
+  if (!preview || typeof preview !== "object") return false;
+  const hasResume = preview.resumed === true
+    || (Array.isArray(preview.completed_stages) && preview.completed_stages.length > 0)
+    || Number(preview.resume_pct || 0) > 0;
+  if (!hasResume) return false;
+  const id = itemId || preview.id || state.activeId || null;
+  restoreResumePayload(
+    { ...preview, item_id: id },
+    { itemId: id, skipEdits: true, resetPhrase: true }
+  );
+  return true;
+}
+
 export function updateCounters(t) {
   state.lastTotals = t || {};
 }
@@ -601,16 +989,26 @@ export async function pollEvents() {
       state.queue = ev.queue || state.queue;
       state.activeId = ev.active_id || state.activeId;
       needQueueRender = true;
-      if (ev.preview && ev.preview.ok) applyPreviewPayload(ev.preview);
-      else clearPreview(false);
+      if (ev.preview && ev.preview.ok) {
+        applyPreviewPayload(ev.preview);
+        syncResumePreviewDisplay(ev.preview, ev.active_id || ev.preview.id);
+      } else clearPreview(false);
       showToast(`Добавлено книг: ${ev.added}`, "ok");
     } else if (ev.type === "run_start") {
       cancelScheduledRenders();
+      const runQueue = Array.isArray(ev.queue) ? ev.queue : state.queue;
+      const prevQueue = Array.isArray(state.queue) ? state.queue : [];
+      const resumeIds = runQueue.filter((x) => x && isResumeItemLoose(x)).map((x) => x.id);
+      const resumeRun = resumeIds.length > 0
+        || (!Array.isArray(ev.queue) && prevQueue.some((x) => x && isResumeItemLoose(x)));
+      state._runResumed = resumeRun;
+      state._runResumedIds = resumeIds.length
+        ? resumeIds
+        : prevQueue.filter((x) => x && isResumeItemLoose(x)).map((x) => x.id);
       state.libraryOpen = false;
       hideAlert();
       state.workspaceForceReview = false;
       state.lastRunResult = null;
-      state.lastPct = 0;
       state.runStartedAtMs = Date.now();
       state.etaAnchorSec = null;
       state.etaAnchorMs = 0;
@@ -622,25 +1020,86 @@ export async function pollEvents() {
       $("xml-highlight").innerHTML = "";
       $("xml-right-book").innerHTML = "";
       $("xml-right-diff").innerHTML = "";
-      resetProcTelemetry(false);
-      state.procTelemetry.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
-      setRunningUI(true);
-      state.queue = ev.queue || state.queue;
-      needQueueRender = true;
-      $("telemetry-strip").classList.remove("hidden");
-      $("tel-progress-wrap").classList.remove("hidden");
-      $("tel-dot").className = "tel-dot is-running";
-      $("tel-title").textContent = "Подготовка…";
-      $("tel-pct").textContent = "0%";
-      $("tel-progress-bar").style.width = "0%";
-      $("proc-top-timer").textContent = "00:00";
-      $("proc-top-eta").textContent = "Осталось: расчёт…";
-      $("proc-progress-bar").style.width = "0%";
-      $("proc-human-phrase").textContent = "Подготовка · 0%";
-      $("proc-sub-detail").textContent = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
-      renderProcTelemetry();
-      updateCounters({});
-      resetStepper(ev.enabled_stages);
+      if (resumeRun) {
+        const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
+        if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
+        t.phase = "idle";
+        t.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
+        t.tokens = 0;
+        t.tokPerSec = 0;
+        t.reqElapsedSec = 0;
+        t.phaseStartedAtMs = Date.now();
+        setRunningUI(true);
+        state.queue = ev.queue || state.queue;
+        needQueueRender = true;
+        $("telemetry-strip").classList.remove("hidden");
+        $("tel-progress-wrap").classList.remove("hidden");
+        $("tel-dot").className = "tel-dot is-running";
+        $("tel-title").textContent = "Продолжение…";
+        $("proc-top-timer").textContent = "00:00";
+        $("proc-top-eta").textContent = "Осталось: расчёт…";
+        $("proc-sub-detail").textContent = t.phaseDetail;
+        const resumeItem = state.queue.find((x) => x && x.id === state.activeId && isResumeItemLoose(x))
+          || state.queue.find((x) => x && isResumeItemLoose(x))
+          || state.queue.find((x) => x && x.id === state.activeId)
+          || state.queue[0]
+          || null;
+        const phraseEl = $("proc-human-phrase");
+        if (phraseEl) phraseEl.dataset.phrase = "";
+        const rp = resumeItem
+          ? (resumeItem.resume_pct != null
+            ? resumeItem.resume_pct
+            : (resumeItem.checkpoint_pct != null ? resumeItem.checkpoint_pct : 0))
+          : 0;
+        const tb = resumeItem && Number(resumeItem.checkpoint_total || 0) > 0
+          ? resumeItem.checkpoint_total
+          : undefined;
+        const cb = resumeItem && resumeItem.current_batch != null
+          ? resumeItem.current_batch
+          : undefined;
+        const cbDone = resumeItem && resumeItem.checkpoint_completed != null
+          ? resumeItem.checkpoint_completed
+          : undefined;
+        restoreResumePayload({
+          item_id: resumeItem ? resumeItem.id : state.activeId,
+          resumed: true,
+          completed_stages: resumeItem && Array.isArray(resumeItem.completed_stages)
+            ? resumeItem.completed_stages
+            : [],
+          resume_pct: rp,
+          current_batch: cb,
+          total_batches: tb,
+          completed_batches: cbDone,
+          usage: resumeItem && resumeItem.ai_usage ? resumeItem.ai_usage : undefined,
+        }, {
+          itemId: resumeItem ? resumeItem.id : state.activeId,
+          enabledStages: ev.enabled_stages,
+          resetPhrase: true,
+          skipEdits: true,
+        });
+        renderProcTelemetry();
+      } else {
+        state.lastPct = 0;
+        resetProcTelemetry(false);
+        state.procTelemetry.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
+        setRunningUI(true);
+        state.queue = ev.queue || state.queue;
+        needQueueRender = true;
+        $("telemetry-strip").classList.remove("hidden");
+        $("tel-progress-wrap").classList.remove("hidden");
+        $("tel-dot").className = "tel-dot is-running";
+        $("tel-title").textContent = "Подготовка…";
+        $("tel-pct").textContent = "0%";
+        $("tel-progress-bar").style.width = "0%";
+        $("proc-top-timer").textContent = "00:00";
+        $("proc-top-eta").textContent = "Осталось: расчёт…";
+        $("proc-progress-bar").style.width = "0%";
+        $("proc-human-phrase").textContent = "Подготовка · 0%";
+        $("proc-sub-detail").textContent = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
+        renderProcTelemetry();
+        updateCounters({});
+        resetStepper(ev.enabled_stages);
+      }
       state.editsVisibleLimit = 50;
       state.collapsedChapters.clear();
       state.logLines = [];
@@ -655,21 +1114,82 @@ export async function pollEvents() {
       state.editsVisibleLimit = 50;
       state.collapsedChapters.clear();
       needQueueRender = true;
-      resetProcTelemetry(Number(ev.index || 0) > 0);
-      resetStepper(ev.enabled_stages);
+      const resumeIds = Array.isArray(state._runResumedIds) ? state._runResumedIds : [];
+      const wasResumedRun = Boolean(state._runResumed)
+        && (resumeIds.length === 0 || resumeIds.includes(it.id));
+      const resume = isResumeItem(it) || wasResumedRun;
       $("tel-title").textContent = `${it.book_title || it.name} · В работе`;
       $("proc-cover").innerHTML = renderCoverTileHtml(it);
       $("proc-book-title").textContent = it.book_title || it.name;
       $("proc-book-author").textContent = it.book_author || `${String(it.ext || "").toUpperCase()} · ${formatFileSize(it.size_bytes)}`;
-      $("proc-human-phrase").textContent = "Подготовка · 0%";
-      renderProcTelemetry();
-      if (state.activePreview && state.activePreview.id === it.id) {
-        state.activePreview.edits = [];
+      if (resume) {
+        const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
+        if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
+        t.phase = "idle";
+        t.phaseDetail = "";
+        t.tokens = 0;
+        t.tokPerSec = 0;
+        t.reqElapsedSec = 0;
+        t.phaseStartedAtMs = Date.now();
+        t.stageId = "";
+        t.stageLabel = "";
+        const samePreview = state.activePreview && state.activePreview.id === it.id;
+        if (samePreview) {
+          if (!Array.isArray(state.activePreview.edits)) state.activePreview.edits = [];
+        } else {
+          state.activePreview = { ok: true, id: it.id, edits: [], metadata: {} };
+          if ($("edits-feed")) $("edits-feed").innerHTML = "";
+        }
+        if ($("proc-live-badge")) {
+          $("proc-live-badge").textContent = String(
+            state.activePreview && Array.isArray(state.activePreview.edits)
+              ? state.activePreview.edits.length
+              : 0
+          );
+        }
+        const phraseEl = $("proc-human-phrase");
+        if (phraseEl) phraseEl.dataset.phrase = "";
+        const rp = it.resume_pct != null
+          ? it.resume_pct
+          : (it.checkpoint_pct != null ? it.checkpoint_pct : 0);
+        const tb = it.total_batches != null
+          ? it.total_batches
+          : (Number(it.checkpoint_total || 0) > 0 ? it.checkpoint_total : undefined);
+        const cb = it.current_batch != null
+          ? it.current_batch
+          : (it.completed_batches != null ? it.completed_batches : undefined);
+        const cbDone = it.completed_batches != null ? it.completed_batches : undefined;
+        restoreResumePayload({
+          item_id: it.id,
+          resumed: true,
+          completed_stages: Array.isArray(it.completed_stages) ? it.completed_stages : [],
+          resume_pct: rp,
+          current_batch: cb,
+          total_batches: tb,
+          completed_batches: cbDone,
+          chunk_index: it.chunk_index,
+          usage: it.ai_usage || undefined,
+        }, {
+          itemId: it.id,
+          enabledStages: ev.enabled_stages,
+          resetPhrase: true,
+          forceStages: true,
+          skipEdits: true,
+        });
+        renderProcTelemetry();
       } else {
-        state.activePreview = { ok: true, id: it.id, edits: [], metadata: {} };
+        resetProcTelemetry(Number(ev.index || 0) > 0);
+        resetStepper(ev.enabled_stages);
+        $("proc-human-phrase").textContent = "Подготовка · 0%";
+        renderProcTelemetry();
+        if (state.activePreview && state.activePreview.id === it.id) {
+          state.activePreview.edits = [];
+        } else {
+          state.activePreview = { ok: true, id: it.id, edits: [], metadata: {} };
+        }
+        if ($("proc-live-badge")) $("proc-live-badge").textContent = "0";
+        $("edits-feed").innerHTML = "";
       }
-      if ($("proc-live-badge")) $("proc-live-badge").textContent = "0";
-      $("edits-feed").innerHTML = "";
     } else if (ev.type === "stage") {
       setStageState(ev.stage_id, ev.state);
       if (ev.state === "active") {
@@ -773,8 +1293,21 @@ export async function pollEvents() {
       }
       scheduleProcTelemetryRender();
     } else if (ev.type === "progress") {
+      const isResumeEvent = ev.resumed === true
+        || Array.isArray(ev.completed_stages)
+        || (ev.stage_states && typeof ev.stage_states === "object")
+        || Array.isArray(ev.edits)
+        || ev.resume_pct != null;
+      if (isResumeEvent) {
+        restoreResumePayload(ev, { itemId: ev.item_id || state.activeId });
+      }
       const pct = ev.pct || 0;
-      const exact = ev.pct_exact != null ? Number(ev.pct_exact) : Number(pct);
+      const exactRaw = ev.pct_exact != null ? Number(ev.pct_exact) : Number(pct);
+      const resumeRaw = ev.resume_pct != null ? Number(ev.resume_pct) : 0;
+      const exact = Math.max(
+        Number.isFinite(exactRaw) ? exactRaw : 0,
+        Number.isFinite(resumeRaw) ? resumeRaw : 0
+      );
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       t.basePctExact = Math.max(t.basePctExact, exact);
       t.displayPctExact = Math.max(t.displayPctExact, exact);
@@ -815,25 +1348,38 @@ export async function pollEvents() {
     } else if (ev.type === "edit") {
       if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
       const t = state.procTelemetry;
+      if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
       const card = ev.card || null;
-      if (card) {
+      let isDuplicate = false;
+      if (ev.item_id === state.activeId) {
+        if (!state.activePreview || state.activePreview.id !== ev.item_id) {
+          state.activePreview = { ok: true, id: ev.item_id, edits: [], metadata: {} };
+        }
+        if (!Array.isArray(state.activePreview.edits)) state.activePreview.edits = [];
+        if (card) {
+          const key = editStableKey(card);
+          isDuplicate = Boolean(key) && state.activePreview.edits.some((c) => editStableKey(c) === key);
+          if (!isDuplicate) state.activePreview.edits.push(card);
+        }
+      }
+      if (card && !isDuplicate) {
         if (card.decision === "pending") t.reviewCount = Number(t.reviewCount || 0) + 1;
         else if (card.decision !== "rejected") t.acceptedCount = Number(t.acceptedCount || 0) + 1;
         const lbl = card.group_label || KIND_LABELS[card.kind] || "Правка";
         t.liveGroupCounts[lbl] = (t.liveGroupCounts[lbl] || 0) + 1;
       }
       if (ev.item_id === state.activeId) {
-        if (!state.activePreview || state.activePreview.id !== ev.item_id) {
-          state.activePreview = { ok: true, id: ev.item_id, edits: [], metadata: {} };
-        }
-        if (card) state.activePreview.edits.push(card);
         if ($("proc-live-badge")) {
-          $("proc-live-badge").textContent = String(state.activePreview.edits.length);
+          $("proc-live-badge").textContent = String(
+            state.activePreview && Array.isArray(state.activePreview.edits)
+              ? state.activePreview.edits.length
+              : 0
+          );
         }
         if (!state.running) needEditsRender = true;
         if (state.procView === "live") scheduleLivePreviewRender();
       }
-      t.lastEdit = card;
+      if (card && !isDuplicate) t.lastEdit = card;
       scheduleProcTelemetryRender();
     } else if (ev.type === "stats") {
       updateCounters(ev.totals || {});
@@ -873,6 +1419,7 @@ export async function pollEvents() {
     } else if (ev.type === "preview") {
       if (!state.running && ev.preview && ev.preview.ok && ev.item_id === state.activeId) {
         applyPreviewPayload(ev.preview, ev.highlight_text || "");
+        syncResumePreviewDisplay(ev.preview, ev.item_id);
       }
     } else if (ev.type === "log") {
       state.logLines.push(ev.message);
@@ -927,6 +1474,7 @@ export async function pollEvents() {
       updateCounters(ev.totals || {});
       if (ev.preview && ev.preview.ok && it.id === state.activeId) {
         applyPreviewPayload(ev.preview);
+        syncResumePreviewDisplay(ev.preview, it.id);
         needEditsRender = false;
       }
       if (Array.isArray(ev.library)) {
@@ -960,6 +1508,8 @@ export async function pollEvents() {
         state.lastRunResult = null;
         state.workspaceForceReview = true;
       }
+      state._runResumed = false;
+      state._runResumedIds = [];
       setRunningUI(false);
       cancelScheduledRenders();
       if (state.procTelemetry) {

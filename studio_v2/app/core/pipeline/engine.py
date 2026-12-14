@@ -88,16 +88,26 @@ from .checkpoints import (
     _iter_checkpoint_payloads,
     _legacy_checkpoint_sig,
     _newest_checkpoint,
+    accumulate_checkpoint_usage,
+    append_checkpoint_edits,
     clear_proofread_checkpoint,
     cleanup_stale_checkpoints,
     get_proofread_checkpoint_info,
     get_proofread_checkpoint_path,
     get_proofread_checkpoint_pct,
     has_proofread_checkpoint,
+    load_checkpoint_snapshot,
     load_proofread_checkpoint,
+    load_resume_checkpoint,
     make_checkpoint_preset_sig,
     make_checkpoint_sig,
+    mark_checkpoint_stage_completed,
+    save_checkpoint_snapshot,
     save_proofread_checkpoint,
+    update_checkpoint_auto_dictionary,
+    update_checkpoint_batches,
+    update_checkpoint_progress,
+    validate_checkpoint_resume,
 )
 from .eta import ETATracker, format_eta_ru
 
@@ -105,6 +115,62 @@ from .eta import ETATracker, format_eta_ru
 # ---------------------------------------------------------------------------
 # Расширенный движок (добавляет timeout, batch_size и карточки Было → Стало)
 # ---------------------------------------------------------------------------
+
+# Порядок «предварительных» этапов пайплайна (до ИИ-вычитки).
+_PRELIM_STAGE_ORDER = ("encoding", "structure", "metadata", "headings", "ocr")
+_CHECKPOINT_SNAPSHOT_STAGE = "preprocess"
+# Счётчики статистики, которые сохраняются как «сделано препроцессингом»
+# и восстанавливаются при Resume без повторного прогона этапов.
+_PRELIM_STATS_KEYS = (
+    "paragraphs_fixed",
+    "headings_found",
+    "ocr_merged",
+    "broken_links_removed",
+    "empty_removed",
+    "metadata_restored",
+    "typography_fixed",
+    "text_corrected",
+    "guard_rejected",
+    "review_pending",
+)
+
+
+def make_preprocess_fingerprint(
+    *,
+    fix_encoding: bool = True,
+    fix_structure: bool = True,
+    fix_typography: bool = True,
+    ai_metadata: bool = True,
+    ai_headings: bool = True,
+    ai_ocr: bool = True,
+    proofread_mode: str = "smart",
+    batch_size: int = 25,
+    fast_no_think: bool = True,
+    use_ai: bool = True,
+    model: str = "",
+) -> str:
+    """Детерминированный отпечаток настроек, влияющих на предварительные этапы.
+
+    Используется для инвалидации Resume при смене режима/флагов препроцессинга.
+    """
+    mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
+    pre_ai = bool(use_ai and (ai_metadata or ai_headings or ai_ocr))
+    payload = {
+        "schema": 1,
+        "fix_encoding": bool(fix_encoding),
+        "fix_structure": bool(fix_structure),
+        "fix_typography": bool(fix_typography),
+        "ai_metadata": bool(ai_metadata),
+        "ai_headings": bool(ai_headings),
+        "ai_ocr": bool(ai_ocr),
+        "proofread_mode": mode,
+        "batch_size": max(10, min(60, int(batch_size or 25))),
+        "fast_no_think": bool(fast_no_think),
+        "use_ai": bool(use_ai),
+        "model": str(model or "").strip() if pre_ai else "",
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return "pre1:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 class _LLMRunawayError(ValueError):
     """Внутреннее исключение при зацикливании или превышении лимита генерации ответа ИИ."""
@@ -266,9 +332,268 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._stream_usage_supported: bool = True
         self._active_base_url: str = ""
         self._active_provider_id: str = ""
+        self._openrouter_provider_tag: str = ""
+        self._openrouter_allow_fallbacks: bool = False
+        self._exact_cost_usd: float | None = None
         self._usage_lock = threading.Lock()
         self._active_pricing: dict = aip.resolve_model_pricing("local", "", base_url="")
         self._usage_totals: dict = self._empty_usage_totals(self._active_pricing)
+        self._init_checkpoint_runtime()
+
+    # -- Resume / чекпоинты v4 -------------------------------------------------
+
+    def _init_checkpoint_runtime(self) -> None:
+        """Сбрасывает внутреннее состояние Resume/чекпоинтов перед запуском."""
+        self._checkpoint_runtime_active: bool = False
+        self._emitted_edit_keys: set = set()
+        self._offline_edits: list[dict] = []
+        self._offline_edit_keys: set = set()
+        self._collect_offline_edits: bool = False
+        self._resume_snapshot_restored: bool = False
+        self._resume_usage_merged: bool = False
+        self._prelim_stats_snapshot: dict | None = None
+        self._resume_info: dict | None = None
+
+    @staticmethod
+    def _normalize_edit_records(value) -> list[dict]:
+        """Приводит список правок (dict/EditItem) к списку словарей без ``type``."""
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            items = [value]
+        elif isinstance(value, (list, tuple)):
+            items = list(value)
+        else:
+            return []
+        out: list[dict] = []
+        for item in items:
+            if isinstance(item, dict):
+                rec = dict(item)
+            else:
+                to_dict = getattr(item, "to_dict", None)
+                if not callable(to_dict):
+                    continue
+                try:
+                    rec = dict(to_dict())
+                except Exception:
+                    continue
+            rec.pop("type", None)
+            out.append(rec)
+        return out
+
+    @staticmethod
+    def _edit_key_from_payload(payload: dict) -> tuple:
+        """Стабильный ключ дедупликации правки: вид, абзац/позиция, до/после."""
+        kind = str(payload.get("kind") or "")
+        p_idx = payload.get("p_idx")
+        if p_idx is not None:
+            try:
+                p_norm: object = int(p_idx)
+            except (TypeError, ValueError):
+                p_norm = str(p_idx)
+            span_b = payload.get("span_before")
+            span_a = payload.get("span_after")
+            if span_b in (None, ""):
+                span_b = payload.get("before") or ""
+            if span_a in (None, ""):
+                span_a = payload.get("after") or ""
+            return (
+                kind,
+                "p",
+                p_norm,
+                str(span_b or "")[:240],
+                str(span_a or "")[:240],
+            )
+        return (
+            kind,
+            "g",
+            str(payload.get("chapter") or "")[:120],
+            str(payload.get("before") or "")[:240],
+            str(payload.get("after") or "")[:240],
+            str(payload.get("search_text") or "")[:120],
+        )
+
+    def _remember_offline_edit(self, payload: dict) -> None:
+        rec = {k: v for k, v in payload.items() if k != "type"}
+        key = self._edit_key_from_payload(rec)
+        keys = getattr(self, "_offline_edit_keys", None)
+        if keys is None:
+            self._offline_edit_keys = keys = set()
+            self._offline_edits = []
+        if key in keys:
+            return
+        keys.add(key)
+        self._offline_edits.append(copy.deepcopy(rec))
+
+    def _merge_offline_records_from_checkpoint(self, ckpt: dict | None) -> None:
+        if not isinstance(ckpt, dict):
+            return
+        for rec in self._normalize_edit_records(ckpt.get("offline_edits")):
+            self._remember_offline_edit(rec)
+
+    def _load_offline_edits_from_checkpoint(self, ckpt: dict | None) -> None:
+        self._offline_edits = []
+        self._offline_edit_keys = set()
+        self._merge_offline_records_from_checkpoint(ckpt)
+
+    @staticmethod
+    def _purge_source_checkpoints(path: Path, checkpoint_dir: Path | None = None) -> None:
+        """Удаляет устаревшие чекпоинты того же исходника (например, после смены файла)."""
+        try:
+            base_dir = Path(checkpoint_dir) if checkpoint_dir is not None else get_checkpoints_dir()
+            target = str(Path(path).resolve())
+            for cp, data in list(_iter_checkpoint_payloads(base_dir)):
+                sp = str(data.get("source_path") or "").strip()
+                if not sp:
+                    continue
+                try:
+                    sp_resolved = str(Path(sp).resolve())
+                except Exception:
+                    continue
+                if sp_resolved != target:
+                    continue
+                try:
+                    if cp.is_file():
+                        cp.unlink()
+                except OSError:
+                    pass
+                try:
+                    for side in cp.parent.glob(f"{cp.stem}.snapshot.*"):
+                        try:
+                            if side.is_file():
+                                side.unlink()
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    def _replay_offline_edits(self, records: list[dict] | None = None) -> None:
+        for rec in (records if records is not None else self._offline_edits):
+            if not isinstance(rec, dict):
+                continue
+            payload = dict(rec)
+            payload.pop("type", None)
+            payload["type"] = "edit"
+            self._emit_event(payload)
+
+    def _emit_event(self, payload: dict):
+        """Перехватывает edit-события: дедупликация и накопление офлайн-правок."""
+        if isinstance(payload, dict):
+            try:
+                if payload.get("type") == "edit":
+                    key = self._edit_key_from_payload(payload)
+                    emitted = getattr(self, "_emitted_edit_keys", None)
+                    if emitted is None:
+                        self._emitted_edit_keys = emitted = set()
+                    if key in emitted:
+                        return
+                    emitted.add(key)
+                    if getattr(self, "_collect_offline_edits", False):
+                        self._remember_offline_edit(payload)
+            except Exception:
+                pass
+        super()._emit_event(payload)
+
+    def _serialize_tree_with_binaries(self, tree) -> str:
+        """Сериализует дерево в XML, временно возвращая вынесенные <binary>."""
+        holders = list(getattr(self, "_bin_holders", []) or [])
+        attached: list[tuple] = []
+        for b, parent in holders:
+            try:
+                if b.getparent() is None:
+                    parent.append(b)
+                    attached.append((b, parent))
+            except Exception:
+                continue
+        try:
+            xml_text = etree.tostring(
+                tree, encoding="utf-8", xml_declaration=True, pretty_print=True
+            ).decode("utf-8")
+        finally:
+            for b, parent in attached:
+                try:
+                    if b.getparent() is parent:
+                        parent.remove(b)
+                except Exception:
+                    pass
+        xml_text = XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', xml_text, count=1)
+        if not xml_text.startswith("<?xml"):
+            xml_text = '<?xml version="1.0" encoding="utf-8"?>\n' + xml_text
+        return xml_text
+
+    @staticmethod
+    def _parse_snapshot_tree(xml_text: str | bytes | None):
+        if not xml_text:
+            return None
+        try:
+            raw = xml_text.encode("utf-8") if isinstance(xml_text, str) else bytes(xml_text)
+            parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
+            root = etree.parse(io.BytesIO(raw), parser).getroot()
+            if root is None:
+                return None
+            return root.getroottree()
+        except Exception:
+            return None
+
+    def _build_resume_info(self, ckpt: dict) -> dict:
+        if not isinstance(ckpt, dict):
+            return {}
+        completed_stages = [str(s) for s in (ckpt.get("completed_stages") or []) if str(s)]
+        try:
+            done = max(0, int(ckpt.get("completed_batches") or 0))
+        except (TypeError, ValueError):
+            done = 0
+        try:
+            total = max(0, int(ckpt.get("total_batches") or 0))
+        except (TypeError, ValueError):
+            total = 0
+        pct_raw = ckpt.get("pct")
+        try:
+            pct_val = float(pct_raw) if pct_raw is not None else None
+        except (TypeError, ValueError):
+            pct_val = None
+        if pct_val is None:
+            if total > 0 and done > 0:
+                pct_val = round((done / total) * 100.0, 1)
+            else:
+                pct_val = 1.0 if completed_stages else 0.0
+        usage = ckpt.get("usage") if isinstance(ckpt.get("usage"), dict) else {}
+        if not usage and isinstance(ckpt.get("ai_usage"), dict):
+            usage = ckpt.get("ai_usage") or {}
+        offline_edits = self._normalize_edit_records(ckpt.get("offline_edits"))
+        current_batch = None
+        if total > 0 and done < total:
+            current_batch = done + 1
+        elif total > 0:
+            current_batch = done
+        try:
+            chunk_index = int(ckpt.get("chunk_index") or done or 0)
+        except (TypeError, ValueError):
+            chunk_index = done
+        return {
+            "completed_stages": completed_stages,
+            "pct": round(float(pct_val), 1),
+            "completed_batches": done,
+            "total_batches": total,
+            "current_batch": current_batch,
+            "chunk_index": chunk_index,
+            "offline_edits": copy.deepcopy(offline_edits),
+            "edits": copy.deepcopy(offline_edits),
+            "auto_dictionary": list(ckpt.get("auto_dictionary") or ckpt.get("book_proper_nouns") or []),
+            "usage": copy.deepcopy(usage),
+            "cost_usd": (
+                usage.get("cost_usd")
+                if usage.get("cost_usd") is not None
+                else ckpt.get("cost_usd")
+            ),
+            "source_sha256": str(ckpt.get("source_sha256") or ""),
+            "preprocess_fingerprint": str(
+                ckpt.get("preprocess_fingerprint") or ckpt.get("settings_fingerprint") or ""
+            ),
+            "snapshot_path": str(ckpt.get("snapshot_path") or ""),
+        }
 
     @staticmethod
     def _empty_usage_totals(pricing: dict | None = None, *, model: str = "", provider_id: str = "") -> dict:
@@ -296,6 +621,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         with self._usage_lock:
             self._active_pricing = dict(pr)
             self._usage_totals = self._empty_usage_totals(pr, model=model, provider_id=provider_id)
+            self._exact_cost_usd = None
 
     def get_usage_snapshot(self) -> dict:
         with self._usage_lock:
@@ -373,6 +699,25 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             reasoning = int(getattr(usage_obj, "reasoning_tokens", 0) or 0)
         return pt, ct, cached, reasoning
 
+    @staticmethod
+    def _extract_usage_cost(usage_obj) -> float | None:
+        """Извлекает точную стоимость запроса из ``usage.cost`` (OpenRouter), если она есть."""
+        if usage_obj is None:
+            return None
+        if isinstance(usage_obj, dict):
+            raw = usage_obj.get("cost")
+        else:
+            raw = getattr(usage_obj, "cost", None)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if value < 0:
+            return None
+        return value
+
     def _record_usage(
         self,
         prompt_tokens: int,
@@ -382,6 +727,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         *,
         estimated: bool = False,
         stage_label: str = "",
+        api_cost_usd: float | None = None,
     ) -> None:
         r_tok = max(0, int(reasoning_tokens or 0))
         with self._usage_lock:
@@ -394,12 +740,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             u["total_tokens"] = u["prompt_tokens"] + u["completion_tokens"]
             if estimated:
                 u["estimated"] = True
-            u["cost_usd"] = aip.calculate_cost_usd(
-                u["prompt_tokens"],
-                u["completion_tokens"],
-                self._active_pricing,
-                cached_tokens=u["cached_tokens"],
-            )
+            if api_cost_usd is not None:
+                self._exact_cost_usd = float(self._exact_cost_usd or 0.0) + float(api_cost_usd)
+                u["cost_usd"] = round(self._exact_cost_usd, 6)
+            else:
+                u["cost_usd"] = aip.calculate_cost_usd(
+                    u["prompt_tokens"],
+                    u["completion_tokens"],
+                    self._active_pricing,
+                    cached_tokens=u["cached_tokens"],
+                )
             snap = dict(u)
         self._emit_event({"type": "usage", **snap})
         if r_tok > 0:
@@ -473,6 +823,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             eff_pid = aip.infer_provider_from_url(client_url_raw)
         else:
             eff_pid = str(getattr(self, "_active_provider_id", "") or "").strip() or aip.infer_provider_from_url(eff_base_url)
+        is_openrouter = (
+            eff_pid == "openrouter" or aip.detect_reasoning_provider_kind(eff_base_url, eff_pid) == "openrouter"
+        )
 
         chain = aip.build_reasoning_fallback_chain(
             eff_base_url, model, fast_no_think=bool(no_think), provider_id=eff_pid
@@ -535,6 +888,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 if isinstance(prof_kw, dict) and prof_kw:
                     for k_p, v_p in prof_kw.items():
                         call_kw[k_p] = copy.deepcopy(v_p)
+                if is_openrouter and self._openrouter_provider_tag:
+                    extra_body = call_kw.get("extra_body")
+                    body_dict = dict(extra_body) if isinstance(extra_body, dict) else {}
+                    call_kw["extra_body"] = aip.apply_openrouter_provider_payload(
+                        body_dict,
+                        self._openrouter_provider_tag,
+                        self._openrouter_allow_fallbacks,
+                    )
                 if schema_kwargs:
                     call_kw.update(schema_kwargs)
                 try:
@@ -688,6 +1049,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 usage_tokens = 0
                 usage_cached = 0
                 usage_reasoning = 0
+                usage_cost: float | None = None
                 content_parts: list[str] = []
                 reason_parts: list[str] = []
                 last_emit = 0.0
@@ -722,6 +1084,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         content = ch_ns.message.content or ""
                         finish_reason = getattr(ch_ns, "finish_reason", None)
                     u_p, u_c, u_cached, u_reason = self._extract_usage_counts(getattr(resp, "usage", None))
+                    api_cost = self._extract_usage_cost(getattr(resp, "usage", None))
                     dt = max(time.perf_counter() - t0, 0.001)
                     tok_est = u_c or (max(1, len(content) // 4) if content else 0)
                     if tok_est:
@@ -741,6 +1104,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         u_reason,
                         estimated=(u_p == 0 or u_c == 0),
                         stage_label=stage_label,
+                        api_cost_usd=api_cost,
                     )
                     if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                         raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
@@ -766,6 +1130,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             usage_cached = u_cached
                         if u_reason > 0:
                             usage_reasoning = u_reason
+                        u_cost = self._extract_usage_cost(u_obj)
+                        if u_cost is not None:
+                            usage_cost = u_cost
 
                     choices = getattr(chunk, "choices", None)
                     if choices is None and isinstance(chunk, dict):
@@ -866,6 +1233,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     usage_reasoning,
                     estimated=(usage_prompt == 0 or usage_tokens == 0),
                     stage_label=stage_label,
+                    api_cost_usd=usage_cost,
                 )
                 if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                     raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
@@ -1863,16 +2231,22 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         source_path: Path | None = None,
         checkpoint_dir: Path | None = None,
         user_dictionary: list[str] | None = None,
+        excluded_auto_terms: list[str] | None = None,
+        excluded_auto_terms_provider=None,
         verify_review_edits: bool = True,
         ai_arbiter_enabled: bool = True,
         arbiter_threshold: int = 15,
         concurrency: int = 1,
+        preprocess_fingerprint: str | None = None,
+        preliminary_stages: list[str] | None = None,
+        preset_sig_override: str | None = None,
+        resume_snapshot_restored: bool | None = None,
     ) -> int:
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
         self._proofread_checkpoint_payload = None
         workers = max(1, min(4, int(concurrency or 1)))
-        preset_sig = make_checkpoint_preset_sig(
+        preset_sig = preset_sig_override or make_checkpoint_preset_sig(
             mode,
             batch_size,
             custom_dictionary=user_dictionary,
@@ -1881,6 +2255,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             arbiter_threshold=arbiter_threshold,
             concurrency=workers,
         )
+        if not getattr(self, "_checkpoint_runtime_active", False):
+            self._init_checkpoint_runtime()
+            self._checkpoint_runtime_active = True
+        if resume_snapshot_restored is not None:
+            self._resume_snapshot_restored = bool(resume_snapshot_restored)
+        self._collect_offline_edits = True
         ctx_map = build_paragraph_context_map(root)
         all_cands: list[tuple[etree._Element, str, dict]] = []
         for p, info in ctx_map.items():
@@ -1896,25 +2276,85 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if len(txt) >= 8:
                 all_cands.append((p, txt, info))
         if not all_cands:
+            self._collect_offline_edits = False
             return 0
 
-        protected_forms, book_proper_nouns = pg.extract_book_proper_nouns(
+        _base_excluded = pg.normalize_excluded_terms(excluded_auto_terms)
+
+        def _current_excluded_terms() -> list[str]:
+            if callable(excluded_auto_terms_provider):
+                try:
+                    return pg.normalize_excluded_terms(excluded_auto_terms_provider())
+                except Exception:
+                    pass
+            return list(_base_excluded)
+
+        raw_protected_forms, raw_book_proper_nouns = pg.extract_book_proper_nouns(
             [t for _, t, _ in all_cands],
+            user_terms=user_dictionary,
+        )
+        ckpt = (
+            load_proofread_checkpoint(
+                source_path,
+                mode,
+                checkpoint_dir=checkpoint_dir,
+                preset_sig=preset_sig,
+                preprocess_fingerprint=preprocess_fingerprint,
+            )
+            if source_path is not None
+            else None
+        )
+        if isinstance(ckpt, dict):
+            saved_auto_names = [
+                str(x).strip()
+                for x in (ckpt.get("auto_dictionary") or ckpt.get("book_proper_nouns") or [])
+                if str(x or "").strip()
+            ]
+            if saved_auto_names:
+                raw_book_proper_nouns = list(dict.fromkeys(saved_auto_names))
+            if not getattr(self, "_resume_usage_merged", False):
+                self._merge_usage_snapshot(ckpt.get("usage") or ckpt.get("ai_usage"))
+                self._resume_usage_merged = True
+            self._merge_offline_records_from_checkpoint(ckpt)
+        applied_excluded_keys = {
+            pg.normalize_term_key(x) for x in _current_excluded_terms()
+        }
+        protected_forms, book_proper_nouns = pg.apply_excluded_auto_terms(
+            raw_protected_forms,
+            raw_book_proper_nouns,
+            _current_excluded_terms(),
             user_terms=user_dictionary,
         )
         if stats is not None:
             stats["book_proper_nouns"] = book_proper_nouns
         self._emit_event({"type": "book_dictionary", "names": book_proper_nouns})
 
-        ckpt = (
-            load_proofread_checkpoint(source_path, mode, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
-            if source_path is not None
-            else None
-        )
+        def _refresh_auto_dictionary_filter() -> None:
+            nonlocal protected_forms, book_proper_nouns, applied_excluded_keys
+            cur = _current_excluded_terms()
+            cur_keys = {pg.normalize_term_key(x) for x in cur}
+            if cur_keys == applied_excluded_keys:
+                return
+            protected_forms, book_proper_nouns = pg.apply_excluded_auto_terms(
+                raw_protected_forms,
+                raw_book_proper_nouns,
+                cur,
+                user_terms=user_dictionary,
+            )
+            applied_excluded_keys = cur_keys
+            if stats is not None:
+                stats["book_proper_nouns"] = book_proper_nouns
+            self._emit_event({"type": "book_dictionary", "names": book_proper_nouns})
+
         is_legacy_ckpt = bool(
             ckpt
             and not ckpt.get("offline_prepass_done")
             and 0 < int(ckpt.get("completed_batches", 0)) < max(1, int(ckpt.get("total_batches", 1)))
+        )
+        skip_offline_prepass = bool(
+            getattr(self, "_resume_snapshot_restored", False)
+            and isinstance(ckpt, dict)
+            and ckpt.get("offline_prepass_done")
         )
 
         total_fixed = 0
@@ -1964,7 +2404,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             })
 
         # 1) Мгновенный офлайн-проход для 100%-однозначных склеек («из за → из-за» и др.)
-        if not is_legacy_ckpt:
+        if not is_legacy_ckpt and not skip_offline_prepass:
             offline_fixed = 0
             last_off_txt = ""
             for idx, (el, txt, info) in enumerate(all_cands):
@@ -2022,6 +2462,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             ]
             self.info(f"Умный фильтр корректуры: отобрано {len(cands)} из {len(all_cands)} абзацев")
             if not cands:
+                self._collect_offline_edits = False
+                self._checkpoint_runtime_active = False
                 if source_path is not None:
                     clear_proofread_checkpoint(
                         source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
@@ -2083,6 +2525,15 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             paras_before_batch[_bi] = _acc_p
             _acc_p += len(_b)
 
+        completed_batches = 0
+        applied_map: dict[str, dict] = {}
+        pending_records: list[dict] = []
+        deferred_pending: list[dict] = []
+        cands_by_p_idx = {info["p_idx"]: (el, txt, info) for el, txt, info in all_cands}
+        stages_to_mark = list(preliminary_stages or [])
+        if not stages_to_mark and isinstance(ckpt, dict):
+            stages_to_mark = [str(s) for s in (ckpt.get("completed_stages") or []) if str(s)]
+
         def _save_proofread_ckpt(completed: int) -> None:
             if source_path is None:
                 return
@@ -2093,32 +2544,74 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             else:
                 cur_pct = int(round(cur_frac * 100))
             usage_snap = self.get_usage_snapshot()
-            payload = {
-                "version": 3,
+            extra = {
                 "offline_prepass_done": True,
-                "source_sha256": make_checkpoint_sig(source_path),
-                "preset_sig": preset_sig,
-                "proofread_mode": mode,
-                "batch_size": int(batch_size or 25),
-                "total_batches": total_batches,
-                "completed_batches": int(completed),
-                "completed_batch_indexes": list(range(1, int(completed) + 1)),
                 "pct": cur_pct,
                 "applied": copy.deepcopy(applied_map),
                 "pending": copy.deepcopy(pending_records),
-                "book_proper_nouns": list(book_proper_nouns or []),
-                "usage": usage_snap,
-                "ai_usage": dict(usage_snap),
-                "cost_usd": usage_snap.get("cost_usd"),
-                "updated_at": time.time(),
+                "completed_batch_indexes": list(range(1, int(completed) + 1)),
+                "source_path": str(source_path),
             }
-            self._proofread_checkpoint_payload = copy.deepcopy(payload)
-            save_proofread_checkpoint(
+            if self._prelim_stats_snapshot is not None:
+                extra["prelim_stats"] = copy.deepcopy(self._prelim_stats_snapshot)
+            data = update_checkpoint_progress(
                 source_path,
-                payload,
-                checkpoint_dir=checkpoint_dir,
+                checkpoint_dir,
                 preset_sig=preset_sig,
+                mode=mode,
+                preprocess_fingerprint=preprocess_fingerprint,
+                completed_stages=stages_to_mark,
+                set_edits=copy.deepcopy(self._offline_edits),
+                auto_dictionary=list(book_proper_nouns or []),
+                replace_auto_dictionary=False,
+                set_usage=copy.deepcopy(usage_snap),
+                completed_batches=int(completed),
+                total_batches=total_batches,
+                batch_index=int(completed) if int(completed) > 0 else None,
+                chunk_index=int(completed),
+                extra=extra,
             )
+            if isinstance(data, dict):
+                self._proofread_checkpoint_payload = copy.deepcopy(data)
+
+        def _save_boundary_checkpoint() -> None:
+            """Снапшот и накопленные офлайн-данные до старта первой порции ИИ."""
+            if source_path is None:
+                return
+            extra = {
+                "offline_prepass_done": True,
+                "source_path": str(source_path),
+            }
+            if self._prelim_stats_snapshot is not None:
+                extra["prelim_stats"] = copy.deepcopy(self._prelim_stats_snapshot)
+            data = update_checkpoint_progress(
+                source_path,
+                checkpoint_dir,
+                preset_sig=preset_sig,
+                mode=mode,
+                preprocess_fingerprint=preprocess_fingerprint,
+                completed_stages=stages_to_mark,
+                set_edits=copy.deepcopy(self._offline_edits),
+                auto_dictionary=list(book_proper_nouns or []),
+                replace_auto_dictionary=False,
+                set_usage=copy.deepcopy(self.get_usage_snapshot()),
+                total_batches=total_batches,
+                extra=extra,
+            )
+            try:
+                xml_text = self._serialize_tree_with_binaries(root.getroottree())
+                save_checkpoint_snapshot(
+                    source_path,
+                    _CHECKPOINT_SNAPSHOT_STAGE,
+                    xml_text,
+                    checkpoint_dir=checkpoint_dir,
+                    preset_sig=preset_sig,
+                    update_metadata=True,
+                )
+            except Exception:
+                pass
+            if isinstance(data, dict):
+                self._proofread_checkpoint_payload = copy.deepcopy(data)
 
         def _batch_chapter(b_list) -> str:
             for _, _, _inf in b_list:
@@ -2131,11 +2624,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     return ch
             return ""
 
-        completed_batches = 0
-        applied_map: dict[str, dict] = {}
-        pending_records: list[dict] = []
-        deferred_pending: list[dict] = []
-        cands_by_p_idx = {info["p_idx"]: (el, txt, info) for el, txt, info in all_cands}
+        if stats is not None:
+            self._prelim_stats_snapshot = {
+                k: int(stats.get(k, 0) or 0) for k in _PRELIM_STATS_KEYS
+            }
+        _save_boundary_checkpoint()
+        self._collect_offline_edits = False
 
         if (
             ckpt
@@ -2143,7 +2637,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             and 0 < int(ckpt.get("completed_batches", 0)) <= total_batches
         ):
             completed_batches = int(ckpt["completed_batches"])
-            self._merge_usage_snapshot(ckpt.get("usage") or ckpt.get("ai_usage"))
+            if not getattr(self, "_resume_usage_merged", False):
+                self._merge_usage_snapshot(ckpt.get("usage") or ckpt.get("ai_usage"))
+                self._resume_usage_merged = True
             saved_applied = ckpt.get("applied") or {}
             restored_cnt = 0
             for p_idx_str, rec in saved_applied.items():
@@ -2219,6 +2715,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
         b_cursor = completed_batches + 1
         while b_cursor <= total_batches:
+            _refresh_auto_dictionary_filter()
             chunk_ids = list(range(b_cursor, min(total_batches + 1, b_cursor + workers)))
             b_cursor += len(chunk_ids)
             self._check_stop()
@@ -2371,6 +2868,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     cur_txt = base_para
                     para_changed_confident = False
                     last_reason_conf = ""
+                    last_span_b_conf = ""
+                    last_span_a_conf = ""
                     for ed in pg_item["confident"]:
                         sp_b = str(ed.get("before") or "")
                         sp_a = str(ed.get("after") or "")
@@ -2381,6 +2880,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         el.text = next_txt
                         para_changed_confident = True
                         last_reason_conf = reason_s
+                        last_span_b_conf = sp_b
+                        last_span_a_conf = sp_a
                         batch_emitted_any = True
                         _emit_proofread_card(
                             el_info=info,
@@ -2402,8 +2903,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         applied_map[str(info["p_idx"])] = {
                             "before": base_para,
                             "after": cur_txt,
-                            "span_before": base_para,
-                            "span_after": cur_txt,
+                            "span_before": last_span_b_conf or base_para,
+                            "span_after": last_span_a_conf or cur_txt,
                             "reason": last_reason_conf or "Корректура",
                         }
 
@@ -2568,6 +3069,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if apply_live and tree is not None and stats is not None and last_arb_txt:
                 self._emit_preview("В работе: ИИ-арбитр", tree, stats, highlight_text=last_arb_txt)
 
+        self._collect_offline_edits = False
+        self._checkpoint_runtime_active = False
         if source_path is not None:
             # Standalone proofread_text завершён и очищает свой чекпоинт.
             # Pipeline сразу восстанавливает финальный payload из памяти, чтобы
@@ -2623,6 +3126,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         proofread_mode: str = "smart",
         checkpoint_dir: Path | None = None,
         custom_dictionary: list[str] | None = None,
+        excluded_auto_terms: list[str] | None = None,
+        excluded_auto_terms_provider=None,
         verify_review_edits: bool = True,
         ai_arbiter_enabled: bool = True,
         concurrency: int = 1,
@@ -2630,17 +3135,72 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         backup_source: bool = True,
         provider_id: str = "",
         model_pricing: dict | None = None,
+        checkpoint_action: str = "resume",
+        resume_ckpt: dict | None = None,
+        resume_skip_stages: list[str] | None = None,
+        snapshot_restored: bool = False,
+        preprocess_fingerprint: str = "",
+        preset_sig: str | None = None,
+        openrouter_provider: str = "",
+        openrouter_allow_fallbacks: bool = False,
     ) -> dict:
         eff_pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
         self._active_base_url = str(base_url or "").strip()
         self._active_provider_id = eff_pid
-        eff_pricing = (
-            model_pricing
-            if isinstance(model_pricing, dict)
-            else aip.resolve_model_pricing(eff_pid, model, base_url=base_url)
+        is_openrouter = (
+            eff_pid == "openrouter"
+            or aip.detect_reasoning_provider_kind(base_url, eff_pid) == "openrouter"
         )
+        or_tag = str(openrouter_provider or "").strip() if is_openrouter else ""
+        self._openrouter_provider_tag = or_tag
+        self._openrouter_allow_fallbacks = bool(openrouter_allow_fallbacks)
+        if is_openrouter and or_tag:
+            base_fallback = model_pricing if isinstance(model_pricing, dict) else None
+            try:
+                eff_pricing = aip.resolve_openrouter_model_pricing(
+                    model,
+                    or_tag,
+                    api_key=api_key,
+                    fallback_pricing=base_fallback,
+                )
+            except Exception:
+                eff_pricing = (
+                    base_fallback
+                    if isinstance(base_fallback, dict)
+                    else aip.resolve_model_pricing(eff_pid, model, base_url=base_url)
+                )
+        else:
+            eff_pricing = (
+                model_pricing
+                if isinstance(model_pricing, dict)
+                else aip.resolve_model_pricing(eff_pid, model, base_url=base_url)
+            )
         self.reset_usage_tracking(eff_pricing, model=model, provider_id=eff_pid)
         t_pipeline_start = time.monotonic()
+        mode_norm = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
+        if not preprocess_fingerprint:
+            preprocess_fingerprint = make_preprocess_fingerprint(
+                fix_encoding=bool(fix_encoding),
+                fix_structure=bool(fix_structure),
+                fix_typography=bool(fix_typography),
+                ai_metadata=bool(ai_metadata),
+                ai_headings=bool(ai_headings),
+                ai_ocr=bool(ai_ocr),
+                proofread_mode=mode_norm,
+                batch_size=batch_size,
+                fast_no_think=bool(fast_no_think),
+                use_ai=bool(use_ai),
+                model=model,
+            )
+        if not preset_sig:
+            preset_sig = make_checkpoint_preset_sig(
+                mode_norm,
+                batch_size,
+                custom_dictionary=custom_dictionary,
+                verify_review_edits=verify_review_edits,
+                ai_arbiter_enabled=ai_arbiter_enabled,
+                concurrency=max(1, min(4, int(concurrency or 1))),
+            )
 
         stats = {
             "path": str(path),
@@ -2681,27 +3241,129 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "finished_at": 0.0,
             "ai_usage": self.get_usage_snapshot(),
         }
+        if not getattr(self, "_checkpoint_runtime_active", False):
+            self._init_checkpoint_runtime()
+        self._checkpoint_runtime_active = True
+        self._collect_offline_edits = True
+        self._resume_snapshot_restored = bool(snapshot_restored)
+        resume_skip = set(resume_skip_stages or [])
+        completed_prelim_stages: list[str] = []
+        if snapshot_restored:
+            for _st in _PRELIM_STAGE_ORDER:
+                if _st in resume_skip:
+                    completed_prelim_stages.append(_st)
+        initial_frac = 0.02
+        if isinstance(resume_ckpt, dict) and resume_ckpt:
+            if not getattr(self, "_resume_usage_merged", False):
+                self._merge_usage_snapshot(resume_ckpt.get("usage") or resume_ckpt.get("ai_usage"))
+                self._resume_usage_merged = True
+            self._resume_info = self._build_resume_info(resume_ckpt)
+            stats["resume"] = copy.deepcopy(self._resume_info)
+            stats["ai_usage"] = self.get_usage_snapshot()
+            ps = resume_ckpt.get("prelim_stats")
+            if isinstance(ps, dict):
+                for _k in _PRELIM_STATS_KEYS:
+                    if _k in ps:
+                        try:
+                            stats[_k] = int(ps[_k] or 0)
+                        except (TypeError, ValueError):
+                            pass
+                self._prelim_stats_snapshot = {
+                    k: int(stats.get(k, 0) or 0) for k in _PRELIM_STATS_KEYS
+                }
+            try:
+                initial_frac = max(
+                    0.02, min(0.99, float(self._resume_info.get("pct") or 0.0) / 100.0)
+                )
+            except (TypeError, ValueError):
+                initial_frac = 0.02
+            self._load_offline_edits_from_checkpoint(resume_ckpt)
+
+        def _save_prelim_checkpoint(stage_id: str) -> None:
+            if stage_id not in completed_prelim_stages:
+                completed_prelim_stages.append(stage_id)
+            if path is None or not preset_sig:
+                return
+            prelim_stats = {k: int(stats.get(k, 0) or 0) for k in _PRELIM_STATS_KEYS}
+            self._prelim_stats_snapshot = copy.deepcopy(prelim_stats)
+            extra = {
+                "offline_prepass_done": False,
+                "source_path": str(path),
+                "encoding_in": str(stats.get("encoding_in") or source_enc or ""),
+                "prelim_stats": copy.deepcopy(prelim_stats),
+            }
+            try:
+                update_checkpoint_progress(
+                    path,
+                    checkpoint_dir,
+                    preset_sig=preset_sig,
+                    mode=mode_norm,
+                    preprocess_fingerprint=preprocess_fingerprint or None,
+                    completed_stage=stage_id,
+                    set_edits=copy.deepcopy(self._offline_edits),
+                    set_usage=copy.deepcopy(self.get_usage_snapshot()),
+                    extra=extra,
+                )
+            except Exception:
+                pass
+            try:
+                xml_text = self._serialize_tree_with_binaries(tree)
+                save_checkpoint_snapshot(
+                    path,
+                    _CHECKPOINT_SNAPSHOT_STAGE,
+                    xml_text,
+                    checkpoint_dir=checkpoint_dir,
+                    preset_sig=preset_sig,
+                    update_metadata=True,
+                )
+            except Exception:
+                pass
+
         self.server_ok = None
         self.auth_error = False
         try:
-            self._progress(0.02)
-            self._emit_event({"type": "stage", "stage_id": "encoding", "state": "active", "detail": source_enc})
-            if self._on_preview:
-                try:
-                    orig_xml = etree.tostring(
-                        tree, encoding="utf-8", xml_declaration=True, pretty_print=True
-                    ).decode("utf-8")
-                    stats["original_xml"] = XML_DECL_RE.sub(
-                        '<?xml version="1.0" encoding="utf-8"?>', orig_xml, count=1
-                    )
-                except Exception:
-                    pass
-
+            if self._resume_info:
+                self._emit_event({
+                    "type": "resume_info",
+                    "resumed": True,
+                    **copy.deepcopy(self._resume_info),
+                })
+                self._replay_offline_edits(self._offline_edits)
+            self._progress(initial_frac)
             root = tree.getroot()
-            self.extract_binaries(root)
-            self._emit_event({"type": "stage", "stage_id": "encoding", "state": "done"})
+            if "encoding" in resume_skip:
+                self._emit_event({
+                    "type": "stage",
+                    "stage_id": "encoding",
+                    "state": "done",
+                    "resumed": True,
+                    "detail": source_enc,
+                })
+            else:
+                self._emit_event({"type": "stage", "stage_id": "encoding", "state": "active", "detail": source_enc})
+                if self._on_preview and not snapshot_restored:
+                    try:
+                        orig_xml = etree.tostring(
+                            tree, encoding="utf-8", xml_declaration=True, pretty_print=True
+                        ).decode("utf-8")
+                        stats["original_xml"] = XML_DECL_RE.sub(
+                            '<?xml version="1.0" encoding="utf-8"?>', orig_xml, count=1
+                        )
+                    except Exception:
+                        pass
+                if not snapshot_restored:
+                    self.extract_binaries(root)
+                self._emit_event({"type": "stage", "stage_id": "encoding", "state": "done"})
+                _save_prelim_checkpoint("encoding")
 
-            if fix_structure or fix_typography:
+            if "structure" in resume_skip:
+                self._emit_event({
+                    "type": "stage",
+                    "stage_id": "structure",
+                    "state": "done",
+                    "resumed": True,
+                })
+            elif fix_structure or fix_typography:
                 self._emit_event({"type": "stage", "stage_id": "structure", "state": "active"})
                 if fix_structure:
                     self.deterministic_pass(
@@ -2729,6 +3391,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._emit_event({"type": "stats", "stats": dict(stats)})
                 self._emit_preview("В работе: очистка структуры и типографики", tree, stats)
                 self._emit_event({"type": "stage", "stage_id": "structure", "state": "done"})
+                _save_prelim_checkpoint("structure")
             else:
                 self._emit_event({"type": "stage", "stage_id": "structure", "state": "skipped"})
             self._progress(0.06 if ai_proofread else 0.35)
@@ -2779,46 +3442,68 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if ai_alive and client is not None:
                 try:
                     if ai_metadata:
-                        self._emit_event({"type": "stage", "stage_id": "metadata", "state": "active"})
-                        stats["metadata_restored"] += self.restore_metadata(root, client, model, fast_no_think=fast_no_think)
-                        self._emit_event({"type": "stats", "stats": dict(stats)})
-                        self._emit_preview("В работе: метаданные", tree, stats)
-                        self._emit_event({"type": "stage", "stage_id": "metadata", "state": "done"})
-                        self._progress(0.08 if ai_proofread else 0.48)
+                        if "metadata" in resume_skip:
+                            self._emit_event({
+                                "type": "stage", "stage_id": "metadata",
+                                "state": "done", "resumed": True,
+                            })
+                            self._progress(0.08 if ai_proofread else 0.48)
+                        else:
+                            self._emit_event({"type": "stage", "stage_id": "metadata", "state": "active"})
+                            stats["metadata_restored"] += self.restore_metadata(root, client, model, fast_no_think=fast_no_think)
+                            self._emit_event({"type": "stats", "stats": dict(stats)})
+                            self._emit_preview("В работе: метаданные", tree, stats)
+                            self._emit_event({"type": "stage", "stage_id": "metadata", "state": "done"})
+                            self._progress(0.08 if ai_proofread else 0.48)
+                            _save_prelim_checkpoint("metadata")
                     else:
                         self._emit_event({"type": "stage", "stage_id": "metadata", "state": "skipped"})
 
                     if ai_headings:
-                        self._emit_event({"type": "stage", "stage_id": "headings", "state": "active"})
-                        self.detect_headings(
-                            root,
-                            client,
-                            model,
-                            apply_live=True,
-                            tree=tree,
-                            stats=stats,
-                            progress_range=(0.08, 0.12) if ai_proofread else (0.48, 0.74),
-                            batch_size=batch_size,
-                            fast_no_think=fast_no_think,
-                        )
-                        self._emit_event({"type": "stage", "stage_id": "headings", "state": "done"})
+                        if "headings" in resume_skip:
+                            self._emit_event({
+                                "type": "stage", "stage_id": "headings",
+                                "state": "done", "resumed": True,
+                            })
+                        else:
+                            self._emit_event({"type": "stage", "stage_id": "headings", "state": "active"})
+                            self.detect_headings(
+                                root,
+                                client,
+                                model,
+                                apply_live=True,
+                                tree=tree,
+                                stats=stats,
+                                progress_range=(0.08, 0.12) if ai_proofread else (0.48, 0.74),
+                                batch_size=batch_size,
+                                fast_no_think=fast_no_think,
+                            )
+                            self._emit_event({"type": "stage", "stage_id": "headings", "state": "done"})
+                            _save_prelim_checkpoint("headings")
                     else:
                         self._emit_event({"type": "stage", "stage_id": "headings", "state": "skipped"})
 
                     if ai_ocr:
-                        self._emit_event({"type": "stage", "stage_id": "ocr", "state": "active"})
-                        self.merge_ocr_pairs(
-                            root,
-                            client,
-                            model,
-                            apply_live=True,
-                            tree=tree,
-                            stats=stats,
-                            progress_range=(0.12, 0.15) if ai_proofread else (0.74, 0.94),
-                            batch_size=batch_size,
-                            fast_no_think=fast_no_think,
-                        )
-                        self._emit_event({"type": "stage", "stage_id": "ocr", "state": "done"})
+                        if "ocr" in resume_skip:
+                            self._emit_event({
+                                "type": "stage", "stage_id": "ocr",
+                                "state": "done", "resumed": True,
+                            })
+                        else:
+                            self._emit_event({"type": "stage", "stage_id": "ocr", "state": "active"})
+                            self.merge_ocr_pairs(
+                                root,
+                                client,
+                                model,
+                                apply_live=True,
+                                tree=tree,
+                                stats=stats,
+                                progress_range=(0.12, 0.15) if ai_proofread else (0.74, 0.94),
+                                batch_size=batch_size,
+                                fast_no_think=fast_no_think,
+                            )
+                            self._emit_event({"type": "stage", "stage_id": "ocr", "state": "done"})
+                            _save_prelim_checkpoint("ocr")
                     else:
                         self._emit_event({"type": "stage", "stage_id": "ocr", "state": "skipped"})
 
@@ -2838,9 +3523,15 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             source_path=path,
                             checkpoint_dir=checkpoint_dir,
                             user_dictionary=custom_dictionary,
+                            excluded_auto_terms=excluded_auto_terms,
+                            excluded_auto_terms_provider=excluded_auto_terms_provider,
                             verify_review_edits=verify_review_edits,
                             ai_arbiter_enabled=ai_arbiter_enabled,
                             concurrency=concurrency,
+                            preprocess_fingerprint=preprocess_fingerprint,
+                            preliminary_stages=list(completed_prelim_stages),
+                            preset_sig_override=preset_sig,
+                            resume_snapshot_restored=bool(snapshot_restored),
                         )
                         _final_ckpt = getattr(self, "_proofread_checkpoint_payload", None)
                         if isinstance(_final_ckpt, dict) and _final_ckpt:
@@ -2973,6 +3664,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stats["error"] = f"{type(e).__name__}: {e}"
             self.error(f"Ошибка при обработке {path.name}: {stats['error']}")
         finally:
+            self._collect_offline_edits = False
+            self._checkpoint_runtime_active = False
             stats["ai_usage"] = self.get_usage_snapshot()
             stats["elapsed_sec"] = round(max(0.0, time.monotonic() - t_pipeline_start), 1)
             stats["finished_at"] = time.time()
@@ -3009,6 +3702,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         proofread_mode: str = "smart",
         checkpoint_dir: Path | None = None,
         custom_dictionary: list[str] | None = None,
+        excluded_auto_terms: list[str] | None = None,
+        excluded_auto_terms_provider=None,
         verify_review_edits: bool = True,
         ai_arbiter_enabled: bool = True,
         concurrency: int = 1,
@@ -3016,13 +3711,96 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         backup_source: bool = True,
         provider_id: str = "",
         model_pricing: dict | None = None,
+        checkpoint_action: str = "resume",
+        openrouter_provider: str = "",
+        openrouter_allow_fallbacks: bool = False,
     ) -> dict:
         path = Path(path)
         suffix = path.suffix.lower()
         if suffix not in ALL_EXTS:
             raise ValueError(f"Неподдерживаемый формат «{suffix or 'без расширения'}»")
 
-        if suffix in FB2_EXTS:
+        mode_norm = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
+        workers = max(1, min(4, int(concurrency or 1)))
+        preprocess_fingerprint = make_preprocess_fingerprint(
+            fix_encoding=bool(fix_encoding),
+            fix_structure=bool(fix_structure),
+            fix_typography=bool(fix_typography),
+            ai_metadata=bool(ai_metadata),
+            ai_headings=bool(ai_headings),
+            ai_ocr=bool(ai_ocr),
+            proofread_mode=mode_norm,
+            batch_size=batch_size,
+            fast_no_think=bool(fast_no_think),
+            use_ai=bool(use_ai),
+            model=model,
+        )
+        preset_sig = make_checkpoint_preset_sig(
+            mode_norm,
+            batch_size,
+            custom_dictionary=custom_dictionary,
+            verify_review_edits=verify_review_edits,
+            ai_arbiter_enabled=ai_arbiter_enabled,
+            concurrency=workers,
+        )
+        self._init_checkpoint_runtime()
+
+        resume_ckpt = None
+        restored_tree = None
+        restored_enc = ""
+        if str(checkpoint_action or "resume").strip().lower() == "restart":
+            try:
+                clear_proofread_checkpoint(path, checkpoint_dir)
+            except Exception:
+                pass
+            self._purge_source_checkpoints(path, checkpoint_dir)
+            resume_ckpt = None
+        else:
+            try:
+                resume_ckpt = load_resume_checkpoint(
+                    path,
+                    checkpoint_dir,
+                    mode=mode_norm,
+                    preset_sig=preset_sig,
+                    preprocess_fingerprint=preprocess_fingerprint,
+                )
+            except Exception:
+                resume_ckpt = None
+            if resume_ckpt is None:
+                try:
+                    if has_proofread_checkpoint(path, checkpoint_dir):
+                        clear_proofread_checkpoint(path, checkpoint_dir)
+                except Exception:
+                    pass
+                self._purge_source_checkpoints(path, checkpoint_dir)
+            else:
+                try:
+                    ckpt_stages = [
+                        str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)
+                    ]
+                    if "encoding" in ckpt_stages:
+                        snap_text = load_checkpoint_snapshot(
+                            path,
+                            None,
+                            checkpoint_dir,
+                            preset_sig=str(resume_ckpt.get("preset_sig") or preset_sig) or preset_sig,
+                            as_text=True,
+                        )
+                        parsed = self._parse_snapshot_tree(snap_text)
+                        if parsed is not None:
+                            restored_tree = parsed
+                            restored_enc = str(
+                                resume_ckpt.get("encoding_in")
+                                or resume_ckpt.get("source_enc")
+                                or "UTF-8"
+                            )
+                except Exception:
+                    restored_tree = None
+                    restored_enc = ""
+
+        if restored_tree is not None:
+            tree, source_enc = restored_tree, restored_enc
+        elif suffix in FB2_EXTS:
             try:
                 tree, source_enc = self.load_and_clean(path, fix_encoding=fix_encoding)
             except core.StopRequested:
@@ -3061,6 +3839,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 raise ValueError(f"Не удалось сконвертировать {path.name} в FB2")
             tree, source_enc = root.getroottree(), "(импорт)"
 
+        resume_skip_stages = (
+            [str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)]
+            if (restored_tree is not None and isinstance(resume_ckpt, dict))
+            else []
+        )
+
         stats = self._run_pipeline(
             path,
             tree,
@@ -3083,6 +3867,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             proofread_mode=proofread_mode,
             checkpoint_dir=checkpoint_dir,
             custom_dictionary=custom_dictionary,
+            excluded_auto_terms=excluded_auto_terms,
+            excluded_auto_terms_provider=excluded_auto_terms_provider,
             verify_review_edits=verify_review_edits,
             ai_arbiter_enabled=ai_arbiter_enabled,
             concurrency=concurrency,
@@ -3090,6 +3876,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             backup_source=backup_source,
             provider_id=provider_id,
             model_pricing=model_pricing,
+            checkpoint_action=checkpoint_action,
+            openrouter_provider=openrouter_provider,
+            openrouter_allow_fallbacks=openrouter_allow_fallbacks,
+            resume_ckpt=resume_ckpt,
+            resume_skip_stages=resume_skip_stages,
+            snapshot_restored=restored_tree is not None,
+            preprocess_fingerprint=preprocess_fingerprint,
+            preset_sig=preset_sig,
         )
         if suffix not in FB2_EXTS:
             stats["converted_from"] = suffix

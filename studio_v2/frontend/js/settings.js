@@ -6,6 +6,7 @@ import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, for
 import { api } from "./api.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
 import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
+import { pickProviderTag } from "./provider_utils.js";
 
 export const FALLBACK_PROVIDER_DEFS = [
   {
@@ -165,9 +166,16 @@ export function renderHeaderAiStatus() {
   const fullModel = c.model || state.settings.model || "";
   const shortModel = formatShortModelName(fullModel);
   const pref = formatProviderPrefix(activePid);
-  const displayModel = (pref && fullModel && !shortModel.toLowerCase().startsWith(pref.toLowerCase()))
+  const baseDisplayModel = (pref && fullModel && !shortModel.toLowerCase().startsWith(pref.toLowerCase()))
     ? `${pref} · ${shortModel}`
     : shortModel;
+  const hostName = activePid === "openrouter"
+    ? String((state.settings && state.settings.openrouter_provider_name) || "").trim()
+    : "";
+  const displayModel = (hostName && baseDisplayModel && (baseDisplayModel.length + hostName.length <= 30))
+    ? `${baseDisplayModel} · ${hostName}`
+    : baseDisplayModel;
+  const hostHint = hostName ? ` · хост: ${hostName}` : "";
   const lat = c.latency_ms != null ? `${c.latency_ms} мс` : "—";
   const pricing = resolveClientPricing(activePid, fullModel);
   const rateHint = formatPriceRateRu(pricing);
@@ -175,24 +183,24 @@ export function renderHeaderAiStatus() {
   if (c.connected && state.running) {
     pill.classList.add("is-busy");
     txt.textContent = displayModel;
-    pill.title = `${pdef.title}: ${fullModel} · ${rateHint} · Нажмите для выбора модели`;
+    pill.title = `${pdef.title}: ${fullModel}${hostHint} · ${rateHint} · Нажмите для выбора модели`;
   } else if (c.connected) {
     pill.classList.add("is-ok");
     txt.textContent = displayModel;
-    pill.title = `Подключено (${pdef.title}): ${fullModel} · ${rateHint} · Отклик: ${lat}`;
+    pill.title = `Подключено (${pdef.title}): ${fullModel}${hostHint} · ${rateHint} · Отклик: ${lat}`;
   } else if (c.kind === "auth") {
     pill.classList.add("is-err");
     txt.textContent = pref ? `${pref}: ключ API` : "Ошибка API-ключа";
-    pill.title = `${c.message || "Неверный API-ключ"} — нажмите для смены модели или настройки`;
+    pill.title = `${c.message || "Неверный API-ключ"} — нажмите для смены модели или настройки${hostHint}`;
   } else if (c.kind === "offline" || c.kind === "connection") {
     pill.classList.add("is-warn");
     txt.textContent = pref && fullModel ? displayModel : "Не подключено";
-    pill.title = `${c.message || "Сервер ИИ не отвечает"} — нажмите для смены модели`;
+    pill.title = `${c.message || "Сервер ИИ не отвечает"} — нажмите для смены модели${hostHint}`;
   } else {
     pill.classList.add("is-warn");
     txt.textContent = fullModel ? displayModel : (pref ? `${pref}: выбрать модель` : "Выбрать модель");
     pill.title = fullModel
-      ? `${pdef.title}: ${fullModel} · ${rateHint}`
+      ? `${pdef.title}: ${fullModel}${hostHint} · ${rateHint}`
       : "Нажмите, чтобы быстро выбрать провайдера и модель";
   }
 }
@@ -491,6 +499,244 @@ export function renderProviderSelector() {
   }).join("");
 }
 
+function formatEndpointRate(value) {
+  if (value == null || value === "") return "";
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "";
+  if (n === 0) return "0";
+  if (n >= 1) return n.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  if (n >= 0.01) return n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+  return n.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+export function formatProviderOptionLabel(ep) {
+  if (!ep || typeof ep !== "object") return "";
+  const name = String(ep.provider_name || ep.tag || "Провайдер");
+  if (ep.is_free) return `${name} · Бесплатно`;
+  const pr = ep.pricing || {};
+  const parts = [];
+  const inRate = formatEndpointRate(pr.prompt_per_1m);
+  const outRate = formatEndpointRate(pr.completion_per_1m);
+  if (inRate !== "") parts.push(`Вх $${inRate}`);
+  if (outRate !== "") parts.push(`Вых $${outRate}`);
+  const cacheRate = formatEndpointRate(pr.cache_read_per_1m);
+  let line = parts.length ? `${name} · ${parts.join(" · ")}` : name;
+  if (cacheRate !== "") line += ` · Кэш $${cacheRate}`;
+  if (parts.length || cacheRate !== "") line += " / 1M";
+  return line;
+}
+
+export function formatProviderSummary(ep) {
+  if (!ep || typeof ep !== "object") return "Тариф выбирает OpenRouter";
+  if (ep.is_free) return "Бесплатный тариф · $0.00 / 1M";
+  const pr = ep.pricing || {};
+  const parts = [];
+  const inRate = formatEndpointRate(pr.prompt_per_1m);
+  const outRate = formatEndpointRate(pr.completion_per_1m);
+  if (inRate !== "") parts.push(`вход $${inRate}`);
+  if (outRate !== "") parts.push(`выход $${outRate}`);
+  const cacheRate = formatEndpointRate(pr.cache_read_per_1m);
+  if (cacheRate !== "") parts.push(`кэш $${cacheRate}`);
+  if (!parts.length) return "Тариф выбирает OpenRouter";
+  return `Тариф провайдера: ${parts.join(" · ")} за 1M токенов`;
+}
+
+function getOpenRouterContext() {
+  const pid = String(state.editingProvider || "local").toLowerCase();
+  const sel = $("set-model");
+  const model = sel ? String(sel.value || "").trim() : "";
+  return { pid, model };
+}
+
+function ensureOpenRouterProviderMatches(model, endpoints) {
+  const picked = pickProviderTag(endpoints, state.openrouterProvider);
+  if (picked.reset) {
+    state.openrouterProvider = "";
+    state.openrouterProviderName = "";
+    if (state.settings) {
+      state.settings.openrouter_provider = "";
+      state.settings.openrouter_provider_name = "";
+    }
+    return true;
+  }
+  if (picked.tag) {
+    state.openrouterProviderName = picked.name;
+    if (state.settings) state.settings.openrouter_provider_name = picked.name;
+  } else {
+    state.openrouterProviderName = "";
+  }
+  void model;
+  return false;
+}
+
+export function renderOpenRouterProviderBlock() {
+  const block = $("set-or-provider-block");
+  if (!block) return;
+  const { pid, model } = getOpenRouterContext();
+  const visible = pid === "openrouter" && Boolean(model);
+  block.classList.toggle("hidden", !visible);
+  if (!visible) return;
+
+  const select = $("set-or-provider");
+  const summary = $("set-or-provider-summary");
+  const fallback = $("set-or-allow-fallbacks");
+  const refreshBtn = $("btn-refresh-or-providers");
+  const loading = Boolean(state.openrouterEndpointsLoading) && state.openrouterEndpointsModel === model;
+  const cached = state.openrouterEndpointsCache && state.openrouterEndpointsCache[model];
+  const endpoints = (state.openrouterEndpointsModel === model && Array.isArray(state.openrouterEndpoints))
+    ? state.openrouterEndpoints
+    : (Array.isArray(cached) ? cached : []);
+
+  if (fallback) fallback.checked = Boolean(state.openrouterAllowFallbacks);
+  if (refreshBtn) refreshBtn.disabled = loading;
+
+  if (select) {
+    const current = String(state.openrouterProvider || "").trim().toLowerCase();
+    const options = ['<option value="">Авто (выбор OpenRouter)</option>'];
+    if (loading) {
+      options.push('<option value="" disabled>Загружаю провайдеров…</option>');
+    } else {
+      for (const ep of endpoints) {
+        const tag = String(ep.tag || "").toLowerCase();
+        options.push(`<option value="${escapeHtml(tag)}">${escapeHtml(formatProviderOptionLabel(ep))}</option>`);
+      }
+    }
+    select.innerHTML = options.join("");
+    const exists = !current || endpoints.some((ep) => String(ep.tag || "").toLowerCase() === current);
+    select.value = exists ? current : "";
+    select.disabled = loading;
+  }
+
+  if (summary) {
+    summary.classList.remove("is-muted");
+    summary.title = "";
+    if (loading) {
+      summary.textContent = "Загружаю провайдеров…";
+      summary.classList.add("is-muted");
+    } else if (state.openrouterEndpointsError && state.openrouterEndpointsModel === model) {
+      summary.textContent = "Не удалось загрузить провайдеров — выбран «Авто»";
+      summary.classList.add("is-muted");
+      summary.title = state.openrouterEndpointsError;
+    } else if (!state.openrouterProvider) {
+      summary.textContent = "Тариф выбирает OpenRouter";
+      summary.classList.add("is-muted");
+    } else {
+      const ep = endpoints.find((x) => String(x.tag || "").toLowerCase() === String(state.openrouterProvider).toLowerCase());
+      if (ep) {
+        summary.textContent = formatProviderSummary(ep);
+        summary.title = formatProviderOptionLabel(ep);
+      } else {
+        summary.textContent = "Тариф выбирает OpenRouter";
+        summary.classList.add("is-muted");
+      }
+    }
+  }
+}
+
+export async function persistOpenRouterSettings({ silent = false } = {}) {
+  const tag = String(state.openrouterProvider || "").trim().toLowerCase();
+  const endpoints = Array.isArray(state.openrouterEndpoints) ? state.openrouterEndpoints : [];
+  const ep = tag ? endpoints.find((x) => String(x.tag || "").toLowerCase() === tag) : null;
+  const name = tag ? String((ep && ep.provider_name) || state.openrouterProviderName || "") : "";
+  state.openrouterProvider = tag;
+  state.openrouterProviderName = name;
+  state.openrouterAllowFallbacks = Boolean(state.openrouterAllowFallbacks);
+  if (state.settings) {
+    state.settings.openrouter_provider = tag;
+    state.settings.openrouter_provider_name = name;
+    state.settings.openrouter_allow_fallbacks = state.openrouterAllowFallbacks;
+  }
+  renderHeaderAiStatus();
+  if (!api() || !api().save_settings) return;
+  try {
+    const res = await api().save_settings({
+      openrouter_provider: tag,
+      openrouter_provider_name: name,
+      openrouter_allow_fallbacks: state.openrouterAllowFallbacks,
+    });
+    if (res && res.ok && res.settings) state.settings = res.settings;
+    refreshCostEstimate();
+  } catch (_e) {
+    if (!silent) showToast("Не удалось сохранить выбор провайдера", "warn");
+  }
+}
+
+export function setOpenRouterProvider(tag) {
+  state.openrouterProvider = String(tag || "").trim().toLowerCase();
+  const ep = (state.openrouterEndpoints || []).find((x) => String(x.tag || "").toLowerCase() === state.openrouterProvider);
+  state.openrouterProviderName = ep ? String(ep.provider_name || "") : "";
+  renderOpenRouterProviderBlock();
+  persistOpenRouterSettings();
+}
+
+export function setOpenRouterAllowFallbacks(checked) {
+  state.openrouterAllowFallbacks = Boolean(checked);
+  renderOpenRouterProviderBlock();
+  persistOpenRouterSettings();
+}
+
+export async function refreshOpenRouterProviders() {
+  const { pid, model } = getOpenRouterContext();
+  if (pid !== "openrouter" || !model) return;
+  await loadOpenRouterEndpoints(model, true);
+}
+
+export async function loadOpenRouterEndpoints(modelId, forceRefresh = false) {
+  const model = String(modelId || "").trim();
+  if (!model || !api() || !api().fetchOpenRouterEndpoints) return;
+
+  if (!forceRefresh && state.openrouterEndpointsCache && Array.isArray(state.openrouterEndpointsCache[model])) {
+    state.openrouterEndpoints = state.openrouterEndpointsCache[model].slice();
+    state.openrouterEndpointsModel = model;
+    state.openrouterEndpointsLoading = false;
+    state.openrouterEndpointsError = "";
+    const reset = ensureOpenRouterProviderMatches(model, state.openrouterEndpoints);
+    renderOpenRouterProviderBlock();
+    if (reset) await persistOpenRouterSettings({ silent: true });
+    return;
+  }
+  if (state.openrouterEndpointsLoading && state.openrouterEndpointsModel === model && !forceRefresh) return;
+
+  state.openrouterEndpointsLoading = true;
+  state.openrouterEndpointsModel = model;
+  state.openrouterEndpointsError = "";
+  renderOpenRouterProviderBlock();
+
+  let res = null;
+  try {
+    res = await api().fetchOpenRouterEndpoints(model, Boolean(forceRefresh));
+  } catch (_e) {
+    res = { ok: false, message: "Локальный сервер недоступен" };
+  }
+  if (state.openrouterEndpointsModel !== model) return;
+
+  state.openrouterEndpointsLoading = false;
+  if (res && res.ok && Array.isArray(res.endpoints)) {
+    state.openrouterEndpointsCache[model] = res.endpoints.slice();
+    state.openrouterEndpoints = res.endpoints.slice();
+    state.openrouterEndpointsError = "";
+    const reset = ensureOpenRouterProviderMatches(model, res.endpoints);
+    renderOpenRouterProviderBlock();
+    if (reset) await persistOpenRouterSettings({ silent: true });
+  } else {
+    state.openrouterEndpoints = [];
+    state.openrouterEndpointsError = (res && res.message) || "Не удалось загрузить список провайдеров";
+    const reset = ensureOpenRouterProviderMatches(model, []);
+    renderOpenRouterProviderBlock();
+    if (reset) await persistOpenRouterSettings({ silent: true });
+  }
+}
+
+function syncOpenRouterProviderUi() {
+  const { pid, model } = getOpenRouterContext();
+  if (pid === "openrouter" && model) {
+    loadOpenRouterEndpoints(model, false);
+  } else {
+    state.openrouterEndpointsLoading = false;
+    renderOpenRouterProviderBlock();
+  }
+}
+
 export function renderSettingsModelPrice() {
   const bar = $("set-model-price");
   const sel = $("set-model");
@@ -565,6 +811,7 @@ export function selectSettingsModel(modelId) {
   renderSettingsModelPrice();
   renderSettingsModelOptions();
   toggleSettingsModelDropdown(false);
+  syncOpenRouterProviderUi();
 }
 
 export function renderSettingsModelOptions() {
@@ -673,8 +920,36 @@ export function renderAutoDictPills() {
     return;
   }
   autoBox.innerHTML = filtered
-    .map((n) => `<span class="dict-pill" title="Защищено автоматически по тексту книги">${escapeHtml(n)}</span>`)
+    .map((n) => `<span class="dict-pill dict-pill-auto" title="Защищено автоматически по тексту книги">
+      <span class="dict-pill-text">${escapeHtml(n)}</span>
+      <button class="dict-pill-rm" type="button" data-auto-rm="${escapeHtml(n)}" aria-label="Убрать термин ${escapeHtml(n)}" title="Убрать термин из автословаря">×</button>
+    </span>`)
     .join("");
+}
+
+export async function excludeAutoDictTerm(term) {
+  const clean = String(term || "").trim();
+  if (!clean) return;
+  if (!api() || !api().exclude_book_auto_term) return;
+  let res = null;
+  try {
+    res = await api().exclude_book_auto_term(clean, state.activeId || "");
+  } catch (_e) {
+    res = null;
+  }
+  if (!res || !res.ok) {
+    showToast((res && res.message) || "Не удалось убрать термин", "warn");
+    return;
+  }
+  state.settingsDictAutoNames = Array.isArray(res.auto_names) ? res.auto_names : [];
+  if (Array.isArray(res.excluded_auto_terms)) {
+    state.settingsDictExcludedTerms = res.excluded_auto_terms;
+  }
+  if (Array.isArray(res.custom_terms)) {
+    state.settingsCustomDictTerms = res.custom_terms.map((x) => String(x || "").trim()).filter(Boolean);
+    renderCustomDictTags();
+  }
+  renderAutoDictPills();
 }
 
 export function selectSettingsProvider(pid, flushPrev = true) {
@@ -706,6 +981,7 @@ export function selectSettingsProvider(pid, flushPrev = true) {
   state.settingsModelQuery = "";
   if ($("set-model-search")) $("set-model-search").value = "";
   renderSettingsModelOptions();
+  syncOpenRouterProviderUi();
 
   const normUrl = (u) => String(u || "").replace(/\/+$/, "").toLowerCase();
   const presetsEl = $("settings-presets");
@@ -740,6 +1016,9 @@ export function populateSettingsModal() {
   state.draftProviders = {};
   const activePid = String(s.active_provider || "local").toLowerCase();
   state.editingProvider = activePid;
+  state.openrouterProvider = String(s.openrouter_provider || "").trim().toLowerCase();
+  state.openrouterProviderName = String(s.openrouter_provider_name || "");
+  state.openrouterAllowFallbacks = Boolean(s.openrouter_allow_fallbacks);
   $("btn-toggle-key").textContent = state.keyVisible ? "Скрыть" : "Показать";
   $("set-timeout").value = String(s.timeout || 120);
   $("set-batch").value = String(s.batch_size || 25);
@@ -770,6 +1049,7 @@ export async function refreshSettingsDictionary() {
     const res = await api().get_book_dictionary(state.activeId || "");
     if (!res || !res.ok) return;
     state.settingsDictAutoNames = Array.isArray(res.auto_names) ? res.auto_names : [];
+    state.settingsDictExcludedTerms = Array.isArray(res.excluded_auto_terms) ? res.excluded_auto_terms : [];
     renderAutoDictPills();
     if (Array.isArray(res.custom_terms)) {
       state.settingsCustomDictTerms = res.custom_terms.map((x) => String(x || "").trim()).filter(Boolean);
@@ -1145,9 +1425,19 @@ export async function saveSettingsFromModal() {
   }
   const rawDict = ($("set-custom-dict") ? $("set-custom-dict").value : "") || "";
   const terms = rawDict.split(/[,;\n\r]+/).map((s) => s.trim()).filter(Boolean);
+  const orTag = String(state.openrouterProvider || "").trim().toLowerCase();
+  const orEp = (Array.isArray(state.openrouterEndpoints) ? state.openrouterEndpoints : [])
+    .find((x) => String(x.tag || "").toLowerCase() === orTag);
+  const orName = orTag ? String((orEp && orEp.provider_name) || state.openrouterProviderName || "") : "";
+  const orFallbacks = $("set-or-allow-fallbacks")
+    ? Boolean($("set-or-allow-fallbacks").checked)
+    : Boolean(state.openrouterAllowFallbacks);
   const patch = {
     active_provider: pid,
     providers: providersPatch,
+    openrouter_provider: orTag,
+    openrouter_provider_name: orName,
+    openrouter_allow_fallbacks: orFallbacks,
     base_url: activeDraft.base_url,
     api_key: activeDraft.api_key,
     model: activeDraft.model,
@@ -1176,6 +1466,9 @@ export async function saveSettingsFromModal() {
     if (Array.isArray(res.models)) state.models = res.models;
     if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
     if (res.active_pricing) state.activePricing = res.active_pricing;
+    state.openrouterProvider = String(res.settings.openrouter_provider || "").trim().toLowerCase();
+    state.openrouterProviderName = String(res.settings.openrouter_provider_name || "");
+    state.openrouterAllowFallbacks = Boolean(res.settings.openrouter_allow_fallbacks);
     syncTaskControlsUI();
     updateLibraryDirLabels();
     renderHeaderAiStatus();

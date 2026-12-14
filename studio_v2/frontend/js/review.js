@@ -51,11 +51,12 @@ export function renderQueue() {
 
   list.innerHTML = state.queue.map((it) => {
     const sel = it.id === state.activeId ? "is-selected" : "";
+    const doneRev = it.status === "done" ? Number(it.pending_review_count || 0) : 0;
     const stCls = it.status === "running" ? "is-running"
-      : it.status === "done" ? "is-done"
+      : it.status === "done" ? (doneRev > 0 ? "is-review" : "is-done")
       : it.status === "error" ? "is-error"
       : (it.status === "stopped" || it.has_checkpoint) ? "is-stopped" : "";
-    const statusIcon = it.status === "done"
+    const statusIcon = (it.status === "done" && doneRev === 0)
       ? SVG_CHECK_XS
       : '<span class="q-status-dot" aria-hidden="true"></span>';
 
@@ -287,6 +288,44 @@ export function updateSearchUI() {
   $("btn-clear-search").classList.toggle("hidden", !val);
 }
 
+function pendingCountFromPreview(pv) {
+  if (!pv) return 0;
+  if (pv.pending_review_count != null) return Math.max(0, Number(pv.pending_review_count || 0));
+  return ((pv.edits || []).filter((c) => c && c.decision === "pending")).length;
+}
+
+function recomputePreviewPending(pv) {
+  if (!pv) return 0;
+  const n = ((pv.edits || []).filter((c) => c && c.decision === "pending")).length;
+  pv.pending_review_count = n;
+  return n;
+}
+
+function syncActiveQueueReviewCount(pv = null) {
+  const src = pv || state.activePreview;
+  if (!src || !state.queue || !state.queue.length) return;
+  const id = src.id || state.activeId;
+  const idx = state.queue.findIndex((x) => x && x.id === id);
+  if (idx < 0) return;
+  const pending = pendingCountFromPreview(src);
+  const it = state.queue[idx];
+  const editsTotal = Array.isArray(src.edits) ? src.edits.length : Number(it.edits_total || 0);
+  if (Number(it.pending_review_count || 0) !== pending || Number(it.edits_total || 0) !== editsTotal) {
+    it.pending_review_count = pending;
+    it.edits_total = editsTotal;
+    renderQueue();
+  }
+}
+
+function applyLibraryFromResponse(res) {
+  if (res && Array.isArray(res.library)) {
+    state.library = res.library;
+    renderLibraryShelf();
+  } else {
+    refreshLibraryQuiet();
+  }
+}
+
 export async function handleEditDecision(editId, decision) {
   if (!api() || !state.activeId || !editId) return;
   if (state.running) {
@@ -301,7 +340,7 @@ export async function handleEditDecision(editId, decision) {
       applyPreviewPayload(res.preview);
       if (feed) feed.scrollTop = prevScroll;
     }
-    refreshLibraryQuiet();
+    applyLibraryFromResponse(res);
     showToast(decision === "rejected" ? "Правка отклонена" : "Правка принята", "ok");
   } else if (res && res.message) {
     showToast(res.message, "warn");
@@ -322,7 +361,7 @@ export async function handleBulkDecision(editIds, decision, label = "") {
       applyPreviewPayload(res.preview);
       if (feed) feed.scrollTop = prevScroll;
     }
-    refreshLibraryQuiet();
+    applyLibraryFromResponse(res);
     const word = decision === "rejected" ? "Отклонено" : "Принято";
     showToast(`${word}${label ? ` (${label})` : ""}: ${res.updated || editIds.length}`, "ok");
   } else if (res && res.message) {
@@ -339,9 +378,11 @@ export async function handleFastBatch(ids) {
   requestAnimationFrame(() => {
     applyLocalDecisions(Object.keys(prev), "accepted");
     state.bookCompareDirty = true;
+    recomputePreviewPending(state.activePreview);
     renderEditsFeed();
+    syncActiveQueueReviewCount();
   });
-  refreshLibraryQuiet();
+  applyLibraryFromResponse(res);
   showToast(`Принято: ${Object.keys(prev).length}`, "ok", {
     label: "Отменить",
     onClick: async () => {
@@ -350,7 +391,10 @@ export async function handleFastBatch(ids) {
         for (const c of (state.activePreview && state.activePreview.edits) || []) {
           if (prev[c.id]) c.decision = prev[c.id];
         }
+        recomputePreviewPending(state.activePreview);
         renderEditsFeed();
+        syncActiveQueueReviewCount();
+        applyLibraryFromResponse(r);
       }
     },
   });
@@ -366,7 +410,8 @@ export async function handleAcceptConfident() {
       applyPreviewPayload(res.preview);
       if (feed) feed.scrollTop = prevScroll;
     }
-    refreshLibraryQuiet();
+    syncActiveQueueReviewCount();
+    applyLibraryFromResponse(res);
     showToast(res.updated ? `Принято уверенных правок: ${res.updated}` : "Все уверенные правки уже приняты", "ok");
   }
 }
@@ -403,9 +448,11 @@ export async function handleAcceptAll() {
   requestAnimationFrame(() => {
     applyLocalDecisions(ids, "accepted");
     state.bookCompareDirty = true;
+    recomputePreviewPending(state.activePreview);
     renderEditsFeed();
+    syncActiveQueueReviewCount();
   });
-  refreshLibraryQuiet();
+  applyLibraryFromResponse(res);
   if (!ids.length) {
     showToast("Все правки уже приняты", "ok");
     return;
@@ -418,7 +465,10 @@ export async function handleAcceptAll() {
         for (const c of (state.activePreview && state.activePreview.edits) || []) {
           if (prev[c.id]) c.decision = prev[c.id];
         }
+        recomputePreviewPending(state.activePreview);
         renderEditsFeed();
+        syncActiveQueueReviewCount();
+        applyLibraryFromResponse(r);
       }
     },
   });
@@ -440,6 +490,7 @@ export async function handleGroupDecision(chapter, decision) {
       applyPreviewPayload(res.preview);
       if (feed) feed.scrollTop = prevScroll;
     }
+    applyLibraryFromResponse(res);
     const actionWord = decision === "rejected" ? "Отклонено" : "Принято";
     const extra = res.skipped_non_revertible ? ` (структурных без отката: ${res.skipped_non_revertible})` : "";
     showToast(`${actionWord} в главе: ${res.updated || 0}${extra}`, "ok");
@@ -895,6 +946,7 @@ export function hydrateXmlTabFromPreview(pv, highlightText = "") {
 export function applyPreviewPayload(pv, highlightText = "") {
   if (!pv || !pv.ok) return;
   state.activePreview = pv;
+  syncActiveQueueReviewCount(pv);
   updateWorkspaceVisibility();
   syncActiveBookHeader();
   refreshCostEstimate();

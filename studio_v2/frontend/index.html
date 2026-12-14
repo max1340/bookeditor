@@ -303,6 +303,7 @@
             </div>
             <h1 id="hero-drop-title" class="hero-title">Перетащите книгу сюда</h1>
             <p id="hero-drop-sub" class="hero-sub">FB2, EPUB, DOCX, TXT, HTML или RTF — бережная корректура, тире и кавычки с наглядным «Было → Стало»</p>
+            <div class="hero-compact-line">Перетащите ещё книги сюда для добавления в очередь</div>
 
             <div class="hero-actions">
               <button id="btn-hero-files" class="btn btn-primary" type="button">
@@ -920,6 +921,21 @@
                 </button>
               </div>
               <div id="set-model-price" class="field-hint tabular"></div>
+            </div>
+
+            <div id="set-or-provider-block" class="field-group or-provider-block hidden">
+              <div class="or-provider-head">
+                <span class="field-label">Провайдер модели (хост)</span>
+                <button id="btn-refresh-or-providers" class="btn btn-ghost btn-xs or-provider-refresh" type="button" title="Обновить список провайдеров">Обновить</button>
+              </div>
+              <div id="set-or-provider-select-wrap" class="or-provider-select-wrap">
+                <select id="set-or-provider" class="input or-provider-select" aria-label="Провайдер модели"></select>
+              </div>
+              <div id="set-or-provider-summary" class="field-hint tabular or-provider-summary"></div>
+              <label class="or-provider-fallback">
+                <input id="set-or-allow-fallbacks" type="checkbox">
+                <span>Разрешить запасной провайдер при сбое (может быть дороже)</span>
+              </label>
             </div>
 
             <div class="conn-inline-row">

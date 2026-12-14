@@ -45,6 +45,8 @@ GITHUB_REPO = app_meta.GITHUB_REPO
 MAX_LOG_ENTRIES = 200
 STREAM_COALESCE_INTERVAL_SEC = 0.15
 COALESCED_EVENT_TYPES = frozenset({"stream", "progress", "usage", "stats", "ai_phase", "update_progress"})
+# Статусы книги, которые считаются уже завершённой обработкой и не идут в смету очереди.
+COMPLETED_ITEM_STATUSES = frozenset({"done", "completed", "ready"})
 
 STUDIO_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -178,6 +180,65 @@ class WebBridge:
         cat = self._find_catalog_item(pid, mid)
         return aip.resolve_model_pricing(pid, mid, base_url=url, catalog_item=cat)
 
+    @staticmethod
+    def _is_item_completed(item: dict) -> bool:
+        return str(item.get("status") or "").strip().lower() in COMPLETED_ITEM_STATUSES
+
+    def _openrouter_api_key(self) -> str:
+        providers = self._settings.get("providers")
+        if isinstance(providers, dict):
+            slot = providers.get("openrouter")
+            if isinstance(slot, dict):
+                key = str(slot.get("api_key") or "").strip()
+                if key:
+                    return key
+        return str(self._settings.get("api_key") or "").strip()
+
+    def _pricing_for_provider(
+        self,
+        provider_id: str,
+        model_id: str,
+        fallback: dict | None = None,
+    ) -> dict:
+        """Тариф модели с учётом выбранного хоста OpenRouter (с fallback на дефолт)."""
+        pid = str(provider_id or self._current_provider_id()).strip().lower()
+        mid = str(model_id or self._settings.get("model") or "").strip()
+        base = fallback if isinstance(fallback, dict) else self._current_pricing(pid, mid)
+        tag = str(self._settings.get("openrouter_provider") or "").strip()
+        if pid != "openrouter" or not mid or not tag:
+            return base
+        try:
+            return aip.resolve_openrouter_model_pricing(
+                mid,
+                tag,
+                api_key=self._openrouter_api_key(),
+                fallback_pricing=base,
+            )
+        except Exception:
+            return base
+
+    def _select_pending_items(self, opts: dict | None = None) -> list[dict]:
+        """Книги, которые пойдут в обработку при запуске (общая логика для start и сметы)."""
+        options = opts or {}
+        target_id = str(options.get("item_id") or "").strip()
+        run_all = bool(options.get("run_all", False))
+        if target_id and target_id in self._items_by_id:
+            return [self._items_by_id[target_id]]
+        if (
+            not target_id
+            and not run_all
+            and self._active_id
+            and self._active_id in self._items_by_id
+        ):
+            has_other_non_queued = any(
+                it.get("status") in ("stopped", "done") or bc.has_proofread_checkpoint(Path(it["path"]))
+                for it in self._queue
+                if it["id"] != self._active_id
+            )
+            if has_other_non_queued:
+                return [self._items_by_id[self._active_id]]
+        return list(self._queue)
+
     def attach_window(self, window) -> None:
         self._window = window
         if window is not None and self._native_bridge is None:
@@ -304,6 +365,7 @@ class WebBridge:
             "models_meta": meta,
             "active_pricing": self._current_pricing(pid),
             "connection": dict(self._connection_state),
+            "estimate": self.get_cost_estimate(),
             "queue": [self._serialize_queue_item(it) for it in self._queue],
             "active_id": self._active_id,
             "running": self._running,
@@ -753,11 +815,14 @@ class WebBridge:
             return {"ok": False, "kind": kind, "message": msg, "provider_id": pid}
 
     def get_book_dictionary(self, item_id: str = "") -> dict:
-        """Возвращает автоопределённые имена книги и пользовательский словарь защищённых слов."""
+        """Возвращает автоопределённые имена книги, пользовательский словарь и исключения."""
         custom_terms = list(self._settings.get("custom_dictionary") or [])
         auto_names: list[str] = []
+        excluded_terms: list[str] = []
         item = self._items_by_id.get(item_id) if item_id else (self._items_by_id.get(self._active_id) if self._active_id else None)
         if item is not None:
+            excluded_terms = pg.normalize_excluded_terms(item.get("excluded_auto_terms"))
+            item["excluded_auto_terms"] = excluded_terms
             if item.get("book_proper_nouns"):
                 auto_names = list(item["book_proper_nouns"])
             else:
@@ -768,10 +833,62 @@ class WebBridge:
                     if root is not None:
                         texts = [" ".join("".join(p.itertext()).split()) for p in bc.iter_editable_paragraphs(root)]
                         _, auto_names = pg.extract_book_proper_nouns(texts, user_terms=custom_terms)
-                        item["book_proper_nouns"] = auto_names
                 except Exception:
                     auto_names = []
-        return {"ok": True, "auto_names": auto_names, "custom_terms": custom_terms}
+            auto_names = pg.filter_auto_names(auto_names, excluded_terms, user_terms=custom_terms)
+            item["book_proper_nouns"] = auto_names
+        return {
+            "ok": True,
+            "auto_names": auto_names,
+            "custom_terms": custom_terms,
+            "excluded_auto_terms": excluded_terms,
+        }
+
+    def exclude_book_auto_term(self, term: str, item_id: str = "") -> dict:
+        """Исключает автотермин книги из промпта/guard и сохраняет выбор пользователя."""
+        clean = " ".join(str(term or "").split()).strip()
+        if not clean:
+            return {"ok": False, "message": "Термин не указан"}
+        item = (
+            self._items_by_id.get(item_id)
+            if item_id
+            else (self._items_by_id.get(self._active_id) if self._active_id else None)
+        )
+        if item is None:
+            return {"ok": False, "message": "Файл не найден"}
+        custom_terms = list(self._settings.get("custom_dictionary") or [])
+        current = self.get_book_dictionary(item["id"])
+        auto_names = list(current.get("auto_names") or [])
+        key = pg.normalize_term_key(clean)
+        existing_excluded = list(item.get("excluded_auto_terms") or [])
+        canonical = next(
+            (t for t in existing_excluded if pg.normalize_term_key(t) == key),
+            None,
+        ) or next(
+            (n for n in auto_names if pg.normalize_term_key(n) == key),
+            clean,
+        )
+        excluded = pg.normalize_excluded_terms(existing_excluded + [canonical])
+        item["excluded_auto_terms"] = excluded
+        filtered = pg.filter_auto_names(
+            list(item.get("book_proper_nouns") or auto_names),
+            excluded,
+            user_terms=custom_terms,
+        )
+        item["book_proper_nouns"] = filtered
+        if item.get("library_id"):
+            try:
+                self._save_item_to_library(item)
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "term": canonical,
+            "auto_names": filtered,
+            "book_proper_nouns": list(filtered),
+            "custom_terms": custom_terms,
+            "excluded_auto_terms": excluded,
+        }
 
     def save_custom_dictionary(self, terms: list[str] | None = None) -> dict:
         """Сохраняет список защищённых терминов и имён пользователя."""
@@ -1002,6 +1119,10 @@ class WebBridge:
             "checkpoint_total": int(ckpt_info.get("total_batches") or 0) if ckpt_info else 0,
             "checkpoint_text": str(ckpt_info.get("text") or "") if ckpt_info else "",
             "pending_review_count": pending_rev,
+            "resumed": bool(it.get("resumed")),
+            "completed_stages": list(it.get("completed_stages") or []),
+            "resume_pct": it.get("resume_pct"),
+            "current_batch": it.get("current_batch"),
             "cover_url": it.get("cover_url") or "",
             "book_title": it.get("book_title") or "",
             "book_author": it.get("book_author") or "",
@@ -1014,6 +1135,139 @@ class WebBridge:
             "run_stats": WebBridge._build_book_stats_summary(it),
             "stats": st if st else None,
         }
+
+    @staticmethod
+    def _edit_stable_key(rec: dict) -> tuple:
+        """Стабильный ключ дедупликации правки (синхронизирован с engine._edit_key_from_payload)."""
+        kind = str(rec.get("kind") or "")
+        p_idx = rec.get("p_idx")
+        if p_idx is not None:
+            try:
+                p_norm: object = int(p_idx)
+            except (TypeError, ValueError):
+                p_norm = str(p_idx)
+            span_b = rec.get("span_before")
+            span_a = rec.get("span_after")
+            if span_b in (None, ""):
+                span_b = rec.get("before") or ""
+            if span_a in (None, ""):
+                span_a = rec.get("after") or ""
+            return (
+                kind,
+                "p",
+                p_norm,
+                str(span_b or "")[:240],
+                str(span_a or "")[:240],
+            )
+        return (
+            kind,
+            "g",
+            str(rec.get("chapter") or "")[:120],
+            str(rec.get("before") or "")[:240],
+            str(rec.get("after") or "")[:240],
+            str(rec.get("search_text") or "")[:120],
+        )
+
+    @staticmethod
+    def _make_edit_card(ev: dict, card_id: str) -> dict:
+        """Собирает карточку правки из payload события edit/чекпоинта."""
+        conf = str(ev.get("confidence") or "confident")
+        def_dec = ev.get("decision") or ("pending" if conf == "review" else "accepted")
+        return {
+            "id": card_id,
+            "kind": ev.get("kind", "edit"),
+            "category": ev.get("category") or ev.get("kind", "edit"),
+            "confidence": conf,
+            "decision": def_dec,
+            "reason": ev.get("reason") or ev.get("summary", ""),
+            "summary": ev.get("summary") or ev.get("reason", ""),
+            "group_key": ev.get("group_key") or "",
+            "group_label": ev.get("group_label") or "",
+            "before": ev.get("before", ""),
+            "after": ev.get("after", ""),
+            "span_before": ev.get("span_before", ""),
+            "span_after": ev.get("span_after", ""),
+            "before_html": ev.get("before_html", ""),
+            "after_html": ev.get("after_html", ""),
+            "sentence_before": ev.get("sentence_before", ""),
+            "sentence_after": ev.get("sentence_after", ""),
+            "sentence_before_html": ev.get("sentence_before_html", ""),
+            "sentence_after_html": ev.get("sentence_after_html", ""),
+            "search_text": ev.get("search_text", ""),
+            "chapter": ev.get("chapter") or "Общее",
+            "p_idx": ev.get("p_idx"),
+            "context_before": ev.get("context_before", ""),
+            "context_after": ev.get("context_after", ""),
+            "revertible": bool(ev.get("revertible", False)),
+        }
+
+    @staticmethod
+    def _normalize_resume_event(ev: dict) -> dict:
+        """Нормализует событие resume_info / stats['resume'] в единый формат."""
+        if not isinstance(ev, dict):
+            return {}
+
+        def _to_int(value, default: int = 0) -> int:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return default
+
+        stages = [str(s) for s in (ev.get("completed_stages") or []) if str(s)]
+        try:
+            pct_val = float(ev.get("pct") or 0.0)
+        except (TypeError, ValueError):
+            pct_val = 0.0
+        usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+        raw_edits = ev.get("edits")
+        if not isinstance(raw_edits, list) or not raw_edits:
+            raw_edits = ev.get("offline_edits")
+        edits = (
+            [dict(r) for r in raw_edits if isinstance(r, dict)]
+            if isinstance(raw_edits, list)
+            else []
+        )
+        cur_batch = ev.get("current_batch")
+        if cur_batch is None:
+            cur_batch = ev.get("batch_index")
+        cost = ev.get("cost_usd")
+        if cost is None:
+            cost = usage.get("cost_usd")
+        return {
+            "resumed": bool(ev.get("resumed", True)),
+            "completed_stages": stages,
+            "pct": round(pct_val, 1),
+            "completed_batches": _to_int(ev.get("completed_batches")),
+            "total_batches": _to_int(ev.get("total_batches")),
+            "current_batch": cur_batch,
+            "batch_index": cur_batch,
+            "chunk_index": _to_int(ev.get("chunk_index")),
+            "offline_edits": edits,
+            "edits": edits,
+            "auto_dictionary": list(ev.get("auto_dictionary") or []),
+            "usage": dict(usage),
+            "cost_usd": cost,
+            "source_sha256": str(ev.get("source_sha256") or ""),
+            "preprocess_fingerprint": str(ev.get("preprocess_fingerprint") or ""),
+            "snapshot_path": str(ev.get("snapshot_path") or ""),
+        }
+
+    @staticmethod
+    def _make_progress_event(it: dict, frac: float, elapsed_sec: int, eta_sec, eta_text: str) -> dict:
+        """Собирает событие progress; в первое после Resume добавляет resume-поля."""
+        ev = {
+            "type": "progress",
+            "frac": frac,
+            "pct": int(round(frac * 100)),
+            "pct_exact": round(frac * 100.0, 1),
+            "elapsed_sec": elapsed_sec,
+            "eta_sec": eta_sec,
+            "eta_text": eta_text,
+        }
+        pending = it.pop("_pending_resume_fields", None)
+        if isinstance(pending, dict) and pending:
+            ev.update(pending)
+        return ev
 
     @staticmethod
     def _extract_light_meta_and_thumb(item: dict, root) -> None:
@@ -1096,12 +1350,17 @@ class WebBridge:
             "cover_url": item.get("cover_url") or "",
             "book_title": item.get("book_title") or meta.get("title") or "",
             "book_author": item.get("book_author") or "",
+            "book_proper_nouns": list(item.get("book_proper_nouns") or []),
+            "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "pending_review_count": pending_rev,
             "unsaved": bool(item.get("_unsaved")),
             "status": item["status"],
             "status_label": item["status_label"],
             "stage_detail": item["stage_detail"],
             "encoding": item["encoding"],
+            "resumed": bool(item.get("resumed")),
+            "completed_stages": list(item.get("completed_stages") or []),
+            "resume_pct": item.get("resume_pct"),
             "save_target": item["save_target"],
             "editor_xml": item["editor_xml"],
             "reader_html": reader_html,
@@ -1164,6 +1423,7 @@ class WebBridge:
                 "logs": [],
                 "log_entries": [],
                 "stats": None,
+                "excluded_auto_terms": [],
             }
             self._queue.append(item)
             self._items_by_id[item_id] = item
@@ -1608,7 +1868,11 @@ class WebBridge:
 
         if updated:
             self._mark_unsaved(item)
+            lib_list = self._sync_library_if_tracked(item)
+            if lib_list is not None:
+                res["library"] = lib_list
             self._schedule_lib_sync(item)
+        res["pending_review_count"] = int(res.get("counts", {}).get("pending", 0))
         return res
 
     def accept_category(
@@ -1704,7 +1968,11 @@ class WebBridge:
 
         if updated:
             self._mark_unsaved(item)
+            lib_list = self._sync_library_if_tracked(item)
+            if lib_list is not None:
+                res["library"] = lib_list
             self._schedule_lib_sync(item)
+        res["pending_review_count"] = int(res.get("counts", {}).get("pending", 0))
         return res
 
     def refresh_item_preview(self, item_id: str) -> dict:
@@ -1959,6 +2227,7 @@ class WebBridge:
             "elapsed_sec": round(float(summary.get("elapsed_sec") or 0.0), 1),
             "finished_at": float(summary.get("finished_at") or time.time()),
             "ai_usage": summary.get("ai_usage") or st.get("ai_usage") or item.get("ai_usage"),
+            "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "edits_total": len(edits_list),
             "accepted_count": accepted_cnt,
             "pending_review_count": pending_cnt,
@@ -1975,6 +2244,7 @@ class WebBridge:
                 if k not in ("original_xml", "result_xml", "preview_lines")
             },
             "book_proper_nouns": list(item.get("book_proper_nouns") or []),
+            "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "log_entries": list(item.get("log_entries") or [])[-200:],
         }
         return self._library.upsert_entry(entry, session_payload=session_payload)
@@ -2213,7 +2483,13 @@ class WebBridge:
             "_xml_dirty_decisions": False,
             "logs": [],
             "log_entries": list(sess.get("log_entries") or []),
-            "book_proper_nouns": list(sess.get("book_proper_nouns") or []),
+            "book_proper_nouns": pg.filter_auto_names(
+                list(sess.get("book_proper_nouns") or []),
+                sess.get("excluded_auto_terms") or entry.get("excluded_auto_terms") or [],
+            ),
+            "excluded_auto_terms": pg.normalize_excluded_terms(
+                list(sess.get("excluded_auto_terms") or entry.get("excluded_auto_terms") or [])
+            ),
             "stats": sess_stats,
         }
         self._queue.append(item)
@@ -2369,12 +2645,26 @@ class WebBridge:
         item["_text_stats"] = (key, n_paras, n_chars)
         return n_paras, n_chars
 
+    @staticmethod
+    def _books_count_label_ru(count: int) -> str:
+        n = abs(int(count))
+        if n % 10 == 1 and n % 100 != 11:
+            word = "книга"
+        elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+            word = "книги"
+        else:
+            word = "книг"
+        return f"{n} {word}"
+
     def get_cost_estimate(self, options: dict | None = None) -> dict:
-        """Ориентировочная смета выбранной книги и модели до запуска (без сетевых запросов)."""
+        """Ориентировочная смета книг очереди к обработке и модели до запуска.
+
+        Учитывает только книги, которые реально пойдут в обработку (та же логика
+        выбора, что в start_processing), и тариф выбранного хоста OpenRouter.
+        """
         opts = dict(options or {})
         pid = self._current_provider_id()
         model = str(self._settings.get("model") or "").strip()
-        pricing = self._current_pricing(pid, model)
         use_ai = bool(opts.get("use_ai", self._settings.get("use_ai", True)))
         ai_stages = any(bool(opts.get(k)) for k in ("ai_metadata", "ai_headings", "ai_ocr", "ai_proofread"))
         if not use_ai or not ai_stages:
@@ -2385,35 +2675,137 @@ class WebBridge:
         else:
             mode = "light"
 
-        item_id = str(opts.get("item_id") or self._active_id or "")
-        item = self._items_by_id.get(item_id)
-        paras, n_chars = 0, 0
-        if item is not None:
+        pricing = self._current_pricing(pid, model)
+
+        queue_items = list(self._queue)
+        all_done = bool(queue_items) and all(self._is_item_completed(it) for it in queue_items)
+        selected = self._select_pending_items(opts)
+        to_process = [] if all_done else [it for it in selected if not self._is_item_completed(it)]
+        if mode != "offline" and to_process:
+            pricing = self._pricing_for_provider(pid, model, fallback=pricing)
+
+        batch_size = int(self._settings.get("batch_size", 25) or 25)
+        fast_no_think = bool(self._settings.get("fast_no_think", True))
+        per_book: list[dict] = []
+        for it in to_process:
             try:
-                paras, n_chars = self._item_text_stats(item)
+                paras, n_chars = self._item_text_stats(it)
             except Exception:
                 paras, n_chars = 0, 0
+            per_book.append(aip.estimate_run_cost(
+                paragraphs=paras,
+                chars=n_chars,
+                mode=mode,
+                batch_size=batch_size,
+                fast_no_think=fast_no_think,
+                pricing=pricing,
+            ))
 
-        est = aip.estimate_run_cost(
-            paragraphs=paras,
-            chars=n_chars,
-            mode=mode,
-            batch_size=int(self._settings.get("batch_size", 25) or 25),
-            fast_no_think=bool(self._settings.get("fast_no_think", True)),
-            pricing=pricing,
-        )
+        if len(per_book) == 1:
+            est = dict(per_book[0])
+            one_text = str(est.get("text") or "")
+            one_label = self._books_count_label_ru(1)
+            if one_text.startswith("Оценка:"):
+                est["text"] = one_text.replace("Оценка:", f"Оценка ({one_label}):", 1)
+            elif one_text.startswith("Бесплатно, без ИИ"):
+                est["text"] = f"{one_text} · {one_label}"
+            elif one_text.startswith("Бесплатно · локально"):
+                est["text"] = f"{one_text} · {one_label}"
+            elif one_text.startswith("Бесплатно по тарифу провайдера"):
+                est["text"] = f"{one_text} · {one_label}"
+        elif len(per_book) > 1:
+            total_portions = sum(int(e.get("portions") or 0) for e in per_book)
+            total_ai = any(bool(e.get("ai")) for e in per_book)
+            total_free = all(bool(e.get("free")) for e in per_book)
+            warnings = [str(e.get("warning") or "") for e in per_book if e.get("warning")]
+            warning = warnings[0] if warnings else ""
+            est = {
+                "mode": mode,
+                "ai": total_ai,
+                "free": total_free,
+                "portions": total_portions,
+                "paragraphs_selected": sum(int(e.get("paragraphs_selected") or 0) for e in per_book),
+                "input_tokens": sum(int(e.get("input_tokens") or 0) for e in per_book),
+                "output_tokens": sum(int(e.get("output_tokens") or 0) for e in per_book),
+                "cost_low": round(sum(float(e.get("cost_low") or 0.0) for e in per_book), 4),
+                "cost_high": round(sum(float(e.get("cost_high") or 0.0) for e in per_book), 4),
+                "cost_mid": round(sum(float(e.get("cost_mid") or 0.0) for e in per_book), 4),
+                "expensive": any(bool(e.get("expensive")) for e in per_book),
+                "warning": warning,
+            }
+            count = len(per_book)
+            in_rate = pricing.get("input_per_1m") if isinstance(pricing, dict) else None
+            out_rate = pricing.get("output_per_1m") if isinstance(pricing, dict) else None
+            if mode == "offline" or not total_ai:
+                est["text"] = f"Бесплатно, без ИИ · {self._books_count_label_ru(count)}"
+            elif total_free:
+                if isinstance(pricing, dict) and pricing.get("is_local"):
+                    est["text"] = (
+                        f"Бесплатно · локально · ~{total_portions} порций · "
+                        f"{self._books_count_label_ru(count)}"
+                    )
+                else:
+                    est["text"] = (
+                        f"Бесплатно по тарифу провайдера · ~{total_portions} порций · "
+                        f"{self._books_count_label_ru(count)}"
+                    )
+            elif not isinstance(in_rate, (int, float)) or not isinstance(out_rate, (int, float)):
+                est["text"] = (
+                    f"Оценка ({self._books_count_label_ru(count)}): тариф неизвестен · "
+                    f"~{total_portions} порций"
+                )
+            else:
+                lo_txt = aip._fmt_usd(est["cost_low"])
+                hi_txt = aip._fmt_usd(est["cost_high"])
+                rng = lo_txt if lo_txt == hi_txt else f"{lo_txt}–{hi_txt}"
+                est["text"] = (
+                    f"Оценка ({self._books_count_label_ru(count)}): ~{rng} · "
+                    f"~{total_portions} порций"
+                )
+        else:
+            est = aip.estimate_run_cost(
+                paragraphs=0,
+                chars=0,
+                mode=mode,
+                batch_size=batch_size,
+                fast_no_think=fast_no_think,
+                pricing=pricing,
+            )
+
+        total_portions = int(est.get("portions") or 0)
         if mode != "offline" and not model:
             est["text"] = "Выберите модель, чтобы увидеть оценку"
             est["needs_model"] = True
-        if item is None and mode != "offline":
+        if not to_process and mode != "offline" and not all_done:
             est["text"] = "Добавьте книгу, чтобы увидеть оценку"
+        if all_done:
+            est.update({
+                "portions": 0,
+                "total_portions": 0,
+                "paragraphs_selected": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_low": 0.0,
+                "cost_high": 0.0,
+                "cost_mid": 0.0,
+                "expensive": False,
+                "warning": "",
+                "text": "Все книги в очереди уже обработаны",
+            })
+            total_portions = 0
         est.update({
             "ok": True,
-            "has_book": item is not None,
+            "has_book": bool(to_process),
             "use_ai": use_ai,
             "provider_id": pid,
             "provider_label": aip.get_provider_def(pid).get("title") or pid,
             "model": model,
+            "pricing": pricing,
+            "estimate_book_count": len(to_process),
+            "books_to_process": len(to_process),
+            "estimate_all_done": bool(all_done),
+            "total_portions": total_portions,
+            "portions_total": total_portions,
         })
         return est
 
@@ -2599,19 +2991,7 @@ class WebBridge:
             if flags["ai_proofread"]:
                 enabled_stages.add("proofread")
 
-        target_id = str(opts.get("item_id") or "").strip()
-        run_all = bool(opts.get("run_all", False))
-        if target_id and target_id in self._items_by_id:
-            pending = [self._items_by_id[target_id]]
-        elif not target_id and not run_all and self._active_id and self._active_id in self._items_by_id:
-            has_other_non_queued = any(
-                it.get("status") in ("stopped", "done") or bc.has_proofread_checkpoint(Path(it["path"]))
-                for it in self._queue
-                if it["id"] != self._active_id
-            )
-            pending = [self._items_by_id[self._active_id]] if has_other_non_queued else list(self._queue)
-        else:
-            pending = list(self._queue)
+        pending = self._select_pending_items(opts)
         total = len(pending)
         if checkpoint_action == "restart":
             for it in pending:
@@ -2625,17 +3005,42 @@ class WebBridge:
         self._eta.reset(expecting_ai_batches=expecting_ai_batches)
 
         for it in pending:
+            keep_resume_state = (
+                checkpoint_action == "resume"
+                and bool(it.get("edits"))
+                and (
+                    it.get("status") == "stopped"
+                    or bc.has_proofread_checkpoint(Path(it["path"]))
+                )
+            )
             it["status"] = "pending"
             it["status_label"] = "Ожидает"
             it["stage_detail"] = ""
-            it["last_pct"] = 0
-            it["edits"] = []
-            it["_applied_decisions"] = {}
-            it["_xml_dirty_decisions"] = False
+            it["resumed"] = False
+            it["resume_info"] = None
+            it["resume_pct"] = None
+            it["current_batch"] = None
+            it.pop("_pending_resume_fields", None)
+            it["_pushed_edit_keys"] = set()
+            if keep_resume_state:
+                # Продолжение: сохраняем накопленные правки и счётчики до прихода resume_info/checkpoint.
+                it["completed_stages"] = list(it.get("completed_stages") or [])
+                it["_edit_keys"] = {
+                    self._edit_stable_key(c): idx
+                    for idx, c in enumerate(it.get("edits") or [])
+                    if isinstance(c, dict)
+                }
+            else:
+                it["last_pct"] = 0
+                it["edits"] = []
+                it["_applied_decisions"] = {}
+                it["_xml_dirty_decisions"] = False
+                it["completed_stages"] = []
+                it["_edit_keys"] = {}
+                it["stats"] = None
+                it["ai_usage"] = None
             it["logs"] = []
             it["log_entries"] = []
-            it["stats"] = None
-            it["ai_usage"] = None
             it.pop("_orig_root_cache", None)
 
         self._clear_coalesced_events()
@@ -2673,6 +3078,8 @@ class WebBridge:
                 item["status"] = "running"
                 item["status_label"] = "В работе…"
                 item["stage_detail"] = "Подготовка…"
+                item["_pushed_edit_keys"] = set()
+                item.setdefault("_edit_keys", {})
                 self._active_id = item["id"]
                 self._push_event({
                     "type": "file_start",
@@ -2690,20 +3097,12 @@ class WebBridge:
                     nonlocal last_overall_frac
                     overall = max(0.0, min(1.0, (i + frac) / max(total, 1)))
                     last_overall_frac = overall
-                    pct_exact = round(overall * 100.0, 1)
-                    pct_int = int(round(overall * 100))
                     it["last_pct"] = int(round(max(0.0, min(1.0, frac)) * 100))
                     eta_sec, eta_text = self._eta.estimate(overall)
                     elapsed = int(max(0, time.monotonic() - self._run_started_at))
-                    self._push_event({
-                        "type": "progress",
-                        "frac": overall,
-                        "pct": pct_int,
-                        "pct_exact": pct_exact,
-                        "elapsed_sec": elapsed,
-                        "eta_sec": eta_sec,
-                        "eta_text": eta_text,
-                    })
+                    self._push_event(
+                        self._make_progress_event(it, overall, elapsed, eta_sec, eta_text)
+                    )
 
                 def on_preview(stage: str, xml_text: str, st: dict, highlight_text: str = "", it=item):
                     # Во время активной вычитки НЕ строим и НЕ пушим полный preview (XML/HTML/diff/base64),
@@ -2716,6 +3115,81 @@ class WebBridge:
 
                 def on_event(ev: dict, it=item):
                     etype = ev.get("type")
+                    if etype == "resume_info":
+                        info = self._normalize_resume_event(ev)
+                        it["resume_info"] = info
+                        it["resumed"] = bool(info.get("resumed"))
+                        it["completed_stages"] = list(info.get("completed_stages") or [])
+                        it["completed_batches"] = info.get("completed_batches", 0)
+                        it["total_batches"] = info.get("total_batches", 0)
+                        it["current_batch"] = info.get("current_batch")
+                        it["chunk_index"] = info.get("chunk_index", 0)
+                        it["resume_pct"] = float(info.get("pct") or 0.0)
+                        it["last_pct"] = int(round(float(info.get("pct") or 0.0)))
+                        usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+                        if usage:
+                            it["ai_usage"] = dict(usage)
+                        if info.get("cost_usd") is not None:
+                            it["cost_usd"] = info.get("cost_usd")
+                        if info.get("auto_dictionary") and not it.get("book_proper_nouns"):
+                            it["book_proper_nouns"] = list(info.get("auto_dictionary") or [])
+                        # Восстанавливаем накопленные правки в состоянии книги без дублей.
+                        keys_map = it.setdefault("_edit_keys", {})
+                        pushed_keys = it.setdefault("_pushed_edit_keys", set())
+                        edits_list = it.setdefault("edits", [])
+                        for rec in (info.get("edits") or []):
+                            if not isinstance(rec, dict):
+                                continue
+                            key = self._edit_stable_key(rec)
+                            if key in keys_map:
+                                idx_card = keys_map[key]
+                                card = edits_list[idx_card] if 0 <= idx_card < len(edits_list) else None
+                            else:
+                                card = None
+                            if card is None:
+                                card = self._make_edit_card(rec, f"ed_{len(edits_list) + 1}")
+                                edits_list.append(card)
+                                keys_map[key] = len(edits_list) - 1
+                                it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
+                            if key in pushed_keys:
+                                continue
+                            pushed_keys.add(key)
+                            self._push_event({"type": "edit", "item_id": it["id"], "card": card})
+                        it["_pending_resume_fields"] = {
+                            "item_id": it["id"],
+                            "resumed": True,
+                            "completed_stages": list(info.get("completed_stages") or []),
+                            "stage_states": {
+                                str(s): "done" for s in (info.get("completed_stages") or [])
+                            },
+                            "completed_batches": info.get("completed_batches", 0),
+                            "total_batches": info.get("total_batches", 0),
+                            "current_batch": info.get("current_batch"),
+                            "batch_index": info.get("current_batch"),
+                            "chunk_index": info.get("chunk_index", 0),
+                            "resume_pct": info.get("pct", 0.0),
+                            "edits": [dict(c) for c in edits_list],
+                            "edits_count": len(edits_list),
+                            "pending_review_count": sum(
+                                1 for c in edits_list if c.get("decision") == "pending"
+                            ),
+                            "usage": dict(usage) if isinstance(usage, dict) else {},
+                            "cost_usd": info.get("cost_usd"),
+                            "auto_dictionary": list(info.get("auto_dictionary") or []),
+                            "source_sha256": info.get("source_sha256", ""),
+                            "preprocess_fingerprint": info.get("preprocess_fingerprint", ""),
+                            "snapshot_path": info.get("snapshot_path", ""),
+                        }
+                        return
+                    if etype == "stage":
+                        sid = str(ev.get("stage_id") or "")
+                        st_state = str(ev.get("state") or "")
+                        if sid and st_state == "done":
+                            stages = it.setdefault("completed_stages", [])
+                            if sid not in stages:
+                                stages.append(sid)
+                        self._push_event({"item_id": it["id"], **ev})
+                        return
                     if etype == "batch_done":
                         self._eta.record_batch(
                             ev.get("duration", 1.0),
@@ -2725,48 +3199,30 @@ class WebBridge:
                         )
                         eta_sec, eta_text = self._eta.estimate(last_overall_frac)
                         elapsed = int(max(0, time.monotonic() - self._run_started_at))
-                        self._push_event({
-                            "type": "progress",
-                            "frac": last_overall_frac,
-                            "pct": int(round(last_overall_frac * 100)),
-                            "pct_exact": round(last_overall_frac * 100.0, 1),
-                            "elapsed_sec": elapsed,
-                            "eta_sec": eta_sec,
-                            "eta_text": eta_text,
-                        })
+                        self._push_event(
+                            self._make_progress_event(
+                                it, last_overall_frac, elapsed, eta_sec, eta_text
+                            )
+                        )
                         return
                     if etype == "edit":
-                        conf = str(ev.get("confidence") or "confident")
-                        def_dec = ev.get("decision") or ("pending" if conf == "review" else "accepted")
-                        card = {
-                            "id": f"ed_{len(it['edits']) + 1}",
-                            "kind": ev.get("kind", "edit"),
-                            "category": ev.get("category") or ev.get("kind", "edit"),
-                            "confidence": conf,
-                            "decision": def_dec,
-                            "reason": ev.get("reason") or ev.get("summary", ""),
-                            "summary": ev.get("summary") or ev.get("reason", ""),
-                            "group_key": ev.get("group_key") or "",
-                            "group_label": ev.get("group_label") or "",
-                            "before": ev.get("before", ""),
-                            "after": ev.get("after", ""),
-                            "span_before": ev.get("span_before", ""),
-                            "span_after": ev.get("span_after", ""),
-                            "before_html": ev.get("before_html", ""),
-                            "after_html": ev.get("after_html", ""),
-                            "sentence_before": ev.get("sentence_before", ""),
-                            "sentence_after": ev.get("sentence_after", ""),
-                            "sentence_before_html": ev.get("sentence_before_html", ""),
-                            "sentence_after_html": ev.get("sentence_after_html", ""),
-                            "search_text": ev.get("search_text", ""),
-                            "chapter": ev.get("chapter") or "Общее",
-                            "p_idx": ev.get("p_idx"),
-                            "context_before": ev.get("context_before", ""),
-                            "context_after": ev.get("context_after", ""),
-                            "revertible": bool(ev.get("revertible", False)),
-                        }
-                        it["edits"].append(card)
-                        it.setdefault("_applied_decisions", {})[card["id"]] = def_dec
+                        key = self._edit_stable_key(ev)
+                        keys_map = it.setdefault("_edit_keys", {})
+                        pushed_keys = it.setdefault("_pushed_edit_keys", set())
+                        edits_list = it.setdefault("edits", [])
+                        if key in keys_map:
+                            idx_card = keys_map[key]
+                            card = edits_list[idx_card] if 0 <= idx_card < len(edits_list) else None
+                        else:
+                            card = None
+                        if card is None:
+                            card = self._make_edit_card(ev, f"ed_{len(edits_list) + 1}")
+                            edits_list.append(card)
+                            keys_map[key] = len(edits_list) - 1
+                            it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
+                        if key in pushed_keys:
+                            return
+                        pushed_keys.add(key)
                         self._push_event({"type": "edit", "item_id": it["id"], "card": card})
                         return
                     if etype == "batch":
@@ -2779,15 +3235,11 @@ class WebBridge:
                         self._push_event({"type": "batch", "item_id": it["id"], **ev})
                         eta_sec, eta_text = self._eta.estimate(last_overall_frac)
                         elapsed = int(max(0, time.monotonic() - self._run_started_at))
-                        self._push_event({
-                            "type": "progress",
-                            "frac": last_overall_frac,
-                            "pct": int(round(last_overall_frac * 100)),
-                            "pct_exact": round(last_overall_frac * 100.0, 1),
-                            "elapsed_sec": elapsed,
-                            "eta_sec": eta_sec,
-                            "eta_text": eta_text,
-                        })
+                        self._push_event(
+                            self._make_progress_event(
+                                it, last_overall_frac, elapsed, eta_sec, eta_text
+                            )
+                        )
                         return
                     if etype == "stats":
                         st_d = ev.get("stats") or {}
@@ -2858,10 +3310,15 @@ class WebBridge:
                         ai_arbiter_enabled=ai_arbiter_enabled,
                         concurrency=ai_concurrency,
                         custom_dictionary=custom_dictionary,
+                        excluded_auto_terms=list(item.get("excluded_auto_terms") or []),
+                        excluded_auto_terms_provider=lambda it=item: list(it.get("excluded_auto_terms") or []),
                         library_dir=library_dir,
                         backup_source=backup_source,
                         provider_id=provider_id,
                         model_pricing=model_pricing,
+                        checkpoint_action=checkpoint_action,
+                        openrouter_provider=str(self._settings.get("openrouter_provider") or ""),
+                        openrouter_allow_fallbacks=bool(self._settings.get("openrouter_allow_fallbacks", False)),
                         **flags,
                     )
                 except Exception as exc:
@@ -2885,6 +3342,16 @@ class WebBridge:
                     stats.setdefault("ai_provider_id", provider_id)
                     stats.setdefault("ai_model_used", model)
                 item["stats"] = stats
+                stats_resume = stats.get("resume")
+                if isinstance(stats_resume, dict) and stats_resume:
+                    info = self._normalize_resume_event(
+                        {"type": "resume_info", "resumed": True, **stats_resume}
+                    )
+                    item["resume_info"] = info
+                    item["resumed"] = True
+                    item["completed_stages"] = list(info.get("completed_stages") or [])
+                    item["resume_pct"] = info.get("pct")
+                    item["current_batch"] = info.get("current_batch")
                 item["used_ai"] = bool(stats.get("used_ai"))
                 item["model"] = str(stats.get("ai_model_used") or "")
                 item["ai_provider_id"] = str(stats.get("ai_provider_id") or "")

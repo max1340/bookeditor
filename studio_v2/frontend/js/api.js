@@ -97,6 +97,9 @@ function uploadViaInput(folder) {
 
 const EXTERNAL_HOSTS = ["openrouter.ai", "aistudio.google.com", "github.com", "platform.openai.com"];
 
+const fetchOpenRouterEndpointsRequest = (model, refresh) =>
+  requestJson("/api/openrouter/endpoints?model=" + encodeURIComponent(String(model || "")) + (refresh ? "&refresh=1" : ""));
+
 const httpFacade = {
   get_initial_state: () => requestJson("/api/state"),
   poll_events: async () => {
@@ -104,11 +107,14 @@ const httpFacade = {
     return eventQueue.splice(0, eventQueue.length);
   },
   save_settings: (patch) => post("/api/settings", { patch: patch || {} }),
+  fetch_openrouter_endpoints: fetchOpenRouterEndpointsRequest,
+  fetchOpenRouterEndpoints: fetchOpenRouterEndpointsRequest,
   save_provider_config: (provider_id, patch) => post(`/api/providers/${encodeURIComponent(provider_id)}/config`, { patch: patch || {} }),
   select_quick_model: (provider_id, model_id) => post(`/api/providers/${encodeURIComponent(provider_id)}/select-model`, { model: model_id }),
   fetch_provider_models: (provider_id, base_url, api_key) => post(`/api/providers/${encodeURIComponent(provider_id)}/models`, { base_url: base_url || "", api_key: api_key || "" }),
   test_connection: (base_url, api_key, timeout, provider_id) => post("/api/connection/test", { base_url: base_url || "", api_key: api_key || "", timeout: timeout === undefined ? null : timeout, provider_id: provider_id || "" }),
   get_book_dictionary: (item_id) => post("/api/dictionary/book", { item_id: item_id || "" }),
+  exclude_book_auto_term: (term, item_id) => post("/api/book/auto-terms/exclude", { term: term || "", item_id: item_id || "" }),
   save_custom_dictionary: (terms) => post("/api/dictionary/custom", { terms: terms || [] }),
   get_cost_estimate: (options) => post("/api/processing/cost-estimate", { options: options || {} }),
   preflight_check: (options) => post("/api/processing/preflight", { options: options || {} }),

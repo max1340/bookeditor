@@ -350,6 +350,124 @@ def resolve_model_pricing(
     }
 
 
+# ---------------------------------------------------------------------------
+# Выбор провайдера-хоста OpenRouter и тарифа под него
+# ---------------------------------------------------------------------------
+
+def build_openrouter_provider_payload(
+    provider_tag: str | None,
+    allow_fallbacks: bool = False,
+) -> dict | None:
+    """Собирает поле ``provider`` для тела запроса к OpenRouter.
+
+    - пустой/None ``provider_tag`` → ``None`` (ограничение не передаётся);
+    - конкретный провайдер, без фолбэков → ``{"only": [tag], "allow_fallbacks": False}``;
+    - конкретный провайдер, с фолбэками → ``{"order": [tag], "allow_fallbacks": True}``.
+    """
+    tag = str(provider_tag or "").strip()
+    if not tag:
+        return None
+    if allow_fallbacks:
+        return {"order": [tag], "allow_fallbacks": True}
+    return {"only": [tag], "allow_fallbacks": False}
+
+
+def apply_openrouter_provider_payload(
+    payload: dict | None,
+    provider_tag: str | None,
+    allow_fallbacks: bool = False,
+) -> dict:
+    """Возвращает копию тела запроса с добавленным полем ``provider``.
+
+    Если ограничение не нужно (пустой ``provider_tag``), исходный payload
+    возвращается без поля ``provider`` и без изменения других ключей.
+    """
+    out = dict(payload) if isinstance(payload, dict) else {}
+    provider = build_openrouter_provider_payload(provider_tag, allow_fallbacks)
+    if provider is not None:
+        out["provider"] = provider
+    return out
+
+
+def _openrouter_default_pricing(model_id: str, fallback_pricing: dict | None = None) -> dict:
+    """Базовый прайс OpenRouter: переданный fallback либо каталог/шаблоны."""
+    if isinstance(fallback_pricing, dict):
+        has_rates = isinstance(fallback_pricing.get("input_per_1m"), (int, float)) or isinstance(
+            fallback_pricing.get("output_per_1m"), (int, float)
+        )
+        if has_rates or fallback_pricing.get("price_source"):
+            return dict(fallback_pricing)
+    return resolve_model_pricing("openrouter", model_id)
+
+
+def resolve_openrouter_model_pricing(
+    model_id: str,
+    provider_tag: str = "",
+    *,
+    api_key: str = "",
+    force_refresh: bool = False,
+    fallback_pricing: dict | None = None,
+) -> dict:
+    """Выбирает тариф модели с учётом выбранного провайдера-хоста OpenRouter.
+
+    Единицы сохраняются как в catalog.py: USD за 1 миллион токенов
+    (``input_per_1m``, ``output_per_1m``, а также ``cache_read_per_1m``).
+    Цены в ``fetch_openrouter_endpoints`` уже приведены к per-1M, поэтому
+    дополнительное умножение не выполняется.
+
+    - ``provider_tag`` пустой или endpoint с таким тегом не найден → дефолтный
+      прайс модели (``fallback_pricing`` либо каталог/шаблоны, как раньше);
+    - ошибки сети/API не пробрасываются, а приводят к fallback на дефолт.
+    """
+    tag = str(provider_tag or "").strip().lower()
+    if not tag:
+        return _openrouter_default_pricing(model_id, fallback_pricing)
+
+    try:
+        # Ленивый импорт: openrouter_endpoints импортирует catalog.py.
+        from .openrouter_endpoints import fetch_openrouter_endpoints
+
+        data = fetch_openrouter_endpoints(
+            model_id,
+            api_key=api_key,
+            force_refresh=force_refresh,
+        )
+    except Exception:
+        return _openrouter_default_pricing(model_id, fallback_pricing)
+
+    endpoints = data.get("endpoints") if isinstance(data, dict) else None
+    if not isinstance(endpoints, list):
+        return _openrouter_default_pricing(model_id, fallback_pricing)
+
+    match = None
+    for ep in endpoints:
+        if isinstance(ep, dict) and str(ep.get("tag") or "").strip().lower() == tag:
+            match = ep
+            break
+    if match is None:
+        return _openrouter_default_pricing(model_id, fallback_pricing)
+
+    pricing = match.get("pricing") if isinstance(match.get("pricing"), dict) else {}
+    prompt = pricing.get("prompt_per_1m")
+    completion = pricing.get("completion_per_1m")
+    if prompt is None and completion is None:
+        return _openrouter_default_pricing(model_id, fallback_pricing)
+
+    return {
+        "input_per_1m": float(prompt) if isinstance(prompt, (int, float)) else None,
+        "output_per_1m": float(completion) if isinstance(completion, (int, float)) else None,
+        "cache_read_per_1m": (
+            float(pricing["cache_read_per_1m"])
+            if isinstance(pricing.get("cache_read_per_1m"), (int, float))
+            else None
+        ),
+        "is_local": False,
+        "price_source": "openrouter_endpoint",
+        "provider_tag": match.get("tag") or tag,
+        "provider_name": str(match.get("provider_name") or ""),
+    }
+
+
 RECOMMENDED_OPENROUTER: tuple[dict, ...] = (
     {"key": "economy", "ids": ("qwen/qwen4-35b-a3b",), "label": "Экономная · ~$0.01/книга"},
     {
