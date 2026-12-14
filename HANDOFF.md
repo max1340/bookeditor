@@ -7,7 +7,7 @@
 
 - Репозиторий: https://github.com/max1340/bookeditor
 - Ветка разработки: `main`
-- Актуальная версия приложения: `APP_VERSION = "2.3.2"` в `studio_v2/app_meta.py` (единственный источник версии)
+- Актуальная версия приложения: `APP_VERSION = "2.3.2"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
 
 ---
 
@@ -15,7 +15,7 @@
 
 Windows-десктоп для восстановления и корректуры электронных книг
 (FB2, EPUB, DOCX, TXT, HTML, RTF → валидный FB2) на **Python + pywebview (WebView2)**.
-Интерфейс — локальные HTML/CSS/JS в `studio_v2/web_assets/`, мост между JS и Python — `WebBridge` в `studio_v2/web_ui.py`.
+Интерфейс — локальные HTML/CSS/JS в `studio_v2/frontend/` (ES-модули без сборщика), обмен с бэкендом — локальный HTTP/SSE сервер (`studio_v2/app/server/`); `studio_v2/web_ui.py` — тонкая точка входа в `app.desktop.launcher.main()`, нативные ОС-действия — `app/desktop/bridge.py`. Карта новой архитектуры — в корневом `AGENTS.md`.
 
 ## 2. Что уже сделано (по релизам)
 
@@ -61,17 +61,20 @@ Windows-десктоп для восстановления и корректур
 
 | Путь | Что это |
 |---|---|
-| `studio_v2/web_ui.py` | Точка входа Studio v2: `WebBridge` (JS-API), окно WebView2, `--self-test`, `--smoke-test`, ранняя очистка Zone.Identifier |
-| `studio_v2/backend_core.py` | Движок обработки, настройки (`%APPDATA%`), чекпоинты, ETA, ретраи сети |
+| `studio_v2/web_ui.py` | Тонкая точка входа (20 строк): `app.desktop.launcher.main()`; совместимые алиасы через `__getattr__` |
+| `studio_v2/backend_core.py` | Совместимый фасад поверх `app.core` (движок — `app/core/pipeline/engine.py`, настройки — `app/core/config.py`, чекпоинты — `app/core/pipeline/checkpoints.py`) |
+| `studio_v2/app/core/` | Чистое ядро: форматы (FB2/XSD/preview), языки (RU/guard), пайплайн, провайдеры, библиотека, диагностика — без GUI/HTTP |
+| `studio_v2/app/server/` | Локальный HTTP + SSE сервер: `app.py` (статика/SSE), `routes.py` (`/api/*`), `state.py` (`StudioService`, прежний `WebBridge`) |
+| `studio_v2/app/desktop/` | `launcher.py` (Zone.Identifier, окно WebView2, `--browser`/`--headless-server`), `bridge.py` (нативные диалоги/Проводник/буфер), `updater.py` (OTA) |
 | `studio_v2/ai_providers.py` | Провайдеры ИИ, каталоги моделей, цены, смета |
 | `studio_v2/proofread_guard.py` | Морфологический guard-фильтр корректуры (`pymorphy3`) |
 | `studio_v2/fb2_schema.py` | XSD-валидация и автофикс FB2, безопасная запись |
 | `studio_v2/schemas/` | Локальные XSD FictionBook 2.0 + лицензия |
 | `studio_v2/library_store.py` | Библиотека готовых книг (раскладка по авторам, бэкапы исходников) |
 | `studio_v2/diagnostics.py` | Журнал с ротацией, маскирование секретов, диагностика ошибок |
-| `studio_v2/updater.py` | OTA: проверка релиза, скачивание с SHA-256, PowerShell-установщик с откатом |
-| `studio_v2/app_meta.py` | `APP_VERSION`, `GITHUB_REPO` — единственный источник версии |
-| `studio_v2/web_assets/` | Интерфейс: `index.html`, `app.js`, `styles.css`, `styles-v23.css`, шрифты |
+| `studio_v2/updater.py` | Фасад OTA поверх `app/desktop/updater.py` (тот же module-объект): проверка релиза, скачивание с SHA-256, PowerShell-установщик с откатом |
+| `studio_v2/app_meta.py` | Фасад: `APP_VERSION`, `GITHUB_REPO` из `app/core/config.py` — единственный источник версии |
+| `studio_v2/frontend/` | Интерфейс: `index.html`, `css/*.css`, `js/*.js` (ES-модули), шрифты |
 | `studio_v2/build_v2_exe.py` | Сборка PyInstaller (`--onefile` локально / `--onedir` для релиза), пишет `.exe.config` |
 | `studio_v2/run_tests_v2.py` | Полный тестовый раннер Studio v2 (юнит-тесты + self-test WebBridge) |
 | `studio_v2/tests/` | `test_studio_v2.py`, `test_v23_features.py`, `test_release_backend.py`, `test_ota_and_batch.py`, регрессия корректора |
@@ -129,7 +132,7 @@ studio_v2\FB2RepairStudio_v2.3.2\FB2RepairStudio_v2.3.2.exe --self-test report.j
 
 ## 6. Как выпустить новый релиз
 
-1. Подними версию в `studio_v2/app_meta.py` (`APP_VERSION`) и добавь раздел «Что нового» в `README.md`.
+1. Подними версию в `studio_v2/app/core/config.py` (`APP_VERSION`) и добавь раздел «Что нового» в `README.md`.
 2. Прогони `studio_v2\run_tests_v2.py` — всё зелёное.
 3. Закоммить в `main` и запушь.
 4. Создай аннотированный тег и запушь его — это триггер релиза:
@@ -149,7 +152,7 @@ CLR smoke-test с имитацией Mark of the Web и полный self-test, 
 - Не «освобождать» пины `pywebview==6.2.1`, `pythonnet==3.2.1`, `clr_loader==0.3.1` без прогона smoke-теста:
   именно связка webview→pythonnet→clr_loader в `--onedir` самая хрупкая часть.
 - В релизный ZIP обязан попадать `<имя_exe>.exe.config` в корне — это делает `build_v2_exe.py`.
-- Ранняя очистка `Zone.Identifier` в `web_ui.py` должна оставаться **до** любых импортов webview/clr.
+- Ранняя очистка `Zone.Identifier` в `app/desktop/launcher.py` должна оставаться **до** любых импортов webview/clr.
 
 ## 7. Известные нюансы и ограничения
 

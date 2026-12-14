@@ -27,6 +27,55 @@ class OTAUpdaterTests(unittest.TestCase):
         self.assertFalse(updater.is_newer_version("v2.2.0", "2.2.0"))
         self.assertFalse(updater.is_newer_version("2.1.9", "2.2.0"))
         self.assertTrue(updater.is_newer_version("2.10.0", "2.9.0"))
+        self.assertTrue(updater.is_newer_version("v2.4.0", "2.3.1"))
+        self.assertFalse(updater.is_newer_version("v2.4.0", "2.4.0"))
+
+    def test_detects_inno_installed_and_portable_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "FB2RepairStudio_v2.4.0.exe"
+            exe.write_bytes(b"MZ")
+            self.assertEqual(updater.detect_install_mode(exe), "portable")
+            (Path(tmp) / "unins000.exe").write_bytes(b"MZ")
+            self.assertEqual(updater.detect_install_mode(exe), "installed")
+
+    def test_asset_selection_matches_install_mode(self):
+        assets = [
+            {"name": "FB2-Repair-Studio-Setup-v2.4.0-win64.exe", "browser_download_url": "https://x/setup.exe"},
+            {"name": "FB2-Repair-Studio-v2.4.0-win64.zip", "browser_download_url": "https://x/portable.zip"},
+            {"name": "FB2-Repair-Studio-v2.4.0-linux.zip", "browser_download_url": "https://x/linux.zip"},
+            {"name": "sha256sums.txt", "browser_download_url": "https://x/sha256sums.txt"},
+        ]
+        installed = updater.select_windows_asset(assets, mode="installed")
+        portable = updater.select_windows_asset(assets, mode="portable")
+        self.assertEqual(installed["name"], "FB2-Repair-Studio-Setup-v2.4.0-win64.exe")
+        self.assertEqual(portable["name"], "FB2-Repair-Studio-v2.4.0-win64.zip")
+        for chosen in (installed, portable):
+            self.assertEqual(chosen["sha256_name"], "sha256sums.txt")
+            self.assertEqual(chosen["sha256_url"], "https://x/sha256sums.txt")
+
+    def test_inno_setup_silent_update_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_exe = root / "FB2RepairStudio_v2.3.1.exe"
+            current_exe.write_bytes(b"old")
+            (root / "unins000.exe").write_bytes(b"uninstall")
+            setup = root / "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
+            setup.write_bytes(b"setup")
+            result = updater.apply_windows_update(
+                setup, current_exe=current_exe, pid=4321, dry_run=True
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["installer_mode"], "inno-setup")
+            command = result["command"]
+            for flag in (
+                "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+                "/CLOSEAPPLICATIONS", "/AUTOSTART=1", "/WAITPID=4321",
+            ):
+                self.assertIn(flag, command)
+            expected_flags = getattr(updater.subprocess, "DETACHED_PROCESS", 0) | getattr(
+                updater.subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+            self.assertEqual(result["creationflags"], expected_flags)
 
     def test_asset_priority_zip_over_exe_and_skips_other_os(self):
         assets = [
@@ -80,6 +129,25 @@ class OTAUpdaterTests(unittest.TestCase):
                 target = updater.download_update_asset(asset, Path(tmp))
             self.assertEqual(target.read_bytes(), payload)
             self.assertFalse(Path(str(target) + ".part").exists())
+
+    def test_download_verifies_against_release_manifest(self):
+        payload = b"setup-update-payload"
+        name = "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
+        digest = hashlib.sha256(payload).hexdigest()
+        asset = {
+            "name": name,
+            "browser_download_url": "https://example.invalid/setup.exe",
+            "size": len(payload),
+            "sha256_url": "https://example.invalid/sha256sums.txt",
+            "sha256_expected": "0" * 64,
+        }
+        manifest = f"{digest}  {name}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload), \
+                mock.patch.object(updater, "_http_get_text", return_value=(200, manifest)) as get_text:
+                target = updater.download_update_asset(asset, Path(tmp))
+            self.assertEqual(target.read_bytes(), payload)
+            get_text.assert_called_once()
 
     def test_download_sha_mismatch_leaves_no_file(self):
         payload = b"update-payload-123"
@@ -159,9 +227,10 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertIsNone(bridge._update_thread)
 
     def test_update_ui_contract(self):
-        app_js = (STUDIO_DIR / "web_assets" / "app.js").read_text(encoding="utf-8")
-        html = (STUDIO_DIR / "web_assets" / "index.html").read_text(encoding="utf-8")
-        css = (STUDIO_DIR / "web_assets" / "styles.css").read_text(encoding="utf-8")
+        _front = STUDIO_DIR / "frontend"
+        app_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "js").glob("*.js")))
+        html = (_front / "index.html").read_text(encoding="utf-8")
+        css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "css").glob("*.css")))
         self.assertIn("download_and_install_update", app_js)
         self.assertIn("cancel_update_download", app_js)
         self.assertIn('id="update-message"', html)

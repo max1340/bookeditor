@@ -1,0 +1,370 @@
+# -*- coding: utf-8 -*-
+"""REST-маршруты локального сервера поверх StudioService.
+
+JSON-контракты и имена методов повторяют прежний pywebview RPC
+(WebBridge), чтобы замена транспорта не меняла поведение UI.
+SSE-маршрут /api/events обрабатывается в app.py.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Callable
+
+Handler = Callable[..., dict]
+
+
+def _body_dict(body: Any) -> dict:
+    return body if isinstance(body, dict) else {}
+
+
+# (method, pattern, handler) — handler(service, params, body, query)
+ROUTES: list[tuple[str, re.Pattern[str], Handler]] = []
+
+
+def route(method: str, pattern: str):
+    def deco(fn: Handler) -> Handler:
+        ROUTES.append((method, re.compile("^" + pattern + "$"), fn))
+        return fn
+
+    return deco
+
+
+@route("GET", r"/api/health")
+def _health(service, p, body, q):
+    return {"ok": True, "service": "fb2-repair-studio"}
+
+
+@route("GET", r"/api/state")
+def _state(service, p, body, q):
+    return service.get_initial_state()
+
+
+@route("GET", r"/api/events/poll")
+def _events_poll(service, p, body, q):
+    return {"ok": True, "events": service.poll_events()}
+
+
+@route("GET", r"/api/library")
+def _library(service, p, body, q):
+    return service.get_library()
+
+
+@route("GET", r"/api/updates/state")
+def _update_state(service, p, body, q):
+    return service.get_update_state()
+
+
+@route("GET", r"/api/system-info")
+def _system_info(service, p, body, q):
+    return service.get_system_info()
+
+
+@route("POST", r"/api/settings")
+def _save_settings(service, p, body, q):
+    b = _body_dict(body)
+    return service.save_settings(b.get("patch", b))
+
+
+@route("POST", r"/api/providers/(?P<provider_id>[^/]+)/config")
+def _provider_config(service, p, body, q):
+    b = _body_dict(body)
+    return service.save_provider_config(p["provider_id"], b.get("patch", b))
+
+
+@route("POST", r"/api/providers/(?P<provider_id>[^/]+)/select-model")
+def _provider_select(service, p, body, q):
+    b = _body_dict(body)
+    return service.select_quick_model(p["provider_id"], str(b.get("model") or b.get("model_id") or ""))
+
+
+@route("POST", r"/api/providers/(?P<provider_id>[^/]+)/models")
+def _provider_models(service, p, body, q):
+    b = _body_dict(body)
+    return service.fetch_provider_models(p["provider_id"], str(b.get("base_url") or ""), str(b.get("api_key") or ""))
+
+
+@route("POST", r"/api/connection/test")
+def _test_connection(service, p, body, q):
+    b = _body_dict(body)
+    return service.test_connection(
+        str(b.get("base_url") or ""),
+        str(b.get("api_key") or ""),
+        b.get("timeout"),
+        str(b.get("provider_id") or ""),
+    )
+
+
+@route("POST", r"/api/dictionary/book")
+def _dict_book(service, p, body, q):
+    b = _body_dict(body)
+    return service.get_book_dictionary(str(b.get("item_id") or ""))
+
+
+@route("POST", r"/api/dictionary/custom")
+def _dict_custom(service, p, body, q):
+    b = _body_dict(body)
+    return service.save_custom_dictionary(list(b.get("terms") or []))
+
+
+@route("POST", r"/api/books/add-paths")
+def _add_paths(service, p, body, q):
+    b = _body_dict(body)
+    return service.add_paths(list(b.get("paths") or []))
+
+
+@route("POST", r"/api/books/pick-files")
+def _pick_files(service, p, body, q):
+    return service.pick_files()
+
+
+@route("POST", r"/api/books/pick-folder")
+def _pick_folder(service, p, body, q):
+    return service.pick_folder()
+
+
+@route("POST", r"/api/queue/clear")
+def _clear_queue(service, p, body, q):
+    return service.clear_queue()
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/select")
+def _select_item(service, p, body, q):
+    return service.select_item(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/remove")
+def _remove_item(service, p, body, q):
+    return service.remove_item(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/live-xml")
+def _live_xml(service, p, body, q):
+    b = _body_dict(body)
+    return service.live_edit_xml(p["item_id"], str(b.get("editor_xml") or ""))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/metadata")
+def _metadata(service, p, body, q):
+    b = _body_dict(body)
+    return service.apply_metadata(
+        p["item_id"],
+        str(b.get("title") or ""),
+        str(b.get("first_name") or ""),
+        str(b.get("last_name") or ""),
+    )
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edit-paragraph")
+def _edit_paragraph(service, p, body, q):
+    b = _body_dict(body)
+    return service.edit_paragraph(p["item_id"], int(b.get("p_idx") or 0), str(b.get("new_text") or ""))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/preview/refresh")
+def _refresh_preview(service, p, body, q):
+    return service.refresh_item_preview(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/save")
+def _save_item(service, p, body, q):
+    b = _body_dict(body)
+    editor_xml = b.get("editor_xml")
+    return service.save_item_edits(
+        p["item_id"],
+        None if editor_xml is None else str(editor_xml),
+        str(b.get("save_mode") or "sidecar"),
+    )
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/revert")
+def _revert_item(service, p, body, q):
+    return service.revert_item_edits(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/checkpoint/discard")
+def _discard_checkpoint(service, p, body, q):
+    return service.discard_item_checkpoint(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/open-folder")
+def _open_item_folder(service, p, body, q):
+    return service.open_item_folder(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/open-file")
+def _open_item_file(service, p, body, q):
+    return service.open_item_file(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/decision")
+def _edit_decision(service, p, body, q):
+    b = _body_dict(body)
+    return service.set_edit_decision(p["item_id"], str(b.get("edit_id") or ""), str(b.get("decision") or ""))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/bulk")
+def _edit_bulk(service, p, body, q):
+    b = _body_dict(body)
+    return service.set_edits_decision_bulk(p["item_id"], list(b.get("edit_ids") or []), str(b.get("decision") or ""))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/batch")
+def _edit_batch(service, p, body, q):
+    b = _body_dict(body)
+    return service.accept_edits_batch(p["item_id"], list(b.get("edit_ids") or []), str(b.get("decision") or "accepted"))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/category")
+def _edit_category(service, p, body, q):
+    b = _body_dict(body)
+    return service.accept_category(
+        p["item_id"],
+        str(b.get("category_key") or b.get("category") or ""),
+        str(b.get("decision") or "accepted"),
+        bool(b.get("pending_only", False)),
+    )
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/accept-all")
+def _edit_accept_all(service, p, body, q):
+    b = _body_dict(body)
+    return service.accept_all_pending(p["item_id"], str(b.get("filter_kind") or "all"), str(b.get("query") or ""))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/accept-confident")
+def _edit_accept_confident(service, p, body, q):
+    return service.accept_confident_edits(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/restore")
+def _edit_restore(service, p, body, q):
+    b = _body_dict(body)
+    prev = b.get("prev_decisions")
+    return service.restore_decisions_batch(p["item_id"], prev if isinstance(prev, dict) else None)
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/group")
+def _edit_group(service, p, body, q):
+    b = _body_dict(body)
+    return service.set_group_decision(p["item_id"], str(b.get("chapter") or ""), str(b.get("decision") or ""))
+
+
+@route("POST", r"/api/library/pick-dir")
+def _lib_pick_dir(service, p, body, q):
+    return service.pick_library_dir()
+
+
+@route("POST", r"/api/library/open-root")
+def _lib_open_root(service, p, body, q):
+    return service.open_library_root()
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/open")
+def _lib_open(service, p, body, q):
+    return service.open_from_library(p["entry_id"])
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/open-folder")
+def _lib_open_folder(service, p, body, q):
+    return service.open_library_book_folder(p["entry_id"])
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/open-file")
+def _lib_open_file(service, p, body, q):
+    return service.open_library_book_file(p["entry_id"])
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/remove")
+def _lib_remove(service, p, body, q):
+    return service.remove_library_entry(p["entry_id"])
+
+
+@route("POST", r"/api/processing/cost-estimate")
+def _cost_estimate(service, p, body, q):
+    b = _body_dict(body)
+    return service.get_cost_estimate(b.get("options") or b)
+
+
+@route("POST", r"/api/processing/preflight")
+def _preflight(service, p, body, q):
+    b = _body_dict(body)
+    return service.preflight_check(b.get("options") or b)
+
+
+@route("POST", r"/api/processing/start")
+def _start_processing(service, p, body, q):
+    b = _body_dict(body)
+    options = b.get("options") or b
+    return service.start_processing(options, bool(b.get("force_lxml", False)))
+
+
+@route("POST", r"/api/processing/stop")
+def _stop_processing(service, p, body, q):
+    return service.stop_processing()
+
+
+@route("POST", r"/api/clipboard/read")
+def _clipboard_read(service, p, body, q):
+    return service.read_clipboard_text()
+
+
+@route("POST", r"/api/logs/open")
+def _logs_open(service, p, body, q):
+    return service.open_logs_folder()
+
+
+@route("POST", r"/api/open-url")
+def _open_url(service, p, body, q):
+    b = _body_dict(body)
+    return service.open_external_url(str(b.get("url") or ""))
+
+
+@route("POST", r"/api/updates/check")
+def _update_check(service, p, body, q):
+    b = _body_dict(body)
+    return service.check_for_updates(bool(b.get("manual", True)))
+
+
+@route("POST", r"/api/updates/cancel")
+def _update_cancel(service, p, body, q):
+    return service.cancel_update_download()
+
+
+@route("POST", r"/api/updates/download-install")
+def _update_download_install(service, p, body, q):
+    return service.download_and_install_update()
+
+
+@route("POST", r"/api/updates/start-download")
+def _update_start_download(service, p, body, q):
+    return service.start_update_download()
+
+
+@route("POST", r"/api/updates/install-restart")
+def _update_install_restart(service, p, body, q):
+    return service.install_update_and_restart()
+
+
+@route("POST", r"/api/updates/open-release")
+def _update_open_release(service, p, body, q):
+    b = _body_dict(body)
+    return service.open_release_page(str(b.get("url") or ""))
+
+
+def dispatch(service, method: str, path: str, body: Any = None, query: dict | None = None) -> tuple[int, dict]:
+    """Выполнить маршрут; вернуть (HTTP-статус, JSON dict)."""
+    method = (method or "").upper()
+    for m, pattern, fn in ROUTES:
+        if m != method:
+            continue
+        match = pattern.match(path or "")
+        if match:
+            try:
+                result = fn(service, match.groupdict(), body, query or {})
+            except Exception as exc:  # прежний RPC отдавал dict с ok=False
+                return 500, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+            if isinstance(result, dict):
+                return 200, result
+            return 200, {"ok": True, "result": result}
+    return 404, {"ok": False, "message": "Маршрут не найден"}

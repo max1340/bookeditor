@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Версия релиза (например, 2.3.2). Должна совпадать с APP_VERSION."
+        description: "Версия релиза (например, 2.3.3). Должна совпадать с APP_VERSION."
         required: false
         type: string
 
@@ -79,7 +79,10 @@ jobs:
           }
           $appVersion = & python -c "import sys; sys.path.insert(0, 'studio_v2'); import app_meta; print(app_meta.APP_VERSION)"
           if ($explicit -and $version -ne $appVersion.Trim()) {
-            throw "Версия релиза ($version) не совпадает с APP_VERSION ($appVersion). Обновите studio_v2/app_meta.py перед публикацией."
+            throw "Версия релиза ($version) не совпадает с APP_VERSION ($appVersion). Обновите APP_VERSION в studio_v2/app/core/config.py перед публикацией."
+          }
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and "v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "Тег $env:GITHUB_REF_NAME не совпадает с APP_VERSION ($appVersion): ожидался тег v$appVersion"
           }
           $tag = "v$version"
           $exeName = "FB2RepairStudio_v$version"
@@ -91,6 +94,26 @@ jobs:
       - name: Run Studio v2 tests
         shell: pwsh
         run: python studio_v2/run_tests_v2.py
+
+      - name: Verify frontend assets and architecture
+        shell: pwsh
+        run: |
+          $required = @(
+            "studio_v2/frontend/index.html",
+            "studio_v2/frontend/js/main.js",
+            "studio_v2/frontend/js/api.js",
+            "studio_v2/frontend/css/tokens.css",
+            "studio_v2/frontend/fonts/manrope-cyrillic.woff2",
+            "studio_v2/app/core/formats/base.py",
+            "studio_v2/app/core/languages/base.py",
+            "studio_v2/app/server/app.py",
+            "studio_v2/app/desktop/launcher.py",
+            "installer/setup.iss"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) { throw "Не найден обязательный файл: $path" }
+          }
+          python -m unittest discover -s studio_v2/tests -p "test_architecture.py" -v
 
       - name: Build onedir app
         shell: pwsh
@@ -142,7 +165,23 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "Self-test завершился с кодом $($proc.ExitCode)" }
           Get-Content $report
 
-      - name: Package portable ZIP and SHA-256
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $candidates = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) не найден на windows-latest" }
+          & $iscc "/DAppVersion=$version" "installer/setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC завершился с кодом $LASTEXITCODE" }
+
+      - name: Package portable ZIP and SHA-256 for both artifacts
         id: package
         shell: pwsh
         run: |
@@ -154,22 +193,31 @@ jobs:
           }
           $releaseDir = Join-Path $PWD "release-assets"
           New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+          $setupName = "FB2-Repair-Studio-Setup-v$version-win64.exe"
+          $setupPath = Join-Path $releaseDir $setupName
+          if (-not (Test-Path $setupPath)) { throw "Inno Setup не создал $setupPath" }
           $zipName = "FB2-Repair-Studio-v$version-win64.zip"
           $zipPath = Join-Path $releaseDir $zipName
           Compress-Archive -Path (Join-Path $distDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          $lines = @($setupPath, $zipPath) | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $_).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $_ -Leaf)"
+          }
           $sumsPath = Join-Path $releaseDir "sha256sums.txt"
-          Set-Content -Path $sumsPath -Value "$hash  $zipName" -Encoding ascii
+          Set-Content -Path $sumsPath -Value $lines -Encoding ascii
+          Get-Content $sumsPath
+          "setup_name=$setupName" >> $env:GITHUB_OUTPUT
+          "setup_path=$setupPath" >> $env:GITHUB_OUTPUT
           "zip_name=$zipName" >> $env:GITHUB_OUTPUT
           "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
           "sums_path=$sumsPath" >> $env:GITHUB_OUTPUT
-          Write-Host "SHA-256: $hash"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: FB2-Repair-Studio-v${{ steps.version.outputs.version }}-win64
           path: |
+            ${{ steps.package.outputs.setup_path }}
             ${{ steps.package.outputs.zip_path }}
             ${{ steps.package.outputs.sums_path }}
           if-no-files-found: error
@@ -183,5 +231,6 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
+            ${{ steps.package.outputs.setup_path }}
             ${{ steps.package.outputs.zip_path }}
             ${{ steps.package.outputs.sums_path }}

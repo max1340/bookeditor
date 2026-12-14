@@ -1,0 +1,107 @@
+# AGENTS.md — карта проекта FB2 Repair Studio
+
+Краткая карта для агентов и разработчиков. Актуальный продукт — Studio v2
+в `studio_v2/`; legacy Tkinter v1 в корне (`fb2_repair_app.py`,
+`fb2_preview.py`, `ui_components.py`) поддерживается тестами и не удаляется.
+
+## Точки входа
+
+| Команда | Что запускает |
+|---|---|
+| `python studio_v2/web_ui.py` | Тонкая обёртка: `app.desktop.launcher.main()` (десктопное окно WebView2) |
+| `python studio_v2/web_ui.py --browser` | Локальный сервер + UI в системном браузере |
+| `python studio_v2/web_ui.py --headless-server` | Только локальный сервер, URL печатается в stdout |
+| `python studio_v2/web_ui.py --self-test [report.json]` | Само проверка сборки/моста (нужна OTA и CI) |
+| `python studio_v2/web_ui.py --smoke-test [report.json]` | Проверка загрузки .NET (`clr` + winforms) |
+
+## Структура Studio v2
+
+```text
+studio_v2/
+├── web_ui.py            # 20 строк: sys.path + app.desktop.launcher.main()
+├── app/
+│   ├── core/            # Чистый Python: БЕЗ webview/clr/tkinter/HTTP
+│   │   ├── schemas.py         # EditItem, ProgressEvent, JobConfig, CostEstimate
+│   │   ├── config.py          # APP_VERSION, SettingsStoreV2, пути %APPDATA%
+│   │   ├── diagnostics.py     # Лог с ротацией, маскирование секретов
+│   │   ├── library.py         # LibraryStore, папки библиотеки, бэкапы
+│   │   ├── formats/
+│   │   │   ├── base.py        # BookDocument (ABC) + ParagraphInfo + фабрика
+│   │   │   ├── fb2.py         # FB2Document, legacy-движок, конвертеры, рендер
+│   │   │   ├── preview.py     # Чистые XML/diff/metadata функции (без Tk)
+│   │   │   └── xsd.py         # XSD-валидация и безопасная запись FB2
+│   │   ├── languages/
+│   │   │   ├── base.py        # LanguageProfile (ABC) + фабрика/реестр
+│   │   │   └── ru.py          # RussianLanguageProfile, guard, pymorphy3
+│   │   ├── pipeline/
+│   │   │   ├── engine.py      # FB2RepairEngineV2 (этапы, proofread, arbiter)
+│   │   │   ├── checkpoints.py # Resume v3: SHA источника + preset sig, TTL 7 дн.
+│   │   │   └── eta.py         # ETATracker, format_eta_ru
+│   │   └── providers/
+│   │       └── catalog.py     # Провайдеры, модели, цены, reasoning-профили
+│   ├── server/          # Локальный HTTP/SSE поверх core (без pywebview)
+│   │   ├── app.py             # ThreadingHTTPServer: статика frontend/, SSE
+│   │   ├── routes.py          # REST-маршруты /api/* (контракты прежнего RPC)
+│   │   └── state.py           # StudioService (прежний WebBridge): состояние, события
+│   └── desktop/         # Обвязка Windows
+│       ├── launcher.py        # Zone.Identifier (ДО webview/clr), сервер+окно, --browser
+│       ├── bridge.py          # Нативный мост: диалоги, Проводник, буфер обмена
+│       └── updater.py         # OTA GitHub Releases (ZIP, SHA-256, откат)
+├── frontend/            # Статический UI без сборщика (ES modules)
+│   ├── index.html
+│   ├── css/             # tokens.css, base, layout, processing, review, modals,
+│   │                    # library-settings, v23 (порядок каскада сохранён)
+│   ├── js/              # main.js, api.js (HTTP/SSE+fallback), state.js,
+│   │                    # utils.js, progress.js, review.js, settings.js, updater.js
+│   └── fonts/
+├── schemas/             # Локальные XSD FictionBook (офлайн)
+├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)
+├── ai_providers.py / proofread_guard.py / fb2_schema.py /
+│   library_store.py / diagnostics.py / app_meta.py / updater.py
+│                          # Фасады: прежние import-пути и патчи тестов
+├── build_v2_exe.py      # PyInstaller (--onefile локально / --onedir релиз)
+├── run_tests_v2.py      # Раннер: discovery studio_v2/tests + --self-test
+└── tests/               # test_studio_v2, test_v23_features, test_release_backend,
+                         # test_ota_and_batch, test_architecture, регрессия корректора
+```
+
+Корень репозитория: `fb2_repair_app.py` / `fb2_preview.py` — legacy фасады
+(чистый движок — в `app.core.formats.fb2`, чистые функции — в
+`app.core.formats.preview`; Tkinter-окна остались в корневых файлах).
+
+## Правила слоёв
+
+- `app/core/` не импортирует `webview`, `clr`, `tkinter`, `customtkinter`,
+  `app.server`, `app.desktop`. Проверяется тестом изоляции.
+- `app/server/` не зависит от pywebview: нативные ОС-операции приходят
+  через `app/desktop/bridge.py` (dependency injection в StudioService).
+- Будущие форматы добавляются реализацией `BookDocument`; языки —
+  регистрацией `LanguageProfile` в `languages/base.py`. EN/generic и
+  нативный EPUB сейчас намеренно не реализованы.
+- Данные пользователя живут только в `%APPDATA%\FB2RepairStudio`
+  (настройки, чекпоинты, индекс библиотеки, логи). Книги по умолчанию —
+  `Документы\FB2 Repair Library`. Форматы файлов настроек/чекпоинтов/
+  библиотеки не менять без миграций.
+
+## Команды проверки
+
+```powershell
+python -m pytest -q --tb=short                  # весь набор (нужен pytest)
+python studio_v2/run_tests_v2.py                 # 124+ unit-теста + --self-test
+python studio_v2/tests/run_proofread_regression.py
+python run_tests.py                              # legacy v1 + GUI smoke
+python studio_v2/web_ui.py --headless-server     # ручная проверка: http://127.0.0.1:PORT
+python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.2 --onedir
+```
+
+## Сборка и релиз
+
+- Источник версии: `APP_VERSION` в `app/core/config.py` (фасад `app_meta.py`).
+- `build_v2_exe.py` кладёт `frontend/` как `frontend`, `schemas/` как
+  `schemas`, пишет `<exe>.exe.config` (`loadFromRemoteSources`) и собирает
+  пакеты `app.*`.
+- Релиз: тег `vX.Y.Z`, совпадающий с `APP_VERSION` → `.github/workflows/release.yml`
+  (тесты → onedir → CLR smoke с Mark of the Web → self-test → ZIP + SHA-256).
+- Не освобождать пины `pywebview==6.2.1`, `pythonnet==3.2.1`, `clr_loader==0.3.1`
+  без smoke-прогона. Очистка Zone.Identifier в `launcher.py` обязана
+  выполняться до любых импортов webview/clr.

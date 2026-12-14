@@ -1,0 +1,447 @@
+# -*- coding: utf-8 -*-
+"""Десктопный запуск Studio v2: Zone.Identifier, локальный сервер, WebView2.
+
+Режимы: обычное окно, ``--browser`` (сервер + системный браузер) и
+``--headless-server`` (сервер без браузера, URL в stdout).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+
+def _strip_windows_zone_identifier() -> None:
+    """Снимает Mark of the Web с .NET DLL до импорта webview/clr/pythonnet.
+
+    DLL, скачанные из браузера внутри ZIP, помечаются Zone.Identifier;
+    .NET Framework отказывается загружать такие сборки как удалённые
+    (Failed to resolve Python.Runtime.Loader.Initialize). Функция обязана
+    вызываться до любых импортов webview/clr и никогда не падавать.
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        roots: list[Path] = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            roots.append(Path(meipass))
+        try:
+            roots.append(Path(sys.executable).resolve().parent / "_internal")
+        except Exception:
+            pass
+        seen: set[str] = set()
+        for root in roots:
+            for sub in ("pythonnet", "clr_loader", "webview"):
+                base = root / sub
+                if not base.is_dir():
+                    continue
+                for dll_path in base.rglob("*.dll"):
+                    key = str(dll_path).lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    try:
+                        os.remove(f"{dll_path}:Zone.Identifier")
+                    except (FileNotFoundError, PermissionError, OSError):
+                        pass
+    except Exception:
+        pass
+
+
+_strip_windows_zone_identifier()
+
+
+STUDIO_DIR = Path(__file__).resolve().parents[2]
+ROOT_DIR = Path(__file__).resolve().parents[3]
+for _p in (str(STUDIO_DIR), str(ROOT_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from app.core import diagnostics as diag  # noqa: E402
+from app.core.config import APP_VERSION, GITHUB_REPO, get_user_settings_path  # noqa: E402
+from app.desktop import updater as ota_updater  # noqa: E402
+from app.desktop.bridge import NativeBridge  # noqa: E402
+from app.server.app import create_server, get_frontend_dir  # noqa: E402
+from app.server.state import StudioService  # noqa: E402
+
+
+def get_assets_dir() -> Path:
+    """Совместимое имя прежней функции: каталог фронтенда."""
+    return get_frontend_dir()
+
+
+def get_icon_path() -> Path | None:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "app_icon.ico")
+    candidates.append(ROOT_DIR / "app_icon.ico")
+    candidates.append(STUDIO_DIR / "app_icon.ico")
+    try:
+        candidates.append(Path(sys.executable).resolve().parent / "app_icon.ico")
+    except Exception:
+        pass
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _find_python_runtime_dll() -> Path | None:
+    """Ищет упакованный Python.Runtime.dll (frozen-сборка или site-packages)."""
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    try:
+        roots.append(Path(sys.executable).resolve().parent / "_internal")
+    except Exception:
+        pass
+    for root in roots:
+        direct = root / "pythonnet" / "runtime" / "Python.Runtime.dll"
+        if direct.is_file():
+            return direct
+        for cand in sorted(root.rglob("Python.Runtime.dll")) if root.is_dir() else []:
+            return cand
+    try:
+        import pythonnet
+
+        cand = Path(pythonnet.__file__).resolve().parent / "runtime" / "Python.Runtime.dll"
+        if cand.is_file():
+            return cand
+    except Exception:
+        pass
+    return None
+
+
+def _run_smoke_test(report_path: str | None = None) -> int:
+    """Короткая проверка загрузки .NET: import clr + webview.platforms.winforms.
+
+    Именно на этом пути падает релиз с Zone.Identifier на DLL из ZIP:
+    clr_loader не может разрешить Python.Runtime.Loader.Initialize.
+    """
+    checks: list[str] = []
+    result = {
+        "ok": False,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "python_version": sys.version.split()[0],
+        "checks": checks,
+        "error": None,
+    }
+    try:
+        runtime_dll = _find_python_runtime_dll()
+        assert runtime_dll is not None, "Python.Runtime.dll не найден в сборке"
+        result["python_runtime_dll"] = str(runtime_dll)
+        checks.append("python_runtime_dll_found")
+
+        # Остались ли отметки загрузки из интернета (информационно: при наличии
+        # .exe.config с loadFromRemoteSources загрузка работает и с ними).
+        result["zone_identifier_remaining"] = bool(
+            os.path.exists(f"{runtime_dll}:Zone.Identifier")
+        )
+
+        import clr  # noqa: F401
+
+        checks.append("clr_import_ok")
+
+        import webview.platforms.winforms  # noqa: F401
+
+        checks.append("winforms_backend_ok")
+
+        result["ok"] = True
+        return 0
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return 1
+    finally:
+        if report_path:
+            try:
+                Path(report_path).write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+
+def _run_self_test(report_path: str | None = None) -> int:
+    checks: list[str] = []
+    result = {
+        "ok": False,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "webview_ready": False,
+        "clr_ready": False,
+        "checks": checks,
+        "error": None,
+    }
+    try:
+        import webview  # noqa: F401
+
+        result["webview_ready"] = True
+        checks.append("webview_import_ok")
+
+        if sys.platform == "win32":
+            # Полная загрузка .NET-backend: ловит Zone.Identifier и битую упаковку pythonnet.
+            import clr  # noqa: F401
+            import webview.platforms.winforms  # noqa: F401
+
+            result["clr_ready"] = True
+            checks.append("clr_winforms_ok")
+
+        frontend_dir = get_frontend_dir()
+        assert (frontend_dir / "index.html").is_file(), f"missing index.html in {frontend_dir}"
+        assert (frontend_dir / "css" / "tokens.css").is_file(), "missing css/tokens.css"
+        assert (frontend_dir / "js" / "main.js").is_file(), "missing js/main.js"
+        assert (frontend_dir / "js" / "api.js").is_file(), "missing js/api.js"
+        checks.append("assets_ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "settings.json"
+            bridge = StudioService(config_path=cfg_path)
+            st = bridge.save_settings({"api_key": "test-key", "timeout": 150, "batch_size": 20})
+            assert st["settings"]["timeout"] == 150 and st["settings"]["batch_size"] == 20
+            assert json.loads(cfg_path.read_text(encoding="utf-8"))["api_key"] == "test-key"
+            checks.append("settings_persist_ok")
+
+            sample_xml = (
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+                'xmlns:l="http://www.w3.org/1999/xlink">\n'
+                '  <description><title-info><book-title>Тест v2</book-title></title-info></description>\n'
+                '  <body>\n'
+                '    <section><title><p>Глава 1</p></title>\n'
+                '      <p><p>Вложенный текст</p> и <a l:href="#missing">ссылка</a>.</p>\n'
+                '    </section>\n'
+                '    <binary id="c.png" content-type="image/png">QUJD</binary>\n'
+                '  </body>\n'
+                '</FictionBook>\n'
+            )
+            src = tmp_dir / "probe.fb2"
+            src.write_text(sample_xml, encoding="utf-8")
+            add_res = bridge.add_paths([str(src)])
+            assert add_res["added"] == 1 and add_res["preview"]["validation"]["ok"] is True
+            checks.append("bridge_add_preview_ok")
+
+            pf = bridge.preflight_check({"use_ai": True})
+            assert pf["ready"] is False and pf["reason"] == "no_model"
+            checks.append("preflight_ok")
+
+            bridge.start_processing({"use_ai": False, "save_mode": "sidecar"}, force_lxml=True)
+            t_end = time.monotonic() + 15.0
+            events = []
+            done = False
+            while time.monotonic() < t_end and not done:
+                for ev in bridge.poll_events():
+                    events.append(ev)
+                    if ev.get("type") == "run_done":
+                        done = True
+                time.sleep(0.05)
+            assert done, "worker did not finish in time"
+            assert any(ev.get("type") == "edit" and ev["card"].get("before") for ev in events)
+            checks.append("web_bridge_ok")
+
+            item_id = add_res["active_id"]
+            meta_res = bridge.apply_metadata(item_id, "Новое Название v2", "Иван", "Иванов")
+            assert "Новое Название v2" in meta_res["reader_html"]
+            save_res = bridge.save_item_edits(item_id)
+            assert save_res["ok"] and "QUJD" in Path(save_res["path"]).read_text(encoding="utf-8")
+            checks.append("save_binary_ok")
+
+        result["ok"] = True
+        return 0
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return 1
+    finally:
+        if report_path:
+            try:
+                Path(report_path).write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+def _make_service_and_server(port: int = 0):
+    """Собрать StudioService и локальный HTTP-сервер на свободном порту."""
+    settings_path = get_user_settings_path(legacy_dir=ROOT_DIR)
+    service = StudioService(config_path=settings_path)
+    server = create_server(service=service, host="127.0.0.1", port=int(port or 0))
+    return service, server
+
+
+def _serve_in_background(server) -> threading.Thread:
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return thread
+
+
+def _attach_update_shutdown(service, server) -> None:
+    """Освобождает HTTP-сокет и сопутствующие ресурсы до запуска Setup.exe."""
+    def _shutdown():
+        service._stop_event.set()
+        service._update_stop_event.set()
+        service._cancel_all_lib_sync_timers(flush=True)
+        try:
+            server.shutdown()
+        finally:
+            server.server_close()
+
+    service.attach_update_shutdown(_shutdown)
+
+
+def run_desktop() -> int:
+    """Главное окно Studio v2: локальный HTTP-сервер + окно WebView2."""
+    import webview
+    from webview.dom import DOMEventHandler
+
+    try:
+        diag.setup_file_logging()
+        logging.getLogger(diag.LOGGER_NAME).info("Запуск FB2 Repair Studio %s", APP_VERSION)
+    except OSError:
+        pass
+
+    service, server = _make_service_and_server(port=0)
+    _attach_update_shutdown(service, server)
+    _serve_in_background(server)
+    port = int(server.server_address[1])
+    url = f"http://127.0.0.1:{port}/"
+
+    window = webview.create_window(
+        "FB2 Repair Studio",
+        url=url,
+        width=1360,
+        height=860,
+        min_size=(1040, 680),
+        background_color="#F8F8F9",
+        text_select=True,
+    )
+    service.attach_native_bridge(NativeBridge(window))
+
+    def on_closing():
+        service._stop_event.set()
+        service._update_stop_event.set()
+        service._cancel_all_lib_sync_timers(flush=True)
+        service.save_settings({})
+
+    def on_closed():
+        t = threading.Timer(1.2, lambda: os._exit(0))
+        t.daemon = True
+        t.start()
+
+    def on_loaded(win):
+        def _bg_ota_check():
+            if not service._settings.get("check_updates_on_start", True):
+                return
+            service.check_for_updates(manual=False)
+
+        ota_timer = threading.Timer(4.0, _bg_ota_check)
+        ota_timer.daemon = True
+        ota_timer.start()
+
+        def handle_dragover(_e):
+            return
+
+        def handle_drop(event):
+            try:
+                files = (event or {}).get("dataTransfer", {}).get("files", [])
+                paths = [
+                    f.get("pywebviewFullPath")
+                    for f in files
+                    if isinstance(f, dict) and f.get("pywebviewFullPath")
+                ]
+                if paths:
+                    res = service.add_paths(paths)
+                    service._push_event({"type": "queue_dropped", **res})
+            except Exception:
+                pass
+
+        try:
+            win.dom.document.events.dragover += DOMEventHandler(handle_dragover, True, False)
+            win.dom.document.events.drop += DOMEventHandler(handle_drop, True, True)
+        except Exception:
+            pass
+
+    window.events.closing += on_closing
+    window.events.closed += on_closed
+
+    start_kw = {"gui": "edgechromium"}
+    ico = get_icon_path()
+    if ico is not None:
+        start_kw["icon"] = str(ico)
+    webview.start(on_loaded, window, **start_kw)
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            try:
+                stream.flush()
+            except Exception:
+                pass
+    os._exit(0)
+    return 0
+
+
+def run_web_app() -> int:
+    """Совместимое имя прежней точки входа окна."""
+    return run_desktop()
+
+
+def run_browser(port: int = 0, open_browser: bool = True) -> int:
+    """Headless-режим: только локальный сервер, UI — в системном браузере."""
+    try:
+        diag.setup_file_logging()
+    except OSError:
+        pass
+    service, server = _make_service_and_server(port=port)
+    _attach_update_shutdown(service, server)
+    actual_port = int(server.server_address[1])
+    url = f"http://127.0.0.1:{actual_port}/"
+    print(url, flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
+def run_headless_server(port: int = 0) -> int:
+    """Только сервер без браузера; URL печатается в stdout."""
+    return run_browser(port=port, open_browser=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "--self-test":
+        report = args[1] if len(args) > 1 else None
+        return _run_self_test(report)
+    if args and args[0] == "--smoke-test":
+        report = args[1] if len(args) > 1 else None
+        return _run_smoke_test(report)
+    # Только обычный запуск: self-test сборки не должен удалять OTA-файлы.
+    ota_updater.cleanup_update_temp_dir()
+    port = 0
+    if "--port" in args:
+        idx = args.index("--port")
+        if idx + 1 < len(args):
+            try:
+                port = int(args[idx + 1])
+            except ValueError:
+                port = 0
+    if "--headless-server" in args:
+        return run_headless_server(port=port)
+    if "--browser" in args:
+        return run_browser(port=port, open_browser=True)
+    return run_desktop()

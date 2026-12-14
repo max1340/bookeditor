@@ -1,8 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Единый источник версии и настроек репозитория для OTA-обновлений."""
+"""Совместимый фасад поверх app.core (см. AGENTS.md)."""
 
 from __future__ import annotations
 
-APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.3.2"
-GITHUB_REPO = "max1340/bookeditor"
+import sys
+from pathlib import Path
+
+_studio = Path(__file__).resolve().parent
+for _p in (str(_studio), str(_studio.parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from app.core import config as _target
+globals().update({k: v for k, v in vars(_target).items() if not k.startswith('__')})
+sys.modules[__name__] = _target

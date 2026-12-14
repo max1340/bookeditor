@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""Конфигурация Studio: версия, настройки (%APPDATA%), пути данных."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from . import library as lib_store
+from .providers import catalog as aip
+
+APP_NAME = "FB2 Repair Studio"
+APP_VERSION = "2.3.3"
+GITHUB_REPO = "max1340/bookeditor"
+
+
+DEFAULT_BASE_URL = "http://127.0.0.1:1337/v1"
+
+SERVER_PRESETS = (
+    {"label": "Atomic Chat", "port": ":1337", "url": "http://127.0.0.1:1337/v1"},
+    {"label": "LM Studio", "port": ":1234", "url": "http://127.0.0.1:1234/v1"},
+    {"label": "Ollama", "port": ":11434", "url": "http://127.0.0.1:11434/v1"},
+)
+
+DEFAULT_SETTINGS_V2 = {
+    "active_provider": "local",
+    "providers": aip.default_providers_config(),
+    "base_url": DEFAULT_BASE_URL,
+    "api_key": "",
+    "model": "",
+    "use_ai": True,
+    "timeout": 120,
+    "batch_size": 25,
+    "auto_connect": True,
+    "fast_no_think": True,
+    "proofread_mode": "smart",
+    "verify_review_edits": True,
+    "ai_concurrency": 1,
+    "custom_dictionary": [],
+    "save_mode": "library",
+    "library_dir": str(lib_store.get_default_library_output_dir()),
+    "backup_source": True,
+    "check_updates_on_start": True,
+    "ai_arbiter_enabled": True,
+}
+
+
+def get_user_settings_path(legacy_dir: Path | None = None) -> Path:
+    """Возвращает путь %APPDATA%\\FB2RepairStudio\\settings.json с одноразовой миграцией."""
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        target = Path(appdata) / "FB2RepairStudio" / "settings.json"
+    else:
+        target = Path.home() / ".fb2_repair_studio" / "settings.json"
+
+    if not target.exists() and legacy_dir is not None:
+        legacy_file = Path(legacy_dir) / "settings.json"
+        if legacy_file.is_file():
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(legacy_file, target)
+            except OSError:
+                pass
+    return target
+
+
+def get_checkpoints_dir() -> Path:
+    """Возвращает каталог чекпоинтов корректуры в %APPDATA%."""
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "FB2RepairStudio" / "checkpoints"
+    return Path.home() / ".fb2_repair_studio" / "checkpoints"
+
+
+class SettingsStoreV2:
+    """Чтение и запись настроек Studio v2 (при path=None — только в памяти для тестов)."""
+
+    def __init__(self, path: Path | str | None = None):
+        self.path = Path(path) if path is not None else None
+        self._data = copy.deepcopy(DEFAULT_SETTINGS_V2)
+
+    @staticmethod
+    def _sanitize(raw: dict) -> dict:
+        out = copy.deepcopy(DEFAULT_SETTINGS_V2)
+        if not isinstance(raw, dict):
+            return out
+
+        has_providers = isinstance(raw.get("providers"), dict)
+        raw_providers = raw.get("providers") if has_providers else {}
+        providers_clean = aip.default_providers_config()
+
+        for pid in aip.PROVIDER_ORDER:
+            src_p = raw_providers.get(pid) if isinstance(raw_providers.get(pid), dict) else {}
+            p_url = str(src_p.get("base_url") or providers_clean[pid]["base_url"]).strip()
+            p_url = aip.normalize_provider_url(pid, p_url)
+            p_key = str(src_p.get("api_key") or "").strip()
+            p_model = str(src_p.get("model") or "").strip()
+            is_loc = aip.get_provider_def(pid).get("is_local", False)
+            p_cache = aip.annotate_recommended(
+                aip.sanitize_models_cache(src_p.get("models_cache") or [], is_local=is_loc),
+                pid,
+            )
+            providers_clean[pid] = {
+                "base_url": p_url,
+                "api_key": p_key,
+                "model": p_model,
+                "models_cache": p_cache,
+            }
+
+        raw_active = str(raw.get("active_provider") or "").strip().lower()
+        if raw_active in aip.PROVIDER_ORDER:
+            active_pid = raw_active
+        else:
+            active_pid = aip.infer_provider_from_url(str(raw.get("base_url") or ""))
+            if active_pid not in aip.PROVIDER_ORDER:
+                active_pid = "local"
+
+        # Миграция старого settings.json (без блока providers) и синхронизация активного провайдера
+        if not has_providers:
+            if "base_url" in raw:
+                providers_clean[active_pid]["base_url"] = aip.normalize_provider_url(
+                    active_pid, str(raw.get("base_url") or "")
+                )
+            if "api_key" in raw:
+                providers_clean[active_pid]["api_key"] = str(raw.get("api_key") or "").strip()
+            if "model" in raw:
+                providers_clean[active_pid]["model"] = str(raw.get("model") or "").strip()
+        else:
+            if "base_url" in raw and str(raw.get("base_url") or "").strip():
+                providers_clean[active_pid]["base_url"] = aip.normalize_provider_url(
+                    active_pid, str(raw.get("base_url") or "")
+                )
+            if "api_key" in raw:
+                providers_clean[active_pid]["api_key"] = str(raw.get("api_key") or "").strip()
+            if "model" in raw:
+                providers_clean[active_pid]["model"] = str(raw.get("model") or "").strip()
+
+        out["active_provider"] = active_pid
+        out["providers"] = providers_clean
+        out["base_url"] = providers_clean[active_pid]["base_url"]
+        out["api_key"] = providers_clean[active_pid]["api_key"]
+        out["model"] = providers_clean[active_pid]["model"]
+
+        if "use_ai" in raw:
+            out["use_ai"] = bool(raw.get("use_ai"))
+        if "auto_connect" in raw:
+            out["auto_connect"] = bool(raw.get("auto_connect"))
+        if "fast_no_think" in raw:
+            out["fast_no_think"] = bool(raw.get("fast_no_think"))
+        if "proofread_mode" in raw:
+            mode = str(raw.get("proofread_mode") or "smart").strip().lower()
+            out["proofread_mode"] = mode if mode in ("smart", "full") else "smart"
+        if "verify_review_edits" in raw:
+            out["verify_review_edits"] = bool(raw.get("verify_review_edits"))
+        if "save_mode" in raw:
+            sm = str(raw.get("save_mode") or "library").strip().lower()
+            out["save_mode"] = sm if sm in ("library", "sidecar", "overwrite") else "library"
+        if "library_dir" in raw:
+            ld = str(raw.get("library_dir") or "").strip()
+            out["library_dir"] = ld if ld else str(lib_store.get_default_library_output_dir())
+        if "backup_source" in raw:
+            out["backup_source"] = bool(raw.get("backup_source"))
+        if "check_updates_on_start" in raw:
+            out["check_updates_on_start"] = bool(raw.get("check_updates_on_start"))
+        if "ai_arbiter_enabled" in raw:
+            out["ai_arbiter_enabled"] = bool(raw.get("ai_arbiter_enabled"))
+        try:
+            c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))
+            out["ai_concurrency"] = max(1, min(4, c_val))
+        except (TypeError, ValueError):
+            pass
+        if "custom_dictionary" in raw:
+            raw_dict = raw.get("custom_dictionary")
+            cleaned_terms: list[str] = []
+            if isinstance(raw_dict, list):
+                for term in raw_dict:
+                    t = " ".join(str(term or "").split()).strip()
+                    if t and t not in cleaned_terms:
+                        cleaned_terms.append(t)
+                        if len(cleaned_terms) >= 500:
+                            break
+            out["custom_dictionary"] = cleaned_terms
+        try:
+            t_val = int(raw.get("timeout", out["timeout"]))
+            out["timeout"] = max(15, min(600, t_val))
+        except (TypeError, ValueError):
+            pass
+        try:
+            b_val = int(raw.get("batch_size", out["batch_size"]))
+            out["batch_size"] = max(5, min(60, b_val))
+        except (TypeError, ValueError):
+            pass
+        return out
+
+    def load(self) -> dict:
+        if self.path is not None and self.path.is_file():
+            try:
+                parsed = json.loads(self.path.read_text(encoding="utf-8"))
+                self._data = self._sanitize(parsed)
+                return copy.deepcopy(self._data)
+            except Exception:
+                pass
+        self._data = copy.deepcopy(DEFAULT_SETTINGS_V2)
+        return copy.deepcopy(self._data)
+
+    def save(self, patch: dict) -> dict:
+        p = dict(patch or {})
+        merged = copy.deepcopy(self._data)
+        prev_active = str(merged.get("active_provider") or "local").strip().lower()
+        new_active = str(p.get("active_provider") or prev_active).strip().lower()
+        if new_active not in aip.PROVIDER_ORDER:
+            new_active = prev_active
+
+        if "providers" in p and isinstance(p["providers"], dict):
+            cur_provs = merged.get("providers") or aip.default_providers_config()
+            for pid, pval in p["providers"].items():
+                if pid in cur_provs and isinstance(pval, dict):
+                    updated = dict(cur_provs[pid])
+                    updated.update(pval)
+                    cur_provs[pid] = updated
+            merged["providers"] = cur_provs
+            p.pop("providers", None)
+
+        merged.update(p)
+
+        # Если сменили active_provider без явной передачи top-level полей, подставляем их из нового провайдера
+        if new_active != prev_active:
+            target_p = (merged.get("providers") or {}).get(new_active) or {}
+            if "base_url" not in p:
+                merged["base_url"] = target_p.get("base_url") or aip.get_provider_def(new_active)["default_url"]
+            if "api_key" not in p:
+                merged["api_key"] = target_p.get("api_key", "")
+            if "model" not in p:
+                merged["model"] = target_p.get("model", "")
+
+        self._data = self._sanitize(merged)
+        if self.path is not None:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(
+                    json.dumps(self._data, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+        return copy.deepcopy(self._data)

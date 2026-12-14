@@ -1,0 +1,310 @@
+/* Оболочка приложения */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg-app);
+}
+
+/* Шапка 56px: единая высота контролов 32px */
+.topbar {
+  position: relative;
+  z-index: 40;
+  height: 56px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--sp-4);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-xs);
+}
+
+.brand-title {
+  font-size: var(--text-md);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.brand-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  padding: 2px var(--sp-2);
+  border-radius: var(--radius-pill);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.ai-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+  background: var(--bg-surface);
+}
+.ai-pill.is-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.ai-pill.is-busy {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+.ai-pill.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+.ai-pill.is-err {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.ai-pill.is-ok .pill-dot {
+  background: var(--ok-dot);
+}
+.ai-pill.is-busy .pill-dot {
+  background: var(--accent);
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+.ai-pill.is-warn .pill-dot {
+  background: var(--warn-dot);
+}
+.ai-pill.is-err .pill-dot {
+  background: var(--err-dot);
+}
+
+/* Тумблер ИИ (общий стиль 32px с остальными контролами шапки) */
+.switch-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.switch-control:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-hover);
+}
+.switch-control:has(input:focus-visible) {
+  box-shadow: var(--focus-ring);
+}
+.switch-control input,
+.task-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.switch-track {
+  width: 30px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  background: var(--border-hover);
+  padding: 2px;
+  transition: background var(--dur-fast) var(--ease);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.switch-control input:checked + .switch-track,
+.task-switch input:checked + .switch-track {
+  background: var(--accent);
+}
+.switch-control input:checked + .switch-track .switch-thumb,
+.task-switch input:checked + .switch-track .switch-thumb {
+  transform: translateX(12px);
+}
+.switch-track.switch-sm {
+  width: 28px;
+  height: 16px;
+}
+.switch-track.switch-sm .switch-thumb {
+  width: 12px;
+  height: 12px;
+}
+.task-switch input:checked + .switch-track.switch-sm .switch-thumb {
+  transform: translateX(12px);
+}
+
+.switch-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Кнопки (единые радиусы 6px и переходы) */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform 120ms var(--ease);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-sm {
+  height: 32px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+}
+.btn-xs {
+  height: 26px;
+  padding: 0 var(--sp-2);
+  font-size: 11.5px;
+}
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: var(--shadow-xs);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.btn-secondary {
+  background: var(--bg-subtle);
+  color: var(--ink);
+  border-color: var(--border);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--bg-muted);
+  border-color: var(--border-hover);
+}
+.btn-ghost {
+  background: var(--bg-surface);
+  color: var(--ink);
+  border-color: var(--border);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-hover);
+}
+.btn-danger-ghost {
+  background: transparent;
+  color: var(--ink-3);
+  border-color: transparent;
+}
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--err-bg);
+  color: var(--err);
+  border-color: var(--err-border);
+}
+.btn-danger {
+  background: var(--err);
+  color: var(--accent-ink);
+}
+.btn-danger:hover:not(:disabled) {
+  opacity: 0.92;
+}
+.btn-stop {
+  background: var(--bg-subtle);
+  color: var(--ink-3);
+  border-color: var(--border);
+}
+.btn-stop:not(:disabled) {
+  color: var(--err);
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}
+.btn-stop:hover:not(:disabled) {
+  border-color: var(--err);
+}
+
+.btn-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.btn-icon:hover {
+  background: var(--bg-muted);
+  color: var(--ink);
+}
+

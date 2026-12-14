@@ -365,10 +365,10 @@ class BridgeFeatureTests(unittest.TestCase):
         self.assertEqual(self.bridge.select_item(item_id)["editor_xml"], before_xml)
 
     def test_frontend_save_and_footer_contract(self):
-        assets = STUDIO_DIR / "web_assets"
-        js = (assets / "app.js").read_text(encoding="utf-8")
+        assets = STUDIO_DIR / "frontend"
+        js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((assets / "js").glob("*.js")))
         html = (assets / "index.html").read_text(encoding="utf-8")
-        css = (assets / "styles-v23.css").read_text(encoding="utf-8")
+        css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((assets / "css").glob("*.css")))
         self.assertIn("save_item_edits(idNow, null, state.saveMode)", js)
         self.assertIn("xmlUserEdited", js)
         self.assertIn("sidebar-run-actions", html)

@@ -51,7 +51,7 @@ def _build_mode(argv: list[str]) -> str:
 
 
 def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
-    assets_dir = STUDIO_DIR / "web_assets"
+    assets_dir = STUDIO_DIR / "frontend"
     schemas_dir = STUDIO_DIR / "schemas"
     build_dir = STUDIO_DIR / "build" / exe_name
     entry = STUDIO_DIR / "web_ui.py"
@@ -77,7 +77,7 @@ def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
         "--paths",
         str(ROOT_DIR),
         "--add-data",
-        f"{assets_dir};web_assets",
+        f"{assets_dir};frontend",
         "--add-data",
         f"{schemas_dir};schemas",
         "--collect-all",
@@ -107,6 +107,48 @@ def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
         "--hidden-import",
         "updater",
         "--hidden-import",
+        "backend_core",
+        "--hidden-import",
+        "app.core.config",
+        "--hidden-import",
+        "app.core.schemas",
+        "--hidden-import",
+        "app.core.formats.base",
+        "--hidden-import",
+        "app.core.formats.fb2",
+        "--hidden-import",
+        "app.core.formats.preview",
+        "--hidden-import",
+        "app.core.formats.xsd",
+        "--hidden-import",
+        "app.core.languages.base",
+        "--hidden-import",
+        "app.core.languages.ru",
+        "--hidden-import",
+        "app.core.pipeline.engine",
+        "--hidden-import",
+        "app.core.pipeline.checkpoints",
+        "--hidden-import",
+        "app.core.pipeline.eta",
+        "--hidden-import",
+        "app.core.providers.catalog",
+        "--hidden-import",
+        "app.core.library",
+        "--hidden-import",
+        "app.core.diagnostics",
+        "--hidden-import",
+        "app.server.app",
+        "--hidden-import",
+        "app.server.routes",
+        "--hidden-import",
+        "app.server.state",
+        "--hidden-import",
+        "app.desktop.launcher",
+        "--hidden-import",
+        "app.desktop.bridge",
+        "--hidden-import",
+        "app.desktop.updater",
+        "--hidden-import",
         "bottle",
         "--hidden-import",
         "proxy_tools",
@@ -129,12 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     exe_name = _exe_name(args)
     mode = _build_mode(args)
-    assets_dir = STUDIO_DIR / "web_assets"
+    assets_dir = STUDIO_DIR / "frontend"
     schemas_dir = STUDIO_DIR / "schemas"
     build_dir = STUDIO_DIR / "build" / exe_name
 
-    if not assets_dir.is_dir():
-        print(f"Не найдены web_assets: {assets_dir}")
+    if not (assets_dir / "index.html").is_file() or not (assets_dir / "js" / "main.js").is_file():
+        print(f"Не найдены frontend-ассеты: {assets_dir}")
         return 1
     if not (schemas_dir / "FictionBook.xsd").is_file():
         print(f"Не найдена схема FictionBook: {schemas_dir / 'FictionBook.xsd'}")

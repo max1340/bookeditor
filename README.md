@@ -27,6 +27,9 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python studio_v2\web_ui.py
+# Альтернативы: UI в системном браузере / только headless-сервер
+python studio_v2\web_ui.py --browser
+python studio_v2\web_ui.py --headless-server
 ```
 
 ## Тесты и регрессия

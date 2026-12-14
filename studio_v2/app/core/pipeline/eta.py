@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""Оценка оставшегося времени обработки (ETA)."""
+
+from __future__ import annotations
+
+import time
+
+
+def format_eta_ru(seconds: float | None) -> str:
+    """Форматирует остаток времени в понятном виде на русском."""
+    if seconds is None:
+        return "расчёт…"
+    sec = max(0, int(round(seconds)))
+    if sec < 5:
+        return "~менее 5 сек"
+    if sec < 60:
+        return f"~{sec} сек"
+    mins, rem_s = divmod(sec, 60)
+    if mins < 60:
+        return f"~{mins} мин {rem_s:02d} сек"
+    hrs, rem_m = divmod(mins, 60)
+    return f"~{hrs} ч {rem_m:02d} мин"
+
+
+class ETATracker:
+    """Динамический поэтапный расчёт оценочного времени по скорости батчей."""
+
+    def __init__(self):
+        self._started_at: float | None = None
+        self._ema_batch_sec: float | None = None
+        self._batches_done: int = 0
+        self._batches_total: int = 0
+        self._expecting_ai_batches: bool = False
+        self._active_stage: str = ""
+        self._batch_started_at: float | None = None
+
+    def reset(self, *, expecting_ai_batches: bool = False) -> None:
+        self._started_at = time.monotonic()
+        self._ema_batch_sec = None
+        self._batches_done = 0
+        self._batches_total = 0
+        self._expecting_ai_batches = bool(expecting_ai_batches)
+        self._active_stage = ""
+        self._batch_started_at = None
+
+    def start_batch(self, stage_id: str, batch_idx: int, batch_total: int) -> None:
+        st = str(stage_id or "").strip()
+        if st and st != self._active_stage:
+            self._active_stage = st
+            self._ema_batch_sec = None
+            self._batches_done = max(0, int(batch_idx) - 1)
+        self._batches_total = max(self._batches_done, int(batch_total))
+        self._batch_started_at = time.monotonic()
+
+    def record_batch(
+        self,
+        duration_sec: float,
+        batch_idx: int,
+        batch_total: int,
+        stage_id: str = "",
+    ) -> None:
+        dur = max(0.05, float(duration_sec))
+        st = str(stage_id or "").strip()
+        if st and self._active_stage and st != self._active_stage:
+            self._active_stage = st
+            self._ema_batch_sec = None
+        elif st and not self._active_stage:
+            self._active_stage = st
+        if self._ema_batch_sec is None:
+            self._ema_batch_sec = dur
+        else:
+            self._ema_batch_sec = 0.45 * dur + 0.55 * self._ema_batch_sec
+        self._batches_done = max(0, int(batch_idx))
+        self._batches_total = max(self._batches_done, int(batch_total))
+        self._batch_started_at = None
+
+    def estimate(self, overall_frac: float) -> tuple[int | None, str]:
+        if self._started_at is None:
+            return None, "расчёт…"
+        frac = max(0.0, min(1.0, float(overall_frac)))
+        if frac >= 0.995:
+            return 0, "завершается…"
+
+        if self._active_stage or self._batches_total > 0:
+            if self._ema_batch_sec is None:
+                return None, "расчёт…"
+            rem_batches = max(0, self._batches_total - self._batches_done)
+            if rem_batches == 0:
+                return (0, "завершается…") if frac >= 0.96 else (None, "расчёт…")
+            if self._batch_started_at is not None:
+                in_flight = max(0.0, time.monotonic() - self._batch_started_at)
+                eff = (
+                    max(self._ema_batch_sec, in_flight * 1.15)
+                    if in_flight > self._ema_batch_sec
+                    else self._ema_batch_sec
+                )
+                est = max(3.0, eff - in_flight) + max(0, rem_batches - 1) * eff
+            else:
+                est = rem_batches * self._ema_batch_sec
+            est_int = max(1, int(round(est)))
+            return est_int, format_eta_ru(est_int)
+
+        if self._expecting_ai_batches:
+            return None, "расчёт…"
+
+        elapsed = max(0.0, time.monotonic() - self._started_at)
+        if elapsed >= 2.0 and frac >= 0.05:
+            rem_overall = elapsed * (1.0 - frac) / frac
+            est_int = max(1, int(round(rem_overall)))
+            return est_int, format_eta_ru(est_int)
+        return None, "расчёт…"

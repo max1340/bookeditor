@@ -671,8 +671,13 @@ class StudioV2WebBridgeTests(unittest.TestCase):
     def test_assets_light_monochrome_and_dom_ids_contract(self):
         assets_dir = wu.get_assets_dir()
         html_text = (assets_dir / "index.html").read_text(encoding="utf-8")
-        css_text = (assets_dir / "styles.css").read_text(encoding="utf-8")
-        js_text = (assets_dir / "app.js").read_text(encoding="utf-8")
+        css_text = "\n".join(
+            (assets_dir / href).read_text(encoding="utf-8")
+            for href in re.findall(r'href="(css/[^"]+\.css)"', html_text)
+        )
+        js_text = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted((assets_dir / "js").glob("*.js"))
+        )
 
         # Every $("...") id in app.js must exist in index.html
         ids_used = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', js_text))

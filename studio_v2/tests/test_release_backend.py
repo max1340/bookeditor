@@ -384,7 +384,10 @@ class ReleaseBuildTests(unittest.TestCase):
             "windows-latest",
             'python-version: "3.14.x"',
             "--onedir",
+            "FB2-Repair-Studio-Setup-v$version-win64.exe",
             "FB2-Repair-Studio-v$version-win64.zip",
+            "ISCC.exe",
+            "/DAppVersion=$version",
             "sha256sums.txt",
             "softprops/action-gh-release@v2",
             "run_tests_v2.py",
@@ -395,6 +398,32 @@ class ReleaseBuildTests(unittest.TestCase):
             "loadFromRemoteSources",
         ):
             self.assertIn(needle, workflow)
+
+    def test_inno_setup_script_contract(self):
+        script = (ROOT_DIR / "installer" / "setup.iss").read_text(encoding="utf-8")
+        for needle in (
+            "AppId={{322E8A4C-48BC-4959-A112-C6F508C8BFB0}",
+            "#ifndef AppVersion",
+            "PrivilegesRequired=lowest",
+            "DefaultDirName={localappdata}\\Programs\\FB2 Repair Studio",
+            "ArchitecturesAllowed=x64compatible",
+            "ArchitecturesInstallIn64BitMode=x64compatible",
+            "Compression=lzma2/max",
+            "SolidCompression=yes",
+            'MessagesFile: "compiler:Languages\\Russian.isl"',
+            'MessagesFile: "compiler:Default.isl"',
+            "Type: filesandordirs; Name: \"{app}\\_internal\"",
+            "ignoreversion recursesubdirs createallsubdirs",
+            "CloseApplications=yes",
+            "CloseApplicationsFilter=*.exe,*.dll",
+            "nowait postinstall skipifsilent",
+            "Check: ShouldAutoStart",
+            "{param:WAITPID|}",
+            "WaitForSingleObject(ProcessHandle, 10000)",
+            "{param:AUTOSTART|0}",
+        ):
+            self.assertIn(needle, script)
+        self.assertIn("Source: \"{#AppSourceDir}\\*\"", script)
 
     def test_build_command_collects_dotnet_runtime(self):
         cmd = builder._build_command("FB2RepairStudio_v2.3.2", "--onedir")
@@ -415,7 +444,7 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertEqual(root.tag, "configuration")
 
     def test_zone_identifier_strip_runs_before_webview_import(self):
-        text = (STUDIO_DIR / "web_ui.py").read_text(encoding="utf-8")
+        text = (STUDIO_DIR / "app" / "desktop" / "launcher.py").read_text(encoding="utf-8")
         strip_idx = text.index("def _strip_windows_zone_identifier")
         call_idx = text.index("_strip_windows_zone_identifier()", strip_idx + 10)
         import_idx = text.index("import webview")
@@ -473,8 +502,9 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertIn("winforms_backend_ok", data["checks"])
 
     def test_frontend_checkpoint_block_contract(self):
-        app_js = (STUDIO_DIR / "web_assets" / "app.js").read_text(encoding="utf-8")
-        css = (STUDIO_DIR / "web_assets" / "styles-v23.css").read_text(encoding="utf-8")
+        _front = STUDIO_DIR / "frontend"
+        app_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "js").glob("*.js")))
+        css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "css").glob("*.css")))
         self.assertIn("Найден сохранённый прогресс", app_js)
         self.assertIn("data-ckpt-resume", app_js)
         self.assertIn("data-ckpt-restart", app_js)

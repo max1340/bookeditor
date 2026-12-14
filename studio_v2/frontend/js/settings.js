@@ -1,0 +1,1229 @@
+/* Модуль settings.js — выделен из прежнего app.js без изменения поведения (no build step). */
+"use strict";
+
+import { $, state } from "./state.js";
+import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact } from "./utils.js";
+import { api } from "./api.js";
+import { renderSettingsUpdateBlock } from "./updater.js";
+import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
+
+export const FALLBACK_PROVIDER_DEFS = [
+  {
+    id: "local",
+    label: "Локальный",
+    title: "Локальный сервер",
+    default_url: "http://127.0.0.1:1337/v1",
+    is_local: true,
+    requires_key: false,
+    key_hint: "Для локального запуска ключ обычно не нужен (бесплатно).",
+    description: "Atomic Chat, LM Studio, Ollama на вашем ПК.",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    title: "OpenRouter",
+    default_url: "https://openrouter.ai/api/v1",
+    is_local: false,
+    requires_key: true,
+    key_hint: "Ключ API с openrouter.ai/keys. Цены подтягиваются автоматически.",
+    description: "Gemini, Claude, GPT, DeepSeek и бесплатные модели.",
+  },
+  {
+    id: "google",
+    label: "Google Gemini",
+    title: "Google Gemini API",
+    default_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+    is_local: false,
+    requires_key: true,
+    key_hint: "Ключ из Google AI Studio (aistudio.google.com/apikey).",
+    description: "Прямой API Google AI Studio (Gemini Flash / Pro).",
+  },
+  {
+    id: "custom",
+    label: "Свой API",
+    title: "Свой OpenAI-совместимый API",
+    default_url: "https://api.openai.com/v1",
+    is_local: false,
+    requires_key: false,
+    key_hint: "API-ключ вашего OpenAI-совместимого провайдера.",
+    description: "OpenAI, DeepSeek, Groq, Together и другие API.",
+  },
+];
+
+export function getProviderDefs() {
+  return Array.isArray(state.providerDefs) && state.providerDefs.length
+    ? state.providerDefs
+    : FALLBACK_PROVIDER_DEFS;
+}
+
+export function getProviderDef(pid) {
+  const clean = String(pid || "local").toLowerCase();
+  return getProviderDefs().find((p) => p.id === clean) || FALLBACK_PROVIDER_DEFS[0];
+}
+
+export function getProviderSlot(pid) {
+  const clean = String(pid || "local").toLowerCase();
+  const pdef = getProviderDef(clean);
+  const provs = (state.settings && state.settings.providers) || {};
+  const slot = provs[clean] || {};
+  const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+  let cache = Array.isArray(slot.models_cache) ? slot.models_cache : [];
+  if (!cache.length && clean === activePid) {
+    if (Array.isArray(state.modelsMeta) && state.modelsMeta.length) {
+      cache = state.modelsMeta;
+    } else if (Array.isArray(state.models) && state.models.length) {
+      cache = state.models.map((id) => ({
+        id,
+        name: id,
+        input_per_1m: pdef.is_local ? 0 : null,
+        output_per_1m: pdef.is_local ? 0 : null,
+        is_local: Boolean(pdef.is_local),
+        price_source: pdef.is_local ? "local" : "unknown",
+      }));
+    }
+  }
+  return {
+    base_url: slot.base_url || (clean === activePid ? state.settings.base_url : "") || pdef.default_url,
+    api_key: slot.api_key != null ? slot.api_key : (clean === activePid ? (state.settings.api_key || "") : ""),
+    model: slot.model || (clean === activePid ? (state.settings.model || "") : ""),
+    models_cache: cache,
+  };
+}
+
+export function resolveClientPricing(pid, modelId) {
+  const cleanPid = String(pid || "local").toLowerCase();
+  const pdef = getProviderDef(cleanPid);
+  if (pdef.is_local) {
+    return { input_per_1m: 0, output_per_1m: 0, is_local: true, price_source: "local" };
+  }
+  const slot = getProviderSlot(cleanPid);
+  const item = (slot.models_cache || []).find((m) => m.id === modelId);
+  if (item && item.input_per_1m != null && item.output_per_1m != null) {
+    return {
+      input_per_1m: item.input_per_1m,
+      output_per_1m: item.output_per_1m,
+      is_local: false,
+      price_source: item.price_source || "api",
+    };
+  }
+  const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+  if (cleanPid === activePid && state.activePricing && state.settings.model === modelId) {
+    return state.activePricing;
+  }
+  if (String(modelId || "").toLowerCase().endsWith(":free")) {
+    return { input_per_1m: 0, output_per_1m: 0, is_local: false, price_source: "catalog" };
+  }
+  return { input_per_1m: null, output_per_1m: null, is_local: false, price_source: "unknown" };
+}
+
+export function formatCompactPriceTag(item, isLocal = false) {
+  if (isLocal || (item && item.is_local)) return { text: "Локально", free: true };
+  if (!item || item.input_per_1m == null || item.output_per_1m == null) {
+    if (item && String(item.id || "").toLowerCase().endsWith(":free")) {
+      return { text: "Бесплатно", free: true };
+    }
+    return { text: "", free: false };
+  }
+  if (Number(item.input_per_1m) === 0 && Number(item.output_per_1m) === 0) {
+    return { text: "Бесплатно", free: true };
+  }
+  return {
+    text: `$${formatRateNumber(item.input_per_1m)}/$${formatRateNumber(item.output_per_1m)}`,
+    free: false,
+  };
+}
+
+export function formatProviderPrefix(pid) {
+  const clean = String(pid || "local").toLowerCase();
+  if (clean === "openrouter") return "OR";
+  if (clean === "google") return "Gemini";
+  if (clean === "custom") return "API";
+  return "";
+}
+
+// Рендер статус-чипа ИИ в шапке
+
+export function renderHeaderAiStatus() {
+  const pill = $("header-ai-pill");
+  const txt = $("header-ai-text");
+  const useAi = $("chk-use-ai").checked;
+  pill.classList.remove("is-idle", "is-ok", "is-busy", "is-warn", "is-err");
+
+  syncTaskControlsUI();
+  refreshCostEstimate();
+
+  if (!useAi) {
+    pill.classList.add("is-idle");
+    txt.textContent = "ИИ выключен";
+    pill.title = "Нейросеть отключена — выполняется только базовая очистка";
+    return;
+  }
+
+  const c = state.connection || {};
+  const activePid = String((state.settings && state.settings.active_provider) || c.provider_id || "local").toLowerCase();
+  const pdef = getProviderDef(activePid);
+  const fullModel = c.model || state.settings.model || "";
+  const shortModel = formatShortModelName(fullModel);
+  const pref = formatProviderPrefix(activePid);
+  const displayModel = (pref && fullModel && !shortModel.toLowerCase().startsWith(pref.toLowerCase()))
+    ? `${pref} · ${shortModel}`
+    : shortModel;
+  const lat = c.latency_ms != null ? `${c.latency_ms} мс` : "—";
+  const pricing = resolveClientPricing(activePid, fullModel);
+  const rateHint = formatPriceRateRu(pricing);
+
+  if (c.connected && state.running) {
+    pill.classList.add("is-busy");
+    txt.textContent = displayModel;
+    pill.title = `${pdef.title}: ${fullModel} · ${rateHint} · Нажмите для выбора модели`;
+  } else if (c.connected) {
+    pill.classList.add("is-ok");
+    txt.textContent = displayModel;
+    pill.title = `Подключено (${pdef.title}): ${fullModel} · ${rateHint} · Отклик: ${lat}`;
+  } else if (c.kind === "auth") {
+    pill.classList.add("is-err");
+    txt.textContent = pref ? `${pref}: ключ API` : "Ошибка API-ключа";
+    pill.title = `${c.message || "Неверный API-ключ"} — нажмите для смены модели или настройки`;
+  } else if (c.kind === "offline" || c.kind === "connection") {
+    pill.classList.add("is-warn");
+    txt.textContent = pref && fullModel ? displayModel : "Не подключено";
+    pill.title = `${c.message || "Сервер ИИ не отвечает"} — нажмите для смены модели`;
+  } else {
+    pill.classList.add("is-warn");
+    txt.textContent = fullModel ? displayModel : (pref ? `${pref}: выбрать модель` : "Выбрать модель");
+    pill.title = fullModel
+      ? `${pdef.title}: ${fullModel} · ${rateHint}`
+      : "Нажмите, чтобы быстро выбрать провайдера и модель";
+  }
+}
+
+export let costSeq = 0;
+
+export let costTimer = 0;
+
+export function refreshCostEstimate() {
+  clearTimeout(costTimer);
+  costTimer = setTimeout(runCostEstimate, 120);
+}
+
+export async function runCostEstimate() {
+  const box = $("run-cost-box");
+  if (!box) return;
+  if (!api() || state.running || !state.queue.length) {
+    box.classList.add("hidden");
+    return;
+  }
+  const seq = ++costSeq;
+  let res = null;
+  try {
+    res = await api().get_cost_estimate(currentRunOptions());
+  } catch (_e) {
+    res = null;
+  }
+  if (seq !== costSeq) return;
+  if (!res || !res.ok) {
+    box.classList.add("hidden");
+    return;
+  }
+  $("run-cost-text").textContent = res.text || "";
+  const warn = $("run-cost-warn");
+  warn.textContent = res.warning || "";
+  warn.classList.toggle("hidden", !res.warning);
+  box.classList.remove("hidden");
+}
+
+export const KEY_HELP = {
+  openrouter: {
+    steps: [
+      "Откройте страницу ключей OpenRouter и войдите в аккаунт.",
+      "Нажмите «Create Key», задайте имя и скопируйте ключ (он начинается с sk-or-).",
+      "Вставьте ключ в поле выше и нажмите «Проверить подключение».",
+    ],
+    link: "https://openrouter.ai/keys",
+    linkLabel: "Открыть openrouter.ai/keys",
+  },
+  google: {
+    steps: [
+      "Откройте Google AI Studio и войдите в свой аккаунт Google.",
+      "Нажмите «Create API key» и выберите проект.",
+      "Скопируйте ключ (он начинается с AIza) и вставьте его в поле выше.",
+    ],
+    link: "https://aistudio.google.com/apikey",
+    linkLabel: "Открыть Google AI Studio",
+  },
+  local: {
+    steps: [
+      "Установите LM Studio, Ollama или Atomic Chat на этот ПК.",
+      "Запустите сервер и загрузите модель.",
+      "Ключ обычно не нужен — нажмите «Проверить подключение».",
+    ],
+    link: "",
+    linkLabel: "",
+  },
+  custom: {
+    steps: [
+      "Получите ключ в кабинете вашего OpenAI-совместимого сервиса.",
+      "Укажите адрес сервера в «Расширенные → Адрес сервера».",
+      "Вставьте ключ в поле выше и проверьте подключение.",
+    ],
+    link: "",
+    linkLabel: "",
+  },
+};
+
+export function toggleKeyHelp(forceOpen = null) {
+  const pop = $("key-help-pop");
+  const btn = $("btn-key-help");
+  if (!pop || !btn) return;
+  const next = forceOpen !== null ? Boolean(forceOpen) : pop.classList.contains("hidden");
+  if (next) {
+    const pid = String(state.editingProvider || "local").toLowerCase();
+    const help = KEY_HELP[pid] || KEY_HELP.custom;
+    pop.innerHTML = `
+      <div class="key-help-title">Как получить ключ</div>
+      <ol class="key-help-steps">${help.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ol>
+      ${help.link ? `<button class="btn btn-secondary btn-xs key-help-link" type="button">${escapeHtml(help.linkLabel)}</button>` : ""}`;
+    const linkBtn = pop.querySelector(".key-help-link");
+    if (linkBtn) {
+      linkBtn.addEventListener("click", () => {
+        if (api()) api().open_external_url(help.link);
+      });
+    }
+  }
+  pop.classList.toggle("hidden", !next);
+  btn.setAttribute("aria-expanded", String(next));
+}
+
+export async function copyPlainText(txt) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast("Скопировано в буфер обмена", "ok");
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      showToast("Скопировано в буфер обмена", "ok");
+    } catch (__) {
+      showToast("Не удалось скопировать", "warn");
+    } finally {
+      ta.remove();
+    }
+  }
+}
+
+export function buildModelRowsHtml(list, pdef, selectedId, attrName) {
+  return list.map((m) => {
+    const selected = Boolean(selectedId) && m.id === selectedId;
+    const price = formatCompactPriceTag(m, pdef.is_local);
+    const subParts = [];
+    if (m.name && m.name !== m.id) subParts.push(m.name);
+    if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
+    const role = m.rec_label ? `<span class="qm-role">${escapeHtml(m.rec_label)}</span>` : "";
+    return `<button class="qm-item ${selected ? "is-selected" : ""} ${m.rec_key ? "is-recommended" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
+      <span class="qm-item-main">
+        <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
+        ${role || subParts.length ? `<span class="qm-item-sub">${role}${escapeHtml(subParts.join(" · "))}</span>` : ""}
+      </span>
+      ${price.text ? `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>` : ""}
+    </button>`;
+  }).join("");
+}
+
+export function buildModelListHtml(list, pdef, selectedId, attrName, query, cap) {
+  const items = Array.isArray(list) ? list : [];
+  if (query) {
+    return buildModelRowsHtml(items.slice(0, cap), pdef, selectedId, attrName);
+  }
+  const rec = items.filter((m) => m.rec_key).sort((a, b) => Number(a.rec_order || 0) - Number(b.rec_order || 0));
+  const rest = items.filter((m) => !m.rec_key);
+  if (!rec.length) {
+    return buildModelRowsHtml(rest.slice(0, cap), pdef, selectedId, attrName);
+  }
+  return `<div class="qm-section-head">Рекомендуемые</div>`
+    + buildModelRowsHtml(rec, pdef, selectedId, attrName)
+    + `<div class="qm-section-divider" role="separator"></div>`
+    + `<div class="qm-section-head">Все модели</div>`
+    + buildModelRowsHtml(rest.slice(0, cap), pdef, selectedId, attrName);
+}
+
+export function renderModelSwitcher() {
+  const pop = $("model-switcher-popover");
+  const tabsEl = $("quick-provider-tabs");
+  const listEl = $("quick-model-list");
+  const searchEl = $("quick-model-search");
+  if (!pop || !tabsEl || !listEl) return;
+
+  const defs = getProviderDefs();
+  const curQ = String(state.quickProvider || state.settings.active_provider || "local").toLowerCase();
+  tabsEl.innerHTML = defs.map((p) => {
+    const slot = getProviderSlot(p.id);
+    const ready = p.is_local ? (slot.models_cache || []).length > 0 : Boolean(slot.api_key);
+    const shortLbl = p.id === "google" ? "Google" : (p.id === "custom" ? "Свой" : p.label);
+    return `<button class="qm-prov-btn ${p.id === curQ ? "is-active" : ""} ${ready ? "has-creds" : ""}" type="button" data-qm-provider="${escapeHtml(p.id)}" title="${escapeHtml(p.title)}">
+      <span class="qm-prov-dot" aria-hidden="true"></span>
+      <span>${escapeHtml(shortLbl)}</span>
+    </button>`;
+  }).join("");
+
+  if (searchEl && document.activeElement !== searchEl) {
+    searchEl.value = state.quickModelQuery || "";
+  }
+
+  const pdef = getProviderDef(curQ);
+  const slot = getProviderSlot(curQ);
+  const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+  const activeModel = activePid === curQ ? (state.settings.model || slot.model || "") : (slot.model || "");
+  const rawModels = Array.isArray(slot.models_cache) ? slot.models_cache : [];
+  const query = String(state.quickModelQuery || "").trim().toLowerCase();
+  const filtered = query
+    ? rawModels.filter((m) => (`${m.id || ""} ${m.name || ""}`).toLowerCase().includes(query))
+    : rawModels;
+
+  if (!filtered.length) {
+    let emptyMsg = "Список моделей пока пуст. Нажмите «Обновить» выше.";
+    if (!rawModels.length && pdef.requires_key && !slot.api_key) {
+      emptyMsg = `Сначала добавьте API-ключ для «${pdef.title}» в настройках.`;
+    } else if (rawModels.length && query) {
+      emptyMsg = "По запросу ничего не найдено.";
+    }
+    listEl.innerHTML = `<div class="qm-empty">${escapeHtml(emptyMsg)}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = buildModelListHtml(
+    filtered,
+    pdef,
+    activePid === curQ ? activeModel : "",
+    "data-qm-model",
+    query,
+    100
+  );
+}
+
+export function toggleModelSwitcher(forceOpen = null) {
+  const pop = $("model-switcher-popover");
+  const pill = $("header-ai-pill");
+  if (!pop || !pill) return;
+  const next = forceOpen !== null ? Boolean(forceOpen) : !state.quickSwitcherOpen;
+  state.quickSwitcherOpen = next;
+  pop.classList.toggle("hidden", !next);
+  pill.setAttribute("aria-expanded", String(next));
+  if (next) {
+    state.quickProvider = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+    renderModelSwitcher();
+    if ($("quick-model-search")) {
+      setTimeout(() => $("quick-model-search") && $("quick-model-search").focus(), 20);
+    }
+  }
+}
+
+// Рендер очереди (обложка или инициалы + короткие человеческие статусы)
+
+export function setSettingsTab(tabId) {
+  const valid = ["providers", "proofread", "dictionary", "library", "advanced"];
+  const clean = valid.includes(tabId) ? tabId : "providers";
+  state.settingsTab = clean;
+  toggleSettingsModelDropdown(false);
+  if ($("settings-tabs")) {
+    $("settings-tabs").querySelectorAll("[data-settings-tab]").forEach((btn) => {
+      const active = btn.dataset.settingsTab === clean;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+  }
+  valid.forEach((id) => {
+    const panel = $(`settings-panel-${id}`);
+    if (panel) panel.classList.toggle("hidden", id !== clean);
+  });
+}
+
+export function flushCurrentProviderDraft() {
+  const pid = String(state.editingProvider || "local").toLowerCase();
+  const base = getProviderSlot(pid);
+  state.draftProviders[pid] = {
+    ...base,
+    ...(state.draftProviders[pid] || {}),
+    base_url: $("set-url") ? $("set-url").value.trim() : base.base_url,
+    api_key: $("set-key") ? $("set-key").value.trim() : base.api_key,
+    model: $("set-model") && $("set-model").value ? $("set-model").value : (base.model || ""),
+  };
+}
+
+export function getEditingProviderDraft(pid) {
+  const clean = String(pid || state.editingProvider || "local").toLowerCase();
+  return {
+    ...getProviderSlot(clean),
+    ...(state.draftProviders[clean] || {}),
+  };
+}
+
+export function renderProviderSelector() {
+  const host = $("provider-selector");
+  if (!host) return;
+  const defs = getProviderDefs();
+  const activePid = String(state.editingProvider || "local").toLowerCase();
+  host.innerHTML = defs.map((p) => {
+    const d = getEditingProviderDraft(p.id);
+    const isAct = p.id === activePid;
+    let badge = "Не настроен";
+    let ready = false;
+    if (p.is_local) {
+      badge = (d.models_cache || []).length ? `Моделей: ${d.models_cache.length}` : "Локально";
+      ready = (d.models_cache || []).length > 0;
+    } else if (d.api_key) {
+      badge = (d.models_cache || []).length ? `Готов · ${d.models_cache.length}` : "Ключ задан";
+      ready = true;
+    } else if (!p.requires_key && d.base_url) {
+      badge = "OpenAI API";
+    }
+    return `
+      <button class="provider-card ${isAct ? "is-active" : ""}" type="button" role="radio" aria-checked="${String(isAct)}" data-provider-id="${escapeHtml(p.id)}">
+        <div class="provider-card-top">
+          <span class="provider-card-title">${escapeHtml(p.label)}</span>
+          <span class="provider-card-badge ${ready ? "is-ready" : ""}">${escapeHtml(badge)}</span>
+        </div>
+        <span class="provider-card-desc" title="${escapeHtml(p.description || "")}">${escapeHtml(p.description || "")}</span>
+      </button>
+    `;
+  }).join("");
+}
+
+export function renderSettingsModelPrice() {
+  const bar = $("set-model-price");
+  const sel = $("set-model");
+  const pid = String(state.editingProvider || "local").toLowerCase();
+  const mid = sel ? (sel.value || "") : "";
+  const pdef = getProviderDef(pid);
+  const d = getEditingProviderDraft(pid);
+  const trigName = $("set-model-trigger-name");
+  const trigRate = $("set-model-trigger-rate");
+  if (trigName) {
+    trigName.textContent = mid || "— выберите или загрузите модель —";
+    trigName.title = mid;
+  }
+  if (trigRate) {
+    const metaItem = (Array.isArray(d.models_cache) ? d.models_cache : []).find((m) => m.id === mid) || { id: mid };
+    const prTag = mid ? formatCompactPriceTag(metaItem, pdef.is_local) : { text: "", free: false };
+    trigRate.textContent = prTag.text || "";
+    trigRate.classList.toggle("hidden", !prTag.text);
+  }
+  if (!bar) return;
+  if (!mid) {
+    bar.textContent = "Выберите или загрузите модель, чтобы увидеть тариф за 1M токенов.";
+    return;
+  }
+  const pricing = resolveClientPricing(pid, mid);
+  bar.textContent = formatPriceRateRu(pricing);
+}
+
+export function positionSettingsModelDropdown() {
+  const trig = $("set-model-trigger");
+  const dd = $("set-model-dropdown");
+  if (!trig || !dd || dd.classList.contains("hidden")) return;
+  const rect = trig.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - rect.bottom - 14;
+  const ddH = Math.min(260, dd.scrollHeight || 240);
+  const openUp = spaceBelow < 170 && rect.top > spaceBelow;
+  dd.style.width = `${Math.max(240, rect.width)}px`;
+  dd.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`;
+  if (openUp) {
+    dd.style.top = `${Math.max(8, rect.top - ddH - 4)}px`;
+  } else {
+    dd.style.top = `${Math.min(window.innerHeight - ddH - 8, rect.bottom + 4)}px`;
+  }
+}
+
+export function toggleSettingsModelDropdown(forceOpen = null) {
+  const trig = $("set-model-trigger");
+  const dd = $("set-model-dropdown");
+  if (!trig || !dd) return;
+  const next = forceOpen !== null ? Boolean(forceOpen) : !state.settingsModelDropdownOpen;
+  state.settingsModelDropdownOpen = next;
+  dd.classList.toggle("hidden", !next);
+  trig.setAttribute("aria-expanded", String(next));
+  if (next) {
+    renderSettingsModelOptions();
+    positionSettingsModelDropdown();
+    if ($("set-model-search")) {
+      setTimeout(() => $("set-model-search") && $("set-model-search").focus(), 20);
+    }
+  }
+}
+
+export function selectSettingsModel(modelId) {
+  const sel = $("set-model");
+  if (sel) sel.value = modelId || "";
+  const pid = String(state.editingProvider || "local").toLowerCase();
+  state.draftProviders[pid] = {
+    ...getProviderSlot(pid),
+    ...(state.draftProviders[pid] || {}),
+    model: modelId || "",
+  };
+  renderSettingsModelPrice();
+  renderSettingsModelOptions();
+  toggleSettingsModelDropdown(false);
+}
+
+export function renderSettingsModelOptions() {
+  const sel = $("set-model");
+  const listEl = $("set-model-list");
+  const pid = String(state.editingProvider || "local").toLowerCase();
+  const d = getEditingProviderDraft(pid);
+  const cache = Array.isArray(d.models_cache) ? d.models_cache : [];
+  const query = String(state.settingsModelQuery || "").trim().toLowerCase();
+  let list = cache.slice();
+  if (query) {
+    list = list.filter((m) => (`${m.id || ""} ${m.name || ""}`).toLowerCase().includes(query));
+  }
+  const selectedId = d.model || "";
+  if (selectedId && !query && !list.some((m) => m.id === selectedId)) {
+    list.unshift({ id: selectedId, name: selectedId });
+  }
+  const effSel = (selectedId && list.some((m) => m.id === selectedId))
+    ? selectedId
+    : (list[0] ? list[0].id : (selectedId || ""));
+  if (sel) sel.value = effSel;
+
+  if (listEl) {
+    if (!list.length) {
+      const msg = query ? "По запросу модели не найдены." : "Список пуст — нажмите кнопку обновления справа.";
+      listEl.innerHTML = `<div class="qm-empty">${escapeHtml(msg)}</div>`;
+    } else {
+      const pdef = getProviderDef(pid);
+      listEl.innerHTML = buildModelListHtml(list, pdef, effSel, "data-set-model", query, 300);
+    }
+  }
+  renderSettingsModelPrice();
+  if (state.settingsModelDropdownOpen) positionSettingsModelDropdown();
+}
+
+export function syncCustomDictHiddenField() {
+  if ($("set-custom-dict")) {
+    $("set-custom-dict").value = (state.settingsCustomDictTerms || []).join(", ");
+  }
+}
+
+export function renderCustomDictTags() {
+  const box = $("set-custom-dict-tags");
+  const clrBtn = $("btn-dict-custom-clear");
+  const terms = Array.isArray(state.settingsCustomDictTerms) ? state.settingsCustomDictTerms : [];
+  syncCustomDictHiddenField();
+  if (clrBtn) clrBtn.classList.toggle("hidden", terms.length === 0);
+  if (!box) return;
+  if (!terms.length) {
+    box.innerHTML = '<span class="field-hint">Пока не добавлено ни одного слова.</span>';
+    return;
+  }
+  box.innerHTML = terms.map((w, idx) => `
+    <span class="dict-tag">
+      <span>${escapeHtml(w)}</span>
+      <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="Удалить слово ${escapeHtml(w)}" title="Удалить">×</button>
+    </span>
+  `).join("");
+}
+
+export function addCustomDictTerms(rawStr) {
+  const pieces = String(rawStr || "").split(/[,;\n\r]+/).map((s) => s.trim()).filter(Boolean);
+  if (!pieces.length) return;
+  const cur = Array.isArray(state.settingsCustomDictTerms) ? state.settingsCustomDictTerms.slice() : [];
+  const seen = new Set(cur.map((x) => x.toLowerCase()));
+  let added = 0;
+  for (const p of pieces) {
+    if (!seen.has(p.toLowerCase())) {
+      seen.add(p.toLowerCase());
+      cur.push(p);
+      added += 1;
+    }
+  }
+  state.settingsCustomDictTerms = cur;
+  renderCustomDictTags();
+  if ($("set-dict-add-input")) $("set-dict-add-input").value = "";
+  if (!added && pieces.length) showToast("Слово уже есть в словаре", "info");
+}
+
+export function renderAutoDictPills() {
+  const autoBox = $("set-dict-auto");
+  const cntEl = $("set-dict-auto-count");
+  const resetBtn = $("btn-dict-auto-reset");
+  const rawNames = Array.isArray(state.settingsDictAutoNames) ? state.settingsDictAutoNames : [];
+  const dedup = [];
+  const seen = new Set();
+  for (const n of rawNames) {
+    const clean = String(n || "").trim();
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      dedup.push(clean);
+    }
+  }
+  const q = String(state.settingsDictAutoQuery || "").trim().toLowerCase();
+  const filtered = q ? dedup.filter((n) => n.toLowerCase().includes(q)) : dedup;
+  if (cntEl) cntEl.textContent = q ? `${filtered.length}/${dedup.length}` : String(dedup.length);
+  if (resetBtn) resetBtn.classList.toggle("hidden", !q);
+  if (!autoBox) return;
+  if (!dedup.length) {
+    autoBox.innerHTML = '<span class="field-hint">Имена из открытой книги определяются автоматически после загрузки.</span>';
+    return;
+  }
+  if (!filtered.length) {
+    autoBox.innerHTML = '<span class="field-hint">По запросу совпадений нет.</span>';
+    return;
+  }
+  autoBox.innerHTML = filtered
+    .map((n) => `<span class="dict-pill" title="Защищено автоматически по тексту книги">${escapeHtml(n)}</span>`)
+    .join("");
+}
+
+export function selectSettingsProvider(pid, flushPrev = true) {
+  if (flushPrev && $("set-url") && $("set-key")) {
+    flushCurrentProviderDraft();
+  }
+  const clean = String(pid || "local").toLowerCase();
+  state.editingProvider = clean;
+  toggleSettingsModelDropdown(false);
+  const pdef = getProviderDef(clean);
+  const d = getEditingProviderDraft(clean);
+
+  renderProviderSelector();
+  if ($("settings-local-presets-wrap")) {
+    $("settings-local-presets-wrap").classList.toggle("hidden", clean !== "local");
+  }
+  if ($("set-url")) {
+    $("set-url").value = d.base_url || pdef.default_url || "";
+    $("set-url").placeholder = pdef.default_url || "";
+  }
+  if ($("set-key")) {
+    $("set-key").value = d.api_key || "";
+    $("set-key").placeholder = pdef.key_placeholder || "Вставьте ключ API";
+    $("set-key").type = state.keyVisible ? "text" : "password";
+  }
+  if ($("set-key-hint")) {
+    $("set-key-hint").textContent = pdef.key_hint || "Ключ сохраняется отдельно для каждого провайдера.";
+  }
+  state.settingsModelQuery = "";
+  if ($("set-model-search")) $("set-model-search").value = "";
+  renderSettingsModelOptions();
+
+  const normUrl = (u) => String(u || "").replace(/\/+$/, "").toLowerCase();
+  const presetsEl = $("settings-presets");
+  if (presetsEl) {
+    presetsEl.innerHTML = state.presets.map((p) => {
+      const isAct = normUrl(p.url) === normUrl($("set-url").value);
+      return `<button class="filter-pill ${isAct ? "is-active" : ""}" data-url="${escapeHtml(p.url)}" title="${escapeHtml(p.url)}" type="button">${escapeHtml(p.label)}</button>`;
+    }).join("");
+    presetsEl.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("set-url").value = btn.dataset.url;
+        presetsEl.querySelectorAll("button").forEach((b) => b.classList.toggle("is-active", b === btn));
+        testSettingsConnection();
+      });
+    });
+  }
+
+  const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+  if (clean === activePid) {
+    renderModalConnStatus(state.connection);
+  } else if (d.requires_key && !d.api_key) {
+    renderModalConnStatus({ connected: false, kind: "idle", message: "Вставьте API-ключ и проверьте подключение" });
+  } else {
+    renderModalConnStatus({ connected: false, kind: "idle", message: "Нажмите «Проверить подключение»" });
+  }
+}
+
+// Модалка настроек (фиксированный двухколоночный макет, 5 разделов)
+
+export function populateSettingsModal() {
+  const s = state.settings;
+  state.draftProviders = {};
+  const activePid = String(s.active_provider || "local").toLowerCase();
+  state.editingProvider = activePid;
+  $("btn-toggle-key").textContent = state.keyVisible ? "Скрыть" : "Показать";
+  $("set-timeout").value = String(s.timeout || 120);
+  $("set-batch").value = String(s.batch_size || 25);
+  $("set-concurrency").value = String(s.ai_concurrency || 1);
+  $("set-autoconnect").checked = Boolean(s.auto_connect !== false);
+  $("set-fast-nothink").checked = Boolean(s.fast_no_think !== false);
+  $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);
+  if ($("set-ai-arbiter")) $("set-ai-arbiter").checked = s.ai_arbiter_enabled !== false;
+  if ($("set-check-updates")) $("set-check-updates").checked = s.check_updates_on_start !== false;
+  renderSettingsUpdateBlock();
+  if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
+  if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
+  setSaveMode(state.saveMode || s.save_mode || "library", false);
+
+  selectSettingsProvider(activePid, false);
+
+  const terms = Array.isArray(s.custom_dictionary) ? s.custom_dictionary : [];
+  state.settingsCustomDictTerms = terms.map((x) => String(x || "").trim()).filter(Boolean);
+  state.settingsDictAutoQuery = "";
+  if ($("set-dict-auto-search")) $("set-dict-auto-search").value = "";
+  renderCustomDictTags();
+  renderAutoDictPills();
+}
+
+export async function refreshSettingsDictionary() {
+  if (!api() || !api().get_book_dictionary) return;
+  try {
+    const res = await api().get_book_dictionary(state.activeId || "");
+    if (!res || !res.ok) return;
+    state.settingsDictAutoNames = Array.isArray(res.auto_names) ? res.auto_names : [];
+    renderAutoDictPills();
+    if (Array.isArray(res.custom_terms)) {
+      state.settingsCustomDictTerms = res.custom_terms.map((x) => String(x || "").trim()).filter(Boolean);
+      renderCustomDictTags();
+    }
+  } catch (_e) {
+    // Игнорируем ошибку загрузки словаря в автономном окружении
+  }
+}
+
+export function renderModalConnStatus(c) {
+  const box = $("settings-conn-status");
+  const txt = $("settings-conn-text");
+  if (!box || !txt) return;
+  box.className = "conn-inline-status";
+  if (!c) return;
+  const latStr = c.latency_ms != null ? ` (${c.latency_ms} мс)` : "";
+  box.title = (c.message || "") + latStr;
+  if (c.connected) {
+    box.classList.add("is-ok");
+    txt.textContent = "Подключено";
+  } else if (c.kind === "auth") {
+    box.classList.add("is-err");
+    txt.textContent = "Неверный API-ключ";
+  } else if (c.kind === "empty" || c.kind === "connection" || c.kind === "offline") {
+    box.classList.add("is-warn");
+    txt.textContent = "Не подключено";
+  } else {
+    txt.textContent = c.message || "Нажмите «Проверить подключение»";
+  }
+}
+
+export function openSettingsModal(tabId = "providers") {
+  toggleModelSwitcher(false);
+  toggleSettingsModelDropdown(false);
+  populateSettingsModal();
+  setSettingsTab(typeof tabId === "string" ? tabId : "providers");
+  $("modal-settings").classList.remove("hidden");
+  refreshSettingsDictionary();
+}
+
+export function closeSettingsModal() {
+  toggleSettingsModelDropdown(false);
+  $("modal-settings").classList.add("hidden");
+}
+
+export function setGuideTab(tabId) {
+  const clean = (tabId === "models" || tabId === "settings" || tabId === "resume") ? tabId : "modes";
+  document.querySelectorAll("#guide-tabs [data-guide-tab]").forEach((btn) => {
+    const active = btn.dataset.guideTab === clean;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  ["modes", "models", "settings", "resume"].forEach((id) => {
+    const panel = $(`guide-panel-${id}`);
+    if (panel) panel.classList.toggle("hidden", id !== clean);
+  });
+}
+
+export function openGuideModal(tab = "modes") {
+  toggleModelSwitcher(false);
+  setGuideTab(tab);
+  $("modal-guide").classList.remove("hidden");
+}
+
+export function closeGuideModal() {
+  $("modal-guide").classList.add("hidden");
+}
+
+export function buildBookStatsFromLibraryEntry(e) {
+  if (!e) return null;
+  const usedAi = Boolean(e.used_ai);
+  const pid = String(e.provider_id || (usedAi ? (e.ai_usage && e.ai_usage.provider_id) || "" : "")).toLowerCase();
+  let provLabel = e.provider_label || "";
+  if (!provLabel) {
+    if (!usedAi) provLabel = "Без ИИ (базовая очистка)";
+    else if (pid) provLabel = getProviderDef(pid).title || pid;
+    else provLabel = "ИИ";
+  }
+  const acc = Number(e.accepted_count || 0);
+  const pen = Number(e.pending_review_count || 0);
+  const rej = Number(e.rejected_count || 0);
+  const totEd = Number(e.edits_total || (acc + pen + rej));
+  return {
+    book_title: e.title || "Книга",
+    book_author: e.author || "",
+    status: e.status || "done",
+    elapsed_sec: Number(e.elapsed_sec || 0),
+    finished_at: Number(e.finished_at || e.updated_at || 0),
+    used_ai: usedAi,
+    provider_id: pid,
+    provider_label: provLabel,
+    model: e.model || (e.ai_usage && e.ai_usage.model) || "",
+    proofread_mode: e.proofread_mode || "",
+    fast_no_think: e.fast_no_think !== false,
+    save_mode: e.save_mode || "",
+    ai_usage: e.ai_usage || null,
+    totals: e.totals || {},
+    edits_total: totEd,
+    accepted_count: acc,
+    pending_count: pen,
+    rejected_count: rej,
+  };
+}
+
+export function getActiveBookStats() {
+  const activeQ = state.queue.find((x) => x.id === state.activeId) || null;
+  const pv = (state.activePreview && (!activeQ || state.activePreview.id === activeQ.id))
+    ? state.activePreview
+    : null;
+  let base = (pv && pv.run_stats) || (activeQ && activeQ.run_stats) || null;
+  if (!base && state.lastRunResult && (!activeQ || !state.lastRunResult.itemId || state.lastRunResult.itemId === activeQ.id)) {
+    const r = state.lastRunResult;
+    const pid = String(r.providerId || "").toLowerCase();
+    base = {
+      book_title: (activeQ && (activeQ.book_title || activeQ.name)) || r.bookName || "Книга",
+      book_author: (activeQ && activeQ.book_author) || "",
+      status: (activeQ && activeQ.status) || "done",
+      elapsed_sec: Number(r.elapsedSec || 0),
+      finished_at: 0,
+      used_ai: Boolean(r.usedAi),
+      provider_id: pid,
+      provider_label: r.usedAi ? (pid ? (getProviderDef(pid).title || pid) : "ИИ") : "Без ИИ (базовая очистка)",
+      model: r.model || (r.aiUsage && r.aiUsage.model) || "",
+      proofread_mode: "",
+      fast_no_think: true,
+      save_mode: (state.settings && state.settings.save_mode) || "",
+      ai_usage: r.aiUsage || null,
+      totals: r.totals || {},
+      edits_total: Number(r.editsTotal || 0),
+      accepted_count: 0,
+      pending_count: 0,
+      rejected_count: 0,
+    };
+  }
+  if (!base) return null;
+  const out = { ...base };
+  if (pv && Array.isArray(pv.edits)) {
+    const cards = pv.edits;
+    out.edits_total = cards.length;
+    out.accepted_count = cards.filter((c) => (c.decision || "accepted") === "accepted").length;
+    out.pending_count = cards.filter((c) => c.decision === "pending").length;
+    out.rejected_count = cards.filter((c) => c.decision === "rejected").length;
+  }
+  return out;
+}
+
+export function updateStatsButtonVisibility() {
+  const hasStats = Boolean(!state.running && getActiveBookStats());
+  if ($("btn-book-stats")) $("btn-book-stats").classList.toggle("hidden", !hasStats);
+  if ($("menu-book-stats")) $("menu-book-stats").classList.toggle("hidden", !hasStats);
+}
+
+export function renderBookStatsModal(s) {
+  if (!s) return;
+  const u = s.ai_usage && typeof s.ai_usage === "object" ? s.ai_usage : null;
+  const subParts = [s.book_title || "Книга"];
+  if (s.book_author) subParts.push(s.book_author);
+  if (s.finished_at) subParts.push(formatLibDate(s.finished_at));
+  $("bstat-subtitle").textContent = subParts.filter(Boolean).join(" · ");
+
+  const durStr = formatDurationHuman(s.elapsed_sec);
+  const hasTokens = Boolean(u && Number(u.total_tokens || 0) > 0);
+  const costVal = !s.used_ai
+    ? "—"
+    : (u && u.is_local)
+      ? "$0.00"
+      : (u && u.cost_usd != null ? formatCostUsdShort(u.cost_usd, false) : "—");
+  const costSub = !s.used_ai
+    ? "без ИИ"
+    : (u && u.is_local)
+      ? "локально"
+      : (u && u.estimated ? "оценка" : (u && u.price_source === "api" ? "по тарифу API" : ""));
+  const tokVal = hasTokens ? formatTokensCompact(u.total_tokens) : "—";
+  const tokSub = hasTokens && Number(u.requests || 0) > 0 ? `${u.requests} запр.` : (s.used_ai ? "0 запр." : "без ИИ");
+  const edTotal = Number(s.edits_total || 0);
+  const edSub = edTotal > 0
+    ? `${s.accepted_count} принт. · ${s.rejected_count} откл.${s.pending_count ? ` · ${s.pending_count} пров.` : ""}`
+    : "без правок";
+
+  $("bstat-kpi-grid").innerHTML = [
+    ["Время", durStr, s.status === "stopped" ? "на паузе" : "итого"],
+    ["Стоимость", costVal, costSub || "расход ИИ"],
+    ["Токены", tokVal, tokSub],
+    ["Правки", String(edTotal), edSub],
+  ].map(([lbl, val, sub]) => `
+    <div class="bstat-kpi">
+      <span class="bstat-kpi-lbl">${escapeHtml(lbl)}</span>
+      <span class="bstat-kpi-val tabular" title="${escapeHtml(val)}">${escapeHtml(val)}</span>
+      <span class="bstat-kpi-sub">${escapeHtml(sub)}</span>
+    </div>
+  `).join("");
+
+  const runRows = [
+    ["Провайдер", s.provider_label || "—"],
+    ["Модель", s.used_ai ? (s.model || "—") : "Не использовалась"],
+    ["Режим", formatProofreadModeRu(s.proofread_mode, s.used_ai)],
+  ];
+  if (s.used_ai) {
+    runRows.push(["Рассуждения", s.fast_no_think ? "Отключены (быстрый режим)" : "Включены"]);
+  }
+  if (s.save_mode) {
+    runRows.push(["Сохранение", formatSaveModeRu(s.save_mode)]);
+  }
+  $("bstat-run-kv").innerHTML = runRows.map(([k, v]) => `
+    <div class="bstat-kv-row">
+      <span class="bstat-kv-k">${escapeHtml(k)}</span>
+      <span class="bstat-kv-v">${escapeHtml(v)}</span>
+    </div>
+  `).join("");
+
+  const tokSection = $("bstat-tokens-section");
+  if (hasTokens) {
+    tokSection.classList.remove("hidden");
+    const tRows = [
+      ["Вход (prompt)", formatSpacedInt(u.prompt_tokens || 0)],
+      ["Кэш (cached)", formatSpacedInt(u.cached_tokens || 0)],
+      ["Выход (completion)", formatSpacedInt(u.completion_tokens || 0)],
+    ];
+    if (Number(u.reasoning_tokens || 0) > 0) {
+      tRows.push(["Рассуждения (reasoning)", formatSpacedInt(u.reasoning_tokens)]);
+    }
+    tRows.push(["Тариф", u.is_local ? "$0.00 (локальный сервер)" : formatPriceRateRu(u)]);
+    $("bstat-tokens-kv").innerHTML = tRows.map(([k, v]) => `
+      <div class="bstat-kv-row">
+        <span class="bstat-kv-k">${escapeHtml(k)}</span>
+        <span class="bstat-kv-v tabular">${escapeHtml(v)}</span>
+      </div>
+    `).join("");
+  } else {
+    tokSection.classList.add("hidden");
+  }
+
+  const t = s.totals || {};
+  const catList = [
+    ["Типографика", Number(t.typography_fixed || 0)],
+    ["Корректура текста", Number(t.text_corrected || 0)],
+    ["Всего в абзацах", Number(t.paragraphs_fixed || 0)],
+    ["Главы", Number(t.headings_found || 0)],
+    ["OCR-склейки", Number(t.ocr_merged || 0)],
+    ["Битые ссылки", Number(t.broken_links_removed || 0)],
+    ["Метаданные", Number(t.metadata_restored || 0)],
+  ].filter(([, val]) => val > 0);
+  const edSection = $("bstat-edits-section");
+  if (catList.length) {
+    edSection.classList.remove("hidden");
+    $("bstat-edits-pills").innerHTML = catList.map(([lbl, val]) => `
+      <span class="bstat-pill"><span>${escapeHtml(lbl)}</span><strong class="tabular">${val}</strong></span>
+    `).join("");
+  } else {
+    edSection.classList.add("hidden");
+  }
+
+  const lines = [
+    `Книга: ${s.book_title || "Книга"}${s.book_author ? ` (${s.book_author})` : ""}`,
+    `Время: ${durStr}`,
+    `Провайдер: ${s.provider_label || "—"}`,
+    `Модель: ${s.used_ai ? (s.model || "—") : "без ИИ"}`,
+    `Режим: ${formatProofreadModeRu(s.proofread_mode, s.used_ai)}`,
+    `Правки: всего ${edTotal} (принято ${s.accepted_count}, на проверке ${s.pending_count}, отклонено ${s.rejected_count})`,
+  ];
+  if (hasTokens) {
+    lines.push(`Токены: ${u.total_tokens} (вход ${u.prompt_tokens || 0}, кэш ${u.cached_tokens || 0}, выход ${u.completion_tokens || 0}, рассуждения ${u.reasoning_tokens || 0}), запросов: ${u.requests || 0}`);
+    lines.push(`Стоимость: ${costVal}${costSub ? ` (${costSub})` : ""}`);
+  }
+  state._openedBookStatsText = lines.join("\n");
+}
+
+export function openBookStatsModal(customStats = null) {
+  toggleModelSwitcher(false);
+  const target = customStats || getActiveBookStats();
+  if (!target) {
+    showToast("Статистика появится после обработки книги", "info");
+    return;
+  }
+  state._statsFromLibrary = Boolean(customStats);
+  renderBookStatsModal(target);
+  $("modal-book-stats").classList.remove("hidden");
+}
+
+export function closeBookStatsModal() {
+  $("modal-book-stats").classList.add("hidden");
+  state._statsFromLibrary = false;
+}
+
+export async function copyBookStatsReport() {
+  const txt = state._openedBookStatsText || "";
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast("Отчёт о статистике скопирован", "ok");
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      showToast("Отчёт о статистике скопирован", "ok");
+    } catch (__) {
+      showToast("Не удалось скопировать в буфер", "warn");
+    } finally {
+      ta.remove();
+    }
+  }
+}
+
+export async function testSettingsConnection() {
+  if (!api()) return;
+  flushCurrentProviderDraft();
+  const pid = String(state.editingProvider || "local").toLowerCase();
+  const btn = $("btn-test-conn");
+  const refBtn = $("btn-refresh-models");
+  if (btn) btn.disabled = true;
+  if (refBtn) {
+    refBtn.disabled = true;
+    refBtn.classList.add("is-spin");
+  }
+  if ($("settings-conn-status")) $("settings-conn-status").className = "conn-inline-status";
+  if ($("settings-conn-text")) $("settings-conn-text").textContent = "Проверка и загрузка моделей…";
+
+  const res = await api().test_connection(
+    $("set-url").value.trim(),
+    $("set-key").value.trim(),
+    Number($("set-timeout").value || 120),
+    pid
+  );
+  if (btn) btn.disabled = false;
+  if (refBtn) {
+    refBtn.disabled = false;
+    refBtn.classList.remove("is-spin");
+  }
+
+  state.connection = res;
+  if (res.ok) {
+    state.models = res.models || [];
+    if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
+    if (res.active_pricing) state.activePricing = res.active_pricing;
+    if (res.settings) state.settings = res.settings;
+    state.draftProviders[pid] = {
+      ...getProviderSlot(pid),
+      model: res.selected_model || (state.draftProviders[pid] && state.draftProviders[pid].model) || "",
+    };
+    selectSettingsProvider(pid, false);
+    renderModalConnStatus(res);
+    renderModelSwitcher();
+    showToast(`Подключено (${getProviderDef(pid).label}): ${formatShortModelName(res.selected_model)}`, "ok");
+  } else {
+    renderModalConnStatus(res);
+  }
+  renderHeaderAiStatus();
+}
+
+export async function saveSettingsFromModal() {
+  if (!api()) return;
+  flushCurrentProviderDraft();
+  const pid = String(state.editingProvider || state.settings.active_provider || "local").toLowerCase();
+  const activeDraft = getEditingProviderDraft(pid);
+
+  const providersPatch = {};
+  for (const pdef of getProviderDefs()) {
+    const d = getEditingProviderDraft(pdef.id);
+    providersPatch[pdef.id] = {
+      base_url: d.base_url,
+      api_key: d.api_key,
+      model: d.model,
+      models_cache: Array.isArray(d.models_cache) ? d.models_cache : [],
+    };
+  }
+
+  if ($("set-dict-add-input") && $("set-dict-add-input").value.trim()) {
+    addCustomDictTerms($("set-dict-add-input").value);
+  }
+  const rawDict = ($("set-custom-dict") ? $("set-custom-dict").value : "") || "";
+  const terms = rawDict.split(/[,;\n\r]+/).map((s) => s.trim()).filter(Boolean);
+  const patch = {
+    active_provider: pid,
+    providers: providersPatch,
+    base_url: activeDraft.base_url,
+    api_key: activeDraft.api_key,
+    model: activeDraft.model,
+    timeout: Number($("set-timeout").value || 120),
+    batch_size: Number($("set-batch").value || 25),
+    ai_concurrency: Number($("set-concurrency").value || 1),
+    auto_connect: $("set-autoconnect").checked,
+    fast_no_think: $("set-fast-nothink").checked,
+    verify_review_edits: $("set-verify-review").checked,
+    ai_arbiter_enabled: $("set-ai-arbiter") ? $("set-ai-arbiter").checked : true,
+    check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
+    backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
+    save_mode: state.saveMode,
+    use_ai: $("chk-use-ai").checked,
+  };
+  const res = await api().save_settings(patch);
+  if (api().save_custom_dictionary) {
+    const dres = await api().save_custom_dictionary(terms);
+    if (dres && dres.ok && res && res.settings) {
+      res.settings.custom_dictionary = dres.custom_terms || terms;
+    }
+  }
+  if (res && res.ok) {
+    state.settings = res.settings;
+    state.connection = res.connection || state.connection;
+    if (Array.isArray(res.models)) state.models = res.models;
+    if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
+    if (res.active_pricing) state.activePricing = res.active_pricing;
+    syncTaskControlsUI();
+    updateLibraryDirLabels();
+    renderHeaderAiStatus();
+    renderModelSwitcher();
+    closeSettingsModal();
+    showToast("Настройки сохранены", "ok");
+  }
+}
+
+// Запуск с pre-flight проверкой
+
+export function currentRunOptions() {
+  const checkpointAction = state.checkpointAction || "resume";
+  return {
+    item_id: state.activeId || "",
+    checkpoint_action: checkpointAction,
+    use_ai: $("chk-use-ai").checked,
+    fix_encoding: $("chk-encoding").checked,
+    fix_structure: $("chk-structure").checked,
+    fix_typography: $("chk-typography").checked,
+    ai_metadata: $("chk-ai-meta").checked,
+    ai_headings: $("chk-ai-headings").checked,
+    ai_ocr: $("chk-ai-ocr").checked,
+    ai_proofread: $("chk-ai-proofread").checked,
+    proofread_mode: state.settings.proofread_mode || "smart",
+    fast_no_think: state.settings.fast_no_think !== false,
+    verify_review_edits: state.settings.verify_review_edits !== false,
+    ai_arbiter_enabled: state.settings.ai_arbiter_enabled !== false,
+    ai_concurrency: Number(state.settings.ai_concurrency || 1),
+    save_mode: state.saveMode,
+  };
+}
+
+export async function handleRunClick() {
+  if (!api() || state.running) return;
+  const opts = currentRunOptions();
+  const pf = await api().preflight_check(opts);
+  if (!pf.ok && pf.reason === "empty") {
+    showToast(pf.message, "warn");
+    return;
+  }
+  if (!pf.ready) {
+    $("preflight-title").textContent = pf.title || "ИИ не подключён";
+    $("preflight-msg").textContent = pf.message || "";
+    $("modal-preflight").classList.remove("hidden");
+    return;
+  }
+  state.libraryOpen = false;
+  await api().start_processing(opts, false);
+  state.checkpointAction = "resume";
+}
