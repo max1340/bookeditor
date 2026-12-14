@@ -1,13 +1,13 @@
 # HANDOFF — передача проекта FB2 Repair Studio
 
-Актуальное состояние на **v2.3.2** (коммит `d52c8b2`, тег `v2.3.2`).
+Актуальное состояние на **v2.3.4** (тег `v2.3.4`).
 Этот файл — главная точка входа для продолжения работы на другом устройстве.
 Исторические журналы ранних этапов: `plan.md`, `implemented_features.md`, `ISSUES_LOG.md`
 (они описывают разработку v1/V2 до релизной нумерации 2.3.x; при расхождениях верить этому файлу и `README.md`).
 
 - Репозиторий: https://github.com/max1340/bookeditor
 - Ветка разработки: `main`
-- Актуальная версия приложения: `APP_VERSION = "2.3.2"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
+- Актуальная версия приложения: `APP_VERSION = "2.3.4"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
 
 ---
 
@@ -48,12 +48,31 @@ Windows-десктоп для восстановления и корректур
   - версии закреплены: `pywebview==6.2.1`, `pythonnet==3.2.1`, `clr_loader==0.3.1` (Python 3.14.x совместим);
   - в CI перед публикацией: проверка наличия `Python.Runtime.dll` и `.exe.config`, искусственная установка Mark of the Web и запуск `--smoke-test` (`import clr` + `webview.platforms.winforms`) собранного EXE.
 
+### v2.3.3 (тег `v2.3.3`) — установщик Inno Setup и тихое OTA
+- **Дистрибуция переведена на установщик Inno Setup** поверх сборки PyInstaller `--onedir`; портативный `.zip` сохранён как дополнительный артефакт.
+- `installer/setup.iss`: постоянный `AppId {{322E8A4C-48BC-4959-A112-C6F508C8BFB0}`, версия через `/DAppVersion=…`, `PrivilegesRequired=lowest` → `{localappdata}\Programs\FB2 Repair Studio` (без UAC при установке и OTA), `ArchitecturesAllowed=x64compatible`, `Compression=lzma2/max` + `SolidCompression=yes`, языки ru/en, ярлык в «Пуск» + опциональный на рабочем столе.
+- **Чистое обновление**: `[InstallDelete]` удаляет `{app}\_internal` до копирования новой версии (после рефакторингов не остаётся устаревших DLL/модулей), `CloseApplications=yes` + `CloseApplicationsFilter=*.exe,*.dll`, в `[Files]` попадает и `<exe>.exe.config`.
+- **Надёжный перезапуск**: `[Code]` ждёт `/WAITPID=<pid>` до 10 секунд (OpenProcess/WaitForSingleObject); `[Run]` — обычный чекбокс «Запустить» (`postinstall skipifsilent`) и отдельная запись с `Check: ShouldAutoStart` для `/AUTOSTART=1`.
+- **`app/desktop/updater.py`**: режим определяется по наличию `unins000.exe` рядом с `sys.executable` (`installed`) иначе `portable`; ассеты выбираются строго по режиму — `FB2-Repair-Studio-Setup-v*-win64.exe` или `FB2-Repair-Studio-v*-win64.zip` (регулярные выражения, старые имена ZIP — только как совместимость для portable).
+- **Проверка целостности**: загрузка в `%TEMP%\fb2_repair_update\<download-*>` с прогрессом в UI, обязательная сверка SHA-256 по `sha256sums.txt` из того же релиза до запуска установки; при несовпадении файл удаляется и показывается понятная ошибка. Без манифеста обновление не устанавливается (digest GitHub — только fallback для старых релизов).
+- **Тихое OTA установленной версии**: `subprocess.Popen` с `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`, аргументы `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS /AUTOSTART=1 /WAITPID=<os.getpid()>`.
+- **Корректное завершение**: `StudioService` получил `attach_update_shutdown()`; перед выходом останавливаются HTTP-сервер и SSE, закрывается окно WebView2, сбрасываются настройки и логи, процесс выходит с кодом 0. При обычном старте старые временные файлы OTA чистятся.
+- **UI**: если подходящего ассета нет, кнопка предлагает открыть страницу релиза; светлая монохромная палитра не менялась.
+- **CI**: проверка `v{APP_VERSION} == тег` до сборки (защита от цикла обновлений), поиск `ISCC.exe` в PATH и стандартных путях, сборка Setup.exe, единый `sha256sums.txt` для обоих файлов, публикация трёх артефактов.
+- **Тесты**: определение режима, выбор ассета для обоих режимов, разбор `sha256sums.txt` и валидный/битый хеш, команда Inno Setup с `/VERYSILENT`, `/AUTOSTART=1`, `/WAITPID`, сравнение версий; плюс статический контракт `installer/setup.iss` и обновлённый контракт workflow. Полный набор — `pytest -q`: **153 passed**.
+- Локальная сборка Inno Setup 6.7.3, тихая установка/переустановка (с проверкой удаления `_internal`)/self-test/удаление — успешно.
+
+### v2.3.4 (тег `v2.3.4`)
+- **Явный выбор папки установки**: `DisableDirPage=no` — мастер всегда показывает страницу «Папка установки» с кнопкой «Обзор...»; в собранном CI-ассете v2.3.3 эта правка ещё не была включена.
+- Тестовая версия для проверки живого OTA-перехода `2.3.3 → 2.3.4` на реальной установке.
+
 ### Опубликованные релизы
-| Версия | ZIP | SHA-256 ZIP |
-|---|---|---|
-| v2.3.0 | `FB2-Repair-Studio-v2.3.0-win64.zip` | `62af5639920c5b696b7b0ec306aacf6c4627023a06fb83c24dcb69194c045041` |
-| v2.3.1 | `FB2-Repair-Studio-v2.3.1-win64.zip` | `13699c5634f05628eb396aaaba2b9f4728913d807ef64edfb61b8a911175b92d` |
-| v2.3.2 | `FB2-Repair-Studio-v2.3.2-win64.zip` | `404444ff908c27dd8ddb5c6aa2c0cf6ca52781eef6c0628e4d57a6f72c44a12e` |
+| Версия | Setup.exe | SHA-256 Setup | ZIP | SHA-256 ZIP |
+|---|---|---|---|---|
+| v2.3.0 | — | — | `FB2-Repair-Studio-v2.3.0-win64.zip` | `62af5639920c5b696b7b0ec306aacf6c4627023a06fb83c24dcb69194c045041` |
+| v2.3.1 | — | — | `FB2-Repair-Studio-v2.3.1-win64.zip` | `13699c5634f05628eb396aaaba2b9f4728913d807ef64edfb61b8a911175b92d` |
+| v2.3.2 | — | — | `FB2-Repair-Studio-v2.3.2-win64.zip` | `404444ff908c27dd8ddb5c6aa2c0cf6ca52781eef6c0628e4d57a6f72c44a12e` |
+| v2.3.3 | `FB2-Repair-Studio-Setup-v2.3.3-win64.exe` | `08999cf820c924e705a7b05198b5c1227c25ce42705db9e885cea33e619d150c` | `FB2-Repair-Studio-v2.3.3-win64.zip` | `1bbad364f8613dea29184850a71c8e71f136637691605421677b85587bed11da` |
 
 Все релизы: https://github.com/max1340/bookeditor/releases
 
@@ -72,7 +91,8 @@ Windows-десктоп для восстановления и корректур
 | `studio_v2/schemas/` | Локальные XSD FictionBook 2.0 + лицензия |
 | `studio_v2/library_store.py` | Библиотека готовых книг (раскладка по авторам, бэкапы исходников) |
 | `studio_v2/diagnostics.py` | Журнал с ротацией, маскирование секретов, диагностика ошибок |
-| `studio_v2/updater.py` | Фасад OTA поверх `app/desktop/updater.py` (тот же module-объект): проверка релиза, скачивание с SHA-256, PowerShell-установщик с откатом |
+| `studio_v2/updater.py` | Фасад OTA поверх `app/desktop/updater.py` (тот же module-объект): проверка релиза, выбор Setup.exe/ZIP по режиму установки, скачивание с SHA-256, тихий Inno Setup для installed и PowerShell-установщик с откатом для portable |
+| `installer/setup.iss` | Установщик Inno Setup 6: per-user без UAC, постоянный `AppId`, выбор папки, очистка `_internal`, `/WAITPID` + `/AUTOSTART`, языки ru/en |
 | `studio_v2/app_meta.py` | Фасад: `APP_VERSION`, `GITHUB_REPO` из `app/core/config.py` — единственный источник версии |
 | `studio_v2/frontend/` | Интерфейс: `index.html`, `css/*.css`, `js/*.js` (ES-модули), шрифты |
 | `studio_v2/build_v2_exe.py` | Сборка PyInstaller (`--onefile` локально / `--onedir` для релиза), пишет `.exe.config` |
@@ -80,7 +100,7 @@ Windows-десктоп для восстановления и корректур
 | `studio_v2/tests/` | `test_studio_v2.py`, `test_v23_features.py`, `test_release_backend.py`, `test_ota_and_batch.py`, регрессия корректора |
 | `fb2_repair_app.py`, `fb2_preview.py`, `ui_components.py` | Движок и UI старой v1 (Tkinter) — не удалять, на нём часть тестов |
 | `run_tests.py`, `tests/` | Тесты v1 |
-| `.github/workflows/release.yml` | CI-релиз: тесты → совместимость .NET → onedir-сборка → smoke/self-test → ZIP+SHA → Release |
+| `.github/workflows/release.yml` | CI-релиз: проверка тега/версии → тесты → совместимость .NET → onedir-сборка → smoke/self-test → Setup.exe (ISCC) + ZIP + единый `sha256sums.txt` → Release |
 | `requirements.txt` | Зависимости (версии pywebview/pythonnet/clr_loader закреплены — см. §6) |
 | `plan.md`, `implemented_features.md`, `ISSUES_LOG.md` | Исторические журналы разработки v1/v2 |
 
@@ -112,7 +132,7 @@ python studio_v2\web_ui.py
 ## 5. Проверка и сборка
 
 ```powershell
-# Полный набор Studio v2: 124 теста + self-test WebBridge
+# Полный набор Studio v2: 137 тестов + self-test WebBridge (pytest -q: 153)
 .\.venv\Scripts\python.exe studio_v2\run_tests_v2.py
 
 # Регрессия корректора (54 абзаца)
@@ -122,30 +142,36 @@ python studio_v2\web_ui.py
 .\.venv\Scripts\python.exe run_tests.py
 
 # Локальные сборки
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.2            # onefile рядом
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.2 --onedir   # папка для релиза
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.4            # onefile рядом
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.4 --onedir   # папка для релиза
 
 # Проверки собранного EXE
-studio_v2\FB2RepairStudio_v2.3.2\FB2RepairStudio_v2.3.2.exe --smoke-test report.json
-studio_v2\FB2RepairStudio_v2.3.2\FB2RepairStudio_v2.3.2.exe --self-test report.json
+studio_v2\FB2RepairStudio_v2.3.4\FB2RepairStudio_v2.3.4.exe --smoke-test report.json
+studio_v2\FB2RepairStudio_v2.3.4\FB2RepairStudio_v2.3.4.exe --self-test report.json
+
+# Установщик (нужен Inno Setup 6; ISCC.exe обычно в %LOCALAPPDATA%\Programs\Inno Setup 6)
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.4" installer\setup.iss
+# → release-assets\FB2-Repair-Studio-Setup-v2.3.4-win64.exe
 ```
 
 ## 6. Как выпустить новый релиз
 
-1. Подними версию в `studio_v2/app/core/config.py` (`APP_VERSION`) и добавь раздел «Что нового» в `README.md`.
-2. Прогони `studio_v2\run_tests_v2.py` — всё зелёное.
+1. Подними версию в `studio_v2/app/core/config.py` (`APP_VERSION`), при необходимости — дефолт в `installer/setup.iss`, и добавь раздел «Что нового» в `README.md`.
+2. Прогони `pytest -q` и `studio_v2\run_tests_v2.py` — всё зелёное.
 3. Закоммить в `main` и запушь.
 4. Создай аннотированный тег и запушь его — это триггер релиза:
 
 ```powershell
-git tag -a v2.3.3 -m "FB2 Repair Studio v2.3.3"
-git push origin v2.3.3
+git tag -a v2.3.5 -m "FB2 Repair Studio v2.3.5"
+git push origin v2.3.5
 ```
 
-Workflow сам проверит тесты, совместимость Python/pythonnet, соберёт `--onedir`, прогонит
-CLR smoke-test с имитацией Mark of the Web и полный self-test, упакует
-`FB2-Repair-Studio-v{version}-win64.zip` + `sha256sums.txt` и опубликует GitHub Release.
-Тег обязан совпадать с `APP_VERSION` — workflow это проверяет.
+Workflow сам сверит тег с `APP_VERSION`, проверит тесты и совместимость Python/pythonnet,
+соберёт `--onedir`, прогонит CLR smoke-test с имитацией Mark of the Web и полный self-test,
+соберёт установщик через `ISCC.exe /DAppVersion={version}`, упакует
+`FB2-Repair-Studio-Setup-v{version}-win64.exe` и `FB2-Repair-Studio-v{version}-win64.zip`,
+создаст единый `sha256sums.txt` и опубликует все три файла в GitHub Release.
+Тег обязан совпадать с `APP_VERSION` — иначе workflow падает до сборки.
 Ручной запуск возможен через GitHub Actions (`workflow_dispatch`), версия — необязательный параметр.
 
 Важные инварианты сборки:
@@ -159,6 +185,9 @@ CLR smoke-test с имитацией Mark of the Web и полный self-test, 
 - Переход v2.2.0 → актуальной версии: у v2.2.0 OTA умел заменять только EXE, а релиз теперь onedir — для этого одного перехода обновление делается вручную (скачать ZIP, распаковать). Начиная с v2.3.1 OTA полностью автоматический.
 - Переход v2.3.0 → v2.3.1 выполняется ещё старым двухкликовым механизмом v2.3.0; с v2.3.1 — одним нажатием.
 - Подписи кода нет: Windows SmartScreen может предупреждать при первом запуске скачанного EXE. Это нормально для unsigned-сборок.
+- Установщик обновляет **ту же** папку, которая записана в `AppId`; при ручной установке путь выбирается на странице «Папка установки». Портативная сборка обновляется собственным механизмом, а не Setup.exe.
+- Все установки с общим `AppId` используют одну запись в «Приложениях и возможностях»: повторная установка обновляет предыдущую, а не создаёт дубль.
+- Полный живой OTA-переход подтверждён начиная с релиза `v2.3.4` (проверочная версия для перехода `2.3.3 → 2.3.4`).
 - Предупреждение в CI про Node.js 20 в экшенах — не блокирует релиз.
 - Визуальную проверку блока Resume на всех ширинах (1040/1360/1920) стоит повторить при следующем изменении UI; статическая проверка рендера выполнялась.
 

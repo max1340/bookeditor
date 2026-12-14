@@ -91,7 +91,7 @@ python studio_v2/run_tests_v2.py                 # 124+ unit-теста + --self
 python studio_v2/tests/run_proofread_regression.py
 python run_tests.py                              # legacy v1 + GUI smoke
 python studio_v2/web_ui.py --headless-server     # ручная проверка: http://127.0.0.1:PORT
-python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.2 --onedir
+python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.4 --onedir
 ```
 
 ## Сборка и релиз
@@ -100,8 +100,12 @@ python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.2 --onedir
 - `build_v2_exe.py` кладёт `frontend/` как `frontend`, `schemas/` как
   `schemas`, пишет `<exe>.exe.config` (`loadFromRemoteSources`) и собирает
   пакеты `app.*`.
+- Установщик: `installer/setup.iss` (Inno Setup 6, per-user, `PrivilegesRequired=lowest`,
+  постоянный `AppId`, выбор папки, очистка `{app}\_internal`). Сборка:
+  `ISCC.exe /DAppVersion=X.Y.Z installer/setup.iss` → `release-assets\FB2-Repair-Studio-Setup-vX.Y.Z-win64.exe`.
 - Релиз: тег `vX.Y.Z`, совпадающий с `APP_VERSION` → `.github/workflows/release.yml`
-  (тесты → onedir → CLR smoke с Mark of the Web → self-test → ZIP + SHA-256).
+  (тесты → onedir → CLR smoke с Mark of the Web → self-test → Setup.exe + ZIP +
+  единый `sha256sums.txt` → GitHub Release).
 - Не освобождать пины `pywebview==6.2.1`, `pythonnet==3.2.1`, `clr_loader==0.3.1`
   без smoke-прогона. Очистка Zone.Identifier в `launcher.py` обязана
   выполняться до любых импортов webview/clr.

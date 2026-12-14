@@ -50,23 +50,39 @@ python studio_v2\web_ui.py --headless-server
 
 Готовый бинарник собирается в `studio_v2\FB2RepairStudio_v2.exe`.
 
-Отдельная версия для распространения (2.3.2) собирается с явным именем — прежние файлы не перезаписываются:
+Отдельная версия для распространения (2.3.4) собирается с явным именем — прежние файлы не перезаписываются:
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.2
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.4
 ```
 
-Результат: `studio_v2\FB2RepairStudio_v2.3.2.exe`.
+Результат: `studio_v2\FB2RepairStudio_v2.3.4.exe`.
 
 Публичный Windows-релиз собирается в режиме `--onedir` (папка с `_internal`, меньше ложных срабатываний Defender):
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.2 --onedir
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.4 --onedir
 ```
 
-GitHub Actions (`.github/workflows/release.yml`) запускается по тегу `v*` или вручную: проверяет тесты, собирает onedir на `windows-latest` с Python 3.14.x, пакует `FB2-Repair-Studio-v{version}-win64.zip`, создаёт `sha256sums.txt` и публикует оба файла в GitHub Release. OTA-обновление по одному нажатию «Скачать и обновить» скачивает архив во временный файл, обязательно проверяет SHA-256 и целостность ZIP, затем внешний установщик ждёт закрытия приложения, заменяет всю папку (включая `_internal`), проверяет новую версию через `--self-test`, запускает её и при ошибке откатывает предыдущую версию. Настройки, библиотека и чекпоинты хранятся в `%APPDATA%\FB2RepairStudio` и не заменяются.
+GitHub Actions (`.github/workflows/release.yml`) запускается по тегу `v*` или вручную: проверяет соответствие тега и `APP_VERSION`, собирает onedir на `windows-latest` с Python 3.14.x, собирает установщик Inno Setup, пакует портативный `FB2-Repair-Studio-v{version}-win64.zip`, создаёт единый `sha256sums.txt` для обоих файлов и публикует три артефакта в GitHub Release.
+
+Распространение: основной способ — установщик `FB2-Repair-Studio-Setup-v{version}-win64.exe` (`installer/setup.iss`), ставится без прав администратора в `%LOCALAPPDATA%\Programs\FB2 Repair Studio` с выбором папки; портативный ZIP сохранён как дополнительный артефакт. OTA-обновление по одному нажатию «Скачать и обновить» выбирает нужный файл по способу установки (Setup.exe для установленной версии, ZIP для портативной), скачивает его в `%TEMP%\fb2_repair_update`, обязательно проверяет SHA-256 по `sha256sums.txt` и только затем устанавливает: `Setup.exe` запускается тихо с `/VERYSILENT /AUTOSTART=1 /WAITPID=<pid>`, портативная сборка обновляется внешним PowerShell-установщиком с откатом. Настройки, библиотека и чекпоинты хранятся в `%APPDATA%\FB2RepairStudio` и не заменяются.
 
 Рядом с EXE в релиз кладётся `<имя>.exe.config` с `loadFromRemoteSources`, а приложение при старте снимает `Zone.Identifier` с DLL pythonnet/clr_loader/webview: иначе после распаковки скачанного из браузера ZIP .NET Framework отказывается загружать `Python.Runtime.dll`. CI перед публикацией помечает DLL меткой Mark of the Web и прогоняет `--smoke-test` (импорт `clr` и `webview.platforms.winforms`), поэтому битая сборка в релиз не попадёт.
+
+### Что нового в 2.3.4
+
+- **Постоянный `AppId` и выбор папки**: установщик всегда показывает страницу «Папка установки» (`DisableDirPage=no`), обновления ставятся поверх предыдущей версии без дублей в «Приложениях».
+- **Единый манифест контрольных сумм** для Setup.exe и портативного ZIP: OTA проверяет SHA-256 строго по опубликованному `sha256sums.txt`.
+
+### Что нового в 2.3.3
+
+- **Установщик Inno Setup вместо только ZIP**: per-user установка без UAC, `Compression=lzma2/max`, русский и английский языки, ярлык в «Пуск» и опциональный на рабочем столе.
+- **Чистое обновление без мусора**: перед копированием удаляется `{app}\_internal`, `CloseApplications` закрывает занятые файлы.
+- **Тихое OTA-обновление установленной версии**: `Setup.exe` запускается отвязанным процессом, ждёт `/WAITPID` до 10 секунд, затем автозапускает приложение через `/AUTOSTART=1`.
+- **Проверка целостности обязательна**: загрузка в `%TEMP%\fb2_repair_update` с прогрессом, сверка SHA-256 до запуска установщика, удаление файла при несовпадении.
+- **CI публикует два артефакта** (Setup.exe + ZIP) и падает, если тег не совпадает с `APP_VERSION`.
+- **Перестройка Studio v2 на слои**: `app/core`, `app/server`, `app/desktop`, `frontend/` с тестами изоляции.
 
 ### Что нового в 2.3.2
 
