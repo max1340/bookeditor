@@ -1272,5 +1272,8 @@
 .update-message{font-size:13px;line-height:1.45;color:var(--ink-muted,#71717a);margin:0 0 8px}
 .update-message:empty{display:none}
 .update-message.is-error{color:var(--danger,#b42318)}
+.settings-update-actions{display:inline-flex;gap:8px;align-items:center}
+#settings-update-message{margin:0 2px}
+#settings-update-message.is-error{color:var(--danger,#b42318)}
 .update-hint{font-size:12px;line-height:1.45;color:var(--ink-muted,#71717a);margin-bottom:12px}
 .btn-icon:disabled{opacity:.55;cursor:default}

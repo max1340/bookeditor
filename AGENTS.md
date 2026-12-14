@@ -91,7 +91,7 @@ python studio_v2/run_tests_v2.py                 # 124+ unit-теста + --self
 python studio_v2/tests/run_proofread_regression.py
 python run_tests.py                              # legacy v1 + GUI smoke
 python studio_v2/web_ui.py --headless-server     # ручная проверка: http://127.0.0.1:PORT
-python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.4 --onedir
+python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.5 --onedir
 ```
 
 ## Сборка и релиз

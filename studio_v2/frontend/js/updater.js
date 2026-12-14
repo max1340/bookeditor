@@ -42,8 +42,11 @@ export function updateBusy(i) {
 export function renderSettingsUpdateBlock() {
   const v = $("settings-app-version");
   const s = $("settings-update-status");
+  const action = $("btn-settings-update-action");
+  const settingsMessage = $("settings-update-message");
   const i = updateUi.info;
   const phase = updatePhase(i);
+  const busy = updateBusy(i) || phase === "checking";
   if (v) v.textContent = updateUi.version || "—";
   if (s) {
     s.textContent = phase === "checking" ? "проверяем…"
@@ -54,6 +57,26 @@ export function renderSettingsUpdateBlock() {
       : i.error ? "нет связи с GitHub"
       : i.latest_version ? "у вас последняя версия" : "не проверялось";
   }
+  if (action) {
+    const show = Boolean(i.update_available && i.latest_version);
+    action.classList.toggle("hidden", !show);
+    action.textContent = phase === "downloading" ? "Загрузка…"
+      : phase === "preparing" ? "Проверка…"
+      : phase === "installing" ? "Установка…"
+      : i.latest_version ? `Обновить до v${i.latest_version}` : "Обновить";
+    action.disabled = busy;
+  }
+  if (settingsMessage) {
+    const isError = phase === "error" || Boolean(i.error);
+    settingsMessage.textContent = isError ? (i.message || i.error || "Не удалось проверить обновления") : "";
+    settingsMessage.classList.toggle("is-error", isError);
+  }
+}
+
+export function openUpdateModal() {
+  renderUpdateModal();
+  const modal = $("modal-update");
+  if (modal) modal.classList.remove("hidden");
 }
 
 export function renderUpdateModal() {
@@ -106,10 +129,22 @@ export function handleUpdateEvent(ev) {
 export async function handleCheckUpdates() {
   if (!api() || !api().check_for_updates) return;
   updateUi.info.checking = true;
+  updateUi.info.error = "";
+  updateUi.info.message = "";
   renderSettingsUpdateBlock();
-  const res = await api().check_for_updates(true);
-  updateUi.info.checking = false;
-  mergeUpdateInfo(res);
+  try {
+    const res = await api().check_for_updates(true);
+    updateUi.info.checking = false;
+    mergeUpdateInfo(res);
+    if (res && res.update_available && res.latest_version) openUpdateModal();
+  } catch (_e) {
+    updateUi.info.checking = false;
+    updateUi.info.phase = "error";
+    updateUi.info.error = "Не удалось проверить обновления";
+    updateUi.info.message = "Не удалось проверить обновления. Проверьте соединение и попробуйте ещё раз.";
+    mergeUpdateInfo(updateUi.info);
+    showToast(updateUi.info.message, "warn");
+  }
 }
 
 export async function handleUpdatePrimaryAction() {
@@ -120,25 +155,42 @@ export async function handleUpdatePrimaryAction() {
     if (api()) api().open_release_page(i.release_url || "");
     return;
   }
-  let res = null;
-  if (api() && api().download_and_install_update) {
-    res = await api().download_and_install_update();
-  } else if (i.ready_to_install) {
-    res = await api().install_update_and_restart();
-  } else {
-    res = await api().start_update_download();
+  try {
+    let res = null;
+    if (api() && api().download_and_install_update) {
+      res = await api().download_and_install_update();
+    } else if (i.ready_to_install) {
+      res = await api().install_update_and_restart();
+    } else {
+      res = await api().start_update_download();
+    }
+    if (res && !res.ok && res.message) {
+      updateUi.info.phase = "error";
+      updateUi.info.error = res.message;
+      updateUi.info.message = res.message;
+      mergeUpdateInfo(updateUi.info);
+      showToast(res.message, "warn");
+    }
+    if (res && res.ok) mergeUpdateInfo(res);
+  } catch (_e) {
+    updateUi.info.phase = "error";
+    updateUi.info.error = "Не удалось запустить обновление";
+    updateUi.info.message = "Не удалось запустить обновление. Попробуйте ещё раз или откройте страницу релиза.";
+    updateUi.info.downloading = false;
+    updateUi.info.installing = false;
+    mergeUpdateInfo(updateUi.info);
+    showToast(updateUi.info.message, "warn");
   }
-  if (res && !res.ok && res.message) showToast(res.message, "warn");
-  if (res && res.ok) mergeUpdateInfo(res);
 }
 
 export function initUpdateUi() {
-  const open = () => { renderUpdateModal(); $("modal-update").classList.remove("hidden"); };
   const close = () => {
     if (updateUi.info.downloading) return;
     $("modal-update").classList.add("hidden");
   };
-  $("btn-update-badge").addEventListener("click", open);
+  $("btn-update-badge").addEventListener("click", openUpdateModal);
+  const settingsAction = $("btn-settings-update-action");
+  if (settingsAction) settingsAction.addEventListener("click", openUpdateModal);
   $("btn-close-update").addEventListener("click", close);
   $("btn-update-later").addEventListener("click", async () => {
     if (updateUi.info.downloading) {

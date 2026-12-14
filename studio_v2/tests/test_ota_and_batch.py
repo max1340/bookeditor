@@ -235,6 +235,17 @@ class OTAUpdaterTests(unittest.TestCase):
         self.assertIn("cancel_update_download", app_js)
         self.assertIn('id="update-message"', html)
         self.assertIn(".update-message", css)
+        # Видимый вход в обновление из настроек (фикс «механизма нет»):
+        self.assertIn('id="btn-settings-update-action"', html)
+        self.assertIn('id="settings-update-message"', html)
+        self.assertIn("openUpdateModal", app_js)
+        self.assertIn("Обновить до v", app_js)
+        self.assertIn("btn-settings-update-action", app_js)
+        # Ручная проверка при доступном обновлении открывает окно:
+        self.assertIn("res.update_available && res.latest_version) openUpdateModal()", app_js)
+        # Ошибки не оставляют вечное busy-состояние:
+        self.assertIn("Не удалось проверить обновления", app_js)
+        self.assertIn("Не удалось запустить обновление", app_js)
 
 
 class FastBatchAcceptTests(unittest.TestCase):

@@ -1121,8 +1121,12 @@
               </label>
               <div class="setting-row">
                 <div class="setting-row-text"><span class="setting-row-title">Обновления</span></div>
-                <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить обновления</button>
+                <span class="settings-update-actions">
+                  <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button">Обновить</button>
+                  <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить обновления</button>
+                </span>
               </div>
+              <div id="settings-update-message" class="update-message" role="status"></div>
             </div>
 
             <div class="diag-section">

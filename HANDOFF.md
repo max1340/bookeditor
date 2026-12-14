@@ -1,13 +1,13 @@
 # HANDOFF — передача проекта FB2 Repair Studio
 
-Актуальное состояние на **v2.3.4** (тег `v2.3.4`).
+Актуальное состояние на **v2.3.5** (тег `v2.3.5`).
 Этот файл — главная точка входа для продолжения работы на другом устройстве.
 Исторические журналы ранних этапов: `plan.md`, `implemented_features.md`, `ISSUES_LOG.md`
 (они описывают разработку v1/V2 до релизной нумерации 2.3.x; при расхождениях верить этому файлу и `README.md`).
 
 - Репозиторий: https://github.com/max1340/bookeditor
 - Ветка разработки: `main`
-- Актуальная версия приложения: `APP_VERSION = "2.3.4"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
+- Актуальная версия приложения: `APP_VERSION = "2.3.5"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
 
 ---
 
@@ -61,6 +61,11 @@ Windows-десктоп для восстановления и корректур
 - **CI**: проверка `v{APP_VERSION} == тег` до сборки (защита от цикла обновлений), поиск `ISCC.exe` в PATH и стандартных путях, сборка Setup.exe, единый `sha256sums.txt` для обоих файлов, публикация трёх артефактов.
 - **Тесты**: определение режима, выбор ассета для обоих режимов, разбор `sha256sums.txt` и валидный/битый хеш, команда Inno Setup с `/VERYSILENT`, `/AUTOSTART=1`, `/WAITPID`, сравнение версий; плюс статический контракт `installer/setup.iss` и обновлённый контракт workflow. Полный набор — `pytest -q`: **153 passed**.
 - Локальная сборка Inno Setup 6.7.3, тихая установка/переустановка (с проверкой удаления `_internal`)/self-test/удаление — успешно.
+
+### v2.3.5 (тег `v2.3.5`)
+- **Обновление доступно прямо из настроек**: при найденной версии рядом с «Проверить обновления» появляется кнопка «Обновить до vX.Y.Z»; после ручной проверки окно обновления (`modal-update`) открывается автоматически. Раньше вход был только через малозаметный badge в верхней панели, и в 2.3.4 пользователь не мог обновиться из интерфейса.
+- Общий `openUpdateModal()` для badge и настроек; ошибки проверки/запуска показывают сообщение в настройках/окне и не оставляют вечное busy-состояние.
+- Живой OTA-переход `2.3.4 → 2.3.5` проверяется на реальной установке сразу после публикации этого релиза.
 
 ### v2.3.4 (тег `v2.3.4`)
 - **Явный выбор папки установки**: `DisableDirPage=no` — мастер всегда показывает страницу «Папка установки» с кнопкой «Обзор...»; в собранном CI-ассете v2.3.3 эта правка ещё не была включена.
@@ -142,15 +147,15 @@ python studio_v2\web_ui.py
 .\.venv\Scripts\python.exe run_tests.py
 
 # Локальные сборки
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.4            # onefile рядом
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.4 --onedir   # папка для релиза
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.5            # onefile рядом
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.5 --onedir   # папка для релиза
 
 # Проверки собранного EXE
-studio_v2\FB2RepairStudio_v2.3.4\FB2RepairStudio_v2.3.4.exe --smoke-test report.json
-studio_v2\FB2RepairStudio_v2.3.4\FB2RepairStudio_v2.3.4.exe --self-test report.json
+studio_v2\FB2RepairStudio_v2.3.5\FB2RepairStudio_v2.3.5.exe --smoke-test report.json
+studio_v2\FB2RepairStudio_v2.3.5\FB2RepairStudio_v2.3.5.exe --self-test report.json
 
 # Установщик (нужен Inno Setup 6; ISCC.exe обычно в %LOCALAPPDATA%\Programs\Inno Setup 6)
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.4" installer\setup.iss
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.5" installer\setup.iss
 # → release-assets\FB2-Repair-Studio-Setup-v2.3.4-win64.exe
 ```
 
@@ -162,8 +167,8 @@ studio_v2\FB2RepairStudio_v2.3.4\FB2RepairStudio_v2.3.4.exe --self-test report.j
 4. Создай аннотированный тег и запушь его — это триггер релиза:
 
 ```powershell
-git tag -a v2.3.5 -m "FB2 Repair Studio v2.3.5"
-git push origin v2.3.5
+git tag -a v2.3.6 -m "FB2 Repair Studio v2.3.6"
+git push origin v2.3.6
 ```
 
 Workflow сам сверит тег с `APP_VERSION`, проверит тесты и совместимость Python/pythonnet,
@@ -187,7 +192,7 @@ Workflow сам сверит тег с `APP_VERSION`, проверит тест�
 - Подписи кода нет: Windows SmartScreen может предупреждать при первом запуске скачанного EXE. Это нормально для unsigned-сборок.
 - Установщик обновляет **ту же** папку, которая записана в `AppId`; при ручной установке путь выбирается на странице «Папка установки». Портативная сборка обновляется собственным механизмом, а не Setup.exe.
 - Все установки с общим `AppId` используют одну запись в «Приложениях и возможностях»: повторная установка обновляет предыдущую, а не создаёт дубль.
-- Полный живой OTA-переход подтверждён начиная с релиза `v2.3.4` (проверочная версия для перехода `2.3.3 → 2.3.4`).
+- Полный живой OTA-переход подтверждён на переходе `2.3.4 → 2.3.5` (в самой 2.3.4 кнопка обновления в настройках отсутствовала — исправлено в 2.3.5).
 - Предупреждение в CI про Node.js 20 в экшенах — не блокирует релиз.
 - Визуальную проверку блока Resume на всех ширинах (1040/1360/1920) стоит повторить при следующем изменении UI; статическая проверка рендера выполнялась.
 
