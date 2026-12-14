@@ -18,6 +18,8 @@ AppPublisher=FB2 Repair Studio
 DefaultDirName={localappdata}\Programs\FB2 Repair Studio
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+; Always show the destination folder page so the user can choose where to install.
+DisableDirPage=no
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
