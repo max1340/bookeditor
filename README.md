@@ -50,18 +50,18 @@ python studio_v2\web_ui.py --headless-server
 
 Готовый бинарник собирается в `studio_v2\FB2RepairStudio_v2.exe`.
 
-Отдельная версия для распространения (2.3.9) собирается с явным именем — прежние файлы не перезаписываются:
+Отдельная версия для распространения (2.5.2) собирается с явным именем — прежние файлы не перезаписываются:
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.9
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.5.2
 ```
 
-Результат: `studio_v2\FB2RepairStudio_v2.3.9.exe`.
+Результат: `studio_v2\FB2RepairStudio_v2.5.2.exe`.
 
 Публичный Windows-релиз собирается в режиме `--onedir` (папка с `_internal`, меньше ложных срабатываний Defender):
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.9 --onedir
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.5.2 --onedir
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) запускается по тегу `v*` или вручную: проверяет соответствие тега и `APP_VERSION`, собирает onedir на `windows-latest` с Python 3.14.x, собирает установщик Inno Setup, пакует портативный `FB2-Repair-Studio-v{version}-win64.zip`, создаёт единый `sha256sums.txt` для обоих файлов и публикует три артефакта в GitHub Release.
@@ -69,6 +69,14 @@ GitHub Actions (`.github/workflows/release.yml`) запускается по т�
 Распространение: основной способ — установщик `FB2-Repair-Studio-Setup-v{version}-win64.exe` (`installer/setup.iss`), ставится без прав администратора в `%LOCALAPPDATA%\Programs\FB2 Repair Studio` с выбором папки; портативный ZIP сохранён как дополнительный артефакт. OTA-обновление по одному нажатию «Скачать и обновить» выбирает нужный файл по способу установки (Setup.exe для установленной версии, ZIP для портативной), скачивает его в `%TEMP%\fb2_repair_update`, обязательно проверяет SHA-256 по `sha256sums.txt` и только затем устанавливает: `Setup.exe` запускается тихо с `/VERYSILENT /AUTOSTART=1 /WAITPID=<pid>`, портативная сборка обновляется внешним PowerShell-установщиком с откатом. Настройки, библиотека и чекпоинты хранятся в `%APPDATA%\FB2RepairStudio` и не заменяются.
 
 Рядом с EXE в релиз кладётся `<имя>.exe.config` с `loadFromRemoteSources`, а приложение при старте снимает `Zone.Identifier` с DLL pythonnet/clr_loader/webview: иначе после распаковки скачанного из браузера ZIP .NET Framework отказывается загружать `Python.Runtime.dll`. CI перед публикацией помечает DLL меткой Mark of the Web и прогоняет `--smoke-test` (импорт `clr` и `webview.platforms.winforms`), поэтому битая сборка в релиз не попадёт.
+
+### Что нового в 2.5.2
+
+- **Сохранение принятых правок в любой момент**: на экране правок появилась кнопка «Сохранить сейчас» — можно записать уже принятые решения в итоговый файл, не дожидаясь разбора оставшихся спорных мест.
+- **Понятный статус в библиотеке**: бейджи «Сохранено»/«Не сохранено» показывают, актуален ли файл на диске; счётчики «Проверить» и «Готовые» обновляются сразу при принятии/отклонении правок.
+- **Аккуратная левая панель**: тонкий спокойный скроллбар 6px и более плотная компоновка секций.
+- **Шапка и очередь**: бейдж модели шире (до 260px) и сохраняет суффикс версии (`1214`/`1017`); нижняя рамка карточек очереди больше не подрезается.
+- **Тесты**: добавлены backend/frontend-тесты на промежуточное сохранение, статусы библиотеки и суффикс модели.
 
 ### Что нового в 2.3.9
 

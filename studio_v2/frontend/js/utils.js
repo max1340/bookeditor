@@ -132,7 +132,15 @@ export function formatShortModelName(raw) {
     .replace(/-(\d+[bB])$/, " $1")
     .trim();
   if (!tail) tail = s.split("/").pop() || s;
-  return tail.length > 22 ? tail.slice(0, 20) + "…" : tail;
+  const maxLen = 28;
+  if (tail.length <= maxLen) return tail;
+  const suffixMatch = tail.match(/([-_.](?:\d{2,4}|v\d+(?:\.\d+)*)(?::[a-z]+)?|:[a-z]+)$/i);
+  const suffix = suffixMatch ? suffixMatch[1] : "";
+  const base = suffix ? tail.slice(0, -suffix.length) : tail;
+  const budget = Math.max(8, maxLen - suffix.length);
+  if (base.length <= budget) return tail;
+  const cut = base.slice(0, Math.max(1, budget - 1)).replace(/[-_.\s]+$/, "");
+  return `${cut}…${suffix}`;
 }
 
 const AUTHOR_PLACEHOLDER_PHRASES = new Set([

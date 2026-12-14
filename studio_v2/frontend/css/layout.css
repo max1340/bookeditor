@@ -16,7 +16,7 @@
 }
 
 .sidebar-import {
-  padding: var(--sp-3) var(--sp-3);
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -35,7 +35,7 @@
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--ink-3);
-  margin-bottom: var(--sp-2);
+  margin-bottom: 6px;
 }
 .muted-count {
   font-weight: 600;
@@ -45,11 +45,11 @@
 
 .sidebar-queue {
   flex: 0 1 auto;
-  min-height: 88px;
+  min-height: 72px;
   max-height: 300px;
   display: flex;
   flex-direction: column;
-  padding: var(--sp-3);
+  padding: 10px 12px;
 }
 
 .queue-list {
@@ -60,6 +60,34 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 0 2px 4px 0;
+  scrollbar-gutter: stable;
+}
+
+/* Тонкий спокойный скроллбар левой панели */
+.sidebar ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.sidebar ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar ::-webkit-scrollbar-thumb {
+  background: rgba(107, 114, 128, 0.16);
+  border-radius: var(--radius-pill);
+}
+.sidebar .queue-list:hover::-webkit-scrollbar-thumb,
+.sidebar .tasks-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(107, 114, 128, 0.28);
+}
+.sidebar ::-webkit-scrollbar-thumb:hover {
+  background: rgba(107, 114, 128, 0.42);
+}
+.sidebar ::-webkit-scrollbar-thumb:active {
+  background: rgba(107, 114, 128, 0.52);
+}
+.sidebar ::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .queue-empty {
@@ -243,8 +271,8 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
+  gap: 6px;
+  padding: 10px 12px;
   border-top: 1px solid var(--border);
   background: var(--bg-sidebar);
 }
@@ -253,8 +281,9 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding-right: 2px;
+  scrollbar-gutter: stable;
 }
 .preset-custom-tag {
   font-size: 10px;
@@ -270,7 +299,7 @@
 .preset-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .preset-opt {
   display: flex;
@@ -279,7 +308,7 @@
   gap: 10px;
   width: 100%;
   text-align: left;
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-surface);
@@ -339,7 +368,7 @@
   font-family: var(--font-ui);
   font-size: var(--text-xs);
   font-weight: 600;
-  padding: 6px 10px;
+  padding: 5px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
@@ -355,8 +384,8 @@
 .custom-tasks-drawer {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 8px;
+  gap: 8px;
+  padding: 7px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-surface);
@@ -382,7 +411,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: 3px 6px;
+  padding: 2px 6px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease);
@@ -423,8 +452,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  margin: 2px 6px 0;
-  padding: 4px var(--sp-2);
+  margin: 0 4px;
+  padding: 3px 8px;
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   transition: opacity var(--dur-fast) var(--ease);
@@ -586,7 +615,7 @@
 
 /* Кнопки запуска */
 .sidebar-footer {
-  padding: var(--sp-3);
+  padding: 10px 12px;
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
   display: grid;

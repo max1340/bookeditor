@@ -274,6 +274,8 @@ class LibraryStore:
         out["source_exists"] = src_exists
         out["backup_exists"] = bak_exists
         out["book_dir_exists"] = bdir_exists
+        out["file_saved"] = out_exists
+        out["saved_current"] = bool(out_exists and not out.get("unsaved"))
         out["missing_files"] = not (out_exists or src_exists or bak_exists)
         out["session_exists"] = (self.sessions_dir / f"{out['id']}.json.gz").is_file()
 

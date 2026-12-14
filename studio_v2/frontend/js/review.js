@@ -318,6 +318,7 @@ function syncActiveQueueReviewCount(pv = null) {
     it.edits_total = editsTotal;
     renderQueue();
   }
+  syncActiveBookHeader();
 }
 
 function applyLibraryFromResponse(res) {

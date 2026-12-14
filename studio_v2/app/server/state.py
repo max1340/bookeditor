@@ -1641,6 +1641,11 @@ class WebBridge:
             "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "pending_review_count": pending_rev,
             "unsaved": bool(item.get("_unsaved")),
+            "saved_current": bool(
+                item.get("save_target")
+                and Path(item["save_target"]).is_file()
+                and not item.get("_unsaved")
+            ),
             "status": item["status"],
             "status_label": item["status_label"],
             "stage_detail": item["stage_detail"],
@@ -2401,6 +2406,8 @@ class WebBridge:
                 else:
                     skipped_non_rev += 1
 
+        if updated_cnt > 0:
+            self._mark_unsaved(item)
         res_pv = self._build_preview_payload(item)
         lib_list = self._sync_library_if_tracked(item)
         out = {
@@ -2475,6 +2482,9 @@ class WebBridge:
 
         st = item.get("stats") or {}
         out_path = str(st.get("fixed_path") or item.get("save_target") or "")
+        file_saved = bool(out_path and Path(out_path).is_file())
+        unsaved = bool(item.get("_unsaved"))
+        saved_current = bool(file_saved and not unsaved)
         bak_path = str(st.get("backup_path") or item.get("backup_path") or "")
         book_dir = str(st.get("book_dir") or item.get("book_dir") or (Path(out_path).parent if out_path else ""))
         edits_list = list(item.get("edits") or [])
@@ -2523,6 +2533,9 @@ class WebBridge:
             "ext": str(item.get("ext") or "FB2"),
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
+            "file_saved": file_saved,
+            "unsaved": unsaved,
+            "saved_current": saved_current,
             "status": status if status in ("done", "stopped", "error") else "done",
             "checkpoint_pct": item_pct,
             "item_pct": item_pct,
@@ -2798,6 +2811,7 @@ class WebBridge:
                 if isinstance(c, dict) and c.get("id")
             },
             "_xml_dirty_decisions": False,
+            "_unsaved": bool(entry.get("unsaved")),
             "logs": [],
             "log_entries": list(sess.get("log_entries") or []),
             "book_proper_nouns": pg.filter_auto_names(

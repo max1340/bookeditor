@@ -499,6 +499,16 @@
   color: var(--err);
   border-color: var(--err-border);
 }
+.lib-status-pill.is-saved {
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  border-color: var(--border);
+}
+.lib-status-pill.is-unsaved {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: var(--warn-border);
+}
 
 .lib-card-actions {
   display: flex;
@@ -724,12 +734,15 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  min-width: 0;
 }
 .ai-pill {
-  max-width: 340px;
+  max-width: 260px;
+  min-width: 0;
   gap: 6px;
 }
 #header-ai-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

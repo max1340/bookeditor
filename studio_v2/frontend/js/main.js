@@ -150,6 +150,9 @@ export function renderLibraryCardHtml(e) {
   const procPct = Math.max(0, Math.min(100, Math.round(Number(e.processing_pct || 0))));
   const pendingN = Number(e.pending_review_count || 0);
   const acceptedN = Number(e.accepted_count || 0);
+  const fileSaved = Boolean(e.file_saved || e.output_exists);
+  const unsaved = Boolean(e.unsaved);
+  const savedCurrent = Boolean(e.saved_current || (fileSaved && !unsaved));
   const isProcessing = Boolean(e.is_processing);
   const isPaused = !isProcessing && e.status !== "done" && e.status !== "error";
 
@@ -172,6 +175,11 @@ export function renderLibraryCardHtml(e) {
     if (pendingN > 0) {
       badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
     }
+  }
+  if (savedCurrent) {
+    badges.push('<span class="lib-status-pill is-saved" title="Файл на диске содержит все текущие решения">Сохранено</span>');
+  } else if (fileSaved && unsaved) {
+    badges.push('<span class="lib-status-pill is-unsaved" title="Есть решения, которых ещё нет в файле на диске">Не сохранено</span>');
   }
   if (pendingN === 0 && acceptedN > 0) {
     badges.push(`<span class="lib-status-pill">Правок: ${acceptedN}</span>`);
@@ -274,9 +282,10 @@ export function renderLibraryShelf() {
   let cntStopped = 0;
   let cntReview = 0;
   for (const item of items) {
-    if (item.status === "done") cntDone += 1;
-    else cntStopped += 1;
-    if (Number(item.pending_review_count || 0) > 0) cntReview += 1;
+    const pending = Number(item.pending_review_count || 0);
+    if (item.status === "done" && pending === 0) cntDone += 1;
+    else if (item.status !== "done") cntStopped += 1;
+    if (pending > 0) cntReview += 1;
   }
   const filterLabels = {
     all: `Все (${items.length})`,
@@ -297,7 +306,7 @@ export function renderLibraryShelf() {
 
   const q = String(state.libQuery || "").trim().toLowerCase();
   const filtered = items.filter((e) => {
-    if (state.libFilter === "done" && e.status !== "done") return false;
+    if (state.libFilter === "done" && (e.status !== "done" || Number(e.pending_review_count || 0) > 0)) return false;
     if (state.libFilter === "stopped" && e.status === "done") return false;
     if (state.libFilter === "review" && Number(e.pending_review_count || 0) <= 0) return false;
     if (q) {
@@ -493,6 +502,8 @@ export function updateWorkspaceVisibility() {
 
 export function syncActiveBookHeader() {
   if (state.running) {
+    const saveNowBtnRunning = $("btn-save-now");
+    if (saveNowBtnRunning) saveNowBtnRunning.classList.add("hidden");
     $("telemetry-strip").classList.remove("hidden");
     $("tel-progress-wrap").classList.remove("hidden");
     return;
@@ -513,6 +524,12 @@ export function syncActiveBookHeader() {
   const canSave = Boolean(activeQ && (activeQ.status === "done" || hasChanges));
   const saveBtn = $("btn-save-book");
   const unsaved = Boolean(pv && pv.unsaved);
+  const pendingCount = pv && Array.isArray(pv.edits)
+    ? pv.edits.filter((c) => c && c.decision === "pending").length
+    : Number((pv && pv.pending_review_count) || 0);
+  const decidedCount = pv && Array.isArray(pv.edits)
+    ? pv.edits.filter((c) => c && c.decision !== "pending").length
+    : 0;
   // У кнопки сохранения постоянное место в панели: состав панели не «прыгает».
   saveBtn.classList.remove("hidden");
   saveBtn.disabled = !canSave || !activeQ || state.running;
@@ -526,6 +543,16 @@ export function syncActiveBookHeader() {
   saveBtn.title = !canSave
     ? "Сначала запустите обработку книги"
     : (unsaved ? "Есть правки, которых ещё нет в файле" : "Все правки записаны в файл");
+  const saveNowBtn = $("btn-save-now");
+  if (saveNowBtn) {
+    const showSaveNow = Boolean(activeQ && pv && pendingCount > 0 && decidedCount > 0 && !state.running);
+    saveNowBtn.classList.toggle("hidden", !showSaveNow);
+    saveNowBtn.disabled = !canSave || !activeQ || state.running;
+    saveNowBtn.setAttribute("aria-disabled", String(saveNowBtn.disabled));
+    saveNowBtn.title = showSaveNow
+      ? "Записать уже принятые правки в итоговый файл, не дожидаясь разбора оставшихся спорных мест"
+      : "";
+  }
   $("btn-tel-save").classList.add("hidden");
   updateStatsButtonVisibility();
 
@@ -1437,7 +1464,12 @@ export function bindEvents() {
     const res = await api().save_item_edits(idNow, null, state.saveMode);
     if (res && res.ok) {
       if (res.preview) applyPreviewPayload(res.preview);
-      refreshLibraryQuiet();
+      if (Array.isArray(res.library)) {
+        state.library = res.library;
+        renderLibraryShelf();
+      } else {
+        refreshLibraryQuiet();
+      }
       showToast(res.message || "Сохранено", "ok", {
         label: "Открыть папку",
         onClick: () => api() && api().open_item_folder(idNow),
@@ -1447,6 +1479,7 @@ export function bindEvents() {
     }
   };
   $("btn-save-book").addEventListener("click", saveCurrent);
+  if ($("btn-save-now")) $("btn-save-now").addEventListener("click", saveCurrent);
   $("btn-xml-save").addEventListener("click", saveCurrent);
   $("btn-open-folder").addEventListener("click", async () => {
     if (api() && state.activeId) await api().open_item_folder(state.activeId);
