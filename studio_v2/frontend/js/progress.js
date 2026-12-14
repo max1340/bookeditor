@@ -130,11 +130,11 @@ export function renderProcTelemetry() {
   let phaseLine = t.phaseDetail || "Анализируем текст и разметку";
   let reqCellText = "Ожидание…";
   if (t.phase === "generating") {
-    const spd = Number(t.tokPerSec || 0).toFixed(1);
+    const spd = formatSpacedInt(t.tokPerSec);
     phaseLine = `Ответ: ${formatSpacedInt(t.tokens)} ток · ${spd} ток/с · ${reqSec} с`;
     reqCellText = `Генерация · ${formatSpacedInt(t.tokens)} ток · ${spd} ток/с · ${reqSec} с`;
   } else if (t.phase === "thinking") {
-    const spd = Number(t.tokPerSec || 0).toFixed(1);
+    const spd = formatSpacedInt(t.tokPerSec);
     phaseLine = `Обдумывает · ${formatSpacedInt(t.tokens)} ток · ${spd} ток/с · ${reqSec} с`;
     reqCellText = `Рассуждение · ${formatSpacedInt(t.tokens)} ток · ${spd} ток/с · ${reqSec} с`;
   } else if (t.phase === "prefill") {
@@ -185,7 +185,7 @@ export function renderProcTelemetry() {
     if (cnt.accepted > 0 || cnt.review > 0 || t.guardRejected > 0) {
       const parts = [`<span>${formatSpacedInt(cnt.accepted)} принято</span>`];
       if (cnt.review > 0) parts.push(`<span>${formatSpacedInt(cnt.review)} спорных</span>`);
-      if (t.guardRejected > 0) parts.push(`<span>${formatSpacedInt(t.guardRejected)} защита</span>`);
+      if (t.guardRejected > 0) parts.push(`<span>${formatSpacedInt(t.guardRejected)} отсечено защитой</span>`);
       $("proc-det-edits").innerHTML = parts.join("");
       $("proc-det-edits").title = `Принято: ${cnt.accepted}; спорных: ${cnt.review}; отсечено защитой: ${t.guardRejected || 0}`;
     } else {
@@ -227,6 +227,8 @@ export function renderProcTelemetry() {
       if (ed && (ed.span_before || ed.before || ed.after)) {
         const sb = String(ed.span_before || ed.before || "").replace(/\s+/g, " ").trim();
         const sa = String(ed.span_after || ed.after || "").replace(/\s+/g, " ").trim();
+        const beforeBody = ed.sentence_before_html || ed.before_html || escapeHtml(sb);
+        const afterBody = ed.sentence_after_html || ed.after_html || escapeHtml(sa);
         const meta = [ed.chapter, ed.reason || ed.summary].filter(Boolean).join(" · ");
         lastBtn.classList.remove("hidden");
         lastBtn.innerHTML = `
@@ -235,9 +237,9 @@ export function renderProcTelemetry() {
             <span class="proc-last-live-link">Лайв →</span>
           </div>
           <div class="proc-last-edit-diff">
-            <span class="proc-last-before" title="${escapeHtml(sb)}">${escapeHtml(sb)}</span>
+            <span class="proc-last-before" title="${escapeHtml(sb)}">${beforeBody}</span>
             <span class="proc-last-arrow" aria-hidden="true">→</span>
-            <span class="proc-last-after" title="${escapeHtml(sa)}">${escapeHtml(sa)}</span>
+            <span class="proc-last-after" title="${escapeHtml(sa)}">${afterBody}</span>
           </div>`;
       } else {
         lastBtn.classList.add("hidden");
@@ -504,14 +506,42 @@ export function updateCounters(t) {
   state.lastTotals = t || {};
 }
 
+export function syncRunControls() {
+  const hasQueue = state.queue.length > 0;
+  const runBtn = $("btn-run");
+  if (runBtn) {
+    runBtn.disabled = state.running || !hasQueue;
+    runBtn.setAttribute("aria-disabled", String(runBtn.disabled));
+  }
+  const importBar = $("sidebar-import");
+  if (importBar) importBar.classList.toggle("hidden", !hasQueue);
+  const clearBtn = $("btn-clear-queue");
+  if (clearBtn) clearBtn.disabled = state.running || !hasQueue;
+  const presets = $("sidebar-presets");
+  if (presets) {
+    presets.classList.toggle("is-locked", state.running);
+    presets.querySelectorAll("button").forEach((btn) => {
+      btn.disabled = state.running;
+      btn.setAttribute("aria-disabled", String(state.running));
+    });
+  }
+  const prRow = $("proofread-mode-row");
+  if (prRow) {
+    prRow.classList.toggle("is-locked", state.running);
+    prRow.querySelectorAll("button").forEach((btn) => {
+      btn.disabled = state.running;
+      btn.setAttribute("aria-disabled", String(state.running));
+    });
+  }
+}
+
 export function setRunningUI(isRunning) {
   state.running = isRunning;
   if (isRunning && $("run-cost-box")) $("run-cost-box").classList.add("hidden");
   if (!isRunning) refreshCostEstimate();
-  $("btn-run").disabled = isRunning;
+  syncRunControls();
   $("btn-run").classList.toggle("is-busy", isRunning);
   $("btn-stop").disabled = !isRunning;
-  $("btn-clear-queue").disabled = isRunning || state.queue.length === 0;
   if ($("proc-top-eta")) $("proc-top-eta").classList.toggle("hidden", !isRunning);
   if ($("live-batch-strip")) $("live-batch-strip").classList.toggle("hidden", !isRunning);
   $("btn-run-icon").innerHTML = isRunning ? SVG_SPINNER : SVG_PLAY;

@@ -710,7 +710,6 @@ class StudioV2WebBridgeTests(unittest.TestCase):
         self.assertNotIn(".tabular {\n  font-family: var(--font-mono);", css_text)
         self.assertNotIn(".log-row {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 12px;\n  border-radius: var(--radius-sm);\n  background: var(--bg-surface);\n  border: 1px solid var(--border);\n  font-family: var(--font-mono);", css_text)
         for req_html_id in (
-            "hero-presets",
             "sidebar-presets",
             "edits-grouping-modes",
             "proc-view-switch",

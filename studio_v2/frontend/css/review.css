@@ -1197,6 +1197,24 @@ h4.book-h { font-size: 15px; }
   padding: 0 1px;
   font-weight: 600;
 }
+.diff-ws {
+  display: inline-block;
+  min-width: 0.62em;
+  padding: 0 1px;
+  margin: 0 1px;
+  border-radius: 3px;
+  background: var(--bg-muted);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+  vertical-align: baseline;
+}
+.diff-ws.ws-newline {
+  min-width: 0.9em;
+}
 
 /* Панель инструментов и построчное сравнение Книга (До / После) */
 .book-toolbar {

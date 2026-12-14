@@ -146,7 +146,7 @@ export function formatProviderPrefix(pid) {
 export function renderHeaderAiStatus() {
   const pill = $("header-ai-pill");
   const txt = $("header-ai-text");
-  const useAi = $("chk-use-ai").checked;
+  const useAi = Boolean(state.settings.use_ai);
   pill.classList.remove("is-idle", "is-ok", "is-busy", "is-warn", "is-err");
 
   syncTaskControlsUI();
@@ -154,8 +154,8 @@ export function renderHeaderAiStatus() {
 
   if (!useAi) {
     pill.classList.add("is-idle");
-    txt.textContent = "ИИ выключен";
-    pill.title = "Нейросеть отключена — выполняется только базовая очистка";
+    txt.textContent = "Офлайн · без ИИ";
+    pill.title = "Выбран сценарий без нейросети. Нажмите, чтобы выбрать модель для сценариев с ИИ";
     return;
   }
 
@@ -1161,7 +1161,7 @@ export async function saveSettingsFromModal() {
     check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
     save_mode: state.saveMode,
-    use_ai: $("chk-use-ai").checked,
+    use_ai: Boolean(state.settings.use_ai),
   };
   const res = await api().save_settings(patch);
   if (api().save_custom_dictionary) {
@@ -1192,7 +1192,7 @@ export function currentRunOptions() {
   return {
     item_id: state.activeId || "",
     checkpoint_action: checkpointAction,
-    use_ai: $("chk-use-ai").checked,
+    use_ai: Boolean(state.settings.use_ai),
     fix_encoding: $("chk-encoding").checked,
     fix_structure: $("chk-structure").checked,
     fix_typography: $("chk-typography").checked,

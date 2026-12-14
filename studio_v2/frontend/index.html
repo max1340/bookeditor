@@ -64,12 +64,6 @@
           </div>
         </div>
 
-        <label class="switch-control" title="Включить или отключить локальную нейросеть">
-          <input id="chk-use-ai" type="checkbox" checked>
-          <span class="switch-track"><span class="switch-thumb"></span></span>
-          <span class="switch-label">ИИ</span>
-        </label>
-
         <button id="btn-update-badge" class="update-badge-btn hidden" type="button" title="Доступно обновление">Доступно обновление</button>
         <button id="btn-open-guide" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть справку и рекомендации" title="Гайд по режимам, настройкам и выбору моделей ИИ">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -93,7 +87,7 @@
     <div class="studio-grid">
       <!-- Левая панель -->
       <aside id="sidebar" class="sidebar">
-        <section class="sidebar-import">
+        <section id="sidebar-import" class="sidebar-import">
           <div class="import-actions">
             <button id="btn-add-files" class="btn btn-secondary btn-sm" type="button" title="Выбрать книги с диска">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -274,7 +268,7 @@
             <div id="run-cost-warn" class="run-cost-warn hidden"></div>
           </div>
           <div class="sidebar-run-actions">
-          <button id="btn-run" class="btn btn-primary btn-run" type="button">
+          <button id="btn-run" class="btn btn-primary btn-run" type="button" disabled aria-disabled="true">
             <span id="btn-run-fill" class="btn-run-fill"></span>
             <span class="btn-run-inner">
               <span id="btn-run-icon" class="btn-run-icon" aria-hidden="true">
@@ -309,15 +303,6 @@
             </div>
             <h1 id="hero-drop-title" class="hero-title">Перетащите книгу сюда</h1>
             <p id="hero-drop-sub" class="hero-sub">FB2, EPUB, DOCX, TXT, HTML или RTF — бережная корректура, тире и кавычки с наглядным «Было → Стало»</p>
-
-            <div class="hero-preset-wrap" aria-label="Режим обработки">
-              <span class="hero-preset-lbl">Режим:</span>
-              <div id="hero-presets" class="hero-presets">
-                <button class="preset-chip is-active" data-preset="fast" type="button" title="Очистка символов, оформление текста и быстрая вычитка спорных абзацев с ИИ">Быстрая починка</button>
-                <button class="preset-chip" data-preset="full" type="button" title="Полная вычитка всей книги с двойной проверкой ИИ, поиском глав и склейкой строк">Полная с ИИ</button>
-                <button class="preset-chip" data-preset="typo" type="button" title="Работает сразу офлайн: тире, кавычки, пробелы и структура. Ключ API и нейросеть не нужны">Только типографика</button>
-              </div>
-            </div>
 
             <div class="hero-actions">
               <button id="btn-hero-files" class="btn btn-primary" type="button">
@@ -1109,24 +1094,29 @@
                   <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
                 </span>
               </label>
-              <label class="setting-row">
-                <div class="setting-row-text">
-                  <span class="setting-row-title">Проверять обновления при запуске</span>
-                  <span class="setting-row-desc">Версия <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status">не проверялось</span></span>
+              <div class="settings-update-card">
+                <div class="settings-update-head">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Обновления</span>
+                    <span class="setting-row-desc">Версия <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status">не проверялось</span></span>
+                  </div>
+                  <span class="settings-update-actions">
+                    <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button">Обновить</button>
+                    <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить обновления</button>
+                  </span>
                 </div>
-                <span class="task-switch">
-                  <input id="set-check-updates" type="checkbox" checked>
-                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                </span>
-              </label>
-              <div class="setting-row">
-                <div class="setting-row-text"><span class="setting-row-title">Обновления</span></div>
-                <span class="settings-update-actions">
-                  <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button">Обновить</button>
-                  <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить обновления</button>
-                </span>
+                <label class="settings-update-toggle">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Проверять автоматически при запуске</span>
+                    <span class="setting-row-desc">Тихо проверять наличие новой версии при открытии программы</span>
+                  </div>
+                  <span class="task-switch">
+                    <input id="set-check-updates" type="checkbox" checked>
+                    <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                  </span>
+                </label>
+                <div id="settings-update-message" class="update-message" role="status"></div>
               </div>
-              <div id="settings-update-message" class="update-message" role="status"></div>
             </div>
 
             <div class="diag-section">

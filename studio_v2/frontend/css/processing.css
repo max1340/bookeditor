@@ -201,6 +201,10 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.proc-det-counts {
+  font-variant-numeric: tabular-nums;
 }
 .proc-details-btn {
   display: inline-flex;
@@ -339,6 +343,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 44%;
+  white-space: pre;
 }
 .proc-last-after {
   color: var(--ok);
@@ -348,6 +353,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 44%;
+  white-space: pre;
+}
+.proc-last-before .diff-ws,
+.proc-last-after .diff-ws {
+  font-size: 0.9em;
+  line-height: 1;
+  min-width: 0.5em;
 }
 .proc-last-arrow {
   color: var(--ink-3);

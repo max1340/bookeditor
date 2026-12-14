@@ -4,7 +4,7 @@
 import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHECK_XS, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
 import { classifyLogLine, escapeHtml, formatFileSize, ruPlural } from "./utils.js";
 import { api } from "./api.js";
-import { cancelScheduledRenders, renderCoverTileHtml, trimLogBuffers } from "./progress.js";
+import { cancelScheduledRenders, renderCoverTileHtml, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
 import { refreshLibraryQuiet, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
@@ -42,9 +42,10 @@ export function renderQueue() {
     ? "файлов"
     : count % 10 === 1 ? "файл" : "файла";
   $("queue-count").textContent = `${count} ${word}`;
+  syncRunControls();
 
   if (!count) {
-    list.innerHTML = '<div class="queue-empty">Добавьте книгу через центр окна или кнопки выше.</div>';
+    list.innerHTML = '<div class="queue-empty">Добавьте книгу через центр окна.</div>';
     return;
   }
 

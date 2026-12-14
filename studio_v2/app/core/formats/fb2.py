@@ -1255,7 +1255,7 @@ class FB2RepairEngine:
             for ch in el:
                 if local_name(ch.tag) == "section":
                     t = ch.find(f"{F}title")
-                    title_txt = "".join(t.itertext()).strip() if t is not None else ""
+                    title_txt = pv.extract_title_text(t)
                     out.append({"depth": depth, "title": (title_txt[:120] or "(без заголовка)")})
                     walk(ch, depth + 1)
 
@@ -2530,7 +2530,7 @@ def get_section_title(el: etree._Element | None) -> str:
         if ln == "section":
             for ch in anc:
                 if _local_name(ch.tag) == "title":
-                    txt = " ".join("".join(ch.itertext()).split()).strip()
+                    txt = pv.extract_title_text(ch)
                     if txt:
                         return txt[:80]
         elif ln == "description":
@@ -2583,6 +2583,45 @@ def iter_editable_paragraphs(root: etree._Element | None) -> list[etree._Element
     return out
 
 
+_DIFF_WS_MARKERS = {
+    " ": ("·", "ws-space", "Пробел"),
+    "\t": ("⇥", "ws-tab", "Табуляция"),
+    "\n": ("↵", "ws-newline", "Перевод строки"),
+    "\u00a0": ("⍽", "ws-nbsp", "Неразрывный пробел"),
+}
+
+
+def _render_diff_segment(text: str, mark_class: str) -> str:
+    """Экранирует изменённый фрагмент и делает пробельные символы видимыми."""
+    if not text:
+        return ""
+    out: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            out.append(html.escape("".join(buf)))
+            buf.clear()
+
+    for ch in text:
+        if ch == "\r":
+            continue
+        marker = _DIFF_WS_MARKERS.get(ch)
+        if marker is None:
+            buf.append(ch)
+            continue
+        flush()
+        glyph, cls, title = marker
+        out.append(
+            f'<span class="diff-ws {cls}" title="{title}" aria-label="{title}">{glyph}</span>'
+        )
+        if ch == "\n":
+            out.append("\n")
+    flush()
+    body = "".join(out)
+    return f'<mark class="{mark_class}">{body}</mark>' if body else ""
+
+
 def render_inline_word_diff(old_text: str, new_text: str) -> tuple[str, str]:
     """Строит безопасный экранированный HTML с пословной подсветкой <mark class='w-del'/'w-ins'>."""
     old_toks = _TOKEN_RE.findall(old_text or "")
@@ -2591,20 +2630,20 @@ def render_inline_word_diff(old_text: str, new_text: str) -> tuple[str, str]:
     b_parts: list[str] = []
     a_parts: list[str] = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        old_seg = html.escape("".join(old_toks[i1:i2]))
-        new_seg = html.escape("".join(new_toks[j1:j2]))
+        old_raw = "".join(old_toks[i1:i2])
+        new_raw = "".join(new_toks[j1:j2])
         if tag == "equal":
-            b_parts.append(old_seg)
-            a_parts.append(new_seg)
+            b_parts.append(html.escape(old_raw))
+            a_parts.append(html.escape(new_raw))
         elif tag == "replace":
-            if old_seg:
-                b_parts.append(f'<mark class="w-del">{old_seg}</mark>')
-            if new_seg:
-                a_parts.append(f'<mark class="w-ins">{new_seg}</mark>')
-        elif tag == "delete" and old_seg:
-            b_parts.append(f'<mark class="w-del">{old_seg}</mark>')
-        elif tag == "insert" and new_seg:
-            a_parts.append(f'<mark class="w-ins">{new_seg}</mark>')
+            if old_raw:
+                b_parts.append(_render_diff_segment(old_raw, "w-del"))
+            if new_raw:
+                a_parts.append(_render_diff_segment(new_raw, "w-ins"))
+        elif tag == "delete" and old_raw:
+            b_parts.append(_render_diff_segment(old_raw, "w-del"))
+        elif tag == "insert" and new_raw:
+            a_parts.append(_render_diff_segment(new_raw, "w-ins"))
     return "".join(b_parts), "".join(a_parts)
 
 
@@ -2692,13 +2731,10 @@ def _walk_html(
             _walk_html(ch, chunks, depth + 1, editable_map)
         elif tag == "title":
             h_lvl = "h2" if depth <= 1 else ("h3" if depth == 2 else "h4")
-            ps = [p for p in ch if _lname(p.tag) == "p"]
-            items = ps if ps else [ch]
-            for item in items:
-                raw_txt = " ".join("".join(item.itertext()).split())
-                if raw_txt:
-                    ds = html.escape(raw_txt[:55], quote=True)
-                    chunks.append(f'<{h_lvl} class="book-h" data-search="{ds}">{html.escape(raw_txt)}</{h_lvl}>')
+            raw_txt = pv.extract_title_text(ch)
+            if raw_txt:
+                ds = html.escape(raw_txt[:55], quote=True)
+                chunks.append(f'<{h_lvl} class="book-h" data-search="{ds}">{html.escape(raw_txt)}</{h_lvl}>')
         elif tag == "subtitle":
             raw_txt = " ".join("".join(ch.itertext()).split())
             if raw_txt:
@@ -2823,11 +2859,9 @@ def _extract_compare_blocks(
             if tag == "section":
                 walk_cmp(ch)
             elif tag == "title":
-                ps = [p for p in ch if _lname(p.tag) == "p"]
-                for item in (ps if ps else [ch]):
-                    txt = " ".join("".join(item.itertext()).split())
-                    if txt:
-                        blocks.append(("h", txt, None))
+                txt = pv.extract_title_text(ch)
+                if txt:
+                    blocks.append(("h", txt, None))
             elif tag == "subtitle":
                 txt = " ".join("".join(ch.itertext()).split())
                 if txt:

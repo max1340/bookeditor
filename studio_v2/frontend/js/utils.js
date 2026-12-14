@@ -154,10 +154,24 @@ export function pluralRu(n, one, few, many) {
   return many;
 }
 
-export function formatLibDate(isoStr) {
-  if (!isoStr) return "";
-  const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return "";
+export function normalizeDateMs(value) {
+  if (value == null || value === "") return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  if (typeof value === "number" || /^\d+(?:\.\d+)?$/.test(text)) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+  }
+  const parsed = new Date(text);
+  const ms = parsed.getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function formatLibDate(value) {
+  const ms = normalizeDateMs(value);
+  if (ms == null) return "";
+  const d = new Date(ms);
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const yyyy = d.getFullYear();

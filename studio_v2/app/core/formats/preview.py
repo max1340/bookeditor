@@ -27,6 +27,57 @@ def _lname(tag) -> str:
     return ""
 
 
+_TITLE_NO_SPACE_BEFORE = set(",.;:!?…»)]}%")
+_TITLE_NO_SPACE_AFTER = set("([«„")
+
+
+def _append_title_text(parts: list[str], text: str) -> None:
+    """Добавляет текстовый фрагмент, не склеивая соседние inline-элементы."""
+    if not text:
+        return
+    if parts:
+        prev = parts[-1]
+        if prev and not prev[-1].isspace() and not text[0].isspace():
+            if text[0] not in _TITLE_NO_SPACE_BEFORE and prev[-1] not in _TITLE_NO_SPACE_AFTER:
+                parts.append(" ")
+    parts.append(text)
+
+
+def _title_part_text(element: etree._Element) -> str:
+    """Собирает текст одного абзаца заголовка с пробелами на границах тегов."""
+    parts: list[str] = []
+
+    def walk(node: etree._Element) -> None:
+        if node.text:
+            _append_title_text(parts, node.text)
+        for child in node:
+            walk(child)
+            if child.tail:
+                _append_title_text(parts, child.tail)
+
+    walk(element)
+    return " ".join("".join(parts).split())
+
+
+def extract_title_text(title_el: etree._Element | None, separator: str = " — ") -> str:
+    """Возвращает читаемый заголовок главы без склейки соседних абзацев.
+
+    Абзацы внутри ``<title>`` соединяются через ``separator``, а переносы
+    строк и повторные пробелы внутри одного абзаца нормализуются.
+    """
+    if title_el is None:
+        return ""
+    paragraphs = [ch for ch in title_el if _lname(ch.tag) == "p"]
+    if paragraphs:
+        parts = [_title_part_text(p) for p in paragraphs]
+        lead = " ".join((title_el.text or "").split())
+        if lead:
+            parts.insert(0, lead)
+    else:
+        parts = [_title_part_text(title_el)]
+    return separator.join(part for part in parts if part)
+
+
 # ---------------------------------------------------------------------------
 # Чистые функции: подмена <binary>, валидация XML, метаданные, рендер, дифф
 # ---------------------------------------------------------------------------
@@ -224,16 +275,9 @@ def _walk_fb2_container(
             _walk_fb2_container(ch, out, depth + 1)
         elif tag == "title":
             h_tag = "h1" if depth <= 1 else ("h2" if depth == 2 else "h3")
-            ps = [p for p in ch if _lname(p.tag) == "p"]
-            if ps:
-                for p in ps:
-                    txt = " ".join("".join(p.itertext()).split())
-                    if txt:
-                        out.append((txt + "\n", (h_tag,)))
-            else:
-                txt = " ".join("".join(ch.itertext()).split())
-                if txt:
-                    out.append((txt + "\n", (h_tag,)))
+            txt = extract_title_text(ch)
+            if txt:
+                out.append((txt + "\n", (h_tag,)))
         elif tag == "subtitle":
             txt = " ".join("".join(ch.itertext()).split())
             if txt:
@@ -256,7 +300,7 @@ def _walk_fb2_container(
                                 out.append((txt + "\n", ("cite",)))
                     out.append(("\n", ("spacer",)))
                 elif st_name == "title":
-                    txt = " ".join("".join(stz.itertext()).split())
+                    txt = extract_title_text(stz)
                     if txt:
                         out.append((txt + "\n", ("h3",)))
         elif tag == "p":

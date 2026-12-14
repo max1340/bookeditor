@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, pluralRu } from "./utils.js";
+import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeDateMs, pluralRu } from "./utils.js";
 import { api } from "./api.js";
 import { pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
@@ -20,13 +20,12 @@ export function applyPreset(presetId, syncCheckboxes = true) {
   }
   if (!syncCheckboxes || clean === "custom") return;
 
+  state.settings.use_ai = clean !== "typo";
   if (clean === "typo") {
-    $("chk-use-ai").checked = false;
     $("chk-encoding").checked = true;
     $("chk-structure").checked = true;
     $("chk-typography").checked = true;
   } else if (clean === "full") {
-    $("chk-use-ai").checked = true;
     $("chk-encoding").checked = true;
     $("chk-structure").checked = true;
     $("chk-typography").checked = true;
@@ -36,7 +35,6 @@ export function applyPreset(presetId, syncCheckboxes = true) {
     $("chk-ai-proofread").checked = true;
     setProofreadMode("full", false);
   } else {
-    $("chk-use-ai").checked = true;
     $("chk-encoding").checked = true;
     $("chk-structure").checked = true;
     $("chk-typography").checked = true;
@@ -46,7 +44,6 @@ export function applyPreset(presetId, syncCheckboxes = true) {
     $("chk-ai-proofread").checked = true;
     setProofreadMode("smart", false);
   }
-  state.settings.use_ai = $("chk-use-ai").checked;
   renderHeaderAiStatus();
   syncIdleStepper();
   if (api()) {
@@ -168,10 +165,18 @@ export function renderLibraryCardHtml(e) {
   if (e.backup_exists) {
     badges.push('<span class="lib-status-pill" title="Исходный файл сохранён в папке backup">Бекап</span>');
   }
-  if (e.ai_usage && Number(e.ai_usage.total_tokens || 0) > 0 && !e.ai_usage.is_local && e.ai_usage.cost_usd != null) {
-    badges.push(
-      `<span class="lib-status-pill" title="${escapeHtml(formatUsageDetailedRu(e.ai_usage))}">${escapeHtml(formatCostUsdShort(e.ai_usage.cost_usd, false))}</span>`
-    );
+  const usage = e.ai_usage;
+  if (usage && Number(usage.total_tokens || 0) > 0) {
+    const cost = usage.cost_usd;
+    if (usage.is_local || (cost != null && Number(cost) <= 0)) {
+      badges.push(
+        '<span class="lib-status-pill" title="Обработка без оплаты: локальная модель или бесплатный тариф">Бесплатно</span>'
+      );
+    } else if (cost != null) {
+      badges.push(
+        `<span class="lib-status-pill" title="${escapeHtml(formatUsageDetailedRu(usage))}">${escapeHtml(formatCostUsdShort(cost, false))}</span>`
+      );
+    }
   }
   if (e.missing_files) {
     badges.push('<span class="lib-status-pill is-err" title="Книга не найдена по прежнему пути">Файл не найден</span>');
@@ -195,9 +200,9 @@ export function renderLibraryCardHtml(e) {
         </div>
       </div>
       <div class="lib-card-actions">
-        <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="open">${escapeHtml(openLabel)}</button>
-        <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги">Папка книги</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги">Файл</button>
+        <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="open" aria-label="${escapeHtml(openLabel)}">${escapeHtml(openLabel)}</button>
+        <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">Папка книги</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги" aria-label="Открыть файл книги">Файл</button>
         <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки" title="Статистика обработки">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
@@ -273,7 +278,9 @@ export function renderLibraryShelf() {
   }
 
   if (state.libGrouping === "recent") {
-    const sorted = [...filtered].sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    const sorted = [...filtered].sort(
+      (a, b) => (normalizeDateMs(b.updated_at) || 0) - (normalizeDateMs(a.updated_at) || 0)
+    );
     grid.innerHTML = `<div class="lib-cards-grid">${sorted.map(renderLibraryCardHtml).join("")}</div>`;
     return;
   }
@@ -502,7 +509,7 @@ export function hideAlert() {
 // Подсветка XML-синтаксиса (монохромная, быстрая)
 
 export function syncTaskControlsUI() {
-  const useAi = $("chk-use-ai").checked;
+  const useAi = Boolean(state.settings.use_ai);
   $("tasks-ai-group").classList.toggle("is-ai-off", !useAi);
   const prEnabled = useAi && $("chk-ai-proofread").checked;
   $("proofread-mode-row").classList.toggle("is-dimmed", !prEnabled);
@@ -524,7 +531,7 @@ export function computeEnabledStagesFromUI() {
   if ($("chk-structure").checked || $("chk-typography").checked) {
     enabled.push("structure");
   }
-  if ($("chk-use-ai").checked) {
+  if (state.settings.use_ai) {
     if ($("chk-ai-meta").checked) enabled.push("metadata");
     if ($("chk-ai-headings").checked) enabled.push("headings");
     if ($("chk-ai-ocr").checked) enabled.push("ocr");
@@ -904,13 +911,6 @@ export function bindEvents() {
     } else {
       showToast("Буфер обмена пуст", "warn");
     }
-  });
-
-  $("chk-use-ai").addEventListener("change", async () => {
-    state.settings.use_ai = $("chk-use-ai").checked;
-    renderHeaderAiStatus();
-    syncIdleStepper();
-    if (api()) await api().save_settings({ use_ai: state.settings.use_ai });
   });
 
   $("btn-toggle-custom-tasks").addEventListener("click", () => {
@@ -1520,7 +1520,6 @@ export async function bootstrap() {
   setSaveMode(state.settings.save_mode || "library", false);
   updateLibraryDirLabels();
   renderLibraryShelf();
-  $("chk-use-ai").checked = Boolean(state.settings.use_ai);
   setProofreadMode(state.settings.proofread_mode || "smart", false);
   if (!state.settings.use_ai) {
     applyPreset("typo", false);

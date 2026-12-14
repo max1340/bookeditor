@@ -17,6 +17,8 @@ import time
 import webbrowser
 from pathlib import Path
 
+from .win_style import apply_light_window_style
+
 
 def _strip_windows_zone_identifier() -> None:
     """Снимает Mark of the Web с .NET DLL до импорта webview/clr/pythonnet.
@@ -339,6 +341,8 @@ def run_desktop() -> int:
         t.start()
 
     def on_loaded(win):
+        apply_light_window_style(win)
+
         def _bg_ota_check():
             if not service._settings.get("check_updates_on_start", True):
                 return
@@ -371,8 +375,15 @@ def run_desktop() -> int:
         except Exception:
             pass
 
+    def on_shown():
+        apply_light_window_style(window)
+
     window.events.closing += on_closing
     window.events.closed += on_closed
+    try:
+        window.events.shown += on_shown
+    except Exception:
+        pass
 
     start_kw = {"gui": "edgechromium"}
     ico = get_icon_path()

@@ -1,13 +1,13 @@
 # HANDOFF — передача проекта FB2 Repair Studio
 
-Актуальное состояние на **v2.3.8** (тег `v2.3.8`).
+Актуальное состояние на **v2.3.9** (тег `v2.3.9`).
 Этот файл — главная точка входа для продолжения работы на другом устройстве.
 Исторические журналы ранних этапов: `plan.md`, `implemented_features.md`, `ISSUES_LOG.md`
 (они описывают разработку v1/V2 до релизной нумерации 2.3.x; при расхождениях верить этому файлу и `README.md`).
 
 - Репозиторий: https://github.com/max1340/bookeditor
 - Ветка разработки: `main`
-- Актуальная версия приложения: `APP_VERSION = "2.3.8"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
+- Актуальная версия приложения: `APP_VERSION = "2.3.9"` в `studio_v2/app/core/config.py` (единственный источник версии; `studio_v2/app_meta.py` — совместимый фасад)
 
 ---
 
@@ -62,9 +62,19 @@ Windows-десктоп для восстановления и корректур
 - **Тесты**: определение режима, выбор ассета для обоих режимов, разбор `sha256sums.txt` и валидный/битый хеш, команда Inno Setup с `/VERYSILENT`, `/AUTOSTART=1`, `/WAITPID`, сравнение версий; плюс статический контракт `installer/setup.iss` и обновлённый контракт workflow. Полный набор — `pytest -q`: **153 passed**.
 - Локальная сборка Inno Setup 6.7.3, тихая установка/переустановка (с проверкой удаления `_internal`)/self-test/удаление — успешно.
 
+### v2.3.9 (тег `v2.3.9`)
+- **UX-полировка главного экрана**: убран тумблер ИИ из шапки (режим задаётся сценарием), удалён дублирующий выбор режима из dropzone, верхние «Файлы…»/«Папка…» скрываются при пустой очереди, запуск при пустой очереди неактивен, а во время обработки блокируются сценарии и переключатель «Вычитка: Умная | Полная».
+- **Светлая системная рамка Windows 11**: новый `app/desktop/win_style.py` применяет DWM-атрибуты 20/19 и caption color 35 с безопасным фолбэком; вызов подключён к событию показа окна.
+- **Исправлены даты библиотеки**: `library.py` нормализует секунды/миллисекунды/ISO к Unix ms и мигрирует старые записи; `formatLibDate()` на фронтенде понимает все три формата, поэтому 21.01.1970 больше не появляется.
+- **Исправлены заголовки глав**: общий `extract_title_text()` соединяет абзацы `<title>` через « — », нормализует переносы и не склеивает inline-теги.
+- **Видимый пробельный diff**: `render_inline_word_diff()` показывает «·», «⍽», «⇥» и «↵» для изменённых пробелов; лайв-превью использует готовый HTML и не схлопывает пробелы.
+- **Полировка**: кнопки карточек библиотеки выровнены, нулевая стоимость показывается как «Бесплатно», скорость токенов округляется, подпись «отсечено защитой», блок «Обновления» в настройках объединён.
+- **Тесты**: новый `studio_v2/tests/test_ux_polish.py` + `ux_polish_cases.mjs`; полный `pytest -q` — **175 passed**, `run_tests_v2.py` — **159 tests OK** + self-test.
+
 ### v2.3.8 (тег `v2.3.8`)
 - **Багфикс `<subtitle>` вне `<p>`**: `subtitle` добавлен в `KEEP_TAGS` (`studio_v2/app/core/formats/fb2.py`), поэтому детерминированный структурный проход больше не оборачивает разделители сцен `<subtitle>* * *</subtitle>` в `<p>`. Сохранение даёт валидный `…_fixed.fb2` вместо черновика `…_fixed_invalid4.fb2` с 40 ошибками XSD FictionBook.
 - **Регрессионный тест** `SchemaTests.test_subtitle_stays_direct_child_of_section` (`studio_v2/tests/test_release_backend.py`) фиксирует, что `<subtitle>` остаётся прямым потомком `<section>`.
+- Релиз опубликован (2026-12-14, тег `v2.3.8`), workflow run `49334821522` — success; 3 ассета: Setup.exe, ZIP, `sha256sums.txt`. Страница релиза: https://github.com/max1340/bookeditor/releases/tag/v2.3.8
 
 ### v2.3.7 (тег `v2.3.7`)
 - **Окно обновления переделано** (`studio_v2/frontend/index.html`, `css/library-settings.css`, `js/updater.js`): `modal-head` / прокручиваемый `modal-body` / закреплённый `modal-foot`; версия в чипе `vX → vY`; «Что нового» отдельной карточкой; подсказка о сохранности данных; статус и прогресс всегда над changelog.
@@ -103,9 +113,10 @@ Windows-десктоп для восстановления и корректур
 | v2.3.5 | `FB2-Repair-Studio-Setup-v2.3.5-win64.exe` | `2265d66947470dbfc4e22d953e4175e7913926b6880da395ef05dff4abf1f02d` | `FB2-Repair-Studio-v2.3.5-win64.zip` | `02e782fb68c62ff1e85a1b7b8396fa3a4bbe0e3498195d00e3a2a270327d1ed2` |
 | v2.3.6 | `FB2-Repair-Studio-Setup-v2.3.6-win64.exe` | `4635f109fd839504b3f5607db293eaf1c3173fdca037f38d6647a154bfe966f5` | `FB2-Repair-Studio-v2.3.6-win64.zip` | `eed7a79726f9fa8db3f9626865729091f7d75a32e6970efd585eafb0b0b54e01` |
 | v2.3.7 | `FB2-Repair-Studio-Setup-v2.3.7-win64.exe` | `3bc5400e3d3f7d592a9eb2b82e0b0781284f200eeeb92024ca44120113602900` | `FB2-Repair-Studio-v2.3.7-win64.zip` | `ad6512de30f4ee565134c9fcd6cfaf5b25c0dd559ee3d6a694f4886a0f9f8ecd` |
-| v2.3.8 | `FB2-Repair-Studio-Setup-v2.3.8-win64.exe` | — | `FB2-Repair-Studio-v2.3.8-win64.zip` | — |
+| v2.3.8 | `FB2-Repair-Studio-Setup-v2.3.8-win64.exe` | `1404ba3070a7f43f1c5f513deff393a0e5308e8535d6819e8d877af9eb61ca22` | `FB2-Repair-Studio-v2.3.8-win64.zip` | `f7f0d1fdaa49675ee3d5ccd0361d43d97a1099a6429d0a63e8d434c74e102bcf` |
+| v2.3.9 | `FB2-Repair-Studio-Setup-v2.3.9-win64.exe` | — | `FB2-Repair-Studio-v2.3.9-win64.zip` | — |
 
-SHA-256 для v2.3.8 будут добавлены после публикации релиза.
+SHA-256 для v2.3.9 будут добавлены после публикации релиза.
 
 Все релизы: https://github.com/max1340/bookeditor/releases
 
@@ -165,7 +176,7 @@ python studio_v2\web_ui.py
 ## 5. Проверка и сборка
 
 ```powershell
-# Полный набор Studio v2: 154 теста + self-test WebBridge
+# Полный набор Studio v2: 159 тестов + self-test WebBridge
 .\.venv\Scripts\python.exe studio_v2\run_tests_v2.py
 
 # Регрессия корректора (54 абзаца)
@@ -175,16 +186,16 @@ python studio_v2\web_ui.py
 .\.venv\Scripts\python.exe run_tests.py
 
 # Локальные сборки
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.8            # onefile рядом
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.8 --onedir   # папка для релиза
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.9            # onefile рядом
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.9 --onedir   # папка для релиза
 
 # Проверки собранного EXE
-studio_v2\FB2RepairStudio_v2.3.8\FB2RepairStudio_v2.3.8.exe --smoke-test report.json
-studio_v2\FB2RepairStudio_v2.3.8\FB2RepairStudio_v2.3.8.exe --self-test report.json
+studio_v2\FB2RepairStudio_v2.3.9\FB2RepairStudio_v2.3.9.exe --smoke-test report.json
+studio_v2\FB2RepairStudio_v2.3.9\FB2RepairStudio_v2.3.9.exe --self-test report.json
 
 # Установщик (нужен Inno Setup 6; ISCC.exe обычно в %LOCALAPPDATA%\Programs\Inno Setup 6)
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.8" installer\setup.iss
-# → release-assets\FB2-Repair-Studio-Setup-v2.3.8-win64.exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.9" installer\setup.iss
+# → release-assets\FB2-Repair-Studio-Setup-v2.3.9-win64.exe
 ```
 
 ## 6. Как выпустить новый релиз
@@ -195,8 +206,8 @@ studio_v2\FB2RepairStudio_v2.3.8\FB2RepairStudio_v2.3.8.exe --self-test report.j
 4. Создай аннотированный тег и запушь его — это триггер релиза:
 
 ```powershell
-git tag -a v2.3.8 -m "FB2 Repair Studio v2.3.8"
-git push origin v2.3.8
+git tag -a v2.3.9 -m "FB2 Repair Studio v2.3.9"
+git push origin v2.3.9
 ```
 
 Workflow сам сверит тег с `APP_VERSION`, проверит тесты и совместимость Python/pythonnet,

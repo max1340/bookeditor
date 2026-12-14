@@ -6,21 +6,68 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
+# Значения меньше этого порога считаем Unix-секундами, больше — миллисекундами.
+_MS_THRESHOLD = 100_000_000_000
 _WIN_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 })
+
+
+def normalize_library_timestamp_ms(value, *, default: int | None = None) -> int | None:
+    """Приводит время записи библиотеки к Unix-миллисекундам.
+
+    Поддерживаются секунды, миллисекунды, числовые строки и ISO-8601.
+    Повреждённые и пустые значения безопасно заменяются ``default``.
+    """
+    if value is None or value == "" or isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if not math.isfinite(number) or number <= 0:
+            return default
+        return int(round(number * 1000)) if number < _MS_THRESHOLD else int(round(number))
+    text = str(value).strip()
+    if not text:
+        return default
+    try:
+        number = float(text)
+    except ValueError:
+        number = None
+    if number is not None:
+        if not math.isfinite(number) or number <= 0:
+            return default
+        return int(round(number * 1000)) if number < _MS_THRESHOLD else int(round(number))
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return default
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(round(parsed.timestamp() * 1000))
+
+
+def _normalize_entry_timestamps(entry: dict, *, default: int = 0) -> dict:
+    """Возвращает копию записи с created_at/updated_at в Unix-миллисекундах."""
+    out = dict(entry)
+    updated = normalize_library_timestamp_ms(out.get("updated_at"), default=default)
+    created = normalize_library_timestamp_ms(out.get("created_at"), default=updated)
+    out["updated_at"] = updated
+    out["created_at"] = created
+    return out
 
 
 def get_library_data_dir() -> Path:
@@ -112,9 +159,17 @@ class LibraryStore:
         try:
             raw = json.loads(self.index_path.read_text(encoding="utf-8"))
             if isinstance(raw, list):
-                return [dict(x) for x in raw if isinstance(x, dict) and x.get("id")]
+                return [
+                    _normalize_entry_timestamps(x)
+                    for x in raw
+                    if isinstance(x, dict) and x.get("id")
+                ]
             if isinstance(raw, dict) and isinstance(raw.get("entries"), list):
-                return [dict(x) for x in raw["entries"] if isinstance(x, dict) and x.get("id")]
+                return [
+                    _normalize_entry_timestamps(x)
+                    for x in raw["entries"]
+                    if isinstance(x, dict) and x.get("id")
+                ]
         except Exception:
             pass
         return []
@@ -131,7 +186,7 @@ class LibraryStore:
         entry: dict,
         checkpoint_pct_fn: Callable[[Path], int | None] | None = None,
     ) -> dict:
-        out = dict(entry)
+        out = _normalize_entry_timestamps(entry)
         src_s = str(out.get("source_path") or "")
         out_s = str(out.get("output_path") or "")
         bak_s = str(out.get("backup_path") or "")
@@ -196,15 +251,20 @@ class LibraryStore:
         eid = str(entry.get("id") or "").strip()
         if not eid:
             raise ValueError("Library entry requires non-empty id")
+        now_ms = int(time.time() * 1000)
         rec = dict(entry)
-        rec["updated_at"] = float(rec.get("updated_at") or time.time())
-        rec.setdefault("created_at", rec["updated_at"])
+        rec["updated_at"] = normalize_library_timestamp_ms(rec.get("updated_at"), default=now_ms)
+        rec["created_at"] = normalize_library_timestamp_ms(
+            rec.get("created_at"), default=rec["updated_at"]
+        )
 
         with self._lock:
             entries = self._read_index_unlocked()
             prev = next((e for e in entries if e.get("id") == eid), None)
             if prev is not None:
-                rec["created_at"] = prev.get("created_at", rec["updated_at"])
+                rec["created_at"] = normalize_library_timestamp_ms(
+                    prev.get("created_at"), default=rec["updated_at"]
+                )
                 if not rec.get("backup_path") and prev.get("backup_path"):
                     rec["backup_path"] = prev["backup_path"]
                 entries = [rec if e.get("id") == eid else e for e in entries]
