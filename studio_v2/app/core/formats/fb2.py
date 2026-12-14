@@ -98,6 +98,7 @@ KEEP_TAGS = {
     f"{F}p", f"{F}title", f"{F}section", f"{F}image", f"{F}empty-line",
     f"{F}binary", f"{F}epigraph", f"{F}cite", f"{F}code", f"{F}poem",
     f"{F}table", f"{F}textauthor", f"{F}date", f"{F}keyword", f"{F}note",
+    f"{F}subtitle",
 }
 
 MONO_FONT = ("Consolas", 12)

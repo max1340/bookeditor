@@ -136,6 +136,48 @@ class SchemaTests(unittest.TestCase):
             self.assertTrue(result.report_path.is_file())
             self.assertIn("XSD", result.report_path.read_text(encoding="utf-8"))
 
+    def test_subtitle_stays_direct_child_of_section(self):
+        ns = "http://www.gribuser.ru/xml/fictionbook/2.0"
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<FictionBook xmlns="{ns}">\n'
+            '  <body>\n'
+            '    <section>\n'
+            '      <p>До разделителя.</p>\n'
+            '      <subtitle>* * *</subtitle>\n'
+            '      <p>После разделителя.</p>\n'
+            '    </section>\n'
+            '  </body>\n'
+            '</FictionBook>'
+        )
+        root = etree.fromstring(fb2.encode("utf-8"))
+        stats = {"paragraphs_fixed": 0, "empty_removed": 0, "broken_links_removed": 0}
+        bc.FB2RepairEngineV2().deterministic_pass(root, stats)
+        bc.normalize_fb2_sections(root)
+
+        wrapped = root.findall(f".//{{{ns}}}p/{{{ns}}}subtitle")
+        self.assertEqual(wrapped, [], "subtitle не должен оказаться внутри <p>")
+
+        direct = root.findall(f".//{{{ns}}}section/{{{ns}}}subtitle")
+        self.assertEqual(len(direct), 1, "subtitle должен остаться прямым потомком section")
+
+        serialized = etree.tostring(root, encoding="unicode")
+        for needle in ("До разделителя", "* * *", "После разделителя"):
+            self.assertIn(needle, serialized)
+
+        ok, _xml, errors, _fixed, _actions = fbs.validate_or_fix_xml(
+            serialized, fallback_title="Разделитель"
+        )
+        self.assertTrue(ok, errors)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "subtitle.fb2"
+            result = fbs.write_fb2_file(serialized, target, fallback_title="Разделитель")
+            self.assertTrue(result.ok, result.errors)
+            self.assertTrue(result.valid, result.errors)
+            invalid_files = [p.name for p in Path(tmp).iterdir() if "_invalid" in p.name]
+            self.assertEqual(invalid_files, [])
+
 
 class CheckpointTests(unittest.TestCase):
     def setUp(self):
