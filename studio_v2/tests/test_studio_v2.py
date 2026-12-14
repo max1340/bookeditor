@@ -2624,6 +2624,9 @@ class BackgroundLibraryReviewTests(unittest.TestCase):
             saved = bridge.save_item_edits(review_id, None, "library")
             self.assertTrue(saved["ok"], saved)
 
+            tick_deadline = time.monotonic() + 1.0
+            while ticks["n"] <= active_before and time.monotonic() < tick_deadline:
+                time.sleep(0.005)
             self.assertGreater(ticks["n"], active_before)
             self.assertTrue(bridge._running)
 
