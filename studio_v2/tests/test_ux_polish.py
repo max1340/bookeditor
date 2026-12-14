@@ -269,6 +269,33 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn("formatSpacedInt(t.tokPerSec)", js)
         self.assertNotIn("toFixed(1)} ток/с", js)
 
+    def test_author_display_helper_and_paused_card_contract(self):
+        main_js = (STUDIO_DIR / "frontend" / "js" / "main.js").read_text(encoding="utf-8")
+        review_js = (STUDIO_DIR / "frontend" / "js" / "review.js").read_text(encoding="utf-8")
+        progress_js = (STUDIO_DIR / "frontend" / "js" / "progress.js").read_text(encoding="utf-8")
+        settings_js = (STUDIO_DIR / "frontend" / "js" / "settings.js").read_text(encoding="utf-8")
+        utils_js = (STUDIO_DIR / "frontend" / "js" / "utils.js").read_text(encoding="utf-8")
+        self.assertIn("export function normalizeAuthorDisplay", utils_js)
+        self.assertIn("normalizeAuthorDisplay", main_js)
+        self.assertNotIn("normalizeLibraryAuthor", main_js)
+        self.assertIn("normalizeAuthorDisplay", review_js)
+        self.assertIn("it.book_author_display || it.bookAuthorDisplay || it.book_author", review_js)
+        self.assertIn("normalizeAuthorDisplay", progress_js)
+        self.assertIn(
+            "it.book_author_display || it.author_display || normalizeAuthorDisplay(it.book_author)",
+            progress_js,
+        )
+        self.assertIn("normalizeAuthorDisplay", settings_js)
+        self.assertIn("item.author_display || item.author", main_js)
+        self.assertIn("e.author_display || e.author", main_js)
+        self.assertIn('mainLabel = "Продолжить"', main_js)
+        self.assertNotIn("Продолжить · ${pct}%", main_js)
+        self.assertIn('secondaryLabel = "Правки"', main_js)
+        self.assertIn('folderLabel = isPaused ? "Папка" : "Папка книги"', main_js)
+        self.assertIn('lib-card-actions${isPaused ? " is-paused" : ""}', main_js)
+        self.assertIn('data-lib-action="remove"', main_js)
+        self.assertIn('aria-label="Убрать книгу с полки"', main_js)
+
     def test_help_modal_fixed_size_and_current_copy(self):
         html, _js, css = self._assets()
         start = html.find('<div id="modal-guide"')
@@ -322,6 +349,105 @@ class FrontendUxContractTests(unittest.TestCase):
             "overflow-y: auto",
         ):
             self.assertIn(css_marker, css)
+
+
+class CenteredEditSnippetTests(unittest.TestCase):
+    def test_merge_snippet_is_centered_on_line_break(self):
+        left = "НАЧАЛО " + ("а" * 100)
+        right = ("б" * 100) + " КОНЕЦ"
+        before = left + "\n" + right
+        after = left + " " + right
+        res = pv.build_centered_edit_snippets(
+            before, after, span_before="\n", span_after=" ", radius=40
+        )
+        snippet_b = res["before"]
+        self.assertIn("↵", snippet_b)
+        self.assertTrue(snippet_b.startswith("…"))
+        self.assertTrue(snippet_b.endswith("…"))
+        left_part, right_part = snippet_b[1:-1].split("↵")
+        self.assertEqual(len(left_part), 40)
+        self.assertEqual(len(right_part), 40)
+        self.assertNotIn("НАЧАЛО", snippet_b)
+        self.assertNotIn("КОНЕЦ", snippet_b)
+        self.assertEqual(res["after"], "…" + left[-40:] + " " + right[:40] + "…")
+        self.assertNotIn("↵", res["after"])
+
+    def test_dehyphen_merge_removes_hyphen_after_break(self):
+        left = ("а" * 100) + "слово-"
+        right = "продолжение" + ("б" * 100)
+        before = left + "\n" + right
+        after = ("а" * 100) + "словопродолжение" + ("б" * 100)
+        res = pv.build_centered_edit_snippets(
+            before, after, span_before="-\n", span_after=""
+        )
+        self.assertIn("-↵", res["before"])
+        self.assertNotIn("↵", res["after"])
+        self.assertNotIn("слово-", res["after"])
+        self.assertNotIn("слово продолжение", res["after"])
+        self.assertIn("словопродолжение", res["after"])
+
+    def test_short_text_is_not_truncated(self):
+        before = "Короткий текст для правки."
+        after = "Короткий текст с правкой."
+        res = pv.build_centered_edit_snippets(
+            before, after, span_before="для", span_after="с", radius=40
+        )
+        self.assertEqual(res["before"], before)
+        self.assertEqual(res["after"], after)
+        self.assertNotIn("…", res["before"])
+        self.assertNotIn("…", res["after"])
+
+    def test_generic_edit_is_centered_on_span(self):
+        prefix = "начало " + ("а" * 120)
+        suffix = ("б" * 120) + " конец"
+        before = prefix + " опечатка " + suffix
+        after = prefix + " опечатка! " + suffix
+        res = pv.build_centered_edit_snippets(
+            before, after, span_before="опечатка", span_after="опечатка!"
+        )
+        self.assertIn("опечатка", res["before"])
+        self.assertIn("опечатка!", res["after"])
+        self.assertTrue(res["before"].startswith("…"))
+        self.assertTrue(res["before"].endswith("…"))
+        self.assertNotIn("начало", res["before"])
+        self.assertNotIn("конец", res["before"])
+        center = before.index("опечатка") + len("опечатка") // 2
+        expected = "…" + before[center - 40:center + 40] + "…"
+        self.assertEqual(res["before"], expected)
+
+    def test_html_escapes_special_chars_and_keeps_break_marker(self):
+        before = "a < b & c > d\nnext & <tag>"
+        after = "a < b & c > d next & <tag>"
+        res = pv.build_centered_edit_snippets(
+            before, after, span_before="\n", span_after=" "
+        )
+        esc_lt = chr(38) + "lt;"
+        esc_gt = chr(38) + "gt;"
+        esc_amp = chr(38) + "amp;"
+        self.assertIn("↵", res["before_html"])
+        self.assertIn(esc_lt + "tag" + esc_gt, res["before_html"])
+        self.assertIn(esc_amp, res["before_html"])
+        self.assertIn(esc_lt, res["after_html"])
+        self.assertNotIn("<tag>", res["before_html"])
+        self.assertNotIn("<tag>", res["after_html"])
+
+    def test_empty_spans_fall_back_to_first_difference(self):
+        prefix = "а" * 100
+        before = prefix + "ошибка" + ("б" * 100)
+        after = prefix + "опечатка" + ("б" * 100)
+        res = pv.build_centered_edit_snippets(before, after)
+        self.assertIn("ошибка", res["before"])
+        self.assertIn("опечатка", res["after"])
+        self.assertTrue(res["before"].startswith("…"))
+        self.assertTrue(res["before"].endswith("…"))
+        self.assertNotIn("↵", res["before"])
+
+    def test_empty_inputs_are_safe(self):
+        res = pv.build_centered_edit_snippets("", "")
+        self.assertEqual(res["before"], "")
+        self.assertEqual(res["after"], "")
+        self.assertEqual(res["before_html"], "")
+        self.assertEqual(res["after_html"], "")
 
 
 @unittest.skipUnless(NODE and CASES.is_file(), "Node.js недоступен — JS-проверка дат пропущена")

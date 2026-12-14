@@ -69,7 +69,13 @@ class ETATracker:
         if self._ema_batch_sec is None:
             self._ema_batch_sec = dur
         else:
-            self._ema_batch_sec = 0.45 * dur + 0.55 * self._ema_batch_sec
+            prev = self._ema_batch_sec
+            ratio = dur / prev if prev > 0 else 1.0
+            # Резкая смена режима (другая параллельность, пауза 429 и
+            # восстановление после неё, иной размер батча) — усваиваем новую
+            # скорость быстрее, чтобы оценка не залипала на старых значениях.
+            alpha = 0.70 if (ratio < 0.6 or ratio > 1.8) else 0.45
+            self._ema_batch_sec = alpha * dur + (1.0 - alpha) * prev
         self._batches_done = max(0, int(batch_idx))
         self._batches_total = max(self._batches_done, int(batch_total))
         self._batch_started_at = None
@@ -89,12 +95,11 @@ class ETATracker:
                 return (0, "завершается…") if frac >= 0.96 else (None, "расчёт…")
             if self._batch_started_at is not None:
                 in_flight = max(0.0, time.monotonic() - self._batch_started_at)
-                eff = (
-                    max(self._ema_batch_sec, in_flight * 1.15)
-                    if in_flight > self._ema_batch_sec
-                    else self._ema_batch_sec
-                )
-                est = max(3.0, eff - in_flight) + max(0, rem_batches - 1) * eff
+                # Время «в полёте» при параллельной волне относится сразу к
+                # нескольким батчам, поэтому не раздуваем из-за него оценку:
+                # просто вычитаем прошедшее время из бюджета оставшихся батчей
+                # (амортизированная длительность уже учтена в EMA).
+                est = max(1.0, rem_batches * self._ema_batch_sec - in_flight)
             else:
                 est = rem_batches * self._ema_batch_sec
             est_int = max(1, int(round(est)))

@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHECK_XS, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
-import { classifyLogLine, escapeHtml, formatFileSize, ruPlural } from "./utils.js";
+import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, ruPlural } from "./utils.js";
 import { api } from "./api.js";
 import { cancelScheduledRenders, renderCoverTileHtml, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
@@ -77,21 +77,24 @@ export function renderQueue() {
 
     const sizeStr = formatFileSize(it.size_bytes);
     const displayTitle = it.book_title || it.name;
-    const authorPart = it.book_author ? `${it.book_author} · ` : `${String(it.ext || "").toUpperCase()} · `;
+    const authorDisplay = normalizeAuthorDisplay(
+      it.book_author_display || it.bookAuthorDisplay || it.book_author
+    );
+    const authorPart = `${authorDisplay} · `;
     const subLine = `${authorPart}${sizeStr || it.encoding || "UTF-8"}`;
     const ckptDone = Number(it.checkpoint_completed || 0);
     const ckptTotal = Number(it.checkpoint_total || 0);
-    const ckptText = ckptTotal > 0
-      ? `Найден сохранённый прогресс (${ckptDone} из ${ckptTotal} порций)`
-      : `Найден сохранённый прогресс (${Math.round(pct)}%)`;
+    const ckptMeta = ckptTotal > 0
+      ? `<span class="q-ckpt-meta">Порция ${Math.min(ckptDone, ckptTotal)} из ${ckptTotal}</span>`
+      : "";
     const checkpointHtml = it.has_checkpoint && it.status !== "running" ? `
-          <div class="q-ckpt-block">
-            <span>${escapeHtml(ckptText)}</span>
-            <span class="q-ckpt-actions">
-              <button class="q-ckpt-btn is-primary" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
-              <button class="q-ckpt-btn" type="button" data-ckpt-restart="${escapeHtml(it.id)}">Начать заново</button>
-            </span>
-          </div>` : "";
+        <div class="q-ckpt-block">
+          ${ckptMeta}
+          <span class="q-ckpt-actions">
+            <button class="q-ckpt-btn is-primary" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
+            <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">Начать заново</button>
+          </span>
+        </div>` : "";
     return `
       <div class="q-card ${sel}" data-id="${escapeHtml(it.id)}">
         <div class="q-cover-slot" aria-hidden="true">${renderCoverTileHtml(it)}</div>
@@ -104,8 +107,8 @@ export function renderQueue() {
           <div class="q-meta-row">
             <span class="q-status ${stCls}">${statusIcon}<span>${escapeHtml(shortStatus)}</span></span>
           </div>
-          ${checkpointHtml}
         </div>
+        ${checkpointHtml}
       </div>
     `;
   }).join("");

@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact } from "./utils.js";
+import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
 import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
@@ -140,6 +140,26 @@ export function formatProviderPrefix(pid) {
   if (clean === "google") return "Gemini";
   if (clean === "custom") return "API";
   return "";
+}
+
+// Санитизация настроек батчинга и параллельности (бэкенд поддерживает те же диапазоны).
+// 0 = Авто для batch_size, batch_char_budget и ai_concurrency.
+export function sanitizeBatchSize(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1, Math.min(120, Math.round(n)));
+}
+
+export function sanitizeBatchCharBudget(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1000, Math.min(20000, Math.round(n)));
+}
+
+export function sanitizeAiConcurrency(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1, Math.min(16, Math.round(n)));
 }
 
 // Рендер статус-чипа ИИ в шапке
@@ -1026,8 +1046,9 @@ export function populateSettingsModal() {
   state.openrouterAllowFallbacks = Boolean(s.openrouter_allow_fallbacks);
   $("btn-toggle-key").textContent = state.keyVisible ? "Скрыть" : "Показать";
   $("set-timeout").value = String(s.timeout || 120);
-  $("set-batch").value = String(s.batch_size || 25);
-  $("set-concurrency").value = String(s.ai_concurrency || 1);
+  if ($("set-batch")) $("set-batch").value = String(sanitizeBatchSize(s.batch_size));
+  if ($("set-char-budget")) $("set-char-budget").value = String(sanitizeBatchCharBudget(s.batch_char_budget));
+  if ($("set-concurrency")) $("set-concurrency").value = String(sanitizeAiConcurrency(s.ai_concurrency));
   $("set-autoconnect").checked = Boolean(s.auto_connect !== false);
   $("set-fast-nothink").checked = Boolean(s.fast_no_think !== false);
   $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);
@@ -1211,8 +1232,10 @@ export function updateStatsButtonVisibility() {
 export function renderBookStatsModal(s) {
   if (!s) return;
   const u = s.ai_usage && typeof s.ai_usage === "object" ? s.ai_usage : null;
-  const subParts = [s.book_title || "Книга"];
-  if (s.book_author) subParts.push(s.book_author);
+  const authorDisplay = normalizeAuthorDisplay(
+    s.book_author_display || s.author_display || s.book_author
+  );
+  const subParts = [s.book_title || "Книга", authorDisplay];
   if (s.finished_at) subParts.push(formatLibDate(s.finished_at));
   $("bstat-subtitle").textContent = subParts.filter(Boolean).join(" · ");
 
@@ -1309,7 +1332,7 @@ export function renderBookStatsModal(s) {
   }
 
   const lines = [
-    `Книга: ${s.book_title || "Книга"}${s.book_author ? ` (${s.book_author})` : ""}`,
+    `Книга: ${s.book_title || "Книга"} (${authorDisplay})`,
     `Время: ${durStr}`,
     `Провайдер: ${s.provider_label || "—"}`,
     `Модель: ${s.used_ai ? (s.model || "—") : "без ИИ"}`,
@@ -1447,8 +1470,9 @@ export async function saveSettingsFromModal() {
     api_key: activeDraft.api_key,
     model: activeDraft.model,
     timeout: Number($("set-timeout").value || 120),
-    batch_size: Number($("set-batch").value || 25),
-    ai_concurrency: Number($("set-concurrency").value || 1),
+    batch_size: sanitizeBatchSize($("set-batch") ? $("set-batch").value : state.settings.batch_size),
+    batch_char_budget: sanitizeBatchCharBudget($("set-char-budget") ? $("set-char-budget").value : state.settings.batch_char_budget),
+    ai_concurrency: sanitizeAiConcurrency($("set-concurrency") ? $("set-concurrency").value : state.settings.ai_concurrency),
     auto_connect: $("set-autoconnect").checked,
     fast_no_think: $("set-fast-nothink").checked,
     verify_review_edits: $("set-verify-review").checked,
@@ -1502,7 +1526,9 @@ export function currentRunOptions() {
     fast_no_think: state.settings.fast_no_think !== false,
     verify_review_edits: state.settings.verify_review_edits !== false,
     ai_arbiter_enabled: state.settings.ai_arbiter_enabled !== false,
-    ai_concurrency: Number(state.settings.ai_concurrency || 1),
+    batch_size: sanitizeBatchSize(state.settings.batch_size),
+    batch_char_budget: sanitizeBatchCharBudget(state.settings.batch_char_budget),
+    ai_concurrency: sanitizeAiConcurrency(state.settings.ai_concurrency),
     save_mode: state.saveMode,
   };
 }

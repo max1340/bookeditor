@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { formatLibDate, formatRateNumber, normalizeDateMs } from "../frontend/js/utils.js";
+import { formatLibDate, formatRateNumber, normalizeAuthorDisplay, normalizeDateMs } from "../frontend/js/utils.js";
 
 const localNoon = new Date(2024, 0, 1, 12, 0, 0);
 const ms = localNoon.getTime();
@@ -23,5 +23,13 @@ assert.equal(formatRateNumber(0.5), "0.50", "цена 0.50 имеет два з�
 assert.equal(formatRateNumber(0.026), "0.026", "малые цены сохраняют три знака");
 assert.equal(formatRateNumber(0.26), "0.26", "цена 0.26");
 assert.equal(formatRateNumber(0.004), "0.004", "очень малая цена");
+
+assert.equal(normalizeAuthorDisplay(""), "Без автора", "пустой автор");
+assert.equal(normalizeAuthorDisplay("   "), "Без автора", "пробелы вместо автора");
+for (const placeholder of ["Unknown", "UNKNOWN", "неизвестен", "Неизвестно", "Неизвестный автор", "n/a", "N/A", "none", "None", "-"]) {
+  assert.equal(normalizeAuthorDisplay(placeholder), "Без автора", `placeholder: ${placeholder}`);
+}
+assert.equal(normalizeAuthorDisplay("  Иван Иванов  "), "Иван Иванов", "реальный автор обрезается по краям");
+assert.equal(normalizeAuthorDisplay("Лев Толстой"), "Лев Толстой", "реальный автор сохраняется");
 
 console.log("ux_polish: ok");

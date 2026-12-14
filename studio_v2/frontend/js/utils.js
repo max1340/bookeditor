@@ -135,6 +135,15 @@ export function formatShortModelName(raw) {
   return tail.length > 22 ? tail.slice(0, 20) + "…" : tail;
 }
 
+export function normalizeAuthorDisplay(author) {
+  const clean = String(author == null ? "" : author).trim();
+  if (!clean) return "Без автора";
+  if (/^(unknown|неизвестен|неизвестно|неизвестный автор|n\/a|none|-)$/i.test(clean)) {
+    return "Без автора";
+  }
+  return clean;
+}
+
 export function computeBookInitials(title, author, fallbackName) {
   const src = String(title || author || fallbackName || "К").replace(/[«»"'()[\]._-]+/g, " ").trim();
   const words = src.split(/\s+/).filter(Boolean);

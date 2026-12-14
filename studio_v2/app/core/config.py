@@ -14,7 +14,7 @@ from . import library as lib_store
 from .providers import catalog as aip
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.4.3"
+APP_VERSION = "2.5.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -25,6 +25,8 @@ SERVER_PRESETS = (
     {"label": "LM Studio", "port": ":1234", "url": "http://127.0.0.1:1234/v1"},
     {"label": "Ollama", "port": ":11434", "url": "http://127.0.0.1:11434/v1"},
 )
+
+CURRENT_SETTINGS_VERSION = 2
 
 DEFAULT_SETTINGS_V2 = {
     "active_provider": "local",
@@ -37,19 +39,49 @@ DEFAULT_SETTINGS_V2 = {
     "openrouter_allow_fallbacks": False,
     "use_ai": True,
     "timeout": 120,
-    "batch_size": 25,
+    "batch_char_budget": 0,   # 0 = авто по провайдеру; иначе 1000…20000
+    "batch_size": 0,          # 0 = авто-предел абзацев; иначе 0…120
     "auto_connect": True,
     "fast_no_think": True,
     "proofread_mode": "smart",
     "verify_review_edits": True,
-    "ai_concurrency": 1,
+    "ai_concurrency": 0,      # 0 = авто по провайдеру; иначе 0…16
     "custom_dictionary": [],
     "save_mode": "library",
     "library_dir": str(lib_store.get_default_library_output_dir()),
     "backup_source": True,
     "check_updates_on_start": True,
     "ai_arbiter_enabled": True,
+    "settings_version": CURRENT_SETTINGS_VERSION,
 }
+
+
+def _raw_settings_version(raw: dict) -> int:
+    """Версия сохранённых настроек; отсутствие поля трактуем как v1."""
+    if not isinstance(raw, dict):
+        return 1
+    raw_ver = raw.get("settings_version")
+    if raw_ver is None:
+        return 1
+    try:
+        return int(raw_ver)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _sanitize_char_budget(raw_val, default: int = 0) -> int:
+    """Бюджет символов: 0 (авто) либо 1000…20000."""
+    try:
+        val = int(raw_val)
+    except (TypeError, ValueError):
+        return default
+    if val <= 0:
+        return 0
+    if val < 1000:
+        return 1000
+    if val > 20000:
+        return 20000
+    return val
 
 
 def _coerce_bool(raw_val, default: bool = False) -> bool:
@@ -202,9 +234,10 @@ class SettingsStoreV2:
             out["check_updates_on_start"] = bool(raw.get("check_updates_on_start"))
         if "ai_arbiter_enabled" in raw:
             out["ai_arbiter_enabled"] = bool(raw.get("ai_arbiter_enabled"))
+        migrating_v1 = _raw_settings_version(raw) < 2
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))
-            out["ai_concurrency"] = max(1, min(4, c_val))
+            out["ai_concurrency"] = max(0, min(16, c_val))
         except (TypeError, ValueError):
             pass
         if "custom_dictionary" in raw:
@@ -225,16 +258,40 @@ class SettingsStoreV2:
             pass
         try:
             b_val = int(raw.get("batch_size", out["batch_size"]))
-            out["batch_size"] = max(5, min(60, b_val))
+            out["batch_size"] = max(0, min(120, b_val))
         except (TypeError, ValueError):
             pass
+        # Миграция v1 -> v2: старое дефолтное batch_size=25 было жёстким лимитом,
+        # теперь это «авто» (0). Явно изменённые пользователем значения сохраняем.
+        if migrating_v1 and out["batch_size"] == 25:
+            out["batch_size"] = 0
+        out["batch_char_budget"] = _sanitize_char_budget(
+            raw.get("batch_char_budget", out["batch_char_budget"]),
+            default=out["batch_char_budget"],
+        )
+        out["settings_version"] = CURRENT_SETTINGS_VERSION
         return out
+
+    def _write(self, data: dict) -> None:
+        if self.path is None:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
 
     def load(self) -> dict:
         if self.path is not None and self.path.is_file():
             try:
                 parsed = json.loads(self.path.read_text(encoding="utf-8"))
+                needs_migration = _raw_settings_version(parsed) < 2
                 self._data = self._sanitize(parsed)
+                if needs_migration:
+                    self._write(self._data)
                 return copy.deepcopy(self._data)
             except Exception:
                 pass
@@ -272,13 +329,5 @@ class SettingsStoreV2:
                 merged["model"] = target_p.get("model", "")
 
         self._data = self._sanitize(merged)
-        if self.path is not None:
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.path.write_text(
-                    json.dumps(self._data, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            except OSError:
-                pass
+        self._write(self._data)
         return copy.deepcopy(self._data)

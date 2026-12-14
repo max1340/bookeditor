@@ -81,6 +81,10 @@ from ..languages.ru import (
     is_suspicious_paragraph_for_proofread,
 )
 from ..providers import catalog as aip
+from ..providers.http_runtime import (
+    AdaptiveRequestGate,
+    create_pooled_httpx_client,
+)
 from .checkpoints import (
     _CHECKPOINT_SHA_CACHE,
     _checkpoint_payload_matches,
@@ -109,6 +113,7 @@ from .checkpoints import (
     update_checkpoint_progress,
     validate_checkpoint_resume,
 )
+from . import hard_wrap as hw
 from .eta import ETATracker, format_eta_ru
 
 
@@ -117,8 +122,78 @@ from .eta import ETATracker, format_eta_ru
 # ---------------------------------------------------------------------------
 
 # Порядок «предварительных» этапов пайплайна (до ИИ-вычитки).
-_PRELIM_STAGE_ORDER = ("encoding", "structure", "metadata", "headings", "ocr")
+_PRELIM_STAGE_ORDER = ("encoding", "structure", "ocr", "headings", "metadata")
 _CHECKPOINT_SNAPSHOT_STAGE = "preprocess"
+
+# Локальный предфильтр и пакетная проверка кандидатов в заголовки.
+HEADING_CANDIDATE_MAX_LEN = 140
+HEADING_CONTEXT_CHARS = 70
+HEADING_BATCH_SIZE = 80
+HEADING_BATCH_MIN = 60
+HEADING_BATCH_MAX = 100
+_HEADING_SKIP_ANCESTORS = {
+    "title",
+    "annotation",
+    "epigraph",
+    "cite",
+    "note",
+    "footnote",
+    "description",
+    "subtitle_author",
+}
+_FORMAL_ORDINAL_RE = re.compile(
+    r"^(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят|"
+    r"одиннадцат|двенадцат|тринадцат|четырнадцат|пятнадцат|шестнадцат|"
+    r"семнадцат|восемнадцат|девятнадцат|двадцат|тридцат|сороков|пятидесят|"
+    r"сот|последн|предпоследн|нулев)\w*$",
+    re.IGNORECASE,
+)
+
+
+class HeadingCandidate:
+    """Кандидат в заголовки: абзац, текст, контекст и признак начала раздела.
+
+    Поддерживает как атрибуты (``c.text``), так и обращение по ключу/индексу
+    и распаковку ``el, txt = c`` для совместимости с прежним контрактом.
+    """
+
+    __slots__ = ("el", "text", "before", "after", "section_start")
+
+    def __init__(self, el, text: str, before: str = "", after: str = "", section_start: bool = False):
+        self.el = el
+        self.text = text
+        self.before = before
+        self.after = after
+        self.section_start = bool(section_start)
+
+    def __iter__(self):
+        yield self.el
+        yield self.text
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            if key in self.__slots__:
+                return getattr(self, key)
+            raise KeyError(key)
+        if key == 0:
+            return self.el
+        if key == 1:
+            return self.text
+        raise IndexError(key)
+
+    def get(self, key: str, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __repr__(self) -> str:
+        return f"HeadingCandidate(text={self.text!r}, section_start={self.section_start})"
+_PREPROCESS_ALGORITHM_VERSION = 2
+_HARD_WRAP_RULES_VERSION = 2
 # Счётчики статистики, которые сохраняются как «сделано препроцессингом»
 # и восстанавливаются при Resume без повторного прогона этапов.
 _PRELIM_STATS_KEYS = (
@@ -156,7 +231,24 @@ def make_preprocess_fingerprint(
     mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
     pre_ai = bool(use_ai and (ai_metadata or ai_headings or ai_ocr))
     payload = {
-        "schema": 1,
+        "schema": 2,
+        "algorithm_version": _PREPROCESS_ALGORITHM_VERSION,
+        "hard_wrap_rules": {
+            "version": _HARD_WRAP_RULES_VERSION,
+            "join_window_chars": hw.JOIN_WINDOW_CHARS,
+            "ai_batch_size": hw.AI_BATCH_SIZE,
+            "min_eligible_paragraphs": hw.MIN_ELIGIBLE_PARAGRAPHS,
+            "median_min": hw.MEDIAN_MIN,
+            "median_max": hw.MEDIAN_MAX,
+            "short_band_min": hw.SHORT_BAND_MIN,
+            "short_band_max": hw.SHORT_BAND_MAX,
+            "short_band_ratio_min": hw.SHORT_BAND_RATIO_MIN,
+            "unterminated_ratio_min": hw.UNTERMINATED_RATIO_MIN,
+        },
+        "reasoning_policy": {
+            "fast_no_think": bool(fast_no_think),
+            "mode": "no_think" if fast_no_think else "thinking",
+        },
         "fix_encoding": bool(fix_encoding),
         "fix_structure": bool(fix_structure),
         "fix_typography": bool(fix_typography),
@@ -165,12 +257,11 @@ def make_preprocess_fingerprint(
         "ai_ocr": bool(ai_ocr),
         "proofread_mode": mode,
         "batch_size": max(10, min(60, int(batch_size or 25))),
-        "fast_no_think": bool(fast_no_think),
         "use_ai": bool(use_ai),
         "model": str(model or "").strip() if pre_ai else "",
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    return "pre1:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return "pre2:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 class _LLMRunawayError(ValueError):
     """Внутреннее исключение при зацикливании или превышении лимита генерации ответа ИИ."""
@@ -219,6 +310,121 @@ def _has_repetition_loop(text: str) -> bool:
 
 _NETWORK_RETRY_DELAYS = (2.0, 5.0, 15.0)
 _TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503}
+
+# Пакетные лимиты этапов двойной проверки и арбитража.
+VERIFY_EDIT_BATCH_SIZE = 40
+ARBITER_BATCH_SIZE = 45
+
+# Стартовый effort рассуждений по этапам при включённом fast_no_think.
+_STAGE_REASONING_EFFORT = {
+    "ocr": "none",
+    "headings": "none",
+    "metadata": "none",
+    "verify": "none",
+    "proofread": "low",
+    "arbiter": "low",
+}
+
+
+def _paragraph_item_text(item) -> str:
+    """Извлекает текст абзаца из строки, объекта с ``text`` или кортежа (el, txt, info)."""
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        val = item.get("text")
+        return str(val) if val is not None else ""
+    if isinstance(item, (tuple, list)):
+        if len(item) >= 2 and isinstance(item[1], str):
+            return item[1]
+        if item and isinstance(item[0], str):
+            return item[0]
+        return ""
+    val = getattr(item, "text", None)
+    return str(val) if val is not None else ""
+
+
+def pack_paragraphs_by_budget(items, *, char_budget: int, max_paragraphs: int) -> list[list]:
+    """Жадно упаковывает абзацы в батчи по бюджету символов и лимиту абзацев.
+
+    Сохраняет исходный порядок, не создаёт пустых батчей; слишком длинный
+    элемент образует отдельный батч и не обрезается.
+    """
+    try:
+        budget = int(char_budget)
+    except (TypeError, ValueError):
+        budget = 0
+    if budget <= 0:
+        budget = 8000
+    try:
+        max_paras = int(max_paragraphs)
+    except (TypeError, ValueError):
+        max_paras = 0
+    if max_paras <= 0:
+        max_paras = 110
+
+    batches: list[list] = []
+    current: list = []
+    current_chars = 0
+    for item in items or []:
+        text = _paragraph_item_text(item)
+        t_len = len(text)
+        if current and (
+            len(current) >= max_paras
+            or current_chars + 1 + t_len > budget
+        ):
+            batches.append(current)
+            current = []
+            current_chars = 0
+        if current:
+            current_chars += 1 + t_len
+        else:
+            current_chars = t_len
+        current.append(item)
+    if current:
+        batches.append(current)
+    return batches
+
+
+def canonical_auto_dictionary_terms(names) -> list[str]:
+    """Канонически сериализует автословарь: нормализация пробелов, дедуп, сортировка."""
+    seen: set[str] = set()
+    terms: list[str] = []
+    for raw in names or []:
+        term = " ".join(str(raw or "").split()).strip()
+        if not term:
+            continue
+        key = term.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        terms.append(term)
+    terms.sort(key=lambda s: (s.casefold(), s))
+    return terms
+
+
+def build_auto_dictionary_system_block(names) -> str:
+    """Стабильный system-блок автословаря книги (побайтово одинаковый на этап)."""
+    terms = canonical_auto_dictionary_terms(names)
+    if not terms:
+        return ""
+    return "Автословарь книги (имена и термины, НЕ МЕНЯТЬ): " + ", ".join(terms)
+
+
+def _reasoning_profile_effort(prof: dict | None) -> str:
+    """Возвращает effort профиля рассуждений (none/minimal/low/medium) либо ''."""
+    if not isinstance(prof, dict):
+        return ""
+    ck = prof.get("call_kwargs") or {}
+    if not isinstance(ck, dict):
+        return ""
+    eb = ck.get("extra_body") or {}
+    if isinstance(eb, dict):
+        reason = eb.get("reasoning")
+        if isinstance(reason, dict) and reason.get("effort"):
+            return str(reason.get("effort")).strip().lower()
+    if ck.get("reasoning_effort"):
+        return str(ck.get("reasoning_effort")).strip().lower()
+    return ""
 
 
 def _http_status_code(exc: BaseException) -> int | None:
@@ -338,6 +544,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._usage_lock = threading.Lock()
         self._active_pricing: dict = aip.resolve_model_pricing("local", "", base_url="")
         self._usage_totals: dict = self._empty_usage_totals(self._active_pricing)
+        # Рантайм ускорения: пул httpx, политика, адаптивный гейт и кэш профилей этапов.
+        self._active_http_client = None
+        self._request_gate: AdaptiveRequestGate | None = None
+        self._runtime_policy = None
+        self._effective_concurrency: int = 1
+        self._reasoning_stage_cache: dict[tuple, int] = {}
+        self._reasoning_stage_lock = threading.Lock()
         self._init_checkpoint_runtime()
 
     # -- Resume / чекпоинты v4 -------------------------------------------------
@@ -345,6 +558,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     def _init_checkpoint_runtime(self) -> None:
         """Сбрасывает внутреннее состояние Resume/чекпоинтов перед запуском."""
         self._checkpoint_runtime_active: bool = False
+        self._progress_floor: float | None = None
         self._emitted_edit_keys: set = set()
         self._offline_edits: list[dict] = []
         self._offline_edit_keys: set = set()
@@ -495,6 +709,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             except Exception:
                 pass
         super()._emit_event(payload)
+
+    def _progress(self, frac: float):
+        """Гарантирует монотонный прогресс в рамках одного запуска движка."""
+        try:
+            value = max(0.0, min(1.0, float(frac)))
+        except (TypeError, ValueError):
+            return
+        floor = getattr(self, "_progress_floor", None)
+        if floor is not None and value < floor:
+            value = floor
+        self._progress_floor = value
+        super()._progress(value)
 
     def _serialize_tree_with_binaries(self, tree) -> str:
         """Сериализует дерево в XML, временно возвращая вынесенные <binary>."""
@@ -787,17 +1013,155 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     def error(self, msg, detail: str = ""):
         self._log("error", msg, detail=detail)
 
+    def _resolve_stage_policy(
+        self,
+        model: str = "",
+        *,
+        base_url: str = "",
+        provider_id: str = "",
+        char_budget: int = 0,
+        max_paragraphs: int = 0,
+        batch_size: int = 0,
+        ai_concurrency: int = 0,
+        concurrency: int = 0,
+    ):
+        """Политика производительности по провайдеру с учётом пользовательских лимитов."""
+        eff_url = str(base_url or self._active_base_url or "").strip()
+        eff_pid = (
+            str(provider_id or self._active_provider_id or "").strip().lower()
+            or aip.infer_provider_from_url(eff_url)
+        )
+        custom_mp = 0
+        try:
+            mp = int(max_paragraphs or 0)
+            bs = int(batch_size or 0)
+            custom_mp = mp if mp > 0 else (bs if bs > 0 else 0)
+        except (TypeError, ValueError):
+            custom_mp = 0
+        if custom_mp > 0:
+            custom_mp = max(1, min(120, custom_mp))
+        try:
+            cb = int(char_budget or 0)
+        except (TypeError, ValueError):
+            cb = 0
+        try:
+            ac = int(ai_concurrency or 0)
+            lc = int(concurrency or 0)
+        except (TypeError, ValueError):
+            ac = lc = 0
+        explicit_conc = 0
+        if ac > 0:
+            explicit_conc = ac
+        elif lc > 1:
+            explicit_conc = lc
+        return aip.resolve_provider_performance_policy(
+            eff_pid,
+            model,
+            base_url=eff_url,
+            custom_concurrency=explicit_conc if explicit_conc > 0 else None,
+            custom_char_budget=cb if cb > 0 else None,
+            custom_max_paragraphs=custom_mp if custom_mp > 0 else None,
+        )
+
+    def _configure_runtime(
+        self,
+        model: str = "",
+        *,
+        base_url: str = "",
+        provider_id: str = "",
+        char_budget: int = 0,
+        max_paragraphs: int = 0,
+        batch_size: int = 0,
+        ai_concurrency: int = 0,
+        concurrency: int = 0,
+    ):
+        """Настраивает политику и адаптивный гейт запросов на прогон/этап."""
+        policy = self._resolve_stage_policy(
+            model,
+            base_url=base_url,
+            provider_id=provider_id,
+            char_budget=char_budget,
+            max_paragraphs=max_paragraphs,
+            batch_size=batch_size,
+            ai_concurrency=ai_concurrency,
+            concurrency=concurrency,
+        )
+        self._runtime_policy = policy
+        self._effective_concurrency = max(
+            1, min(int(policy.default_concurrency or 1), int(policy.hard_cap or 1))
+        )
+        stop_event = getattr(self, "stop_event", None) or getattr(self, "_stop_event", None)
+        self._request_gate = AdaptiveRequestGate(
+            initial_limit=self._effective_concurrency,
+            hard_cap=policy.hard_cap,
+            stop_event=stop_event,
+            retry_delays=_NETWORK_RETRY_DELAYS,
+        )
+        return policy
+
+    def _ensure_request_gate(self, base_url: str, provider_id: str, model: str):
+        """Лениво создаёт гейт, если _ask_llm вызван вне полного прогона."""
+        if self._request_gate is not None:
+            return self._request_gate
+        policy = self._resolve_stage_policy(
+            model,
+            base_url=base_url,
+            provider_id=provider_id,
+        )
+        self._runtime_policy = policy
+        self._effective_concurrency = max(
+            1, min(int(policy.default_concurrency or 1), int(policy.hard_cap or 1))
+        )
+        stop_event = getattr(self, "stop_event", None) or getattr(self, "_stop_event", None)
+        self._request_gate = AdaptiveRequestGate(
+            initial_limit=self._effective_concurrency,
+            hard_cap=policy.hard_cap,
+            stop_event=stop_event,
+            retry_delays=_NETWORK_RETRY_DELAYS,
+        )
+        return self._request_gate
+
+    def _close_active_http_client(self) -> None:
+        http_client = self._active_http_client
+        self._active_http_client = None
+        if http_client is not None:
+            try:
+                http_client.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Закрывает общий пул HTTP-соединений движка."""
+        self._close_active_http_client()
+
     def make_client(self, base_url: str, api_key: str = "", timeout: float = 120.0, provider_id: str = ""):
         pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
         url = aip.normalize_provider_url(pid, base_url)
         key = (api_key or "").strip() or "not-needed"
         headers = aip.extra_headers_for_provider(pid, url)
-        kwargs = {"base_url": url, "api_key": key, "timeout": timeout, "max_retries": 0}
+        timeout_val = float(timeout or 120.0)
+        http_client = create_pooled_httpx_client(
+            read_timeout=timeout_val,
+            connect_timeout=min(10.0, timeout_val),
+        )
+        kwargs = {
+            "base_url": url,
+            "api_key": key,
+            "timeout": timeout,
+            "max_retries": 0,
+            "http_client": http_client,
+        }
         if headers:
             kwargs["default_headers"] = headers
         self._active_base_url = url
         self._active_provider_id = pid
-        return core.OpenAI(**kwargs)
+        self._close_active_http_client()
+        self._active_http_client = http_client
+        try:
+            return core.OpenAI(**kwargs)
+        except Exception:
+            self._close_active_http_client()
+            raise
 
     def _ask_llm(
         self,
@@ -808,6 +1172,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         stage_label: str = "",
         *,
         no_think: bool = False,
+        stage_effort: str | None = None,
         json_schema: dict | None = None,
         temperature: float = 0.1,
         max_attempts: int = 3,
@@ -830,11 +1195,42 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         chain = aip.build_reasoning_fallback_chain(
             eff_base_url, model, fast_no_think=bool(no_think), provider_id=eff_pid
         )
+        stage_effort_norm = str(stage_effort or "").strip().lower()
+        stage_key = "base"
+        initial_idx = 0
+        if no_think and stage_effort_norm == "low":
+            stage_key = "low"
+            for _i, _prof in enumerate(chain):
+                if _reasoning_profile_effort(_prof) == "low":
+                    initial_idx = _i
+                    break
+        cache_key = (
+            str(eff_base_url or "").strip().rstrip("/").lower(),
+            str(model or "").strip().lower(),
+            bool(no_think),
+            stage_key,
+        )
         if not getattr(self, "_no_think_supported", True) and no_think:
             prof_idx = len(chain) - 1
         else:
-            cached_idx = aip.get_cached_reasoning_profile_idx(eff_base_url, model, bool(no_think))
-            prof_idx = min(max(0, cached_idx), len(chain) - 1)
+            with self._reasoning_stage_lock:
+                if cache_key in self._reasoning_stage_cache:
+                    cached_idx = int(self._reasoning_stage_cache[cache_key])
+                elif stage_key == "base":
+                    cached_idx = int(
+                        aip.get_cached_reasoning_profile_idx(eff_base_url, model, bool(no_think))
+                    )
+                else:
+                    cached_idx = initial_idx
+            prof_idx = max(initial_idx, min(max(0, cached_idx), len(chain) - 1))
+
+        def _remember_profile(idx: int) -> None:
+            with self._reasoning_stage_lock:
+                self._reasoning_stage_cache[cache_key] = int(idx)
+            if stage_key == "base":
+                aip.set_cached_reasoning_profile_idx(eff_base_url, model, bool(no_think), int(idx))
+
+        gate = self._ensure_request_gate(eff_base_url, eff_pid, model)
 
         if not no_think:
             base_mt = int(max_tokens) if (max_tokens is not None and int(max_tokens) > 0) else 2048
@@ -898,9 +1294,25 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     )
                 if schema_kwargs:
                     call_kw.update(schema_kwargs)
+                gate_acquired = False
+                if gate is not None:
+                    if not gate.acquire(timeout=None):
+                        self._check_stop()
+                        raise core.StopRequested()
+                    gate_acquired = True
                 try:
-                    resp_obj = client.chat.completions.create(**call_kw)
-                    aip.set_cached_reasoning_profile_idx(eff_base_url, model, bool(no_think), prof_idx)
+                    try:
+                        resp_obj = client.chat.completions.create(**call_kw)
+                    except Exception as exc_gate:
+                        if gate is not None and _http_status_code(exc_gate) == 429:
+                            gate.report_rate_limit(retry_after=retry_after_seconds(exc_gate))
+                        raise
+                    finally:
+                        if gate_acquired:
+                            gate.release()
+                    if gate is not None:
+                        gate.report_success()
+                    _remember_profile(prof_idx)
                     self._no_think_mode = prof.get("id", "none")
                     return resp_obj
                 except Exception as exc:
@@ -913,18 +1325,33 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         delay_sec = network_retry_delay(exc, network_retries)
                         status_code = _http_status_code(exc)
                         network_retries += 1
-                        self._emit_event({
+                        is_rate = status_code == 429
+                        detail_txt = (
+                            (
+                                f"Лимит запросов провайдера (HTTP 429) — пауза {delay_sec:g} с"
+                                + (f", параллельность {gate.limit}" if gate is not None else "")
+                                + "…"
+                            )
+                            if is_rate
+                            else (
+                                f"Временная ошибка сети"
+                                + (f" (HTTP {status_code})" if status_code else "")
+                                + f" — повтор через {delay_sec:g} с…"
+                            )
+                        )
+                        retry_ev = {
                             "type": "ai_phase",
                             "phase": "retry",
                             "stage": stage_label,
                             "attempt": network_retries,
                             "max_attempts": len(_NETWORK_RETRY_DELAYS) + 1,
-                            "detail": (
-                                f"Временная ошибка сети"
-                                + (f" (HTTP {status_code})" if status_code else "")
-                                + f" — повтор через {delay_sec:g} с…"
-                            ),
-                        })
+                            "detail": detail_txt,
+                        }
+                        if is_rate:
+                            retry_ev["delay"] = delay_sec
+                            if gate is not None:
+                                retry_ev["limit"] = gate.limit
+                        self._emit_event(retry_ev)
                         self.warn(
                             "Временный сбой связи с ИИ — повторяю запрос",
                             detail=f"{stage_label}: {type(exc).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
@@ -991,7 +1418,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         prof_idx += 1
                         next_prof = chain[prof_idx]
                         next_id = next_prof.get("id", "")
-                        aip.set_cached_reasoning_profile_idx(eff_base_url, model, bool(no_think), prof_idx)
+                        _remember_profile(prof_idx)
                         self._no_think_mode = next_id
                         if next_id == "none" and no_think:
                             self._no_think_supported = False
@@ -1327,18 +1754,40 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     delay_sec = network_retry_delay(e, transport_retries)
                     status_code = _http_status_code(e)
                     transport_retries += 1
-                    self._emit_event({
+                    is_rate = status_code == 429
+                    if is_rate and self._request_gate is not None:
+                        self._request_gate.report_rate_limit(
+                            retry_after=retry_after_seconds(e)
+                        )
+                    if is_rate:
+                        _lim = (
+                            f", параллельность {self._request_gate.limit}"
+                            if self._request_gate is not None
+                            else ""
+                        )
+                        _detail = (
+                            f"Лимит запросов провайдера (HTTP 429) — пауза {delay_sec:g} с"
+                            f"{_lim}…"
+                        )
+                    else:
+                        _detail = (
+                            "Связь с ИИ прервалась"
+                            + (f" (HTTP {status_code})" if status_code else "")
+                            + f" — повтор через {delay_sec:g} с…"
+                        )
+                    _ev = {
                         "type": "ai_phase",
                         "phase": "retry",
                         "stage": stage_label,
                         "attempt": transport_retries,
                         "max_attempts": len(_NETWORK_RETRY_DELAYS) + 1,
-                        "detail": (
-                            "Связь с ИИ прервалась"
-                            + (f" (HTTP {status_code})" if status_code else "")
-                            + f" — повтор через {delay_sec:g} с…"
-                        ),
-                    })
+                        "detail": _detail,
+                    }
+                    if is_rate:
+                        _ev["delay"] = delay_sec
+                        if self._request_gate is not None:
+                            _ev["limit"] = self._request_gate.limit
+                    self._emit_event(_ev)
                     self.warn(
                         "Связь с ИИ прервалась — повторяю запрос",
                         detail=f"{stage_label}: {type(e).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
@@ -1365,46 +1814,197 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 )
         return None
 
-    def collect_heading_candidates(self, root) -> list[tuple]:
-        """Фильтрует реплики диалогов, сноски [1], вопросы и обычные повествовательные предложения."""
-        base_cands = super().collect_heading_candidates(root)
-        filtered = []
-        for p, txt in base_cands:
-            s = txt.strip()
-            if not s:
-                continue
-            if s.startswith(("—", "–", "- ", "«", '"', "„")):
-                continue
-            if re.search(r"\[\d+\]$", s):
-                continue
-            if s[-1] in "?…":
-                continue
-            if s.endswith(".") and not _STRUCTURAL_HEADING_RE.match(s):
-                if not (s.isupper() and any(ch.isalpha() for ch in s)):
+    @staticmethod
+    def _normalize_heading_text(el) -> str:
+        return " ".join("".join(el.itertext()).split()).strip()
+
+    @classmethod
+    def _heading_context_for(cls, p_el) -> tuple[str, str, bool]:
+        """Возвращает (текст_до, текст_после, начало_раздела), каждый контекст ≤ 70 символов."""
+
+        def _neighbor_text(node, *, reverse: bool) -> str:
+            cur = node
+            while cur is not None:
+                if _local_name(cur.tag) in _SEC_HEADER_TAGS:
+                    cur = cur.getprevious() if reverse else cur.getnext()
                     continue
-            filtered.append((p, s))
-        return filtered
+                txt = cls._normalize_heading_text(cur)
+                if not txt:
+                    cur = cur.getprevious() if reverse else cur.getnext()
+                    continue
+                return txt
+            return ""
+
+        prev_txt = _neighbor_text(p_el.getprevious(), reverse=True)
+        next_txt = _neighbor_text(p_el.getnext(), reverse=False)
+        section_start = not prev_txt
+        before = prev_txt[-HEADING_CONTEXT_CHARS:] if prev_txt else ""
+        after = next_txt[:HEADING_CONTEXT_CHARS] if next_txt else ""
+        return before, after, section_start
+
+    def collect_heading_candidates(self, root) -> list:
+        """Локальный предфильтр кандидатов в заголовки с контекстом (≤140 символов кандидата)."""
+        cands = []
+        for body in root.iter(f"{F}body"):
+            if _local_name(body.tag) != "body":
+                continue
+            if (body.get("name") or "").strip().lower() == "notes":
+                continue
+            for p in body.iter(f"{F}p"):
+                # Только текстовые абзацы без вложенных элементов.
+                if list(p):
+                    continue
+                anc_names = {_local_name(a.tag) for a in p.iterancestors()}
+                if anc_names & _HEADING_SKIP_ANCESTORS:
+                    continue
+                txt = self._normalize_heading_text(p)
+                if not txt or len(txt) > HEADING_CANDIDATE_MAX_LEN:
+                    continue
+                if txt[-1] in ",;:-–—…":
+                    continue
+                # Диалоги с начальным тире, цитаты и очевидные продолжения реплик.
+                if txt.startswith(("—", "–", "-", "−", "«", '"', "„", "…", "...")):
+                    continue
+                if txt[0].islower():
+                    continue
+                if re.search(r"\[\d+\]$", txt):
+                    continue
+                if txt[-1] in "?…":
+                    continue
+                if txt.endswith(".") and not _STRUCTURAL_HEADING_RE.match(txt):
+                    if not (txt.isupper() and any(ch.isalpha() for ch in txt)):
+                        continue
+                before, after, section_start = self._heading_context_for(p)
+                cands.append(HeadingCandidate(p, txt, before, after, section_start))
+        return cands
+
+    @staticmethod
+    def _formal_heading_text_core(text: str) -> bool:
+        """True, если строка сама по себе — очевидный формальный заголовок."""
+        s = (text or "").strip()
+        if not s:
+            return False
+        m = _STRUCTURAL_HEADING_RE.match(s)
+        if not m:
+            return False
+        if s[-1] in "?…":
+            return False
+        matched = m.group(0).strip()
+        if matched[:1].isdigit() or re.match(r"^[IVXLC]{1,6}[.)]$", matched, re.IGNORECASE):
+            return True
+        rem = s[m.end():].strip()
+        if not rem:
+            # Отдельное «Пролог», «Эпилог», «Глава», «Часть» и т.п.
+            return True
+        first = rem[0]
+        if first.isdigit() or first.isupper() or first in ".:—–-)" or first in "\"'«":
+            return True
+        first_token = re.split(r"[\s.:—–-]", rem, maxsplit=1)[0]
+        return bool(_FORMAL_ORDINAL_RE.match(first_token))
+
+    def _is_formal_heading(self, cand: HeadingCandidate) -> bool:
+        if not self._formal_heading_text_core(cand.text):
+            return False
+        # Проверка, что это не фрагмент середины предложения.
+        if not cand.section_start and cand.before:
+            prev = cand.before.rstrip()
+            if prev:
+                last = prev[-1]
+                if (last.islower() or last in ",;:—–-(") and not self._formal_heading_text_core(prev):
+                    return False
+        return True
+
+    @staticmethod
+    def _ensure_heading_sections_valid(root) -> int:
+        """Секция только с <title> невалидна по XSD: вкладываем цепочки заголовков."""
+        def _title_only(sec) -> bool:
+            children = [c for c in sec if isinstance(c.tag, str)]
+            return bool(children) and all(_local_name(c.tag) == "title" for c in children)
+
+        fixed = 0
+        # Идём с конца: заголовок без текста вкладывает следующий собрат-раздел внутрь себя.
+        while True:
+            changed = False
+            for sec in reversed([el for el in root.iter() if _local_name(el.tag) == "section"]):
+                if not _title_only(sec):
+                    continue
+                parent = sec.getparent()
+                if parent is None:
+                    continue
+                nxt = sec.getnext()
+                while nxt is not None and _local_name(nxt.tag) != "section":
+                    nxt = nxt.getnext()
+                if nxt is not None and nxt.getparent() is parent:
+                    parent.remove(nxt)
+                    sec.append(nxt)
+                    fixed += 1
+                    changed = True
+            if not changed:
+                break
+        # Одинокий завершающий заголовок без текста: пустой блок сохраняет валидность XSD.
+        for sec in list(root.iter(f"{F}section")):
+            if _title_only(sec):
+                etree.SubElement(sec, f"{F}empty-line")
+                fixed += 1
+        return fixed
 
     def apply_headings(self, root, confirmed_ps: list) -> int:
         made = super().apply_headings(root, confirmed_ps)
         if made:
             normalize_fb2_sections(root)
+            self._ensure_heading_sections_valid(root)
         return made
 
-    @staticmethod
-    def _heading_context_info(p_el) -> tuple[bool, str]:
+    def _heading_context_info(self, p_el) -> tuple[bool, str]:
         """Возвращает (первый_в_секции, текстовая_подсказка_контекста)."""
-        prev = p_el.getprevious()
-        while prev is not None and _local_name(prev.tag) in _SEC_HEADER_TAGS:
-            prev = prev.getprevious()
-        if prev is None:
+        before, _after, section_start = self._heading_context_for(p_el)
+        if section_start:
             return True, "[НАЧАЛО РАЗДЕЛА]"
-        prev_txt = " ".join("".join(prev.itertext()).split()).strip()
-        if not prev_txt:
-            return True, "[НАЧАЛО РАЗДЕЛА]"
-        tail = prev_txt[-40:]
-        prefix = "…" if len(prev_txt) > 40 else ""
+        tail = before[-40:]
+        prefix = "…" if len(before) >= 40 else ""
         return False, f"[после: «{prefix}{tail}»]"
+
+    def _apply_heading_items(
+        self,
+        root,
+        items: list,
+        *,
+        apply_live: bool,
+        tree,
+        stats: dict | None,
+        label: str,
+        last_txt: str = "",
+    ) -> int:
+        if not (apply_live and items):
+            return 0
+        made = self.apply_headings(root, [c.el for c in items])
+        if stats is not None:
+            stats["headings_found"] += len(items)
+            stats["paragraphs_fixed"] += made
+            self._emit_event({"type": "stats", "stats": dict(stats)})
+        for c in items:
+            txt = c.text
+            self._emit_event({
+                "type": "edit",
+                "kind": "heading",
+                "summary": f"Оформлена глава «{txt[:60]}»",
+                "before": f"Обычный абзац: {txt}",
+                "after": f"Заголовок главы: {txt}",
+                "search_text": txt,
+                "chapter": txt[:80] or "Главы",
+                "p_idx": None,
+                "context_before": "",
+                "context_after": "",
+                "revertible": False,
+            })
+        if tree is not None and stats is not None:
+            self._emit_preview(
+                f"В работе: главы ({label})",
+                tree,
+                stats,
+                highlight_text=last_txt or (items[-1].text if items else ""),
+            )
+        return made
 
     def detect_headings(
         self,
@@ -1422,21 +2022,54 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         cands = self.collect_heading_candidates(root)
         if not cands:
             return []
+
+        formal_items = []
+        ai_items = []
+        seen_el = set()
+        for c in cands:
+            if c.el in seen_el:
+                continue
+            seen_el.add(c.el)
+            if self._is_formal_heading(c):
+                formal_items.append(c)
+            else:
+                ai_items.append(c)
+
+        confirmed = []
+        if formal_items:
+            for c in formal_items:
+                if c.el not in confirmed:
+                    confirmed.append(c.el)
+            self._apply_heading_items(
+                root,
+                formal_items,
+                apply_live=apply_live,
+                tree=tree,
+                stats=stats,
+                label="формальные",
+            )
+
+        # Нет кандидатов для ИИ (или ИИ недоступен) — запрос к ИИ не выполняем.
+        if not ai_items or client is None:
+            if progress_range is not None:
+                self._progress(progress_range[1])
+            return confirmed
+
         system = (
-            "Ты — строгий литературный редактор структуры книги. Среди пронумерованных абзацев выбери ТОЛЬКО "
+            "Ты — строгий литературный редактор структуры книги. Среди кандидатов выбери ТОЛЬКО "
             "настоящие структурные заголовки глав, частей, книг, прологов, эпилогов, примечаний и подглав.\n"
             "ЗАПРЕЩЕНО выбирать обычные предложения текста, авторские реплики, мысли или эмоциональные восклицания посреди повествования "
             "(например, «Кстати!», «Настоящий сталкер.», «Триумфальный поиск артефактов начинался!» — это НЕ заголовки).\n"
-            "Учитывай контекст в квадратных скобках: [НАЧАЛО РАЗДЕЛА] или [после: «...»].\n"
-            'Ответь СТРОГО JSON: {"heading_indices": [номера]}. Без другого текста.'
+            "Учитывай text, before (текст до, до 70 символов), after (текст после, до 70 символов) и section_start.\n"
+            'Ответь СТРОГО JSON: {"heading_ids": ["candidate_id", ...]}. Без другого текста.'
         )
-        confirmed = []
-        bs = max(5, min(60, int(batch_size or 25)))
-        total_batches = (len(cands) + bs - 1) // bs
+        bs = HEADING_BATCH_SIZE
+        total_batches = (len(ai_items) + bs - 1) // bs
 
-        for b_idx, start in enumerate(range(0, len(cands), bs), start=1):
+        for b_idx, start in enumerate(range(0, len(ai_items), bs), start=1):
             self._check_stop()
-            batch = cands[start:start + bs]
+            batch = ai_items[start:start + bs]
+            batch_ids = {str(start + j): c for j, c in enumerate(batch)}
             self._emit_event({
                 "type": "batch",
                 "stage_id": "headings",
@@ -1450,20 +2083,26 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._progress(p0 + (p1 - p0) * ((b_idx - 1) / max(total_batches, 1)))
 
             t_b = time.perf_counter()
-            meta_rows = []
-            lines = []
-            for i, (el, txt) in enumerate(batch):
-                is_first, ctx_hint = self._heading_context_info(el)
-                meta_rows.append((el, txt, is_first))
-                lines.append(f"{i}|{ctx_hint} {txt}")
-            listing = "\n".join(lines)
+            payload = {
+                "candidates": [
+                    {
+                        "candidate_id": cid,
+                        "text": c.text,
+                        "before": c.before,
+                        "after": c.after,
+                        "section_start": bool(c.section_start),
+                    }
+                    for cid, c in batch_ids.items()
+                ]
+            }
             data = self._ask_llm(
                 client,
                 model,
                 system,
-                f"Абзацы:\n{listing}",
+                json.dumps(payload, ensure_ascii=False),
                 stage_label=f"Главы ({b_idx}/{total_batches})",
                 no_think=fast_no_think,
+                stage_effort=_STAGE_REASONING_EFFORT["headings"],
                 max_tokens=1024 if fast_no_think else 3072,
             )
             b_dur = time.perf_counter() - t_b
@@ -1477,58 +2116,88 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             if not data:
                 continue
-            try:
-                idxs = [int(i) for i in (data.get("heading_indices") or [])]
-            except (TypeError, ValueError):
-                self.warn("Модель вернула некорректные heading_indices — батч пропущен")
+            chosen = []
+            if "heading_ids" in data:
+                raw_ids = data.get("heading_ids") or []
+                if isinstance(raw_ids, (str, int, float)):
+                    raw_ids = [raw_ids]
+                if isinstance(raw_ids, (list, tuple, set)):
+                    for raw_id in raw_ids:
+                        c = batch_ids.get(str(raw_id))
+                        if c is None:
+                            # Неизвестный candidate_id игнорируется.
+                            continue
+                        chosen.append(c)
+            elif "heading_indices" in data:
+                # Временная обратная совместимость со старым форматом ответа.
+                try:
+                    idxs = [int(i) for i in (data.get("heading_indices") or [])]
+                except (TypeError, ValueError):
+                    self.warn("Модель вернула некорректные heading_indices — батч пропущен")
+                    continue
+                for i in idxs:
+                    if 0 <= i < len(batch):
+                        chosen.append(batch[i])
+            else:
                 continue
 
             batch_confirmed = []
-            last_txt = ""
-            for i in idxs:
-                if 0 <= i < len(meta_rows):
-                    el, txt, is_first = meta_rows[i]
-                    # Пост-фильтр: отбрасываем восклицания и точки посреди раздела без структурного префикса
-                    if not _STRUCTURAL_HEADING_RE.match(txt):
-                        if (txt.endswith("!") or txt.endswith(".")) and not is_first:
-                            continue
-                    if el not in confirmed:
-                        confirmed.append(el)
-                        batch_confirmed.append((el, txt))
-                        last_txt = txt
+            for c in chosen:
+                # Пост-фильтр: отбрасываем восклицания и точки посреди раздела без структурного префикса
+                if not _STRUCTURAL_HEADING_RE.match(c.text):
+                    if (c.text.endswith("!") or c.text.endswith(".")) and not c.section_start:
+                        continue
+                if c.el in confirmed:
+                    continue
+                confirmed.append(c.el)
+                batch_confirmed.append(c)
 
             if apply_live and batch_confirmed:
-                made = self.apply_headings(root, [el for el, _ in batch_confirmed])
-                if stats is not None:
-                    stats["headings_found"] += len(batch_confirmed)
-                    stats["paragraphs_fixed"] += made
-                    self._emit_event({"type": "stats", "stats": dict(stats)})
-                for _, txt in batch_confirmed:
-                    self._emit_event({
-                        "type": "edit",
-                        "kind": "heading",
-                        "summary": f"Оформлена глава «{txt[:60]}»",
-                        "before": f"Обычный абзац: {txt}",
-                        "after": f"Заголовок главы: {txt}",
-                        "search_text": txt,
-                        "chapter": txt[:80] or "Главы",
-                        "p_idx": None,
-                        "context_before": "",
-                        "context_after": "",
-                        "revertible": False,
-                    })
-                if tree is not None and stats is not None:
-                    self._emit_preview(
-                        f"В работе: главы ({b_idx}/{total_batches})",
-                        tree,
-                        stats,
-                        highlight_text=last_txt,
-                    )
+                self._apply_heading_items(
+                    root,
+                    batch_confirmed,
+                    apply_live=True,
+                    tree=tree,
+                    stats=stats,
+                    label=f"{b_idx}/{total_batches}",
+                    last_txt=batch_confirmed[-1].text,
+                )
 
             if progress_range is not None:
                 p0, p1 = progress_range
                 self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
         return confirmed
+
+    def _collect_wrap_paragraphs(self, root) -> tuple[list[dict], list]:
+        """Собирает текстовые <p> книги в документном порядке с привязкой к XML."""
+        paras: list[dict] = []
+        elements: list = []
+        for el in root.iter():
+            if _local_name(el.tag) != "p":
+                continue
+            el_ancestors = tuple(_local_name(a.tag) for a in el.iterancestors())
+            body_name = ""
+            for anc in el.iterancestors():
+                if _local_name(anc.tag) == "body":
+                    body_name = (anc.get("name") or "").strip().lower()
+                    break
+            parent = el.getparent()
+            paras.append({
+                "index": len(paras),
+                "text": "".join(el.itertext()).strip(),
+                "chapter": get_section_title(el),
+                "parent_id": str(id(parent)) if parent is not None else "",
+                "ancestors": el_ancestors,
+                "body_name": body_name,
+                "has_nested_elements": bool(len(el)),
+                "tag": _local_name(el.tag),
+                "is_title": "title" in el_ancestors,
+                "is_list_item": "li" in el_ancestors,
+                "is_footnote": any(t in {"note", "footnote"} for t in el_ancestors),
+                "is_dialog": False,
+            })
+            elements.append(el)
+        return paras, elements
 
     def merge_ocr_pairs(
         self,
@@ -1543,136 +2212,225 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         batch_size: int = 25,
         fast_no_think: bool = True,
     ) -> int:
-        pairs = self.collect_ocr_pairs(root)
-        if not pairs:
+        """Гибридная склейка переносов: детерминированная ступень A + ИИ по спорным стыкам."""
+        paras, elements = self._collect_wrap_paragraphs(root)
+        if not paras:
+            if progress_range is not None:
+                self._progress(progress_range[1])
             return 0
-        system = (
-            "Часть абзацев была разорвана при OCR. Среди пронумерованных пар реши, "
-            "какие из них на самом деле одно предложение, разорванное надвое. "
-            'Ответь СТРОГО JSON: {"merge_pairs": [номера пар]}. Без другого текста.'
+
+        hw_stats = hw.analyze_hard_wrap(paras)
+        plan = hw.plan_hard_wrap(paras, stats=hw_stats)
+        skipped_total = (
+            plan.skipped_protected
+            + plan.skipped_empty
+            + plan.skipped_keep_hyphen
+            + plan.skipped_unknown_word
+            + plan.skipped_not_wrap
         )
-        confirmed = set()
-        merged = 0
-        bs = max(5, min(60, int(batch_size or 25)))
-        total_batches = (len(pairs) + bs - 1) // bs
+        self.info(
+            "Переносы: "
+            f"hard-wrap={'да' if hw_stats.is_hard_wrap else 'нет'}, "
+            f"детерминированных={len(plan.deterministic_decisions)}, "
+            f"спорных={len(plan.ambiguous_pairs)}, пропущено={skipped_total}",
+            detail=f"Причина: {hw_stats.reason or '—'}",
+        )
 
-        def _merge_one(a, b) -> tuple[str, str, str, str]:
-            pa, pb = a.getparent(), b.getparent()
-            if (
-                pa is None or pb is None or pa is not pb
-                or _is_protected_paragraph(a) or _is_protected_paragraph(b)
-                or any(_local_name(x.tag) in {"epigraph", "cite"} for x in a.iterancestors())
-                or any(_local_name(x.tag) in {"epigraph", "cite"} for x in b.iterancestors())
-            ):
-                return "", "", "", "Общее"
-            ch = get_section_title(a)
-            ta = "".join(a.itertext()).strip()
-            tb = "".join(b.itertext()).strip()
-            joined = f"{ta} {tb}"
-            a.text = joined
-            pb.remove(b)
-            return ta, tb, joined, ch
+        p0 = p1 = None
+        if progress_range is not None:
+            p0, p1 = progress_range
+            self._progress(p0)
 
-        for b_idx, start in enumerate(range(0, len(pairs), bs), start=1):
-            self._check_stop()
-            batch = pairs[start:start + bs]
-            self._emit_event({
-                "type": "batch",
-                "stage_id": "ocr",
-                "stage_label": "Склейка OCR",
-                "batch_idx": b_idx,
-                "batch_total": total_batches,
-                "detail": f"Проверка {len(batch)} разорванных строк…",
-            })
-            if progress_range is not None:
-                p0, p1 = progress_range
-                self._progress(p0 + (p1 - p0) * ((b_idx - 1) / max(total_batches, 1)))
+        owner = list(range(len(elements)))
 
-            t_b = time.perf_counter()
-            lines = []
-            for i, (a, b) in enumerate(batch):
-                ta = "".join(a.itertext()).strip()
-                tb = "".join(b.itertext()).strip()
-                lines.append(f"{i}|{ta}||{tb}")
-            data = self._ask_llm(
-                client,
-                model,
-                system,
-                "Пары абзацев:\n" + "\n".join(lines),
-                stage_label=f"OCR ({b_idx}/{total_batches})",
-                no_think=fast_no_think,
-                max_tokens=1024 if fast_no_think else 3072,
+        def _merge_elements(a_idx: int, b_idx: int, join: str) -> str:
+            if not (0 <= a_idx < len(owner) and 0 <= b_idx < len(owner)):
+                return ""
+            la, lb = owner[a_idx], owner[b_idx]
+            if la == lb:
+                return ""
+            left_el, right_el = elements[la], elements[lb]
+            pa, pb = left_el.getparent(), right_el.getparent()
+            if pa is None or pb is None or pa is not pb:
+                return ""
+            if len(left_el) or len(right_el):
+                return ""
+            merged_text = hw.merge_texts(left_el.text or "", right_el.text or "", join)
+            left_el.text = merged_text
+            pb.remove(right_el)
+            for i, cur in enumerate(owner):
+                if cur == lb:
+                    owner[i] = la
+            return merged_text
+
+        def _emit_merge_card(pair, decision) -> None:
+            card = hw.build_merge_card(pair, decision, hard_wrap=hw_stats.is_hard_wrap)
+            if isinstance(card, dict):
+                payload = dict(card)
+                extra = dict(payload.get("extra") or {})
+            else:
+                payload = dict(card.to_dict())
+                extra = dict(getattr(card, "extra", {}) or {})
+            before = str(payload.get("before") or "")
+            after = str(payload.get("after") or "")
+            span_b = str(payload.get("span_before") or "")
+            span_a = str(payload.get("span_after") or "")
+            snippets = pv.build_centered_edit_snippets(
+                before, after, span_before=span_b, span_after=span_a, radius=40
             )
-            b_dur = time.perf_counter() - t_b
-            self._emit_event({
-                "type": "batch_done",
-                "stage_id": "ocr",
-                "batch_idx": b_idx,
-                "batch_total": total_batches,
-                "duration": b_dur,
+            extra.update({
+                "pair_id": pair.pair_id,
+                "merge_source": decision.source,
+                "hard_wrap": bool(hw_stats.is_hard_wrap),
             })
+            payload.update({
+                "type": "edit",
+                "kind": "ocr",
+                "category": "переносы",
+                "group_key": "ocr_wrap",
+                "group_label": "Склейка переносов",
+                "decision": "accepted",
+                "confidence": "confident",
+                "before": before,
+                "after": after,
+                "span_before": span_b,
+                "span_after": span_a,
+                "p_idx": None,
+                "revertible": False,
+                "reason": decision.reason,
+                "chapter": pair.chapter,
+                "summary": payload.get("summary") or "Склейка переносов",
+                "search_text": after[:55],
+                "sentence_before": snippets["sentence_before"],
+                "sentence_after": snippets["sentence_after"],
+                "sentence_before_html": snippets["sentence_before_html"],
+                "sentence_after_html": snippets["sentence_after_html"],
+                "before_html": snippets["before_html"],
+                "after_html": snippets["after_html"],
+                "context_before": "",
+                "context_after": "",
+                "extra": extra,
+            })
+            self._emit_event(payload)
 
-            if not data:
-                continue
-            try:
-                idxs = [int(i) for i in (data.get("merge_pairs") or [])]
-            except (TypeError, ValueError):
-                self.warn("Модель вернула некорректные merge_pairs — батч пропущен")
-                continue
+        merged_total = 0
+        last_snippet = ""
 
-            batch_global = []
-            for i in idxs:
-                if 0 <= i < len(batch):
-                    g = start + i
-                    if g not in confirmed:
-                        confirmed.add(g)
-                        batch_global.append(g)
+        # Ступень A — детерминированные склейки (0 запросов ИИ).
+        if plan.deterministic_decisions:
+            det_scanned = hw.apply_merge_decisions_reverse(
+                paras, plan.deterministic_pairs, plan.deterministic_decisions
+            )
+            pair_by_id = {p.pair_id: p for p in plan.deterministic_pairs}
+            decision_by_id = {d.pair_id: d for d in plan.deterministic_decisions}
+            for applied in det_scanned:
+                self._check_stop()
+                pair = pair_by_id.get(applied.pair_id)
+                decision = decision_by_id.get(applied.pair_id)
+                if pair is None or decision is None:
+                    continue
+                actual = _merge_elements(pair.a_idx, pair.b_idx, decision.join)
+                if not actual:
+                    continue
+                merged_total += 1
+                last_snippet = actual
+                _emit_merge_card(pair, decision)
 
-            if apply_live and batch_global:
-                last_snippet = ""
-                for g in sorted(batch_global, reverse=True):
-                    a, b = pairs[g]
-                    ta, tb, joined, ch = _merge_one(a, b)
-                    if joined:
-                        merged += 1
-                        last_snippet = joined
-                        self._emit_event({
-                            "type": "edit",
-                            "kind": "ocr",
-                            "summary": f"Склеена строка «{joined[:55]}…»",
-                            "before": f"{ta}\n↵ {tb}",
-                            "after": joined,
-                            "search_text": joined[:55],
-                            "chapter": ch,
-                            "p_idx": None,
-                            "context_before": "",
-                            "context_after": "",
-                            "revertible": False,
-                        })
-                if stats is not None and merged:
-                    stats["ocr_merged"] = merged
-                    self._emit_event({"type": "stats", "stats": dict(stats)})
-                if tree is not None and stats is not None and last_snippet:
-                    self._emit_preview(
-                        f"В работе: OCR ({b_idx}/{total_batches})",
-                        tree,
-                        stats,
-                        highlight_text=last_snippet,
-                    )
+        # Ступень B — ИИ только по спорным стыкам.
+        ai_decisions: list = []
+        if plan.ambiguous_pairs and client is not None and str(model or "").strip():
+            batches = hw.build_ai_batches(plan.ambiguous_pairs, batch_size=hw.AI_BATCH_SIZE)
+            total_batches = len(batches)
+            system = (
+                "Часть абзацев была разорвана при OCR или жёстком переносе строк. "
+                "Для каждой пары реши, являются ли левый и правый фрагменты одним предложением. "
+                'Ответь СТРОГО JSON: {"results": [{"pair_id": "...", "merge": true, '
+                '"join": "space"}]}. '
+                'join: "space" — склеить через пробел, "dehyphen" — убрать дефис переноса. '
+                "Без другого текста."
+            )
+            all_pairs_by_id = {p.pair_id: p for p in plan.ambiguous_pairs}
+            for b_idx, batch in enumerate(batches, start=1):
+                self._check_stop()
+                batch_ids = [item["pair_id"] for item in batch.get("pairs", [])]
+                batch_pairs = [
+                    all_pairs_by_id[pid] for pid in batch_ids if pid in all_pairs_by_id
+                ]
+                if not batch_pairs:
+                    continue
+                self._emit_event({
+                    "type": "batch",
+                    "stage_id": "ocr",
+                    "stage_label": "Склейка переносов",
+                    "batch_idx": b_idx,
+                    "batch_total": total_batches,
+                    "detail": f"Проверка {len(batch_pairs)} спорных стыков…",
+                })
+                if p0 is not None and p1 is not None:
+                    self._progress(p0 + (p1 - p0) * ((b_idx - 1) / max(total_batches, 1)))
+                t_b = time.perf_counter()
+                data = self._ask_llm(
+                    client,
+                    model,
+                    system,
+                    json.dumps(batch, ensure_ascii=False),
+                    stage_label=f"Переносы ({b_idx}/{total_batches})",
+                    no_think=fast_no_think,
+                    stage_effort=_STAGE_REASONING_EFFORT["ocr"],
+                    max_tokens=1024 if fast_no_think else 3072,
+                )
+                b_dur = time.perf_counter() - t_b
+                self._emit_event({
+                    "type": "batch_done",
+                    "stage_id": "ocr",
+                    "batch_idx": b_idx,
+                    "batch_total": total_batches,
+                    "duration": b_dur,
+                })
+                if data is not None:
+                    ai_decisions.extend(hw.parse_ai_response(data, batch_pairs))
+                if p0 is not None and p1 is not None:
+                    self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
 
-            if progress_range is not None:
-                p0, p1 = progress_range
-                self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
+        if ai_decisions:
+            applied_ai = hw.apply_merge_decisions_reverse(
+                paras, plan.ambiguous_pairs, ai_decisions
+            )
+            pair_by_id = {p.pair_id: p for p in plan.ambiguous_pairs}
+            decision_by_id = {
+                d.pair_id: d
+                for d in ai_decisions
+                if d.action == "merge" and d.join in hw.SUPPORTED_JOINS
+            }
+            for applied in applied_ai:
+                self._check_stop()
+                pair = pair_by_id.get(applied.pair_id)
+                decision = decision_by_id.get(applied.pair_id)
+                if pair is None or decision is None:
+                    continue
+                actual = _merge_elements(pair.a_idx, pair.b_idx, decision.join)
+                if not actual:
+                    continue
+                merged_total += 1
+                last_snippet = actual
+                _emit_merge_card(pair, decision)
 
-        if not apply_live:
-            for i in sorted(confirmed, reverse=True):
-                a, b = pairs[i]
-                if _merge_one(a, b)[2]:
-                    merged += 1
+        if merged_total:
+            if stats is not None:
+                stats["ocr_merged"] = int(stats.get("ocr_merged") or 0) + merged_total
+                self._emit_event({"type": "stats", "stats": dict(stats)})
+            if tree is not None and stats is not None and last_snippet:
+                self._emit_preview(
+                    "В работе: переносы",
+                    tree,
+                    stats,
+                    highlight_text=last_snippet,
+                )
+            self.info(f"Склеено переносов строк: {merged_total}")
 
-        if merged:
-            self.info(f"Склеено OCR-разрывов строк: {merged}")
-        return merged
+        if p0 is not None and p1 is not None:
+            self._progress(p1)
+        return merged_total
 
     def fix_broken_links(self, root) -> int:
         ids = {el.get("id") for el in root.iter() if el.get("id")}
@@ -1749,6 +2507,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             user,
             stage_label="Метаданные",
             no_think=fast_no_think,
+            stage_effort=_STAGE_REASONING_EFFORT["metadata"],
             max_tokens=1024 if fast_no_think else 3072,
         )
         if not data:
@@ -1920,18 +2679,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     ) -> list[dict]:
         """Запрашивает правки для батча с дедуплицированным контекстом и json_schema."""
         parts: list[str] = []
-        if protected_names:
-            batch_low = " ".join(txt.lower() for _, txt, _ in sub_batch)
-            batch_names: list[str] = []
-            for name in protected_names:
-                stem = (name[: max(2, len(name) - 2)] if len(name) > 2 else name).lower()
-                if stem and stem in batch_low:
-                    batch_names.append(name)
-                    if len(batch_names) >= 25:
-                        break
-            if batch_names:
-                parts.append("Имена и термины книги (НЕ МЕНЯТЬ): " + ", ".join(batch_names))
-
         parts.append("Абзацы для проверки ([контекст...] только для смысла, НЕ правь их):")
         batch_p_indices = [info.get("p_idx") for _, _, info in sub_batch]
         for i, (_, txt, info) in enumerate(sub_batch):
@@ -1974,6 +2721,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             user_prompt,
             stage_label=stage_label,
             no_think=no_think,
+            stage_effort=_STAGE_REASONING_EFFORT["proofread"],
             json_schema=pg.PROOFREAD_JSON_SCHEMA,
             temperature=0.0,
             max_attempts=2,
@@ -2060,16 +2808,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             user,
             stage_label="Проверка правки",
             no_think=no_think,
+            stage_effort=_STAGE_REASONING_EFFORT["verify"],
             json_schema=pg.PROOFREAD_VERIFY_JSON_SCHEMA,
             temperature=0.0,
             max_attempts=2,
             max_tokens=256 if no_think else 1024,
         )
-        if not isinstance(res, dict):
-            return True
-        if "allow" in res:
-            return bool(res.get("allow"))
-        return True
+        # Отсутствующий/некорректный ответ не должен автоматически принимать спорную правку.
+        if not isinstance(res, dict) or "allow" not in res:
+            return False
+        return bool(res.get("allow"))
 
     def _verify_review_edits_batch_with_llm(
         self,
@@ -2078,14 +2826,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         items: list[tuple[str, dict]],
         *,
         no_think: bool = True,
+        batch_size: int = VERIFY_EDIT_BATCH_SIZE,
     ) -> list[bool]:
-        """Проверяет пачку сомнительных правок ОДНИМ запросом; при нестандартном ответе — фолбэк по одной."""
+        """Пакетная (по 40) проверка спорных правок; невалидный пакет — поэлементный фолбэк."""
         if not items:
             return []
+        if client is None:
+            return [False] * len(items)
         if len(items) == 1:
             para, ed = items[0]
             return [self._verify_review_edit_with_llm(client, model, para, ed, no_think=no_think)]
 
+        chunk_sz = max(1, int(batch_size or VERIFY_EDIT_BATCH_SIZE))
         system = (
             "Ты — строгий главный редактор. Проверь предложенные правки (id 0..N).\n"
             "Отвечай allow: false, если меняется падеж, число, род, время, имя собственное, "
@@ -2093,49 +2845,88 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "опечатка или ошибка пунктуации.\n"
             'Ответь СТРОГО JSON {"results": [{"id": int, "allow": bool, "reason": str}]}.'
         )
-        rows: list[str] = []
-        for idx, (para, ed) in enumerate(items):
-            sp_b = str(ed.get("before") or "")
-            sp_a = str(ed.get("after") or "")
-            prop = para.replace(sp_b, sp_a, 1) if sp_b and para.count(sp_b) == 1 else para
-            sent_b = pg.extract_changed_sentence(para, prop, sp_b, sp_a)[0][:240]
-            rows.append(
-                f"{idx}|({ed.get('category', '')}) «{sp_b}» → «{sp_a}» | Контекст: {sent_b}"
+
+        def _verify_chunk(chunk_items: list[tuple[str, dict]]) -> list[bool]:
+            rows: list[str] = []
+            for idx, (para, ed) in enumerate(chunk_items):
+                sp_b = str(ed.get("before") or "")
+                sp_a = str(ed.get("after") or "")
+                prop = para.replace(sp_b, sp_a, 1) if sp_b and para.count(sp_b) == 1 else para
+                sent_b = pg.extract_changed_sentence(para, prop, sp_b, sp_a)[0][:240]
+                rows.append(
+                    f"{idx}|({ed.get('category', '')}) «{sp_b}» → «{sp_a}» | Контекст: {sent_b}"
+                )
+            self._emit_event({
+                "type": "ai_phase",
+                "phase": "verify",
+                "stage": f"Проверка правок ({len(chunk_items)})",
+                "detail": f"Перепроверяю спорные правки ({len(chunk_items)})…",
+            })
+            res = self._ask_llm(
+                client,
+                model,
+                system,
+                "\n".join(rows),
+                stage_label=f"Проверка правок ({len(chunk_items)})",
+                no_think=no_think,
+                stage_effort=_STAGE_REASONING_EFFORT["verify"],
+                json_schema=pg.PROOFREAD_VERIFY_BATCH_JSON_SCHEMA,
+                temperature=0.0,
+                max_attempts=2,
+                max_tokens=(
+                    max(256, min(1200, len(chunk_items) * 80 + 128))
+                    if no_think
+                    else 2048
+                ),
             )
-        self._emit_event({
-            "type": "ai_phase",
-            "phase": "verify",
-            "stage": f"Проверка правок ({len(items)})",
-            "detail": f"Перепроверяю спорные правки ({len(items)})…",
-        })
-        res = self._ask_llm(
-            client,
-            model,
-            system,
-            "\n".join(rows),
-            stage_label=f"Проверка правок ({len(items)})",
-            no_think=no_think,
-            json_schema=pg.PROOFREAD_VERIFY_BATCH_JSON_SCHEMA,
-            temperature=0.0,
-            max_attempts=2,
-            max_tokens=max(256, min(1200, len(items) * 80 + 128)) if no_think else 2048,
-        )
-        if isinstance(res, dict) and isinstance(res.get("results"), list):
-            decisions = [True] * len(items)
-            for row in res["results"]:
-                if not isinstance(row, dict):
-                    continue
-                try:
-                    rid = int(row.get("id"))
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= rid < len(items) and "allow" in row:
-                    decisions[rid] = bool(row.get("allow"))
+            decisions = [False] * len(chunk_items)
+            known_ids: set[int] = set()
+            if isinstance(res, dict) and isinstance(res.get("results"), list):
+                for row in res["results"]:
+                    if not isinstance(row, dict):
+                        continue
+                    try:
+                        rid = int(row.get("id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= rid < len(chunk_items) and "allow" in row:
+                        decisions[rid] = bool(row.get("allow"))
+                        known_ids.add(rid)
+            # Отсутствующие/некорректные элементы пакета — фолбэк по одной правке
+            # (невалидный ответ фолбэка трактуется как отказ, не как принятие).
+            if len(known_ids) < len(chunk_items):
+                for i, (para, ed) in enumerate(chunk_items):
+                    if i in known_ids:
+                        continue
+                    decisions[i] = bool(
+                        self._verify_review_edit_with_llm(
+                            client, model, para, ed, no_think=no_think
+                        )
+                    )
             return decisions
-        return [
-            self._verify_review_edit_with_llm(client, model, para, ed, no_think=no_think)
-            for para, ed in items
-        ]
+
+        chunks = [items[i:i + chunk_sz] for i in range(0, len(items), chunk_sz)]
+        worker_count = max(1, int(getattr(self, "_effective_concurrency", 1) or 1))
+        chunk_results: list[list[bool]] = []
+        if len(chunks) == 1 or worker_count <= 1:
+            for chunk in chunks:
+                self._check_stop()
+                chunk_results.append(_verify_chunk(chunk))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(len(chunks), worker_count)
+            ) as pool:
+                futs = [pool.submit(_verify_chunk, chunk) for chunk in chunks]
+                try:
+                    chunk_results = [fut.result() for fut in futs]
+                except Exception:
+                    for fut in futs:
+                        fut.cancel()
+                    raise
+        out: list[bool] = []
+        for part in chunk_results:
+            out.extend(part)
+        return out
 
     @staticmethod
     def _build_arbiter_context(para: str, before: str, radius: int = 75) -> str:
@@ -2164,7 +2955,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         if not items or client is None:
             return [("review", str(it.get("reason") or "")) for it in (items or [])]
 
-        chunk_sz = max(10, min(50, int(batch_size or 45)))
+        chunk_sz = max(10, min(50, int(batch_size or ARBITER_BATCH_SIZE)))
         system = (
             "Ты — главный редактор (ИИ-арбитр) художественных книг на русском языке.\n"
             "Для каждой предложенной правки id вынеси точное решение:\n"
@@ -2175,11 +2966,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         )
         out: list[tuple[str, str]] = [("review", str(it.get("reason") or "")) for it in items]
         total = len(items)
+        chunk_descs = [
+            (start, items[start:min(total, start + chunk_sz)])
+            for start in range(0, total, chunk_sz)
+        ]
 
-        for start in range(0, total, chunk_sz):
-            self._check_stop()
-            end = min(total, start + chunk_sz)
-            chunk = items[start:end]
+        def _run_arbiter_chunk(desc):
+            start, chunk = desc
+            end = start + len(chunk)
             rows: list[str] = []
             for local_id, it in enumerate(chunk):
                 ctx = self._build_arbiter_context(
@@ -2203,15 +2997,37 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "\n".join(rows),
                 stage_label=f"ИИ-арбитр ({start + 1}–{end}/{total})",
                 no_think=bool(no_think),
+                stage_effort=_STAGE_REASONING_EFFORT["arbiter"],
                 json_schema=pg.PROOFREAD_ARBITER_JSON_SCHEMA,
                 temperature=0.0,
                 max_attempts=2,
                 max_tokens=max(512, min(2400, len(chunk) * 32 + 160)),
             )
-            parsed = pg.parse_arbiter_response(res, len(chunk))
+            return start, pg.parse_arbiter_response(res, len(chunk))
+
+        worker_count = max(1, int(getattr(self, "_effective_concurrency", 1) or 1))
+        parsed_chunks: list[tuple[int, dict]] = []
+        if len(chunk_descs) == 1 or worker_count <= 1:
+            for desc in chunk_descs:
+                self._check_stop()
+                parsed_chunks.append(_run_arbiter_chunk(desc))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(len(chunk_descs), worker_count)
+            ) as pool:
+                futs = [pool.submit(_run_arbiter_chunk, desc) for desc in chunk_descs]
+                try:
+                    parsed_chunks = [fut.result() for fut in futs]
+                except Exception:
+                    for fut in futs:
+                        fut.cancel()
+                    raise
+        for start, parsed in parsed_chunks:
+            chunk = items[start:min(total, start + chunk_sz)]
             for local_id, (dec, arb_reason) in parsed.items():
-                fallback_r = str(chunk[local_id].get("reason") or "")
-                out[start + local_id] = (dec, arb_reason or fallback_r)
+                if 0 <= local_id < len(chunk):
+                    fallback_r = str(chunk[local_id].get("reason") or "")
+                    out[start + local_id] = (dec, arb_reason or fallback_r)
 
         return out
 
@@ -2225,7 +3041,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         tree=None,
         stats: dict | None = None,
         progress_range: tuple[float, float] | None = None,
-        batch_size: int = 25,
+        batch_size: int = 0,
+        batch_char_budget: int = 0,
+        max_paragraphs: int = 0,
+        ai_concurrency: int = 0,
         proofread_mode: str = "smart",
         fast_no_think: bool = True,
         source_path: Path | None = None,
@@ -2245,7 +3064,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
         self._proofread_checkpoint_payload = None
-        workers = max(1, min(4, int(concurrency or 1)))
+        client_base_url = str(getattr(client, "base_url", "") or "").strip() if client is not None else ""
+        self._configure_runtime(
+            model,
+            base_url=client_base_url or self._active_base_url,
+            provider_id=self._active_provider_id,
+            char_budget=batch_char_budget,
+            max_paragraphs=max_paragraphs,
+            batch_size=batch_size,
+            ai_concurrency=ai_concurrency,
+            concurrency=concurrency,
+        )
+        workers = max(1, int(self._effective_concurrency or 1))
         preset_sig = preset_sig_override or make_checkpoint_preset_sig(
             mode,
             batch_size,
@@ -2472,21 +3302,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         else:
             cands = all_cands
 
-        max_per_batch = max(10, min(60, int(batch_size or 25)))
-        max_chars = max(8000, max_per_batch * 320)
-        batches: list[list[tuple[etree._Element, str, dict]]] = []
-        cur_batch: list[tuple[etree._Element, str, dict]] = []
-        cur_len = 0
-        for item in cands:
-            ln = len(item[1])
-            if cur_batch and (len(cur_batch) >= max_per_batch or cur_len + ln > max_chars):
-                batches.append(cur_batch)
-                cur_batch = []
-                cur_len = 0
-            cur_batch.append(item)
-            cur_len += ln
-        if cur_batch:
-            batches.append(cur_batch)
+        policy_now = self._runtime_policy or self._resolve_stage_policy(model)
+        batches: list[list[tuple[etree._Element, str, dict]]] = pack_paragraphs_by_budget(
+            cands,
+            char_budget=int(policy_now.char_budget or 0),
+            max_paragraphs=int(policy_now.max_paragraphs or 0),
+        )
 
         system = (
             "Ты — очень осторожный корректор художественных книг на русском языке.\n"
@@ -2516,6 +3337,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "Ответь СТРОГО JSON {\"edits\": [{\"paragraph_id\": int, \"before\": str, \"after\": str, "
             "\"category\": str, \"reason\": str, \"confidence\": str}]} без дополнительного текста."
         )
+        # Автословарь фиксируется снимком на этап и попадает в единый system-префикс
+        # (побайтово одинаковый для всех батчей); live-фильтры/guard работают отдельно.
+        auto_dict_block = build_auto_dictionary_system_block(book_proper_nouns)
+        if auto_dict_block:
+            system = f"{system.rstrip()}\n\n{auto_dict_block}"
 
         total_batches = len(batches)
         total_paras = sum(len(b) for b in batches)
@@ -2714,9 +3540,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             )
 
         b_cursor = completed_batches + 1
+        warmed_up = False  # первый реальный батч этапа — последовательно, до запуска пула
         while b_cursor <= total_batches:
             _refresh_auto_dictionary_filter()
-            chunk_ids = list(range(b_cursor, min(total_batches + 1, b_cursor + workers)))
+            step = 1 if (workers > 1 and not warmed_up) else workers
+            chunk_ids = list(range(b_cursor, min(total_batches + 1, b_cursor + step)))
             b_cursor += len(chunk_ids)
             self._check_stop()
 
@@ -2972,6 +3800,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     p0, p1 = progress_range
                     self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
 
+            if not warmed_up:
+                warmed_up = True
+
         if deferred_pending:
             # Финальный чекпоинт должен содержать только ещё не решённые правки,
             # а не все исходные pending-записи до арбитража.
@@ -3121,7 +3952,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         model,
         save_mode,
         timeout: float = 120.0,
-        batch_size: int = 25,
+        batch_size: int = 0,
+        batch_char_budget: int = 0,
+        max_paragraphs: int = 0,
+        ai_concurrency: int = 0,
         fast_no_think: bool = True,
         proofread_mode: str = "smart",
         checkpoint_dir: Path | None = None,
@@ -3147,6 +3981,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         eff_pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
         self._active_base_url = str(base_url or "").strip()
         self._active_provider_id = eff_pid
+        self._configure_runtime(
+            model,
+            base_url=self._active_base_url,
+            provider_id=eff_pid,
+            char_budget=batch_char_budget,
+            max_paragraphs=max_paragraphs,
+            batch_size=batch_size,
+            ai_concurrency=ai_concurrency,
+            concurrency=concurrency,
+        )
         is_openrouter = (
             eff_pid == "openrouter"
             or aip.detect_reasoning_provider_kind(base_url, eff_pid) == "openrouter"
@@ -3319,6 +4163,19 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             except Exception:
                 pass
 
+        if ai_proofread:
+            _ocr_range = (0.06, 0.12)
+            _headings_range = (0.12, 0.16)
+            _metadata_end = 0.18
+            _proof_range = (0.18, 0.98)
+            _save_start = 0.98
+        else:
+            _ocr_range = (0.30, 0.60)
+            _headings_range = (0.60, 0.80)
+            _metadata_end = 0.90
+            _proof_range = None
+            _save_start = 0.90
+
         self.server_ok = None
         self.auth_error = False
         try:
@@ -3355,6 +4212,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     self.extract_binaries(root)
                 self._emit_event({"type": "stage", "stage_id": "encoding", "state": "done"})
                 _save_prelim_checkpoint("encoding")
+            self._progress(0.02 if ai_proofread else 0.05)
 
             if "structure" in resume_skip:
                 self._emit_event({
@@ -3369,7 +4227,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     self.deterministic_pass(
                         root,
                         stats,
-                        progress_range=(0.02, 0.05) if ai_proofread else (0.02, 0.30),
+                        progress_range=(0.02, 0.052) if ai_proofread else (0.05, 0.28),
                     )
                     normalize_fb2_sections(root)
                     if stats["paragraphs_fixed"] > 0:
@@ -3394,7 +4252,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 _save_prelim_checkpoint("structure")
             else:
                 self._emit_event({"type": "stage", "stage_id": "structure", "state": "skipped"})
-            self._progress(0.06 if ai_proofread else 0.35)
+            self._progress(0.06 if ai_proofread else 0.30)
 
             client = None
             ai_alive = bool(use_ai and model.strip())
@@ -3441,23 +4299,30 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             if ai_alive and client is not None:
                 try:
-                    if ai_metadata:
-                        if "metadata" in resume_skip:
+                    if ai_ocr:
+                        if "ocr" in resume_skip:
                             self._emit_event({
-                                "type": "stage", "stage_id": "metadata",
+                                "type": "stage", "stage_id": "ocr",
                                 "state": "done", "resumed": True,
                             })
-                            self._progress(0.08 if ai_proofread else 0.48)
                         else:
-                            self._emit_event({"type": "stage", "stage_id": "metadata", "state": "active"})
-                            stats["metadata_restored"] += self.restore_metadata(root, client, model, fast_no_think=fast_no_think)
-                            self._emit_event({"type": "stats", "stats": dict(stats)})
-                            self._emit_preview("В работе: метаданные", tree, stats)
-                            self._emit_event({"type": "stage", "stage_id": "metadata", "state": "done"})
-                            self._progress(0.08 if ai_proofread else 0.48)
-                            _save_prelim_checkpoint("metadata")
+                            self._emit_event({"type": "stage", "stage_id": "ocr", "state": "active"})
+                            self.merge_ocr_pairs(
+                                root,
+                                client,
+                                model,
+                                apply_live=True,
+                                tree=tree,
+                                stats=stats,
+                                progress_range=_ocr_range,
+                                batch_size=batch_size,
+                                fast_no_think=fast_no_think,
+                            )
+                            self._emit_event({"type": "stage", "stage_id": "ocr", "state": "done"})
+                            _save_prelim_checkpoint("ocr")
                     else:
-                        self._emit_event({"type": "stage", "stage_id": "metadata", "state": "skipped"})
+                        self._emit_event({"type": "stage", "stage_id": "ocr", "state": "skipped"})
+                    self._progress(_ocr_range[1])
 
                     if ai_headings:
                         if "headings" in resume_skip:
@@ -3474,7 +4339,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                                 apply_live=True,
                                 tree=tree,
                                 stats=stats,
-                                progress_range=(0.08, 0.12) if ai_proofread else (0.48, 0.74),
+                                progress_range=_headings_range,
                                 batch_size=batch_size,
                                 fast_no_think=fast_no_think,
                             )
@@ -3482,30 +4347,24 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             _save_prelim_checkpoint("headings")
                     else:
                         self._emit_event({"type": "stage", "stage_id": "headings", "state": "skipped"})
+                    self._progress(_headings_range[1])
 
-                    if ai_ocr:
-                        if "ocr" in resume_skip:
+                    if ai_metadata:
+                        if "metadata" in resume_skip:
                             self._emit_event({
-                                "type": "stage", "stage_id": "ocr",
+                                "type": "stage", "stage_id": "metadata",
                                 "state": "done", "resumed": True,
                             })
                         else:
-                            self._emit_event({"type": "stage", "stage_id": "ocr", "state": "active"})
-                            self.merge_ocr_pairs(
-                                root,
-                                client,
-                                model,
-                                apply_live=True,
-                                tree=tree,
-                                stats=stats,
-                                progress_range=(0.12, 0.15) if ai_proofread else (0.74, 0.94),
-                                batch_size=batch_size,
-                                fast_no_think=fast_no_think,
-                            )
-                            self._emit_event({"type": "stage", "stage_id": "ocr", "state": "done"})
-                            _save_prelim_checkpoint("ocr")
+                            self._emit_event({"type": "stage", "stage_id": "metadata", "state": "active"})
+                            stats["metadata_restored"] += self.restore_metadata(root, client, model, fast_no_think=fast_no_think)
+                            self._emit_event({"type": "stats", "stats": dict(stats)})
+                            self._emit_preview("В работе: метаданные", tree, stats)
+                            self._emit_event({"type": "stage", "stage_id": "metadata", "state": "done"})
+                            _save_prelim_checkpoint("metadata")
                     else:
-                        self._emit_event({"type": "stage", "stage_id": "ocr", "state": "skipped"})
+                        self._emit_event({"type": "stage", "stage_id": "metadata", "state": "skipped"})
+                    self._progress(_metadata_end)
 
                     if ai_proofread:
                         self._emit_event({"type": "stage", "stage_id": "proofread", "state": "active"})
@@ -3516,8 +4375,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             apply_live=True,
                             tree=tree,
                             stats=stats,
-                            progress_range=(0.15, 0.98),
+                            progress_range=_proof_range,
                             batch_size=batch_size,
+                            batch_char_budget=batch_char_budget,
+                            max_paragraphs=max_paragraphs,
+                            ai_concurrency=ai_concurrency,
                             proofread_mode=proofread_mode,
                             fast_no_think=fast_no_think,
                             source_path=path,
@@ -3544,6 +4406,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         self._emit_event({"type": "stage", "stage_id": "proofread", "state": "done"})
                     else:
                         self._emit_event({"type": "stage", "stage_id": "proofread", "state": "skipped"})
+                    self._progress(0.98 if ai_proofread else 0.90)
                 except core.AuthFailed as e:
                     self.server_ok = False
                     self.auth_error = True
@@ -3554,9 +4417,32 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     self.warn(f"Связь с ИИ потеряна — завершаю в режиме lxml ({e})")
                     self._emit_event({"type": "ai_degraded", "reason": "offline", "message": f"Связь с ИИ прервалась (проверьте таймаут): {e}"})
             else:
-                for sid in ("metadata", "headings", "ocr", "proofread"):
+                for sid in ("ocr", "headings", "metadata", "proofread"):
+                    if sid == "headings" and ai_headings:
+                        # Офлайн-режим: формальные заголовки определяются детерминированно, без ИИ.
+                        self._emit_event({"type": "stage", "stage_id": "headings", "state": "active"})
+                        self.detect_headings(
+                            root,
+                            None,
+                            "",
+                            apply_live=True,
+                            tree=tree,
+                            stats=stats,
+                            progress_range=_headings_range,
+                        )
+                        self._emit_event({"type": "stage", "stage_id": "headings", "state": "done"})
+                        self._progress(_headings_range[1])
+                        continue
                     self._emit_event({"type": "stage", "stage_id": sid, "state": "skipped"})
+                    if sid == "ocr":
+                        self._progress(_ocr_range[1])
+                    elif sid == "headings":
+                        self._progress(_headings_range[1])
+                    elif sid == "metadata":
+                        self._progress(_metadata_end)
+                self._progress(0.98 if ai_proofread else 0.90)
 
+            self._progress(_save_start)
             self._emit_event({"type": "stage", "stage_id": "save", "state": "active"})
             normalize_fb2_sections(root)
             self.restore_binaries()
@@ -3666,6 +4552,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         finally:
             self._collect_offline_edits = False
             self._checkpoint_runtime_active = False
+            self.close()
             stats["ai_usage"] = self.get_usage_snapshot()
             stats["elapsed_sec"] = round(max(0.0, time.monotonic() - t_pipeline_start), 1)
             stats["finished_at"] = time.time()
@@ -3697,7 +4584,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         model: str = "",
         save_mode: str = "sidecar",
         timeout: float = 120.0,
-        batch_size: int = 25,
+        batch_size: int = 0,
+        batch_char_budget: int = 0,
+        max_paragraphs: int = 0,
+        ai_concurrency: int = 0,
         fast_no_think: bool = True,
         proofread_mode: str = "smart",
         checkpoint_dir: Path | None = None,
@@ -3863,6 +4753,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             save_mode=save_mode,
             timeout=timeout,
             batch_size=batch_size,
+            batch_char_budget=batch_char_budget,
+            max_paragraphs=max_paragraphs,
+            ai_concurrency=ai_concurrency,
             fast_no_think=fast_no_think,
             proofread_mode=proofread_mode,
             checkpoint_dir=checkpoint_dir,

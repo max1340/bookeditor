@@ -26,6 +26,32 @@ _WIN_RESERVED_NAMES = frozenset({
     *(f"LPT{i}" for i in range(1, 10)),
 })
 
+# Плейсхолдеры, которые в метаданных означают отсутствие автора.
+_AUTHOR_PLACEHOLDERS = frozenset({
+    "",
+    "unknown",
+    "неизвестен",
+    "неизвестно",
+    "неизвестный автор",
+    "n/a",
+    "none",
+    "-",
+})
+_AUTHOR_DISPLAY_FALLBACK = "Без автора"
+
+
+def normalize_author_display(author) -> str:
+    """Возвращает человекочитаемое имя автора для показа в UI.
+
+    Пустые значения и типичные плейсхолдеры (``unknown``, ``Неизвестный автор``,
+    ``n/a`` и т.п., без учёта регистра) заменяются на «Без автора».
+    Сырое поле ``author`` не изменяется: оно используется для путей и поиска.
+    """
+    text = str(author or "").strip()
+    if _WHITESPACE_RE.sub(" ", text).strip().casefold() in _AUTHOR_PLACEHOLDERS:
+        return _AUTHOR_DISPLAY_FALLBACK
+    return text
+
 
 def normalize_library_timestamp_ms(value, *, default: int | None = None) -> int | None:
     """Приводит время записи библиотеки к Unix-миллисекундам.
@@ -187,6 +213,7 @@ class LibraryStore:
         checkpoint_pct_fn: Callable[[Path], int | None] | None = None,
     ) -> dict:
         out = _normalize_entry_timestamps(entry)
+        out["author_display"] = normalize_author_display(out.get("author"))
         src_s = str(out.get("source_path") or "")
         out_s = str(out.get("output_path") or "")
         bak_s = str(out.get("backup_path") or "")
@@ -253,6 +280,7 @@ class LibraryStore:
             raise ValueError("Library entry requires non-empty id")
         now_ms = int(time.time() * 1000)
         rec = dict(entry)
+        rec["author_display"] = normalize_author_display(rec.get("author"))
         rec["updated_at"] = normalize_library_timestamp_ms(rec.get("updated_at"), default=now_ms)
         rec["created_at"] = normalize_library_timestamp_ms(
             rec.get("created_at"), default=rec["updated_at"]

@@ -389,3 +389,155 @@ def build_unified_diff(
         else:
             tagged.append((line, "diff_ctx"))
     return tagged, added, removed
+
+
+# ---------------------------------------------------------------------------
+# Центрированные сниппеты «Было → Стало» вокруг точки правки
+# ---------------------------------------------------------------------------
+
+SNIPPET_RADIUS_DEFAULT = 40
+SNIPPET_RADIUS_MIN = 35
+SNIPPET_RADIUS_MAX = 45
+SNIPPET_ELLIPSIS = "…"
+SNIPPET_BREAK_MARKER = "↵"
+
+
+def _clamp_snippet_radius(radius) -> int:
+    try:
+        value = int(radius)
+    except (TypeError, ValueError):
+        value = SNIPPET_RADIUS_DEFAULT
+    return max(SNIPPET_RADIUS_MIN, min(SNIPPET_RADIUS_MAX, value))
+
+
+def _common_prefix_length(a: str, b: str) -> int:
+    limit = min(len(a), len(b))
+    idx = 0
+    while idx < limit and a[idx] == b[idx]:
+        idx += 1
+    return idx
+
+
+def _centered_text_window(text: str, center: int, radius: int) -> str:
+    if not text:
+        return ""
+    center = max(0, min(int(center), len(text)))
+    start = max(0, center - radius)
+    end = min(len(text), center + radius)
+    prefix = SNIPPET_ELLIPSIS if start > 0 else ""
+    suffix = SNIPPET_ELLIPSIS if end < len(text) else ""
+    return f"{prefix}{text[start:end]}{suffix}"
+
+
+def _build_merge_snippets(
+    before: str,
+    break_nl: int,
+    radius: int,
+    span_after: str,
+) -> tuple[str, str]:
+    left_raw = before[:break_nl].rstrip()
+    right_raw = before[break_nl + 1:].lstrip()
+    dehyphen = left_raw.endswith("-") and not str(span_after or "").strip()
+
+    left_tail = left_raw[-radius:] if len(left_raw) > radius else left_raw
+    right_head = right_raw[:radius] if len(right_raw) > radius else right_raw
+    left_ell = SNIPPET_ELLIPSIS if len(left_raw) > radius else ""
+    right_ell = SNIPPET_ELLIPSIS if len(right_raw) > radius else ""
+
+    before_snip = (
+        f"{left_ell}{left_tail}{SNIPPET_BREAK_MARKER}{right_head}{right_ell}"
+    )
+    if dehyphen:
+        merged_left = left_tail[:-1].rstrip() if left_tail.endswith("-") else left_tail
+        after_snip = f"{left_ell}{merged_left}{right_head}{right_ell}"
+    else:
+        after_snip = f"{left_ell}{left_tail} {right_head}{right_ell}"
+    return before_snip, after_snip
+
+
+def build_centered_edit_snippets(
+    before: str,
+    after: str,
+    span_before: str = "",
+    span_after: str = "",
+    radius: int = SNIPPET_RADIUS_DEFAULT,
+) -> dict[str, str]:
+    """Строит сниппеты «Было → Стало», центрированные вокруг точки правки.
+
+    Радиус (символов до и после центра) нормализуется в диапазон 35–45.
+    Края обрезки обозначаются многоточием ``…``.
+
+    Для склейки переносов (``span_before`` содержит перевод строки ``\\n``):
+
+    * ``before`` — хвост слева + маркер переноса ``↵`` + начало справа;
+    * ``after`` — те же фрагменты, склеенные через пробел, либо без дефиса
+      (перенос через дефис определяется по ``-`` перед разрывом и пустому
+      ``span_after``).
+
+    Для остальных правок сниппет — окно ``±radius`` вокруг центра
+    ``span_before``/``span_after``; если спаны пусты или не найдены,
+    центром считается первая различающаяся позиция ``before``/``after``.
+
+    HTML-поля безопасно экранируются через
+    :func:`app.core.formats.fb2.render_inline_word_diff` (импорт локальный,
+    чтобы избежать круговой зависимости модулей).
+
+    Возвращает dict с ключами ``before``, ``after``, ``before_html``,
+    ``after_html``, а также их алиасами для EditItem:
+    ``sentence_before``, ``sentence_after``, ``sentence_before_html``,
+    ``sentence_after_html``.
+    """
+    before_text = "" if before is None else str(before)
+    after_text = "" if after is None else str(after)
+    span_b = "" if span_before is None else str(span_before)
+    span_a = "" if span_after is None else str(span_after)
+    ctx = _clamp_snippet_radius(radius)
+
+    break_nl: int | None = None
+    if "\n" in span_b:
+        found = before_text.find(span_b)
+        if found >= 0:
+            break_nl = found + span_b.index("\n")
+        else:
+            fallback_nl = before_text.find("\n")
+            if fallback_nl >= 0:
+                break_nl = fallback_nl
+
+    if break_nl is not None:
+        before_snip, after_snip = _build_merge_snippets(
+            before_text, break_nl, ctx, span_a
+        )
+    else:
+        prefix = _common_prefix_length(before_text, after_text)
+        center_b: int | None = None
+        if span_b:
+            found_b = before_text.find(span_b)
+            if found_b >= 0:
+                center_b = found_b + len(span_b) // 2
+        if center_b is None:
+            center_b = min(prefix, len(before_text))
+
+        center_a: int | None = None
+        if span_a:
+            found_a = after_text.find(span_a)
+            if found_a >= 0:
+                center_a = found_a + len(span_a) // 2
+        if center_a is None:
+            center_a = min(prefix, len(after_text))
+
+        before_snip = _centered_text_window(before_text, center_b, ctx)
+        after_snip = _centered_text_window(after_text, center_a, ctx)
+
+    from .fb2 import render_inline_word_diff
+
+    before_html, after_html = render_inline_word_diff(before_snip, after_snip)
+    return {
+        "before": before_snip,
+        "after": after_snip,
+        "before_html": before_html,
+        "after_html": after_html,
+        "sentence_before": before_snip,
+        "sentence_after": after_snip,
+        "sentence_before_html": before_html,
+        "sentence_after_html": after_html,
+    }

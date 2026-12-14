@@ -90,13 +90,17 @@ class JobConfig:
     save_mode: str = "library"
     checkpoint_action: str = "resume"
     proofread_mode: str = "smart"
-    batch_size: int = 25
+    batch_size: int = 0            # 0 = авто-предел абзацев; иначе 0…120
+    batch_char_budget: int = 0     # 0 = авто по провайдеру; иначе 1000…20000
+    max_paragraphs: int = 0        # 0 = авто по провайдеру
     timeout: float = 120.0
     custom_dictionary: list[str] = field(default_factory=list)
     verify_review_edits: bool = True
     ai_arbiter_enabled: bool = True
     concurrency: int = 1
+    ai_concurrency: int = 0        # 0 = авто по провайдеру; иначе 0…16
     force_lxml: bool = False
+    settings_version: int = 2
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod

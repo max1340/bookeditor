@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeDateMs, pluralRu } from "./utils.js";
+import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { api } from "./api.js";
 import { applyCompletedStages, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
@@ -136,16 +136,11 @@ export async function pickLibraryDir() {
   }
 }
 
-export function normalizeLibraryAuthor(author) {
-  const clean = String(author || "").trim();
-  if (!clean || /^(unknown|неизвестен|неизвестно|n\/a)$/i.test(clean)) return "Без автора";
-  return clean;
-}
-
 export function renderLibraryCardHtml(e) {
+  const authorDisplay = normalizeAuthorDisplay(e.author_display || e.author);
   const coverHtml = e.cover_url
     ? `<img src="${escapeHtml(e.cover_url)}" alt="">`
-    : `<span>${escapeHtml(computeBookInitials(e.title, e.author, e.source_path))}</span>${e.ext ? `<span class="lib-cover-ext">${escapeHtml(String(e.ext).toUpperCase())}</span>` : ""}`;
+    : `<span>${escapeHtml(computeBookInitials(e.title, authorDisplay, e.source_path))}</span>${e.ext ? `<span class="lib-cover-ext">${escapeHtml(String(e.ext).toUpperCase())}</span>` : ""}`;
   const metaParts = [
     String(e.ext || "").toUpperCase(),
     formatFileSize(e.size_bytes),
@@ -210,9 +205,9 @@ export function renderLibraryCardHtml(e) {
     mainLabel = "К ходу работы";
   } else if (isPaused) {
     mainAction = "resume";
-    mainLabel = `Продолжить · ${pct}%`;
+    mainLabel = "Продолжить";
     secondaryAction = "open";
-    secondaryLabel = "Открыть правки";
+    secondaryLabel = "Правки";
   }
 
   const removeTitle = isProcessing
@@ -222,6 +217,7 @@ export function renderLibraryCardHtml(e) {
   const secondaryBtn = secondaryAction
     ? `<button class="btn btn-secondary btn-xs btn-lib-secondary" type="button" data-lib-action="${secondaryAction}" aria-label="${escapeHtml(secondaryLabel)}">${escapeHtml(secondaryLabel)}</button>`
     : "";
+  const folderLabel = isPaused ? "Папка" : "Папка книги";
 
   return `
     <article class="lib-card${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
@@ -232,20 +228,20 @@ export function renderLibraryCardHtml(e) {
           <div class="lib-card-meta">${escapeHtml(metaParts.join(" · "))}</div>
           <div class="lib-card-badges">${badges.join("")}</div>
         </div>
+        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove"${removeDisabled} aria-label="Убрать книгу с полки" title="${escapeHtml(removeTitle)}">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
       </div>
       <div class="lib-card-actions${isPaused ? " is-paused" : ""}">
         <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}">${escapeHtml(mainLabel)}</button>
         ${secondaryBtn}
-        <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">Папка книги</button>
+        <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">${escapeHtml(folderLabel)}</button>
         <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги" aria-label="Открыть файл книги">Файл</button>
         <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки книги" title="Статистика обработки книги">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
-          </svg>
-        </button>
-        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove"${removeDisabled} aria-label="Убрать книгу с полки" title="${escapeHtml(removeTitle)}">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
         </button>
       </div>
@@ -305,7 +301,7 @@ export function renderLibraryShelf() {
     if (state.libFilter === "stopped" && e.status === "done") return false;
     if (state.libFilter === "review" && Number(e.pending_review_count || 0) <= 0) return false;
     if (q) {
-      const hay = `${e.title || ""} ${e.author || ""} ${e.source_path || ""}`.toLowerCase();
+      const hay = `${e.title || ""} ${e.author || ""} ${e.author_display || ""} ${e.source_path || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -326,7 +322,7 @@ export function renderLibraryShelf() {
 
   const groups = new Map();
   for (const item of filtered) {
-    const author = normalizeLibraryAuthor(item.author);
+    const author = normalizeAuthorDisplay(item.author_display || item.author);
     if (!groups.has(author)) groups.set(author, []);
     groups.get(author).push(item);
   }

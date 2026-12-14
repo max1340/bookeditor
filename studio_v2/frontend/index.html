@@ -523,9 +523,9 @@
                   <span class="step-text">Разметка</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
-                <div class="step-pill" data-stage="metadata" role="listitem">
+                <div class="step-pill" data-stage="ocr" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">О книге</span>
+                  <span class="step-text">Переносы</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="headings" role="listitem">
@@ -533,9 +533,9 @@
                   <span class="step-text">Главы</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
-                <div class="step-pill" data-stage="ocr" role="listitem">
+                <div class="step-pill" data-stage="metadata" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Переносы</span>
+                  <span class="step-text">О книге</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="proofread" role="listitem">
@@ -1078,24 +1078,21 @@
               </label>
               <label class="field-group">
                 <span class="field-label">Размер порции текста (абзацев)</span>
-                <select id="set-batch" class="input tabular">
-                  <option value="10">10 (подробнее превью)</option>
-                  <option value="15">15 (сбалансированно)</option>
-                  <option value="25" selected>25 (рекомендуется)</option>
-                  <option value="40">40 (быстрее для больших книг)</option>
-                </select>
-                <span class="field-hint">Сколько абзацев отправляется за один запрос.</span>
+                <input id="set-batch" class="input tabular" type="number" min="0" max="120" step="1" value="0" placeholder="Авто">
+                <span class="field-hint">0 — авто: облако ~110 абзацев, локальные ~60. Вручную: 1–120 абзацев на порцию.</span>
               </label>
             </div>
 
             <label class="field-group">
+              <span class="field-label">Бюджет символов на порцию</span>
+              <input id="set-char-budget" class="input tabular" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто">
+              <span class="field-hint">0 — авто: облако ~8000 символов, локальные ~3000. Вручную: 1000–20000 символов на порцию.</span>
+            </label>
+
+            <label class="field-group">
               <span class="field-label">Параллельные запросы к ИИ</span>
-              <select id="set-concurrency" class="input tabular">
-                <option value="1" selected>1 (стандарт, для 1 слота)</option>
-                <option value="2">2 (быстрее при multi-slot / в облаке)</option>
-                <option value="3">3 (быстрая вычитка для облачных API)</option>
-              </select>
-              <span class="field-hint">Для облачных API (OpenRouter, Gemini) можно безопасно ставить 2–3.</span>
+              <input id="set-concurrency" class="input tabular" type="number" min="0" max="16" step="1" value="0" placeholder="Авто">
+              <span class="field-hint">0 — авто: локальные 1–2, бесплатные 2–3, облако 8–10 (потолок 16).</span>
             </label>
 
             <label class="field-group">

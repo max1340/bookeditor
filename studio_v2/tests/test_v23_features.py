@@ -109,6 +109,155 @@ class CostEstimateTests(unittest.TestCase):
         est = aip.estimate_run_cost(paragraphs=0, chars=0, mode="fast", pricing=OPENROUTER_PRICE)
         self.assertTrue(est["free"])
         self.assertEqual(est["portions"], 0)
+        self.assertEqual(
+            set(est["portions_by_stage"]),
+            {"ocr", "headings", "metadata", "proofread", "verify", "arbiter"},
+        )
+        self.assertEqual(est["portions"], sum(est["portions_by_stage"].values()))
+
+    def test_portions_follow_combined_char_and_paragraph_formula(self):
+        by_chars = aip.estimate_run_cost(
+            paragraphs=100,
+            chars=50000,
+            mode="full",
+            char_budget=1000,
+            max_paragraphs=30,
+            pricing=OPENROUTER_PRICE,
+        )
+        # max(ceil(50000/1000)=50, ceil(100/30)=4) = 50
+        self.assertEqual(by_chars["portions_by_stage"]["proofread"], 50)
+
+        by_paras = aip.estimate_run_cost(
+            paragraphs=100,
+            chars=50000,
+            mode="full",
+            char_budget=10000,
+            max_paragraphs=10,
+            pricing=OPENROUTER_PRICE,
+        )
+        # max(ceil(50000/10000)=5, ceil(100/10)=10) = 10
+        self.assertEqual(by_paras["portions_by_stage"]["proofread"], 10)
+
+    def test_portions_by_stage_present_consistent_and_packet_sizes(self):
+        est = aip.estimate_run_cost(paragraphs=500, chars=200000, mode="full", pricing=OPENROUTER_PRICE)
+        stages = est["portions_by_stage"]
+        self.assertEqual(
+            set(stages),
+            {"ocr", "headings", "metadata", "proofread", "verify", "arbiter"},
+        )
+        self.assertEqual(est["portions"], sum(stages.values()))
+        self.assertGreaterEqual(stages["proofread"], 1)
+        self.assertIn(stages["metadata"], (0, 1))
+
+        explicit = aip.estimate_run_cost(
+            paragraphs=500,
+            chars=200000,
+            mode="full",
+            pricing=OPENROUTER_PRICE,
+            ocr_pairs=160,
+            heading_candidates=161,
+            metadata_items=0,
+            verify_paragraphs=81,
+            arbiter_paragraphs=91,
+        )
+        ex = explicit["portions_by_stage"]
+        self.assertEqual(ex["ocr"], 2)       # 80 пар на запрос
+        self.assertEqual(ex["headings"], 3)  # 80 кандидатов на запрос
+        self.assertEqual(ex["metadata"], 0)
+        self.assertEqual(ex["verify"], 3)    # 40 абзацев на запрос
+        self.assertEqual(ex["arbiter"], 3)   # 45 абзацев на запрос
+        self.assertEqual(explicit["portions"], sum(ex.values()))
+
+    def test_calculate_cost_uses_exact_cache_rate_or_fallback(self):
+        pricing = {
+            "input_per_1m": 1.0,
+            "output_per_1m": 2.0,
+            "is_local": False,
+            "cache_read_per_1m": 0.25,
+        }
+        # 600k * $1 + 400k * $0.25 = $0.70
+        self.assertAlmostEqual(
+            aip.calculate_cost_usd(1_000_000, 0, pricing, cached_tokens=400_000),
+            0.70,
+            places=6,
+        )
+        fallback = {"input_per_1m": 1.0, "output_per_1m": 2.0, "is_local": False}
+        # 600k * $1 + 400k * $0.1 (10% fallback) = $0.64
+        self.assertAlmostEqual(
+            aip.calculate_cost_usd(1_000_000, 0, fallback, cached_tokens=400_000),
+            0.64,
+            places=6,
+        )
+
+
+class ProviderPerformancePolicyTests(unittest.TestCase):
+    def test_local_policy_for_local_providers_and_urls(self):
+        policies = [
+            aip.resolve_provider_performance_policy("local"),
+            aip.resolve_provider_performance_policy("local", "qwen3-8b", base_url="http://127.0.0.1:1234/v1"),
+            aip.resolve_provider_performance_policy("custom", "qwen3-8b", base_url="http://localhost:11434/v1"),
+            aip.resolve_provider_performance_policy("custom", "qwen3-8b", base_url="http://192.168.1.10:1234/v1"),
+            aip.resolve_provider_performance_policy("custom", "qwen3-8b", base_url="http://10.0.0.2:1234/v1"),
+            aip.resolve_provider_performance_policy("custom", "qwen3-8b", base_url="http://172.20.1.2:1234/v1"),
+            aip.resolve_provider_performance_policy("custom", "qwen3-8b", base_url="http://box.local:8080/v1"),
+            aip.resolve_provider_performance_policy("ollama", "llama3"),
+        ]
+        for p in policies:
+            self.assertEqual(
+                (p.kind, p.char_budget, p.max_paragraphs, p.default_concurrency, p.hard_cap),
+                ("local", 3000, 60, 1, 2),
+            )
+
+    def test_free_model_policy(self):
+        policies = [
+            aip.resolve_provider_performance_policy("openrouter", "qwen/qwen4-35b-a3b:free"),
+            aip.resolve_provider_performance_policy("openrouter", "some/model", is_free=True),
+        ]
+        for p in policies:
+            self.assertEqual(
+                (p.kind, p.char_budget, p.max_paragraphs, p.default_concurrency, p.hard_cap),
+                ("free", 8000, 110, 2, 3),
+            )
+
+    def test_paid_cloud_policy(self):
+        policies = [
+            aip.resolve_provider_performance_policy("openrouter", "deepseek/deepseek-chat"),
+            aip.resolve_provider_performance_policy("google", "gemini-2.5-flash"),
+            aip.resolve_provider_performance_policy("custom", "my-model", base_url="https://api.example.com/v1"),
+            aip.resolve_provider_performance_policy(),
+            aip.resolve_provider_performance_policy("unknown", "some-model"),
+        ]
+        for p in policies:
+            self.assertEqual(
+                (p.kind, p.char_budget, p.max_paragraphs, p.default_concurrency, p.hard_cap),
+                ("paid", 8000, 110, 8, 16),
+            )
+
+    def test_custom_limits_override_but_respect_hard_cap(self):
+        local = aip.resolve_provider_performance_policy(
+            "local",
+            "qwen",
+            custom_concurrency=10,
+            custom_char_budget=5000,
+            custom_max_paragraphs=75,
+        )
+        self.assertEqual(local.default_concurrency, 2)  # hard_cap локального
+        self.assertEqual(local.char_budget, 5000)
+        self.assertEqual(local.max_paragraphs, 75)
+
+        paid_low = aip.resolve_provider_performance_policy("openrouter", "x", custom_concurrency=3)
+        self.assertEqual(paid_low.default_concurrency, 3)
+        paid_high = aip.resolve_provider_performance_policy("openrouter", "x", custom_concurrency=99)
+        self.assertEqual(paid_high.default_concurrency, 16)  # hard_cap платного
+
+        free_high = aip.resolve_provider_performance_policy("openrouter", "x:free", custom_concurrency=10)
+        self.assertEqual(free_high.default_concurrency, 3)  # hard_cap free
+
+        tiny = aip.resolve_provider_performance_policy(
+            "openrouter", "x", custom_char_budget=10, custom_max_paragraphs=0
+        )
+        self.assertGreaterEqual(tiny.char_budget, 200)
+        self.assertGreaterEqual(tiny.max_paragraphs, 1)
 
 
 class UserErrorMapperTests(unittest.TestCase):

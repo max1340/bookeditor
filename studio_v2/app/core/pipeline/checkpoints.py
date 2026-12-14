@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Чекпоинты корректуры (Resume): подпись источника, пресета, TTL.
 
-Формат v4 расширяет прежний v3-пейлоад для честного продолжения обработки:
+Формат v5 расширяет прежний пейлоад для честного продолжения обработки:
 * ``completed_stages`` — список завершённых этапов пайплайна;
 * ``snapshot_path`` / ``snapshot_stage`` / ``snapshot_sha256`` — ссылка на
   XML-снапшот документа внутри каталога чекпоинта;
@@ -16,9 +16,8 @@
 * ``completed_batches`` / ``processed_batches`` / ``chunk_index`` — прогресс
   по порциям.
 
-Старые v3-чекпоинты читаются без ошибок: отсутствующие поля подставляются
-безопасными значениями, а несовпадение известного отпечатка настроек
-инвалидирует resume.
+Старые чекпоинты v3/v4 (и неизвестные будущие версии) не считаются валидным
+Resume: они безопасно игнорируются и могут быть удалены по SHA источника.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ from typing import Any, Callable
 from ..config import get_checkpoints_dir
 
 
-CHECKPOINT_VERSION = 4
+CHECKPOINT_VERSION = 5
 DEFAULT_CHECKPOINT_TTL_DAYS = 7
 DEFAULT_SNAPSHOT_STAGE = "preprocess"
 
@@ -85,8 +84,18 @@ def make_checkpoint_preset_sig(
     ai_arbiter_enabled: bool = True,
     arbiter_threshold: int = 15,
     concurrency: int = 1,
+    char_budget: int | None = None,
+    max_paragraphs: int | None = None,
+    algorithm_version: int = CHECKPOINT_VERSION,
 ) -> str:
-    """Канонический отпечаток пресета, влияющего на разбиение и восстановление порций."""
+    """Канонический отпечаток пресета, влияющего на разбиение и восстановление порций.
+
+    Начиная с v5 в отпечаток входят эффективный символьный бюджет, предел
+    абзацев и версия алгоритма. Параметр ``concurrency`` сохранён для
+    обратной совместимости вызовов, но намеренно не влияет на отпечаток.
+    """
+    # Намеренно не включаем параллельность (concurrency) в отпечаток v5.
+    _ = concurrency
     preset = {
         "mode": "full" if str(mode or "smart").lower() == "full" else "smart",
         "batch_size": max(10, min(60, int(batch_size or 25))),
@@ -94,7 +103,9 @@ def make_checkpoint_preset_sig(
         "verify_review_edits": bool(verify_review_edits),
         "ai_arbiter_enabled": bool(ai_arbiter_enabled),
         "arbiter_threshold": int(arbiter_threshold or 0),
-        "concurrency": max(1, min(4, int(concurrency or 1))),
+        "char_budget": max(0, int(char_budget or 0)),
+        "max_paragraphs": max(0, int(max_paragraphs or 0)),
+        "algorithm_version": int(algorithm_version or CHECKPOINT_VERSION),
     }
     return hashlib.sha256(json.dumps(preset, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -244,7 +255,7 @@ def _prepare_checkpoint_payload(
     *,
     preset_sig: str | None = None,
 ) -> dict:
-    """Нормализует пейлоад к формату v4, заполняя безопасные значения по умолчанию."""
+    """Нормализует пейлоад к формату v5, заполняя безопасные значения по умолчанию."""
     data = dict(payload or {})
     try:
         current_version = int(data.get("version") or 0)
@@ -362,6 +373,16 @@ def _attach_snapshot_metadata_if_missing(checkpoint_path: Path, data: dict) -> N
             existing = json.loads(cp.read_text(encoding="utf-8"))
         except Exception:
             existing = None
+        if isinstance(existing, dict):
+            try:
+                existing_version = int(existing.get("version") or 0)
+            except (TypeError, ValueError):
+                existing_version = 0
+            if existing_version != CHECKPOINT_VERSION:
+                # Несовместимый старый чекпоинт: не наследуем его снапшоты,
+                # а безопасно подчищаем sidecar-файлы.
+                _remove_checkpoint_sidecars(cp)
+                existing = None
         if isinstance(existing, dict) and existing.get("snapshot_path"):
             old_sha = str(existing.get("source_sha256") or "").strip().lower()
             new_sha = str(data.get("source_sha256") or "").strip().lower()
@@ -429,9 +450,17 @@ def _checkpoint_payload_matches(
     preprocess_fingerprint: str | None = None,
     settings_fingerprint: str | None = None,
     require_fingerprint: bool = False,
+    required_version: int | None = None,
 ) -> bool:
     if not isinstance(data, dict):
         return False
+    if required_version is not None:
+        try:
+            payload_version = int(data.get("version") or 0)
+        except (TypeError, ValueError):
+            payload_version = 0
+        if payload_version != int(required_version):
+            return False
     try:
         current_sha = _file_sha256(Path(path))
     except OSError:
@@ -477,6 +506,7 @@ def _newest_checkpoint(
     preprocess_fingerprint: str | None = None,
     settings_fingerprint: str | None = None,
     require_fingerprint: bool = False,
+    required_version: int | None = CHECKPOINT_VERSION,
 ) -> tuple[Path, dict] | None:
     found = None
     for cp, data in _iter_checkpoint_payloads(checkpoint_dir):
@@ -488,6 +518,7 @@ def _newest_checkpoint(
             preprocess_fingerprint=preprocess_fingerprint,
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
+            required_version=required_version,
         ):
             found = (cp, data)
     return found
@@ -512,12 +543,13 @@ def validate_checkpoint_resume(
     settings_fingerprint: str | None = None,
     require_fingerprint: bool = False,
     max_age_days: float | None = DEFAULT_CHECKPOINT_TTL_DAYS,
+    required_version: int | None = CHECKPOINT_VERSION,
 ) -> bool:
     """Проверяет, что чекпоинт валиден для продолжения обработки файла.
 
-    Учитывает SHA-256 исходника, режим, пресет, отпечаток настроек
-    препроцессинга и срок жизни. Старые v3-чекпоинты без отпечатка
-    допускаются, если ``require_fingerprint=False``.
+    Учитывает версию схемы (по умолчанию только актуальная v5), SHA-256
+    исходника, режим, пресет, отпечаток настроек препроцессинга и срок
+    жизни. Старые версии отклоняются как несовместимый Resume.
     """
     try:
         if not isinstance(payload, dict):
@@ -530,6 +562,7 @@ def validate_checkpoint_resume(
             preprocess_fingerprint=preprocess_fingerprint,
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
+            required_version=required_version,
         ):
             return False
         if _is_checkpoint_expired(payload, max_age_days):
@@ -561,6 +594,7 @@ def load_resume_checkpoint(
             preprocess_fingerprint=preprocess_fingerprint,
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
+            required_version=CHECKPOINT_VERSION,
         )
         if not found:
             return None
@@ -574,6 +608,7 @@ def load_resume_checkpoint(
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
             max_age_days=max_age_days,
+            required_version=CHECKPOINT_VERSION,
         ):
             return None
         return data
@@ -597,6 +632,7 @@ def get_proofread_checkpoint_info(
             preset_sig=preset_sig,
             preprocess_fingerprint=preprocess_fingerprint,
             settings_fingerprint=settings_fingerprint,
+            required_version=CHECKPOINT_VERSION,
         )
         if not found:
             return None
@@ -698,7 +734,7 @@ def save_proofread_checkpoint(
     *,
     preset_sig: str | None = None,
 ) -> None:
-    """Атомарно сохраняет прогресс корректуры на диск (формат v4, tmp + replace)."""
+    """Атомарно сохраняет прогресс корректуры на диск (формат v5, tmp + replace)."""
     try:
         raw = dict(payload or {})
         raw.setdefault("updated_at", time.time())
@@ -1103,6 +1139,8 @@ def clear_proofread_checkpoint(
         if preset_sig:
             targets.add(get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig))
         for cp, data in list(_iter_checkpoint_payloads(checkpoint_dir)):
+            # Без required_version: очистка должна находить и старые v3/v4
+            # чекпоинты этого исходника по SHA и безопасно их удалять.
             if _checkpoint_payload_matches(data, path, preset_sig=preset_sig):
                 targets.add(cp)
         for cp in targets:
@@ -1170,7 +1208,7 @@ def cleanup_stale_checkpoints(
 
 
 class CheckpointStore:
-    """Файловый менеджер чекпоинта одного исходного файла (Resume v4).
+    """Файловый менеджер чекпоинта одного исходного файла (Resume v5).
 
     Инкапсулирует путь чекпоинта, снапшоты и инкрементальные обновления.
     Атомарность обеспечивается записью во временный файл и ``os.replace``.

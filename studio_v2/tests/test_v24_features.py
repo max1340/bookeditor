@@ -303,6 +303,42 @@ class ResumeV24Tests(unittest.TestCase):
             checkpoint_dir=ckpt_dir,
         )
 
+    def test_stage_order_and_preprocess_fingerprint_schema(self):
+        self.assertEqual(
+            bc._PRELIM_STAGE_ORDER,
+            ("encoding", "structure", "ocr", "headings", "metadata"),
+        )
+        fp = bc.make_preprocess_fingerprint(
+            fix_encoding=True,
+            fix_structure=True,
+            fix_typography=True,
+            ai_metadata=True,
+            ai_headings=True,
+            ai_ocr=True,
+            proofread_mode="full",
+            batch_size=10,
+            fast_no_think=True,
+            use_ai=True,
+            model="qwen-test",
+        )
+        self.assertTrue(fp.startswith("pre2:"))
+        self.assertNotEqual(
+            fp,
+            bc.make_preprocess_fingerprint(
+                fix_encoding=True,
+                fix_structure=True,
+                fix_typography=True,
+                ai_metadata=True,
+                ai_headings=True,
+                ai_ocr=True,
+                proofread_mode="full",
+                batch_size=10,
+                fast_no_think=False,
+                use_ai=True,
+                model="qwen-test",
+            ),
+        )
+
     def test_resume_skips_preliminary_stages_and_does_not_duplicate_edits_or_batches(self):
         with tempfile.TemporaryDirectory() as tmp:
             fp = Path(tmp) / "resume.fb2"
@@ -323,7 +359,19 @@ class ResumeV24Tests(unittest.TestCase):
                 self.assertTrue(cp.has_proofread_checkpoint(fp, checkpoint_dir=ckpt_dir))
                 info = cp.get_proofread_checkpoint_info(fp, checkpoint_dir=ckpt_dir)
                 self.assertIsNotNone(info)
-                self.assertIn("encoding", info.get("completed_stages", []))
+                self.assertEqual(
+                    info.get("completed_stages", []),
+                    ["encoding", "structure", "ocr", "headings", "metadata"],
+                )
+                active_stages = [
+                    ev.get("stage_id")
+                    for ev in run_events[0]
+                    if ev.get("type") == "stage" and ev.get("state") == "active"
+                ]
+                self.assertEqual(
+                    active_stages[:6],
+                    ["encoding", "structure", "ocr", "headings", "metadata", "proofread"],
+                )
 
                 # Второй цикл: Resume обязан пропустить все предварительные этапы.
                 stop2 = threading.Event()
@@ -394,14 +442,14 @@ class ResumeV24Tests(unittest.TestCase):
             ckpt_dir = Path(tmp) / "ckpts"
             preset = "test-preset"
             payload = {
-                "version": 4,
+                "version": 5,
                 "proofread_mode": "full",
                 "source_sha256": cp.make_checkpoint_sig(fp),
                 "preset_sig": preset,
                 "completed_stages": ["encoding", "structure"],
                 "completed_batches": 1,
                 "total_batches": 2,
-                "preprocess_fingerprint": "pre1:abc",
+                "preprocess_fingerprint": "pre2:abc",
             }
             cp.save_proofread_checkpoint(fp, payload, checkpoint_dir=ckpt_dir, preset_sig=preset)
             loaded = cp.load_resume_checkpoint(
@@ -409,7 +457,7 @@ class ResumeV24Tests(unittest.TestCase):
                 checkpoint_dir=ckpt_dir,
                 mode="full",
                 preset_sig=preset,
-                preprocess_fingerprint="pre1:abc",
+                preprocess_fingerprint="pre2:abc",
             )
             self.assertIsNotNone(loaded)
 
@@ -419,7 +467,7 @@ class ResumeV24Tests(unittest.TestCase):
                 checkpoint_dir=ckpt_dir,
                 mode="full",
                 preset_sig=preset,
-                preprocess_fingerprint="pre1:abc",
+                preprocess_fingerprint="pre2:abc",
             ))
 
 
@@ -590,8 +638,9 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn("state.runPreview", progress_js)
         self.assertIn("state.libraryOpen = !state.libraryOpen", main_js)
         self.assertNotIn('if (state.running) {\n        showToast("Дождитесь завершения обработки", "info");', main_js)
-        self.assertIn("normalizeLibraryAuthor", main_js)
-        self.assertIn('return "Без автора"', main_js)
+        self.assertIn("normalizeAuthorDisplay", main_js)
+        self.assertNotIn("normalizeLibraryAuthor", main_js)
+        self.assertIn('mainLabel = "Продолжить"', main_js)
         self.assertIn('mainAction = "resume"', main_js)
         self.assertIn('secondaryAction = "open"', main_js)
         self.assertIn("Нельзя убрать книгу с полки, пока она обрабатывается", main_js)
@@ -605,6 +654,61 @@ class FrontendV24ContractTests(unittest.TestCase):
             ".lib-card-remove:disabled",
         ):
             self.assertIn(marker, lib_css)
+
+    def test_batching_and_concurrency_auto_ui_contract(self):
+        html = self._read("frontend/index.html")
+        settings_js = self._read("frontend/js/settings.js")
+        state_js = self._read("frontend/js/state.js")
+        for marker in (
+            'id="set-batch"',
+            'id="set-char-budget"',
+            'id="set-concurrency"',
+            'min="0" max="120"',
+            'min="0" max="20000"',
+            'min="0" max="16"',
+            "Бюджет символов на порцию",
+            "облако ~8000",
+            "локальные ~3000",
+            "потолок 16",
+        ):
+            self.assertIn(marker, html)
+        for marker in (
+            "export function sanitizeBatchSize",
+            "export function sanitizeBatchCharBudget",
+            "export function sanitizeAiConcurrency",
+            "Math.min(120",
+            "Math.min(20000",
+            "Math.min(16",
+            "batch_char_budget: sanitizeBatchCharBudget",
+            "ai_concurrency: sanitizeAiConcurrency",
+            'set-char-budget',
+        ):
+            self.assertIn(marker, settings_js)
+        # 0 = Авто: нельзя превращать сохранённый 0 в 1/25 через ||.
+        for old in (
+            'Number($("set-concurrency").value || 1)',
+            'Number($("set-batch").value || 25)',
+            "String(s.ai_concurrency || 1)",
+            "String(s.batch_size || 25)",
+        ):
+            self.assertNotIn(old, settings_js)
+        self.assertIn("batch_size: 0", state_js)
+        self.assertIn("batch_char_budget: 0", state_js)
+        self.assertIn("ai_concurrency: 0", state_js)
+
+    def test_progress_and_stats_author_display_contract(self):
+        progress_js = self._read("frontend/js/progress.js")
+        settings_js = self._read("frontend/js/settings.js")
+        self.assertIn("normalizeAuthorDisplay", progress_js)
+        self.assertIn(
+            "it.book_author_display || it.author_display || normalizeAuthorDisplay(it.book_author)",
+            progress_js,
+        )
+        self.assertIn("normalizeAuthorDisplay", settings_js)
+        self.assertIn(
+            "s.book_author_display || s.author_display || s.book_author",
+            settings_js,
+        )
 
     def test_model_and_host_visual_contract(self):
         html = self._read("frontend/index.html")

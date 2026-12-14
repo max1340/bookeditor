@@ -29,6 +29,7 @@ if str(STUDIO_DIR) not in sys.path:
 
 import ai_providers as aip  # noqa: E402
 import backend_core as bc  # noqa: E402
+import fb2_schema as fbs  # noqa: E402
 import proofread_guard as pg  # noqa: E402
 import web_ui as wu  # noqa: E402
 
@@ -175,10 +176,20 @@ class _MockLLMServer:
 
                 raw_override = None
                 custom_deltas = None
-                if "heading_indices" in sys_msg:
+                if "heading_ids" in sys_msg:
+                    cid = "0"
+                    try:
+                        heading_req = json.loads(user_msg)
+                        heading_cands = heading_req.get("candidates") or []
+                        if heading_cands:
+                            cid = str(heading_cands[0].get("candidate_id", "0"))
+                    except Exception:
+                        pass
+                    answer = json.dumps({"heading_ids": [cid]}, ensure_ascii=False)
+                elif "heading_indices" in sys_msg:
                     answer = json.dumps({"heading_indices": [0]}, ensure_ascii=False)
-                elif "merge_pairs" in sys_msg:
-                    answer = json.dumps({"merge_pairs": [0]}, ensure_ascii=False)
+                elif "merge_pairs" in sys_msg or "pair_id" in sys_msg:
+                    answer = json.dumps({"results": []}, ensure_ascii=False)
                 elif '"allow"' in sys_msg:
                     if parent.verify_handler is not None:
                         answer = json.dumps(parent.verify_handler(user_msg, payload), ensure_ascii=False)
@@ -324,13 +335,140 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "settings.json"
             store = bc.SettingsStoreV2(cfg)
-            st = store.save({"timeout": 3, "batch_size": 999, "auto_connect": False})
+            st = store.save({
+                "timeout": 3,
+                "batch_size": 999,
+                "batch_char_budget": 500,
+                "ai_concurrency": 999,
+                "auto_connect": False,
+            })
             self.assertEqual(st["timeout"], 15)
-            self.assertEqual(st["batch_size"], 60)
+            self.assertEqual(st["batch_size"], 120)
+            self.assertEqual(st["batch_char_budget"], 1000)
+            self.assertEqual(st["ai_concurrency"], 16)
+            self.assertEqual(st["settings_version"], 2)
             self.assertFalse(st["auto_connect"])
             reloaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(reloaded["timeout"], 15)
-            self.assertEqual(reloaded["batch_size"], 60)
+            self.assertEqual(reloaded["batch_size"], 120)
+            self.assertEqual(reloaded["batch_char_budget"], 1000)
+            self.assertEqual(reloaded["ai_concurrency"], 16)
+
+    def test_settings_auto_defaults_are_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            store = bc.SettingsStoreV2(cfg)
+            # Дефолты: авто для батчинга/параллельности
+            self.assertEqual(store.load()["batch_size"], 0)
+            self.assertEqual(store.load()["batch_char_budget"], 0)
+            self.assertEqual(store.load()["ai_concurrency"], 0)
+            self.assertEqual(store.load()["settings_version"], 2)
+
+    def test_settings_migration_v1_default_batch_size_becomes_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            cfg.write_text(
+                json.dumps({"batch_size": 25, "ai_concurrency": 1, "timeout": 120}),
+                encoding="utf-8",
+            )
+            loaded = bc.SettingsStoreV2(cfg).load()
+            self.assertEqual(loaded["batch_size"], 0)
+            self.assertEqual(loaded["ai_concurrency"], 1)
+            self.assertEqual(loaded["settings_version"], 2)
+            self.assertEqual(loaded["batch_char_budget"], 0)
+            # Миграция сохранена на диск
+            on_disk = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(on_disk["settings_version"], 2)
+            self.assertEqual(on_disk["batch_size"], 0)
+
+    def test_settings_migration_v1_explicit_batch_size_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            cfg.write_text(
+                json.dumps({"batch_size": 40}),
+                encoding="utf-8",
+            )
+            loaded = bc.SettingsStoreV2(cfg).load()
+            self.assertEqual(loaded["batch_size"], 40)
+            self.assertEqual(loaded["settings_version"], 2)
+
+    def test_settings_migration_v1_explicit_concurrency_one_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            cfg.write_text(
+                json.dumps({"batch_size": 25, "ai_concurrency": 1}),
+                encoding="utf-8",
+            )
+            loaded = bc.SettingsStoreV2(cfg).load()
+            self.assertEqual(loaded["ai_concurrency"], 1)
+            self.assertEqual(loaded["batch_size"], 0)
+            self.assertEqual(loaded["settings_version"], 2)
+
+    def test_settings_new_fields_sanitization_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            store = bc.SettingsStoreV2(cfg)
+            st = store.save({
+                "batch_size": -5,
+                "batch_char_budget": -1,
+                "ai_concurrency": -3,
+            })
+            self.assertEqual(st["batch_size"], 0)
+            self.assertEqual(st["batch_char_budget"], 0)
+            self.assertEqual(st["ai_concurrency"], 0)
+
+            st = store.save({
+                "batch_size": 120,
+                "batch_char_budget": 20000,
+                "ai_concurrency": 16,
+            })
+            self.assertEqual(st["batch_size"], 120)
+            self.assertEqual(st["batch_char_budget"], 20000)
+            self.assertEqual(st["ai_concurrency"], 16)
+
+            st = store.save({
+                "batch_size": 500,
+                "batch_char_budget": 999999,
+                "ai_concurrency": 500,
+            })
+            self.assertEqual(st["batch_size"], 120)
+            self.assertEqual(st["batch_char_budget"], 20000)
+            self.assertEqual(st["ai_concurrency"], 16)
+
+    def test_job_config_defaults_and_legacy_kwargs(self):
+        from app.core.schemas import JobConfig
+
+        default_cfg = JobConfig()
+        self.assertEqual(default_cfg.batch_size, 0)
+        self.assertEqual(default_cfg.batch_char_budget, 0)
+        self.assertEqual(default_cfg.ai_concurrency, 0)
+        self.assertEqual(default_cfg.settings_version, 2)
+        self.assertEqual(default_cfg.max_paragraphs, 0)
+
+        # Старые вызовы с прежними kwargs продолжают работать
+        legacy_cfg = JobConfig(batch_size=25, concurrency=3, timeout=45.0, save_mode="sidecar")
+        self.assertEqual(legacy_cfg.batch_size, 25)
+        self.assertEqual(legacy_cfg.concurrency, 3)
+        self.assertEqual(legacy_cfg.timeout, 45.0)
+        self.assertEqual(legacy_cfg.save_mode, "sidecar")
+        self.assertEqual(legacy_cfg.batch_char_budget, 0)
+        self.assertEqual(legacy_cfg.ai_concurrency, 0)
+        self.assertEqual(legacy_cfg.settings_version, 2)
+
+        # from_dict/to_dict пробрасывают новые поля
+        from_dict_cfg = JobConfig.from_dict({
+            "batch_size": 10,
+            "batch_char_budget": 8000,
+            "ai_concurrency": 4,
+            "settings_version": 2,
+        })
+        self.assertEqual(from_dict_cfg.batch_char_budget, 8000)
+        self.assertEqual(from_dict_cfg.ai_concurrency, 4)
+        d = from_dict_cfg.to_dict()
+        self.assertEqual(d["batch_size"], 10)
+        self.assertEqual(d["batch_char_budget"], 8000)
+        self.assertEqual(d["ai_concurrency"], 4)
+        self.assertEqual(d["settings_version"], 2)
 
     def test_format_eta_ru_and_tracker(self):
         self.assertEqual(bc.format_eta_ru(None), "расчёт…")
@@ -371,6 +509,113 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
         est_inflight, _ = tracker.estimate(0.62)
         self.assertIsNotNone(est_inflight)
         self.assertGreater(est_inflight, 0)
+
+    def test_eta_parallel_amortized_and_inflight(self):
+        tracker = bc.ETATracker()
+        tracker.reset(expecting_ai_batches=True)
+        # Параллельная волна: 8 батчей за 16 с => амортизированная длительность 2 с/батч
+        for i in range(1, 9):
+            tracker.record_batch(2.0, batch_idx=i, batch_total=40, stage_id="proofread")
+        est, label = tracker.estimate(0.3)
+        self.assertIsNotNone(est)
+        # Осталось 32 батча * 2 с ≈ 64 с (а не 32 * 16 = 512 с)
+        self.assertGreaterEqual(est, 58)
+        self.assertLessEqual(est, 72)
+        self.assertEqual(label, bc.format_eta_ru(est))
+
+        # Во время следующей параллельной волны время «в полёте» не раздувает оценку
+        now = [1000.0]
+        with mock.patch(
+            "app.core.pipeline.eta.time.monotonic", side_effect=lambda: now[0]
+        ):
+            tracker.reset()
+            for i in range(1, 9):
+                tracker.record_batch(2.0, batch_idx=i, batch_total=40, stage_id="proofread")
+            now[0] += 10.0
+            tracker.start_batch("proofread", batch_idx=9, batch_total=40)
+            now[0] += 10.0  # волна идёт 10 с (все 8 батчей параллельно)
+            est_inflight, _ = tracker.estimate(0.3)
+        self.assertIsNotNone(est_inflight)
+        # Бюджет 32 * 2 = 64 с минус 10 с прошедших ≈ 54 с, а не раздутые сотни секунд
+        self.assertGreaterEqual(est_inflight, 35)
+        self.assertLessEqual(est_inflight, 75)
+
+    def test_eta_monotonic_decrease_and_no_data(self):
+        tracker = bc.ETATracker()
+        self.assertEqual(tracker.estimate(0.4), (None, "расчёт…"))
+        tracker.reset(expecting_ai_batches=True)
+        self.assertEqual(tracker.estimate(0.5), (None, "расчёт…"))
+        tracker.reset()
+        # Нет батчей, но есть прогресс и время — fallback по общему времени
+        now = [2000.0]
+        with mock.patch(
+            "app.core.pipeline.eta.time.monotonic", side_effect=lambda: now[0]
+        ):
+            tracker.reset()
+            now[0] += 10.0
+            self.assertEqual(tracker.estimate(0.0), (None, "расчёт…"))
+            est_fallback, _ = tracker.estimate(0.5)
+            self.assertIsNotNone(est_fallback)
+            self.assertGreater(est_fallback, 0)
+
+        # Монотонное убывание оценки по мере обработки батчей
+        tracker.reset()
+        estimates = []
+        for i in range(1, 10):
+            tracker.record_batch(5.0, batch_idx=i, batch_total=10, stage_id="proofread")
+            est, _ = tracker.estimate(0.3)
+            estimates.append(est)
+        self.assertTrue(all(e is not None for e in estimates))
+        for prev, nxt in zip(estimates, estimates[1:]):
+            self.assertGreater(prev, nxt)
+
+        # Нулевой остаток батчей не даёт ложного ETA
+        tracker.record_batch(5.0, batch_idx=10, batch_total=10, stage_id="proofread")
+        self.assertEqual(tracker.estimate(0.5), (None, "расчёт…"))
+        self.assertEqual(tracker.estimate(0.97), (0, "завершается…"))
+
+    def test_format_eta_ru_boundaries(self):
+        self.assertEqual(bc.format_eta_ru(None), "расчёт…")
+        self.assertEqual(bc.format_eta_ru(0), "~менее 5 сек")
+        self.assertEqual(bc.format_eta_ru(-10), "~менее 5 сек")
+        self.assertEqual(bc.format_eta_ru(4), "~менее 5 сек")
+        self.assertEqual(bc.format_eta_ru(5), "~5 сек")
+        self.assertEqual(bc.format_eta_ru(59), "~59 сек")
+        self.assertEqual(bc.format_eta_ru(60), "~1 мин 00 сек")
+        self.assertEqual(bc.format_eta_ru(3599), "~59 мин 59 сек")
+        self.assertEqual(bc.format_eta_ru(3600), "~1 ч 00 мин")
+        self.assertEqual(bc.format_eta_ru(90000), "~25 ч 00 мин")
+
+    def test_eta_updates_after_regime_change_and_429_recovery(self):
+        tracker = bc.ETATracker()
+        tracker.reset(expecting_ai_batches=True)
+        for i in range(1, 6):
+            tracker.record_batch(20.0, batch_idx=i, batch_total=30, stage_id="proofread")
+        est_slow, _ = tracker.estimate(0.2)
+        self.assertIsNotNone(est_slow)
+        # Резкое ускорение (смена параллельности): оценка быстро снижается
+        for i in range(6, 9):
+            tracker.record_batch(2.0, batch_idx=i, batch_total=30, stage_id="proofread")
+        est_fast, _ = tracker.estimate(0.2)
+        self.assertIsNotNone(est_fast)
+        self.assertLess(est_fast, est_slow / 3)
+        self.assertLess(est_fast, 100)
+
+        # Всплеск из-за 429 и восстановление: оценка возвращается к норме, не залипает
+        tracker.reset(expecting_ai_batches=True)
+        for i in range(1, 11):
+            tracker.record_batch(2.0, batch_idx=i, batch_total=30, stage_id="proofread")
+        tracker.record_batch(300.0, batch_idx=11, batch_total=30, stage_id="proofread")
+        est_429, _ = tracker.estimate(0.3)
+        self.assertIsNotNone(est_429)
+        self.assertGreater(est_429, 1000)
+        for i in range(12, 17):
+            tracker.record_batch(2.0, batch_idx=i, batch_total=30, stage_id="proofread")
+        est_recovered, _ = tracker.estimate(0.3)
+        self.assertIsNotNone(est_recovered)
+        self.assertGreater(est_recovered, 0)
+        self.assertLess(est_recovered, 100)
+        self.assertLess(est_recovered, est_429 / 10)
 
 
 class StudioV2ReaderAndEngineTests(unittest.TestCase):
@@ -416,7 +661,7 @@ class StudioV2ReaderAndEngineTests(unittest.TestCase):
             self.assertGreater(stats["headings_found"], 0)
             self.assertGreater(stats["metadata_restored"], 0)
             self.assertTrue(any(ev.get("type") == "stream" and ev.get("tokens", 0) > 0 for ev in events))
-            self.assertTrue(any(ev.get("type") == "batch" and ev.get("batch_total", 0) >= 2 for ev in events))
+            self.assertTrue(any(ev.get("type") == "batch" and ev.get("batch_total", 0) >= 1 for ev in events))
 
             edit_events = [ev for ev in events if ev.get("type") == "edit"]
             self.assertTrue(len(edit_events) >= 2)
@@ -979,12 +1224,8 @@ class StudioV2EpubAndSchemaTests(unittest.TestCase):
             self.assertIn(needle, full_text)
 
     def test_heading_false_positive_filter(self):
-        # Локальный mock возвращает ВСЕ индексы батча — проверяем пре- и пост-фильтры движка v2
-        class AllIndicesMock(_MockLLMServer):
-            pass
-
-        with AllIndicesMock(expected_key="k") as srv:
-            # Переопределяем do_POST не нужно: проверим сначала collect_heading_candidates и пост-фильтр
+        # Подменяем _ask_llm так, будто модель ошибочно вернула ВСЕ candidate_id из batch
+        with _MockLLMServer(expected_key="k") as srv:
             fb2 = (
                 '<?xml version="1.0" encoding="utf-8"?>\n'
                 '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">\n'
@@ -1008,7 +1249,7 @@ class StudioV2EpubAndSchemaTests(unittest.TestCase):
             )
             root = etree.fromstring(fb2.encode("utf-8"))
             engine = bc.FB2RepairEngineV2()
-            cand_texts = [t for _, t in engine.collect_heading_candidates(root)]
+            cand_texts = [c.text for c in engine.collect_heading_candidates(root)]
 
             # Обычные точки/диалоги/сноски должны отсеиваться ещё в collect_heading_candidates
             self.assertNotIn("Настоящий сталкер.", cand_texts)
@@ -1018,8 +1259,11 @@ class StudioV2EpubAndSchemaTests(unittest.TestCase):
             for must_have in ("Пролог", "Два часа назад", "5. Свободу Зоне!", "Глава 2. Возвращение"):
                 self.assertIn(must_have, cand_texts)
 
-            # Подменяем _ask_llm так, будто модель ошибочно вернула ВСЕ индексы из batch
-            engine._ask_llm = lambda *_a, **_kw: {"heading_indices": list(range(len(cand_texts)))}
+            def _return_all_heading_ids(_client, _model, _system, user_msg, **_kw):
+                payload = json.loads(user_msg)
+                return {"heading_ids": [c["candidate_id"] for c in payload.get("candidates", [])]}
+
+            engine._ask_llm = _return_all_heading_ids
             client = engine.make_client(srv.base_url, api_key="k")
             confirmed = engine.detect_headings(root, client, "dummy", apply_live=True)
             confirmed_texts = ["".join(el.itertext()).strip() for el in confirmed]
@@ -1032,6 +1276,186 @@ class StudioV2EpubAndSchemaTests(unittest.TestCase):
             for good in ("Пролог", "Два часа назад", "5. Свободу Зоне!", "Глава 2. Возвращение"):
                 self.assertIn(good, titles)
             self.assertEqual(self._schema_issues(root), [])
+
+    def test_heading_prefilter_limits_context_and_exclusions(self):
+        long_ok = "А" * 140
+        long_bad = "Б" * 141
+        long_next = "Следующий текст " + ("с" * 90)
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">\n'
+            '  <description><title-info><book-title>Предфильтр</book-title><author><last-name>А</last-name></author></title-info></description>\n'
+            '  <body>\n'
+            '    <section>\n'
+            '      <p>Пролог</p>\n'
+            '      <title><p>Вложенный заголовок</p></title>\n'
+            '      <epigraph><p>Эпиграф автора</p></epigraph>\n'
+            '      <cite><p>Цитата великого</p></cite>\n'
+            '      <p>— Диалог с тире</p>\n'
+            '      <p>- Реплика дефис</p>\n'
+            '      <p>продолжение реплики</p>\n'
+            '      <p>Эволюция Хакайна[1]</p>\n'
+            '      <p>Вопрос о смысле?</p>\n'
+            f'      <p>{long_bad}</p>\n'
+            f'      <p>{long_ok}</p>\n'
+            '      <p>Тихий рассвет</p>\n'
+            f'      <p>{long_next}</p>\n'
+            '    </section>\n'
+            '  </body>\n'
+            '  <body name="notes"><section><p>Текст примечания</p></section></body>\n'
+            '</FictionBook>'
+        )
+        root = etree.fromstring(fb2.encode("utf-8"))
+        engine = bc.FB2RepairEngineV2()
+        cands = engine.collect_heading_candidates(root)
+        by_text = {c.text: c for c in cands}
+
+        self.assertIn(long_ok, by_text)
+        self.assertNotIn(long_bad, by_text)
+        self.assertIn("Тихий рассвет", by_text)
+        for excluded in (
+            "Вложенный заголовок",
+            "Эпиграф автора",
+            "Цитата великого",
+            "— Диалог с тире",
+            "- Реплика дефис",
+            "продолжение реплики",
+            "Эволюция Хакайна[1]",
+            "Вопрос о смысле?",
+            "Текст примечания",
+        ):
+            self.assertNotIn(excluded, by_text)
+
+        self.assertTrue(by_text["Пролог"].section_start)
+        entry = by_text["Тихий рассвет"]
+        self.assertFalse(entry.section_start)
+        self.assertEqual(len(entry.before), 70)
+        self.assertEqual(len(entry.after), 70)
+        self.assertTrue(entry.after.startswith("Следующий текст"))
+
+    def test_formal_headings_deterministic_without_ai(self):
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">\n'
+            '  <description><title-info><book-title>Формальные</book-title><author><last-name>А</last-name></author></title-info></description>\n'
+            '  <body><section>\n'
+            '    <p>Глава 1</p>\n'
+            '    <p>Обычный завершённый абзац.</p>\n'
+            '    <p>Пролог</p>\n'
+            '    <p>Ещё один обычный текст.</p>\n'
+            '  </section></body>\n'
+            '</FictionBook>'
+        )
+        root = etree.fromstring(fb2.encode("utf-8"))
+        engine = bc.FB2RepairEngineV2()
+        calls = []
+
+        def _forbidden(*_a, **_kw):
+            calls.append(1)
+            raise AssertionError("ИИ не должен вызываться для формальных заголовков")
+
+        engine._ask_llm = _forbidden
+        confirmed = engine.detect_headings(root, object(), "dummy", apply_live=True)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(confirmed), 2)
+        titles = [" ".join("".join(t.itertext()).split()) for t in root.findall(".//{*}body//{*}title")]
+        self.assertIn("Глава 1", titles)
+        self.assertIn("Пролог", titles)
+        self.assertEqual(self._schema_issues(root), [])
+
+    def test_no_ai_candidates_skips_request(self):
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">\n'
+            '  <description><title-info><book-title>Без кандидатов</book-title><author><last-name>А</last-name></author></title-info></description>\n'
+            '  <body><section><p>Обычный завершённый абзац.</p></section></body>\n'
+            '</FictionBook>'
+        )
+        root = etree.fromstring(fb2.encode("utf-8"))
+        engine = bc.FB2RepairEngineV2()
+        calls = []
+
+        def _forbidden(*_a, **_kw):
+            calls.append(1)
+            raise AssertionError("Запрос к ИИ не должен выполняться без кандидатов")
+
+        engine._ask_llm = _forbidden
+        confirmed = engine.detect_headings(root, object(), "dummy", apply_live=True)
+        self.assertEqual(calls, [])
+        self.assertEqual(confirmed, [])
+
+    def test_heading_unknown_candidate_id_ignored_and_indices_compat(self):
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">\n'
+            '  <description><title-info><book-title>ID</book-title><author><last-name>А</last-name></author></title-info></description>\n'
+            '  <body><section>\n'
+            '    <p>Тихий вечер</p>\n'
+            '    <p>Обычный завершённый абзац.</p>\n'
+            '  </section></body>\n'
+            '</FictionBook>'
+        )
+        root = etree.fromstring(fb2.encode("utf-8"))
+        engine = bc.FB2RepairEngineV2()
+        captured = {}
+
+        def _unknown_id(_client, _model, _system, user_msg, **_kw):
+            captured["payload"] = json.loads(user_msg)
+            return {"heading_ids": ["999", "unknown-id"]}
+
+        engine._ask_llm = _unknown_id
+        confirmed = engine.detect_headings(root, object(), "dummy", apply_live=True)
+        self.assertEqual(confirmed, [])
+        self.assertEqual(root.findall(".//{*}body//{*}title"), [])
+        req = captured["payload"]
+        self.assertIn("candidates", req)
+        self.assertEqual(
+            set(req["candidates"][0]),
+            {"candidate_id", "text", "before", "after", "section_start"},
+        )
+        self.assertLessEqual(len(req["candidates"][0]["before"]), 70)
+        self.assertLessEqual(len(req["candidates"][0]["after"]), 70)
+
+        # Обратная совместимость со старым форматом heading_indices.
+        engine._ask_llm = lambda *_a, **_kw: {"heading_indices": [0]}
+        confirmed2 = engine.detect_headings(root, object(), "dummy", apply_live=True)
+        self.assertEqual(len(confirmed2), 1)
+        titles = [" ".join("".join(t.itertext()).split()) for t in root.findall(".//{*}body//{*}title")]
+        self.assertIn("Тихий вечер", titles)
+
+    def test_deterministic_headings_fb2_passes_xsd(self):
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">\n'
+            '  <description>\n'
+            '    <title-info>\n'
+            '      <genre>prose_classic</genre>\n'
+            '      <author><first-name>Иван</first-name><last-name>Иванов</last-name></author>\n'
+            '      <book-title>Проверка XSD</book-title>\n'
+            '      <lang>ru</lang>\n'
+            '    </title-info>\n'
+            '    <document-info>\n'
+            '      <author><first-name>Иван</first-name><last-name>Иванов</last-name></author>\n'
+            '      <date>2024-01-01</date>\n'
+            '      <id>heading-xsd-1</id>\n'
+            '      <version>1.0</version>\n'
+            '    </document-info>\n'
+            '  </description>\n'
+            '  <body><section>\n'
+            '    <p>Глава 1</p>\n'
+            '    <p>Обычный завершённый абзац.</p>\n'
+            '    <p>Пролог</p>\n'
+            '  </section></body>\n'
+            '</FictionBook>'
+        )
+        root = etree.fromstring(fb2.encode("utf-8"))
+        engine = bc.FB2RepairEngineV2()
+        confirmed = engine.detect_headings(root, None, "", apply_live=True)
+        self.assertEqual(len(confirmed), 2)
+        self.assertEqual(self._schema_issues(root), [])
+        ok, _xml, errors, fixed, _actions = fbs.validate_or_fix_xml(root, fallback_title="Проверка XSD")
+        self.assertTrue(ok, errors)
+        self.assertFalse(fixed)
 
 
 class StudioV2TypographyProofreadCompareTests(unittest.TestCase):
@@ -1339,9 +1763,10 @@ class StudioV2SpeedupAndBackendSupportTests(unittest.TestCase):
                 self.assertEqual(stats["status"], "done")
                 self.assertEqual(stats["text_corrected"], 1)
                 self.assertEqual(stats["review_pending"], 1)
-                # Всего 1 LLM-запрос вместо 2!
+                # Всего 1 LLM-запрос вместо 2! Вычитка при fast_no_think стартует с effort=low.
                 self.assertEqual(len(srv.requests), 1)
-                self.assertFalse(srv.requests[0].get("chat_template_kwargs", {}).get("enable_thinking", True))
+                self.assertEqual(srv.requests[0].get("reasoning_effort"), "low")
+                self.assertNotIn("chat_template_kwargs", srv.requests[0])
 
             pr_cards = [ev for ev in events if ev.get("type") == "edit" and ev.get("kind") == "proofread"]
             self.assertEqual(len(pr_cards), 2)
@@ -2139,19 +2564,32 @@ class StudioV2TelemetryTests(unittest.TestCase):
             )
             self.assertGreaterEqual(int(stats.get("guard_rejected", 0)), 1)
 
+            active_stages = [
+                ev.get("stage_id")
+                for ev in events
+                if ev.get("type") == "stage" and ev.get("state") == "active"
+            ]
+            self.assertEqual(
+                active_stages[:5],
+                ["encoding", "structure", "ocr", "headings", "metadata"],
+            )
+            self.assertIn("proofread", active_stages)
+            self.assertLess(active_stages.index("ocr"), active_stages.index("headings"))
+            self.assertLess(active_stages.index("headings"), active_stages.index("metadata"))
+            self.assertLess(active_stages.index("metadata"), active_stages.index("proofread"))
+
             first_pr_batch_idx = next(
                 (idx for idx, ev in enumerate(events) if ev.get("type") == "batch" and ev.get("stage_id") == "proofread"),
                 None,
             )
             self.assertIsNotNone(first_pr_batch_idx)
-            # При включённой вычитке быстрые этапы до proofread не должны забирать 58% шкалы
-            # Прогресс до старта первого батча proofread должен быть <= 0.20 (около 0.15)
+            # При включённой вычитке быстрые этапы занимают 0–18%, а первый батч стартует не выше 20%.
             pr_batch_ev = events[first_pr_batch_idx]
             self.assertEqual(pr_batch_ev.get("paragraphs_done"), 0)
             self.assertGreaterEqual(int(pr_batch_ev.get("paragraphs_in_batch") or 0), 2)
             self.assertEqual(pr_batch_ev.get("paragraphs_total"), pr_batch_ev.get("paragraphs_in_batch"))
             self.assertEqual(pr_batch_ev.get("chapter"), "Глава 1. Проверка телеметрии")
-            self.assertTrue(any(0.05 <= p <= 0.20 for p in progresses))
+            self.assertTrue(any(0.16 <= p <= 0.20 for p in progresses))
             self.assertFalse(any(0.55 <= p <= 0.60 for p in progresses[:4]))
             for idx_p in range(len(progresses) - 1):
                 self.assertLessEqual(
@@ -2257,16 +2695,16 @@ class StudioV2TelemetryTests(unittest.TestCase):
                 verify_review_edits=False,
             )
 
-        # Запрос #0 отклонен по chat_template_kwargs (400), запрос #1 пошел с reasoning_effort="none",
-        # оборвался из-за зацикливания; запрос #2 повторился с temperature > 0 и завершился успехом.
+        # Вычитка при fast_no_think стартует с reasoning_effort="low" (без chat_template_kwargs);
+        # запрос #0 обрывается из-за зацикливания, запрос #1 идёт с temperature > 0 и завершается успехом.
         post_reqs = srv.requests
-        self.assertGreaterEqual(len(post_reqs), 3)
-        self.assertIn("max_tokens", post_reqs[1])
-        self.assertGreater(int(post_reqs[1]["max_tokens"]), 0)
-        self.assertEqual(post_reqs[1].get("reasoning_effort"), "none")
-        self.assertNotIn("chat_template_kwargs", post_reqs[1])
-        self.assertEqual(post_reqs[1].get("temperature"), 0.0)
-        self.assertGreater(float(post_reqs[2].get("temperature", 0.0)), 0.0)
+        self.assertGreaterEqual(len(post_reqs), 2)
+        self.assertEqual(post_reqs[0].get("reasoning_effort"), "low")
+        self.assertNotIn("chat_template_kwargs", post_reqs[0])
+        self.assertIn("max_tokens", post_reqs[0])
+        self.assertGreater(int(post_reqs[0]["max_tokens"]), 0)
+        self.assertEqual(post_reqs[0].get("temperature"), 0.0)
+        self.assertGreater(float(post_reqs[1].get("temperature", 0.0)), 0.0)
 
         stream_phases = [e for e in events if e.get("type") == "stream"]
         self.assertTrue(any(e.get("thinking") is True and e.get("phase") == "thinking" for e in stream_phases))

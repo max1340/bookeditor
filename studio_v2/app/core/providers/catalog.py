@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 PROVIDER_ORDER = ("local", "openrouter", "google", "custom")
@@ -542,30 +544,202 @@ def _fmt_usd(value: float) -> str:
     return f"${value:.2f}"
 
 
+# ---------------------------------------------------------------------------
+# Политика производительности провайдера (символьный бюджет, абзацы, параллельность)
+# ---------------------------------------------------------------------------
+
+PERFORMANCE_POLICY_SPECS: dict[str, dict[str, int]] = {
+    "local": {"char_budget": 3000, "max_paragraphs": 60, "default_concurrency": 1, "hard_cap": 2},
+    "free": {"char_budget": 8000, "max_paragraphs": 110, "default_concurrency": 2, "hard_cap": 3},
+    "paid": {"char_budget": 8000, "max_paragraphs": 110, "default_concurrency": 8, "hard_cap": 16},
+}
+_LOCAL_PROVIDER_ALIASES = {
+    "local",
+    "ollama",
+    "lmstudio",
+    "lm-studio",
+    "lm studio",
+    "atomic",
+    "atomic chat",
+    "localai",
+}
+MIN_CUSTOM_CHAR_BUDGET = 200
+MAX_CUSTOM_CHAR_BUDGET = 200000
+MAX_CUSTOM_PARAGRAPHS = 1000
+
+
+@dataclass(frozen=True)
+class ProviderPerformancePolicy:
+    """Лимиты одного запроса и параллельность для типа провайдера."""
+
+    kind: str
+    char_budget: int
+    max_paragraphs: int
+    default_concurrency: int
+    hard_cap: int
+
+    def as_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "char_budget": self.char_budget,
+            "max_paragraphs": self.max_paragraphs,
+            "default_concurrency": self.default_concurrency,
+            "hard_cap": self.hard_cap,
+        }
+
+    def __getitem__(self, key: str):
+        return getattr(self, key)
+
+    def get(self, key: str, default=None):
+        return getattr(self, key, default)
+
+
+def _is_local_provider_id(provider_id: str) -> bool:
+    pid = str(provider_id or "").strip().lower()
+    if not pid:
+        return False
+    if pid in _LOCAL_PROVIDER_ALIASES:
+        return True
+    return any(tok in pid for tok in ("ollama", "lmstudio", "lm-studio", "lm studio"))
+
+
+def resolve_provider_performance_policy(
+    provider_id: str | None = None,
+    model: str | None = None,
+    *,
+    base_url: str | None = None,
+    is_free: bool | None = None,
+    custom_concurrency: int | None = None,
+    custom_char_budget: int | None = None,
+    custom_max_paragraphs: int | None = None,
+) -> ProviderPerformancePolicy:
+    """Определяет политику производительности по провайдеру/модели/URL.
+
+    - локальный/loopback/LAN URL (LM Studio, Ollama, localhost, 192.168.*, 10.*,
+      172.16-31.*, *.local) → ``local``: 3000/60/1/2;
+    - модель с суффиксом ``:free`` или ``is_free=True`` → ``free``: 8000/110/2/3;
+    - остальные облачные (OpenRouter, Google Gemini, свой API, неизвестные) →
+      ``paid``: 8000/110/8/16.
+    """
+    pid = str(provider_id or "").strip().lower()
+    raw_url = str(base_url or "").strip()
+    model_low = str(model or "").strip().lower()
+
+    is_local = _is_local_provider_id(pid)
+    if not is_local and raw_url:
+        is_local = is_local_url(raw_url)
+
+    if is_local:
+        kind = "local"
+    elif is_free is True or model_low.endswith(":free"):
+        kind = "free"
+    else:
+        kind = "paid"
+
+    spec = PERFORMANCE_POLICY_SPECS[kind]
+    char_budget = int(spec["char_budget"])
+    max_paragraphs = int(spec["max_paragraphs"])
+    concurrency = int(spec["default_concurrency"])
+    hard_cap = int(spec["hard_cap"])
+
+    if custom_char_budget is not None:
+        try:
+            v = int(custom_char_budget)
+        except (TypeError, ValueError):
+            v = 0
+        if v > 0:
+            char_budget = max(MIN_CUSTOM_CHAR_BUDGET, min(MAX_CUSTOM_CHAR_BUDGET, v))
+
+    if custom_max_paragraphs is not None:
+        try:
+            v = int(custom_max_paragraphs)
+        except (TypeError, ValueError):
+            v = 0
+        if v > 0:
+            max_paragraphs = max(1, min(MAX_CUSTOM_PARAGRAPHS, v))
+
+    if custom_concurrency is not None:
+        try:
+            v = int(custom_concurrency)
+        except (TypeError, ValueError):
+            v = 0
+        if v > 0:
+            concurrency = max(1, min(hard_cap, v))
+
+    return ProviderPerformancePolicy(
+        kind=kind,
+        char_budget=char_budget,
+        max_paragraphs=max_paragraphs,
+        default_concurrency=concurrency,
+        hard_cap=hard_cap,
+    )
+
+
+ESTIMATE_OCR_WINDOW_CHARS = 200
+ESTIMATE_OCR_PAIRS_PER_REQUEST = 80
+ESTIMATE_HEADINGS_PER_REQUEST = 80
+ESTIMATE_VERIFY_PER_REQUEST = 40
+ESTIMATE_ARBITER_PER_REQUEST = 45
+ESTIMATE_STAGE_KEYS = ("ocr", "headings", "metadata", "proofread", "verify", "arbiter")
+
+
+def _zero_portions_by_stage() -> dict[str, int]:
+    return {key: 0 for key in ESTIMATE_STAGE_KEYS}
+
+
+def _ceil_requests(count: float, per_request: int) -> int:
+    if count <= 0 or per_request <= 0:
+        return 0
+    return int(math.ceil(float(count) / float(per_request)))
+
+
+def _combined_batch_count(
+    chars_value: float,
+    paragraphs_value: int,
+    char_budget: int,
+    max_paragraphs: int,
+) -> int:
+    by_chars = _ceil_requests(chars_value, max(1, int(char_budget)))
+    by_paras = _ceil_requests(paragraphs_value, max(1, int(max_paragraphs)))
+    return max(by_chars, by_paras, 1)
+
+
 def estimate_run_cost(
     *,
     paragraphs: int,
     chars: int,
     mode: str,
-    batch_size: int = 25,
+    batch_size: int | None = None,
     fast_no_think: bool = True,
     pricing: dict | None = None,
+    provider_id: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    is_free: bool | None = None,
+    char_budget: int | None = None,
+    max_paragraphs: int | None = None,
+    ocr_pairs: int | None = None,
+    heading_candidates: int | None = None,
+    metadata_items: int | None = None,
+    verify_paragraphs: int | None = None,
+    arbiter_paragraphs: int | None = None,
 ) -> dict:
     """Ориентировочная смета книги до запуска. mode: offline | fast | full | light.
 
     Оценка по символам и абзацам: в «быстрой» починке ИИ смотрит примерно 30–35% абзацев
     (фильтр отбирает подозрительные), в «полной» — все абзацы плюс вторая проверка спорных.
+    Число батчей: ``max(ceil(chars / char_budget), ceil(paragraphs / max_paragraphs), 1)``.
     """
     mode_clean = str(mode or "").strip().lower()
     paras = max(0, int(paragraphs or 0))
     n_chars = max(0, int(chars or 0))
-    batch = max(5, min(60, int(batch_size or 25)))
     pr = dict(pricing or {})
     base = {
         "mode": mode_clean,
         "ai": False,
         "free": True,
         "portions": 0,
+        "portions_by_stage": _zero_portions_by_stage(),
         "paragraphs_selected": 0,
         "input_tokens": 0,
         "output_tokens": 0,
@@ -579,35 +753,191 @@ def estimate_run_cost(
         base["text"] = "Бесплатно, без ИИ · работает офлайн"
         return base
 
-    share_lo, share_hi = ESTIMATE_SHARE[mode_clean]
-    verify_hi = ESTIMATE_VERIFY_HIGH if mode_clean == "full" else 1.0
+    # При отсутствии явного provider/model выводим тип из прайса (обратная совместимость).
+    eff_provider = provider_id
+    eff_model = model
+    eff_base = base_url
+    eff_free = is_free
+    if pr.get("is_local"):
+        if not eff_provider and not eff_base:
+            eff_provider = "local"
+    elif eff_free is None and not eff_provider and not eff_model:
+        in_r = pr.get("input_per_1m")
+        out_r = pr.get("output_per_1m")
+        if (
+            isinstance(in_r, (int, float))
+            and isinstance(out_r, (int, float))
+            and float(in_r) == 0
+            and float(out_r) == 0
+        ):
+            eff_free = True
 
-    def _side(share: float, verify: float) -> tuple[int, int, float, float]:
+    policy_max_paragraphs = max_paragraphs
+    if policy_max_paragraphs is None and batch_size is not None:
+        try:
+            bs = int(batch_size)
+        except (TypeError, ValueError):
+            bs = 25
+        if bs > 0:
+            policy_max_paragraphs = max(5, min(60, bs))
+
+    policy = resolve_provider_performance_policy(
+        eff_provider,
+        eff_model,
+        base_url=eff_base,
+        is_free=eff_free,
+        custom_char_budget=char_budget,
+        custom_max_paragraphs=policy_max_paragraphs,
+    )
+    eff_char_budget = policy.char_budget
+    eff_max_paragraphs = policy.max_paragraphs
+
+    share_lo, share_hi = ESTIMATE_SHARE[mode_clean]
+
+    def _side(share: float) -> dict:
         sel_paras = max(1, round(paras * share))
         sel_chars = n_chars * share
-        batches = -(-sel_paras // batch)
-        text_tok = sel_chars / ESTIMATE_CHARS_PER_TOKEN
-        in_tok = text_tok * verify + batches * ESTIMATE_SYSTEM_TOKENS
-        out_tok = text_tok * ESTIMATE_EDIT_OUTPUT_RATIO + batches * ESTIMATE_BATCH_OUTPUT_TOKENS
-        if not fast_no_think:
-            out_tok *= ESTIMATE_REASONING_OUTPUT_MULT
-        return sel_paras, batches, in_tok, out_tok
+        avg_chars = sel_chars / max(1, sel_paras)
 
-    lo_paras, lo_batches, lo_in, lo_out = _side(share_lo, 1.0)
-    hi_paras, hi_batches, hi_in, hi_out = _side(share_hi, verify_hi)
-    mid_batches = max(1, round((lo_batches + hi_batches) / 2))
-    mid_paras = round((lo_paras + hi_paras) / 2)
+        stages = _zero_portions_by_stage()
+        input_tokens = 0.0
+        output_tokens = 0.0
+        cached_system_tokens = 0.0
+
+        def _add_stage(name: str, requests: int, text_in_tok: float, out_tok: float) -> None:
+            nonlocal input_tokens, output_tokens, cached_system_tokens
+            req = int(max(0, requests))
+            stages[name] = req
+            if req <= 0:
+                return
+            system_tok = req * float(ESTIMATE_SYSTEM_TOKENS)
+            input_tokens += float(text_in_tok) + system_tok
+            # Первый запрос этапа тарифицируется полностью, остальные system-префиксы кэшируются.
+            cached_system_tokens += max(0, req - 1) * float(ESTIMATE_SYSTEM_TOKENS)
+            output_tokens += float(out_tok)
+
+        # proofread: основной этап вычитки.
+        proof_batches = _combined_batch_count(
+            sel_chars, sel_paras, eff_char_budget, eff_max_paragraphs
+        )
+        body_tok = sel_chars / ESTIMATE_CHARS_PER_TOKEN
+        _add_stage(
+            "proofread",
+            proof_batches,
+            body_tok,
+            body_tok * ESTIMATE_EDIT_OUTPUT_RATIO + proof_batches * ESTIMATE_BATCH_OUTPUT_TOKENS,
+        )
+
+        # ocr: только спорные пары, окна по 200 символов, 80 пар на запрос.
+        if ocr_pairs is not None:
+            pairs = max(0, int(ocr_pairs))
+        else:
+            pairs = min(_ceil_requests(sel_chars, ESTIMATE_OCR_WINDOW_CHARS), sel_paras)
+        ocr_req = _ceil_requests(pairs, ESTIMATE_OCR_PAIRS_PER_REQUEST)
+        ocr_text_tok = pairs * ESTIMATE_OCR_WINDOW_CHARS / ESTIMATE_CHARS_PER_TOKEN
+        _add_stage(
+            "ocr",
+            ocr_req,
+            ocr_text_tok,
+            ocr_req * ESTIMATE_BATCH_OUTPUT_TOKENS + pairs * 5.0,
+        )
+
+        # headings: только неформальные кандидаты, 80 на запрос.
+        if heading_candidates is not None:
+            heads = max(0, int(heading_candidates))
+        else:
+            heads = int(math.ceil(sel_paras * 0.10)) if sel_paras >= 10 else 0
+        head_req = _ceil_requests(heads, ESTIMATE_HEADINGS_PER_REQUEST)
+        head_text_tok = heads * avg_chars / ESTIMATE_CHARS_PER_TOKEN
+        _add_stage(
+            "headings",
+            head_req,
+            head_text_tok,
+            head_req * ESTIMATE_BATCH_OUTPUT_TOKENS + heads * 3.0,
+        )
+
+        # metadata: 0 или 1 запрос.
+        if metadata_items is not None:
+            meta_req = 1 if int(metadata_items) > 0 else 0
+        else:
+            meta_req = 1
+        _add_stage(
+            "metadata",
+            meta_req,
+            500.0 if meta_req else 0.0,
+            200.0 if meta_req else 0.0,
+        )
+
+        # verify: двойная проверка спорных, пакеты по 40.
+        if verify_paragraphs is not None:
+            verify_p = max(0, int(verify_paragraphs))
+        elif mode_clean == "full":
+            verify_p = int(math.ceil(sel_paras * 0.25))
+        else:
+            verify_p = 0
+        verify_req = _ceil_requests(verify_p, ESTIMATE_VERIFY_PER_REQUEST)
+        verify_text_tok = verify_p * avg_chars / ESTIMATE_CHARS_PER_TOKEN
+        _add_stage(
+            "verify",
+            verify_req,
+            verify_text_tok,
+            verify_text_tok * ESTIMATE_EDIT_OUTPUT_RATIO + verify_req * ESTIMATE_BATCH_OUTPUT_TOKENS,
+        )
+
+        # arbiter: разрешение споров, пакеты по 45.
+        if arbiter_paragraphs is not None:
+            arb_p = max(0, int(arbiter_paragraphs))
+        elif mode_clean == "full" and verify_p > 0:
+            arb_p = int(math.ceil(verify_p * 0.5))
+        else:
+            arb_p = 0
+        arb_req = _ceil_requests(arb_p, ESTIMATE_ARBITER_PER_REQUEST)
+        arb_text_tok = arb_p * avg_chars / ESTIMATE_CHARS_PER_TOKEN
+        _add_stage(
+            "arbiter",
+            arb_req,
+            arb_text_tok,
+            arb_text_tok * ESTIMATE_EDIT_OUTPUT_RATIO + arb_req * ESTIMATE_BATCH_OUTPUT_TOKENS,
+        )
+
+        if not fast_no_think:
+            output_tokens *= ESTIMATE_REASONING_OUTPUT_MULT
+
+        return {
+            "paragraphs": sel_paras,
+            "batches": sum(stages.values()),
+            "stages": stages,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_system_tokens": cached_system_tokens,
+        }
+
+    lo = _side(share_lo)
+    hi = _side(share_hi)
+    portions_by_stage = {
+        key: int((lo["stages"][key] + hi["stages"][key] + 1) // 2)
+        for key in ESTIMATE_STAGE_KEYS
+    }
+    mid_batches = sum(portions_by_stage.values())
+    mid_paras = int((lo["paragraphs"] + hi["paragraphs"]) // 2)
     base.update({
         "ai": True,
         "free": False,
         "portions": mid_batches,
+        "portions_by_stage": portions_by_stage,
         "paragraphs_selected": mid_paras,
-        "input_tokens": int(round((lo_in + hi_in) / 2)),
-        "output_tokens": int(round((lo_out + hi_out) / 2)),
+        "input_tokens": int(round((lo["input_tokens"] + hi["input_tokens"]) / 2)),
+        "output_tokens": int(round((lo["output_tokens"] + hi["output_tokens"]) / 2)),
     })
 
     if pr.get("is_local"):
-        base.update({"free": True, "text": f"Бесплатно · локально · ~{mid_batches} порций", "cost_low": 0.0, "cost_high": 0.0, "cost_mid": 0.0})
+        base.update({
+            "free": True,
+            "text": f"Бесплатно · локально · ~{mid_batches} порций",
+            "cost_low": 0.0,
+            "cost_high": 0.0,
+            "cost_mid": 0.0,
+        })
         return base
 
     in_rate = pr.get("input_per_1m")
@@ -620,11 +950,23 @@ def estimate_run_cost(
         base.update({"free": True, "text": f"Бесплатно по тарифу провайдера · ~{mid_batches} порций"})
         return base
 
-    def _usd(i_tok: float, o_tok: float) -> float:
-        return (i_tok * float(in_rate) + o_tok * float(out_rate)) / 1_000_000.0
+    exact_cache_rate = pr.get("cache_read_per_1m")
+    if isinstance(exact_cache_rate, (int, float)):
+        cache_rate = float(exact_cache_rate)
+    else:
+        cache_rate = float(in_rate) * 0.1
 
-    cost_low = round(_usd(lo_in, lo_out), 4)
-    cost_high = round(_usd(hi_in, hi_out), 4)
+    def _usd(in_tok: float, out_tok: float, cached_tok: float) -> float:
+        cached = min(max(0.0, float(cached_tok)), max(0.0, float(in_tok)))
+        billable_in = max(0.0, float(in_tok) - cached)
+        return (
+            billable_in * float(in_rate)
+            + cached * cache_rate
+            + float(out_tok) * float(out_rate)
+        ) / 1_000_000.0
+
+    cost_low = round(_usd(lo["input_tokens"], lo["output_tokens"], lo["cached_system_tokens"]), 4)
+    cost_high = round(_usd(hi["input_tokens"], hi["output_tokens"], hi["cached_system_tokens"]), 4)
     cost_mid = round((cost_low + cost_high) / 2, 4)
     lo_txt = _fmt_usd(cost_low)
     hi_txt = _fmt_usd(cost_high)
@@ -804,7 +1146,13 @@ def calculate_cost_usd(
     ct = max(0, int(completion_tokens or 0))
     c_tok = max(0, min(pt, int(cached_tokens or 0)))
     billable_in = max(0, pt - c_tok)
-    cost = ((billable_in * float(in_rate)) + (c_tok * float(in_rate) * 0.1) + (ct * float(out_rate))) / 1_000_000.0
+    exact_cache_rate = pricing.get("cache_read_per_1m")
+    if isinstance(exact_cache_rate, (int, float)):
+        cache_rate = float(exact_cache_rate)
+    else:
+        # Fallback: кэшированный ввод обычно стоит 10% от обычного тарифа.
+        cache_rate = float(in_rate) * 0.1
+    cost = ((billable_in * float(in_rate)) + (c_tok * cache_rate) + (ct * float(out_rate))) / 1_000_000.0
     return round(cost, 6)
 
 

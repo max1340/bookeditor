@@ -1,0 +1,1010 @@
+# -*- coding: utf-8 -*-
+"""Анализ hard-wrap (жёстких переносов строк) и гибридная склейка абзацев.
+
+Модуль намеренно чистый: только ``app.core`` (схемы и, при наличии,
+русская морфология). Никаких зависимостей от server/desktop/GUI/сети.
+
+Две ступени:
+* Ступень A — детерминированная склейка без ИИ (дефисный перенос по
+  словарю, обычный разрыв в режиме ``is_hard_wrap``).
+* Ступень B — отбор спорных стыков, компактные окна 100/100 и разбор
+  ответа ИИ с локальной проверкой ``dehyphen`` по морфологии.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import statistics
+from dataclasses import dataclass, field
+from hashlib import sha256
+from typing import Any, Iterable, Mapping, Sequence
+
+try:  # Фасад схем ядра; модуль остаётся работоспособным и без него.
+    from ..schemas import EditItem  # type: ignore
+except Exception:  # pragma: no cover - защита от нестандартного окружения
+    EditItem = None  # type: ignore
+
+
+# ---------------------------------------------------------------------------
+# Пороговые константы и защитные множества
+# ---------------------------------------------------------------------------
+
+MIN_ELIGIBLE_PARAGRAPHS = 12
+MEDIAN_MIN = 45
+MEDIAN_MAX = 85
+SHORT_BAND_MIN = 45
+SHORT_BAND_MAX = 85
+SHORT_BAND_RATIO_MIN = 0.55
+UNTERMINATED_RATIO_MIN = 0.40
+
+STAT_TERMINAL_CHARS = ".!?…"
+PLAIN_TERMINAL_CHARS = ".!?…:;»\")”’]"
+
+JOIN_WINDOW_CHARS = 100
+AI_BATCH_SIZE = 80
+AI_BATCH_SIZE_MIN = 60
+AI_BATCH_SIZE_MAX = 100
+SUPPORTED_JOINS = ("space", "dehyphen")
+
+# Собственные защитные множества (без прямой зависимости от fb2.py).
+PROTECTED_ANCESTORS = frozenset(
+    {
+        "poem",
+        "stanza",
+        "v",
+        "table",
+        "tr",
+        "td",
+        "th",
+        "epigraph",
+        "cite",
+        "note",
+        "footnote",
+        "title",
+        "description",
+        "annotation",
+        "subtitle",
+        "code",
+        "binary",
+    }
+)
+NOTES_BODY_NAMES = frozenset({"notes", "footnotes"})
+
+DIALOG_PREFIXES = ("—", "–", "-")
+
+# Слова с обязательным дефисом, который нельзя «съедать» при склейке.
+HYPHEN_KEEP_PREFIXES = frozenset(
+    {
+        "кое",
+        "кто",
+        "что",
+        "где",
+        "когда",
+        "куда",
+        "откуда",
+        "почему",
+        "зачем",
+        "как",
+        "какой",
+        "какая",
+        "какое",
+        "какие",
+        "какого",
+        "какому",
+        "каким",
+        "каком",
+        "который",
+        "которая",
+        "которое",
+        "которые",
+        "чей",
+        "чья",
+        "чьё",
+        "чьи",
+        "сколько",
+        "по",
+        "из",
+        "во",
+        "пол",
+        "экс",
+        "вице",
+        "мини",
+        "топ",
+        "веб",
+    }
+)
+HYPHEN_KEEP_SUFFIXES = frozenset({"то", "либо", "нибудь", "таки", "ка", "де", "с"})
+
+_LIST_RE = re.compile(r"^\s*(?:[•*·▪▫◦‣]|\d{1,3}[.)]|[A-Za-zА-Яа-яЁё][.)])\s+")
+_FOOTNOTE_RE = re.compile(r"^\s*(?:\[\d+\]|[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[*†‡])\s*")
+_RIGHT_PLAIN_RE = re.compile(r"^[\s]*[\"'«„]?[a-zа-яё,;:)\]]")
+_RIGHT_UPPER_RE = re.compile(r"^\s*[\"'«„]?[A-ZА-ЯЁ]")
+_HYPHEN_LEFT_RE = re.compile(r"([A-Za-zА-Яа-яЁё]{2,})-$")
+_HYPHEN_RIGHT_RE = re.compile(r"^([a-zа-яё]+)")
+
+_UNSET = object()
+
+
+# ---------------------------------------------------------------------------
+# Структуры данных
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class HardWrapStats:
+    """Статистика длин абзацев для автоопределения жёсткого переноса."""
+
+    eligible_paragraphs: int = 0
+    median_length: float = 0.0
+    short_band_count: int = 0
+    short_band_ratio: float = 0.0
+    unterminated_count: int = 0
+    unterminated_ratio: float = 0.0
+    is_hard_wrap: bool = False
+    reason: str = ""
+
+
+@dataclass
+class WrapPair:
+    """Пара соседних абзацев, образующих возможный разрыв строки."""
+
+    pair_id: str = ""
+    a: Any = None
+    b: Any = None
+    a_idx: int = 0
+    b_idx: int = 0
+    left_text: str = ""
+    right_text: str = ""
+    chapter: str = ""
+    left_window: str = ""
+    right_window: str = ""
+    kind: str = "plain"
+
+
+@dataclass
+class MergeDecision:
+    """Решение по паре: склеить или пропустить."""
+
+    pair_id: str = ""
+    action: str = "skip"
+    join: str = "space"
+    source: str = "deterministic"
+    reason: str = ""
+
+
+@dataclass
+class HardWrapPlan:
+    """Результат планирования: детерминированные склейки и спорные пары."""
+
+    stats: HardWrapStats = field(default_factory=HardWrapStats)
+    deterministic_decisions: list[MergeDecision] = field(default_factory=list)
+    ambiguous_pairs: list[WrapPair] = field(default_factory=list)
+    deterministic_pairs: list[WrapPair] = field(default_factory=list)
+    skipped_protected: int = 0
+    skipped_empty: int = 0
+    skipped_keep_hyphen: int = 0
+    skipped_unknown_word: int = 0
+    skipped_not_wrap: int = 0
+
+
+@dataclass
+class AppliedMerge:
+    """Применённая в обратном порядке склейка."""
+
+    pair_id: str
+    a_idx: int
+    b_idx: int
+    join: str
+    merged_text: str
+    source: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Внутреннее представление абзаца и извлечение метаданных
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Para:
+    index: int
+    text: str
+    chapter: str = ""
+    parent_id: str = ""
+    ancestors: tuple[str, ...] = ()
+    body_name: str = ""
+    nested: bool = False
+    is_title: bool = False
+    is_list_item: bool = False
+    is_footnote: bool = False
+    is_dialog: bool = False
+    raw: Any = None
+
+
+def _get(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _local_tag(tag: Any) -> str:
+    txt = str(tag or "").strip()
+    if "}" in txt:
+        txt = txt.rsplit("}", 1)[-1]
+    if ":" in txt:
+        txt = txt.rsplit(":", 1)[-1]
+    return txt.strip().lower()
+
+
+def _as_ancestors(value: Any) -> tuple[str, ...]:
+    if not value:
+        return ()
+    if isinstance(value, str):
+        parts = re.split(r"[\s,;]+", value.strip())
+    elif isinstance(value, Iterable):
+        parts = [str(v) for v in value]
+    else:
+        parts = [str(value)]
+    return tuple(t for t in (_local_tag(p) for p in parts) if t)
+
+
+def _flag(obj: Any, *names: str) -> bool:
+    for name in names:
+        val = _get(obj, name, None)
+        if isinstance(val, bool):
+            if val:
+                return True
+        elif isinstance(val, (int, float)):
+            if val > 0:
+                return True
+        elif isinstance(val, str) and val.strip():
+            return True
+        elif isinstance(val, (list, tuple, set, frozenset)) and len(val) > 0:
+            return True
+    return False
+
+
+def _to_para(obj: Any, fallback_index: int) -> _Para:
+    if isinstance(obj, _Para):
+        return obj
+    if isinstance(obj, str):
+        return _Para(index=fallback_index, text=obj, raw=obj)
+
+    raw_index = _get(obj, "index", None)
+    try:
+        index = int(raw_index) if raw_index is not None else fallback_index
+    except (TypeError, ValueError):
+        index = fallback_index
+
+    text = str(_get(obj, "text", "") or "")
+    chapter = str(_get(obj, "chapter", "") or "")
+
+    parent_raw = _get(obj, "parent_id", None)
+    if parent_raw is None:
+        parent_raw = _get(obj, "parent_container", None)
+    if parent_raw is None:
+        parent_raw = _get(obj, "parent", None)
+    parent_id = str(parent_raw) if parent_raw is not None else ""
+
+    ancestors = _as_ancestors(
+        _get(obj, "ancestors", None)
+        or _get(obj, "ancestor_tags", None)
+        or _get(obj, "ancestors_tags", None)
+    )
+    # Если сам элемент имеет тег защищённого типа — тоже учитываем.
+    own_tag = _local_tag(
+        _get(obj, "tag", None) or _get(obj, "element_tag", None) or ""
+    )
+    if own_tag and own_tag in PROTECTED_ANCESTORS:
+        ancestors = ancestors + (own_tag,)
+
+    body_raw = _get(obj, "body_name", None)
+    if body_raw is None:
+        body_raw = _get(obj, "body", None)
+    body_name = str(body_raw or "").strip().lower()
+    if body_name and " " in body_name:
+        body_name = body_name.split()[-1]
+
+    nested = _flag(
+        obj,
+        "has_nested_elements",
+        "has_nested",
+        "nested_elements",
+        "nested_tags",
+        "inline_tags",
+        "has_inline_markup",
+        "nested",
+    )
+    is_title = _flag(obj, "is_title", "is_heading", "is_header")
+    is_list_item = _flag(obj, "is_list_item", "is_list", "list_item")
+    is_footnote = _flag(obj, "is_footnote", "is_note", "footnote")
+    is_dialog = _flag(obj, "is_dialog", "dialog")
+
+    return _Para(
+        index=index,
+        text=text,
+        chapter=chapter,
+        parent_id=parent_id,
+        ancestors=ancestors,
+        body_name=body_name,
+        nested=nested,
+        is_title=is_title,
+        is_list_item=is_list_item,
+        is_footnote=is_footnote,
+        is_dialog=is_dialog,
+        raw=obj,
+    )
+
+
+def _as_paras(paragraphs: Sequence[Any]) -> list[_Para]:
+    return [_to_para(p, i) for i, p in enumerate(paragraphs)]
+
+
+# ---------------------------------------------------------------------------
+# Защита содержимого
+# ---------------------------------------------------------------------------
+
+
+def _is_dialog_text(text: str) -> bool:
+    stripped = str(text or "").lstrip()
+    return bool(stripped) and stripped.startswith(DIALOG_PREFIXES)
+
+
+def _is_list_text(text: str) -> bool:
+    return bool(_LIST_RE.match(str(text or "")))
+
+
+def _is_footnote_text(text: str) -> bool:
+    return bool(_FOOTNOTE_RE.match(str(text or "")))
+
+
+def single_paragraph_protection_reason(p: Any) -> str | None:
+    """Причина, по которой абзац нельзя склеивать с соседним (или ``None``)."""
+    para = p if isinstance(p, _Para) else _to_para(p, 0)
+    if not para.text.strip():
+        return "empty"
+
+    if para.ancestors:
+        for anc in para.ancestors:
+            if anc in PROTECTED_ANCESTORS:
+                return f"protected_ancestor:{anc}"
+    if para.body_name in NOTES_BODY_NAMES:
+        return "body_notes"
+    if para.nested:
+        return "nested_elements"
+    if para.is_title:
+        return "title"
+    if para.is_list_item:
+        return "list_item"
+    if para.is_footnote:
+        return "footnote"
+    if para.is_dialog:
+        return "dialog"
+    if _is_dialog_text(para.text):
+        return "dialog"
+    if _is_list_text(para.text):
+        return "list_item"
+    if _is_footnote_text(para.text):
+        return "footnote"
+    return None
+
+
+def pair_protection_reason(left: Any, right: Any) -> str | None:
+    """Причина запрета склейки пары соседних абзацев (или ``None``)."""
+    lp = left if isinstance(left, _Para) else _to_para(left, 0)
+    rp = right if isinstance(right, _Para) else _to_para(right, 1)
+    lr = single_paragraph_protection_reason(lp)
+    if lr:
+        return lr
+    rr = single_paragraph_protection_reason(rp)
+    if rr:
+        return rr
+    if lp.parent_id and rp.parent_id and lp.parent_id != rp.parent_id:
+        return "different_parent"
+    if lp.chapter and rp.chapter and lp.chapter != rp.chapter:
+        return "different_container"
+    return None
+
+
+def can_merge_pair(left: Any, right: Any) -> bool:
+    """True, если пара проходит защиту содержимого."""
+    return pair_protection_reason(left, right) is None
+
+
+# ---------------------------------------------------------------------------
+# Морфология
+# ---------------------------------------------------------------------------
+
+
+def default_morph() -> Any:
+    """RussianMorph по умолчанию или ``None``, если он недоступен."""
+    try:
+        from ..languages.ru import RussianMorph  # локальный импорт ради изоляции
+
+        morph = RussianMorph()
+        if getattr(morph, "has_dictionary", False):
+            return morph
+    except Exception:
+        pass
+    return None
+
+
+def _morph_available(morph: Any) -> bool:
+    if morph is None:
+        return False
+    if hasattr(morph, "has_dictionary"):
+        try:
+            return bool(morph.has_dictionary)
+        except Exception:
+            return False
+    return callable(getattr(morph, "is_known", None))
+
+
+def _word_known(morph: Any, word: str) -> bool | None:
+    """``True``/``False`` — ответ морфологии; ``None`` — морфология недоступна."""
+    if not _morph_available(morph):
+        return None
+    checker = getattr(morph, "is_known", None)
+    if not callable(checker):
+        return None
+    try:
+        return bool(checker(str(word)))
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Автоопределение hard-wrap
+# ---------------------------------------------------------------------------
+
+
+def _analyze_paras(paras: Sequence[_Para]) -> HardWrapStats:
+    eligible: list[_Para] = []
+    for p in paras:
+        if not p.text.strip():
+            continue
+        if single_paragraph_protection_reason(p) is not None:
+            continue
+        eligible.append(p)
+
+    lengths = [len(p.text.strip()) for p in eligible]
+    n = len(lengths)
+    median = float(statistics.median(lengths)) if lengths else 0.0
+    short_band_count = sum(1 for ln in lengths if SHORT_BAND_MIN <= ln <= SHORT_BAND_MAX)
+    short_band_ratio = (short_band_count / n) if n else 0.0
+    unterminated_count = sum(
+        1
+        for p in eligible
+        if p.text.strip()[-1:] not in STAT_TERMINAL_CHARS
+    )
+    unterminated_ratio = (unterminated_count / n) if n else 0.0
+
+    failures: list[str] = []
+    if n < MIN_ELIGIBLE_PARAGRAPHS:
+        failures.append(
+            f"мало допустимых абзацев: {n} < {MIN_ELIGIBLE_PARAGRAPHS}"
+        )
+    if not (MEDIAN_MIN <= median <= MEDIAN_MAX):
+        failures.append(
+            f"медиана длины {median:.1f} вне диапазона {MEDIAN_MIN}–{MEDIAN_MAX}"
+        )
+    if short_band_ratio < SHORT_BAND_RATIO_MIN:
+        failures.append(
+            f"доля строк {SHORT_BAND_MIN}–{SHORT_BAND_MAX} символов "
+            f"{short_band_ratio:.2f} < {SHORT_BAND_RATIO_MIN:.2f}"
+        )
+    if unterminated_ratio < UNTERMINATED_RATIO_MIN:
+        failures.append(
+            f"доля строк без финальной пунктуации "
+            f"{unterminated_ratio:.2f} < {UNTERMINATED_RATIO_MIN:.2f}"
+        )
+
+    is_hw = not failures
+    if is_hw:
+        reason = (
+            "обнаружен жёсткий перенос строк: "
+            f"абзацев {n}, медиана {median:.1f}, "
+            f"короткие {short_band_ratio:.2f}, "
+            f"без финальной пунктуации {unterminated_ratio:.2f}"
+        )
+    else:
+        reason = "; ".join(failures)
+
+    return HardWrapStats(
+        eligible_paragraphs=n,
+        median_length=median,
+        short_band_count=short_band_count,
+        short_band_ratio=short_band_ratio,
+        unterminated_count=unterminated_count,
+        unterminated_ratio=unterminated_ratio,
+        is_hard_wrap=is_hw,
+        reason=reason,
+    )
+
+
+def analyze_hard_wrap(paragraphs: Sequence[Any]) -> HardWrapStats:
+    """Посчитать статистику длин и определить, является ли вёрстка hard-wrap."""
+    return _analyze_paras(_as_paras(paragraphs))
+
+
+# ---------------------------------------------------------------------------
+# Вспомогательные функции распознавания разрывов
+# ---------------------------------------------------------------------------
+
+
+def make_pair_id(a_idx: int, b_idx: int, left_text: str, right_text: str) -> str:
+    """Детерминированный уникальный идентификатор пары абзацев."""
+    digest = sha256(
+        (str(left_text) + "\x00" + str(right_text)).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{int(a_idx)}:{int(b_idx)}:{digest}"
+
+
+def _left_window(text: str) -> str:
+    return str(text)[-JOIN_WINDOW_CHARS:]
+
+
+def _right_window(text: str) -> str:
+    return str(text)[:JOIN_WINDOW_CHARS]
+
+
+def _make_pair(left: _Para, right: _Para, kind: str) -> WrapPair:
+    return WrapPair(
+        pair_id=make_pair_id(left.index, right.index, left.text, right.text),
+        a=left.raw,
+        b=right.raw,
+        a_idx=left.index,
+        b_idx=right.index,
+        left_text=left.text,
+        right_text=right.text,
+        chapter=left.chapter or right.chapter,
+        left_window=_left_window(left.text),
+        right_window=_right_window(right.text),
+        kind=kind,
+    )
+
+
+def hyphen_word_parts(left_text: str, right_text: str) -> tuple[str, str] | None:
+    """Вернуть (левая_часть, правая_часть) для дефисного переноса или ``None``."""
+    left = str(left_text or "").rstrip()
+    if not left.endswith("-"):
+        return None
+    lm = _HYPHEN_LEFT_RE.search(left)
+    if not lm:
+        return None
+    right = str(right_text or "").lstrip()
+    rm = _HYPHEN_RIGHT_RE.match(right)
+    if not rm:
+        return None
+    return lm.group(1), rm.group(1)
+
+
+def is_mandatory_hyphen(left_word: str, right_word: str) -> bool:
+    """True для слов с обязательным дефисом (кое-кто, кто-то, -либо и т.п.)."""
+    lw = str(left_word or "").strip("-").lower()
+    rw = str(right_word or "").strip("-").lower()
+    return lw in HYPHEN_KEEP_PREFIXES or rw in HYPHEN_KEEP_SUFFIXES
+
+
+def _left_ends_terminal(text: str) -> bool:
+    stripped = str(text or "").rstrip()
+    if not stripped:
+        return True
+    return stripped[-1] in PLAIN_TERMINAL_CHARS
+
+
+def _is_plain_break(left_text: str, right_text: str) -> bool:
+    left = str(left_text or "").strip()
+    right = str(right_text or "").strip()
+    if not left or not right:
+        return False
+    if _left_ends_terminal(left):
+        return False
+    return bool(_RIGHT_PLAIN_RE.match(right))
+
+
+def _is_uppercase_break(left_text: str, right_text: str) -> bool:
+    left = str(left_text or "").strip()
+    right = str(right_text or "").strip()
+    if not left or not right:
+        return False
+    if _left_ends_terminal(left):
+        return False
+    return bool(_RIGHT_UPPER_RE.match(right))
+
+
+def _is_dot_continuation(left_text: str, right_text: str) -> bool:
+    left = str(left_text or "").rstrip()
+    right = str(right_text or "").lstrip()
+    if not left.endswith(".") or not right:
+        return False
+    return bool(re.match(r"^[\"'«„]?[a-zа-яё]", right))
+
+
+def merge_texts(left_text: str, right_text: str, join: str) -> str:
+    """Склеить два текста способом ``space`` или ``dehyphen``."""
+    left = str(left_text or "")
+    right = str(right_text or "")
+    if join == "dehyphen":
+        left_stripped = left.rstrip()
+        if left_stripped.endswith("-"):
+            left_stripped = left_stripped[:-1]
+        return left_stripped + right.lstrip()
+    return left.rstrip() + " " + right.lstrip()
+
+
+# ---------------------------------------------------------------------------
+# Ступень A + B: планирование
+# ---------------------------------------------------------------------------
+
+
+def _deterministic_merge(
+    pair: WrapPair, join: str, reason: str
+) -> MergeDecision:
+    return MergeDecision(
+        pair_id=pair.pair_id,
+        action="merge",
+        join=join,
+        source="deterministic",
+        reason=reason,
+    )
+
+
+def plan_hard_wrap(
+    paragraphs: Sequence[Any],
+    *,
+    morph: Any = _UNSET,
+    stats: HardWrapStats | None = None,
+) -> HardWrapPlan:
+    """Построить план склейки: детерминированные решения и спорные пары."""
+    paras = _as_paras(paragraphs)
+    if morph is _UNSET:
+        morph = default_morph()
+    if stats is None:
+        stats = _analyze_paras(paras)
+
+    plan = HardWrapPlan(stats=stats)
+
+    for i in range(len(paras) - 1):
+        left = paras[i]
+        right = paras[i + 1]
+        protection = pair_protection_reason(left, right)
+        if protection is not None:
+            if protection == "empty":
+                plan.skipped_empty += 1
+            else:
+                plan.skipped_protected += 1
+            continue
+
+        # Дефисный перенос.
+        parts = hyphen_word_parts(left.text, right.text)
+        if parts is not None:
+            left_word, right_word = parts
+            if is_mandatory_hyphen(left_word, right_word):
+                plan.skipped_keep_hyphen += 1
+                continue
+            combined = left_word + right_word
+            known = _word_known(morph, combined)
+            if known is True:
+                pair = _make_pair(left, right, "hyphen")
+                plan.deterministic_pairs.append(pair)
+                plan.deterministic_decisions.append(
+                    _deterministic_merge(pair, "dehyphen", "слово подтверждено словарём")
+                )
+                continue
+            if known is None:
+                plan.ambiguous_pairs.append(_make_pair(left, right, "hyphen"))
+                continue
+            plan.skipped_unknown_word += 1
+            continue
+
+        # Обычный разрыв строки.
+        if _is_plain_break(left.text, right.text):
+            if stats.is_hard_wrap:
+                pair = _make_pair(left, right, "plain")
+                plan.deterministic_pairs.append(pair)
+                plan.deterministic_decisions.append(
+                    _deterministic_merge(pair, "space", "жёсткий перенос строк")
+                )
+            else:
+                plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            continue
+
+        # Ступень B: обрыв без терминальной пунктуации перед заглавной буквой.
+        if _is_uppercase_break(left.text, right.text):
+            plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            continue
+
+        # Ступень B: для hard-wrap разрыв с точкой, а следующая строка
+        # продолжается со строчной буквы (сокращение/продолжение мысли).
+        if stats.is_hard_wrap and _is_dot_continuation(left.text, right.text):
+            plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
+            continue
+
+        plan.skipped_not_wrap += 1
+
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# Ступень B: батчи и разбор ответа ИИ
+# ---------------------------------------------------------------------------
+
+
+def build_ai_batches(
+    pairs: Sequence[WrapPair], batch_size: int = AI_BATCH_SIZE
+) -> list[dict[str, Any]]:
+    """Разбить спорные пары на JSON-сериализуемые батчи (по умолчанию 80)."""
+    try:
+        size = int(batch_size)
+    except (TypeError, ValueError):
+        size = AI_BATCH_SIZE
+    if size <= 0:
+        size = AI_BATCH_SIZE
+
+    batches: list[dict[str, Any]] = []
+    for start in range(0, len(pairs), size):
+        chunk = pairs[start : start + size]
+        items = [
+            {
+                "pair_id": p.pair_id,
+                "left": p.left_window or _left_window(p.left_text),
+                "right": p.right_window or _right_window(p.right_text),
+                "kind": p.kind,
+            }
+            for p in chunk
+        ]
+        batches.append({"pairs": items})
+    return batches
+
+
+def _load_ai_payload(response: Any) -> dict[str, Any]:
+    if isinstance(response, Mapping):
+        return dict(response)
+    if isinstance(response, str):
+        text = response.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+            text = re.sub(r"\s*```$", "", text)
+        try:
+            loaded = json.loads(text)
+        except Exception:
+            return {}
+        return dict(loaded) if isinstance(loaded, Mapping) else {}
+    return {}
+
+
+def parse_ai_response(
+    response: Any,
+    pairs: Sequence[WrapPair],
+    *,
+    morph: Any = _UNSET,
+) -> list[MergeDecision]:
+    """Разобрать ответ ИИ ``{"results": [...]}`` в решения по запрошенным парам.
+
+    Возвращает по одному :class:`MergeDecision` (``source="ai"``) на каждую
+    переданную пару в исходном порядке. Неизвестные ID игнорируются;
+    отсутствующие, дублирующиеся, с неподдерживаемым ``join`` и
+    неподтверждённые морфологией ``dehyphen`` получают ``action="skip"``.
+    """
+    if morph is _UNSET:
+        morph = default_morph()
+    payload = _load_ai_payload(response)
+    raw_results = payload.get("results")
+    if not isinstance(raw_results, list):
+        raw_results = []
+
+    counts: dict[str, int] = {}
+    first_by_id: dict[str, Mapping[str, Any]] = {}
+    for entry in raw_results:
+        if not isinstance(entry, Mapping):
+            continue
+        pid = entry.get("pair_id")
+        if not isinstance(pid, str) or not pid:
+            continue
+        counts[pid] = counts.get(pid, 0) + 1
+        if counts[pid] == 1:
+            first_by_id[pid] = entry
+
+    pair_ids = {p.pair_id for p in pairs}
+    decisions: list[MergeDecision] = []
+
+    for pair in pairs:
+        pid = pair.pair_id
+        if pid not in pair_ids:  # pragma: no cover - защита от странных входов
+            continue
+        count = counts.get(pid, 0)
+        if count == 0:
+            decisions.append(
+                MergeDecision(pid, "skip", "space", "ai", "missing_decision")
+            )
+            continue
+        if count > 1:
+            decisions.append(
+                MergeDecision(pid, "skip", "space", "ai", "duplicate_id")
+            )
+            continue
+
+        entry = first_by_id.get(pid, {})
+        if entry.get("merge") is not True:
+            decisions.append(
+                MergeDecision(pid, "skip", "space", "ai", "not_merged")
+            )
+            continue
+        join = entry.get("join", "space")
+        if join not in SUPPORTED_JOINS:
+            decisions.append(
+                MergeDecision(pid, "skip", "space", "ai", "unsupported_join")
+            )
+            continue
+        if join == "dehyphen":
+            parts = hyphen_word_parts(pair.left_text, pair.right_text)
+            known = False
+            if parts is not None:
+                known = _word_known(morph, parts[0] + parts[1]) is True
+            if not known:
+                decisions.append(
+                    MergeDecision(pid, "skip", "space", "ai", "dehyphen_unverified")
+                )
+                continue
+        decisions.append(
+            MergeDecision(pid, "merge", join, "ai", "ai_confirmed")
+        )
+
+    return decisions
+
+
+# ---------------------------------------------------------------------------
+# Применение решений в обратном порядке
+# ---------------------------------------------------------------------------
+
+
+def apply_merge_decisions_reverse(
+    paragraphs: Sequence[Any],
+    pairs: Sequence[WrapPair],
+    decisions: Iterable[MergeDecision] | Mapping[str, MergeDecision],
+) -> list[AppliedMerge]:
+    """Применить склейки от конца документа к началу.
+
+    Обратный порядок не даёт индексам «съезжать»: соседние пары вида
+    (i, i+1) и (i+1, i+2) применяются без потери, образуя одну строку.
+    """
+    pair_map = {p.pair_id: p for p in pairs}
+    if isinstance(decisions, Mapping):
+        decision_values = list(decisions.values())
+    else:
+        decision_values = list(decisions)
+
+    selected: list[tuple[WrapPair, MergeDecision]] = []
+    seen: set[str] = set()
+    for decision in decision_values:
+        if not isinstance(decision, MergeDecision):
+            continue
+        if decision.action != "merge" or decision.join not in SUPPORTED_JOINS:
+            continue
+        if decision.pair_id in seen:
+            continue
+        pair = pair_map.get(decision.pair_id)
+        if pair is None:
+            continue
+        seen.add(decision.pair_id)
+        selected.append((pair, decision))
+
+    slots: list[str | None] = [
+        str(_get(p, "text", p) if not isinstance(p, str) else p)
+        for p in paragraphs
+    ]
+
+    selected.sort(key=lambda item: (item[0].b_idx, item[0].a_idx), reverse=True)
+
+    applied: list[AppliedMerge] = []
+    for pair, decision in selected:
+        a, b = int(pair.a_idx), int(pair.b_idx)
+        if a < 0 or b < 0 or a >= len(slots) or b >= len(slots):
+            continue
+        if b != a + 1:
+            continue
+        left = slots[a]
+        right = slots[b]
+        if left is None or right is None:
+            continue
+        merged = merge_texts(left, right, decision.join)
+        slots[a] = merged
+        slots[b] = None
+        applied.append(
+            AppliedMerge(
+                pair_id=pair.pair_id,
+                a_idx=a,
+                b_idx=b,
+                join=decision.join,
+                merged_text=merged,
+                source=decision.source,
+            )
+        )
+    return applied
+
+
+# ---------------------------------------------------------------------------
+# Карточка правки и центрированный сниппет
+# ---------------------------------------------------------------------------
+
+
+def build_merge_card(
+    pair: WrapPair,
+    decision: MergeDecision,
+    *,
+    hard_wrap: bool = False,
+) -> Any:
+    """Сформировать EditItem-совместимую карточку склейки переносов.
+
+    Возвращает :class:`EditItem` (если доступен) либо dict с теми же полями.
+    """
+    before = pair.left_text + "\n" + pair.right_text
+    after = merge_texts(pair.left_text, pair.right_text, decision.join)
+    dehyphen = decision.join == "dehyphen"
+    span_before = "-\n" if dehyphen else "\n"
+    span_after = "" if dehyphen else " "
+    extra = {
+        "pair_id": pair.pair_id,
+        "merge_source": decision.source,
+        "hard_wrap": bool(hard_wrap),
+    }
+    fields = {
+        "id": f"wrap_{pair.pair_id}",
+        "kind": "ocr",
+        "category": "переносы",
+        "p_idx": None,
+        "before": before,
+        "after": after,
+        "span_before": span_before,
+        "span_after": span_after,
+        "decision": "accepted",
+        "confidence": "confident",
+        "reason": decision.reason,
+        "summary": "Склейка переносов",
+        "chapter": pair.chapter,
+        "group_key": "ocr_wrap",
+        "group_label": "Склейка переносов",
+        "revertible": False,
+        "extra": extra,
+    }
+    if EditItem is not None:
+        try:
+            return EditItem(**fields)
+        except Exception:  # pragma: no cover - защита от иной версии схемы
+            pass
+    return fields
+
+
+def build_centered_snippet(
+    left_text: str,
+    right_text: str,
+    join: str = "space",
+    *,
+    context: int = 40,
+) -> tuple[str, str]:
+    """Сниппет «Было → Стало» вокруг точки разрыва.
+
+    Берёт ~35–45 символов до и после разрыва, ставит видимый маркер «↵»,
+    а на стороне «Стало» показывает склейку через пробел или без дефиса.
+    """
+    try:
+        ctx = int(context)
+    except (TypeError, ValueError):
+        ctx = 40
+    ctx = max(35, min(45, ctx))
+
+    left = str(left_text or "").rstrip()
+    right = str(right_text or "").lstrip()
+    left_tail = left[-ctx:] if len(left) > ctx else left
+    right_head = right[:ctx] if len(right) > ctx else right
+    left_ellipsis = "…" if len(left) > ctx else ""
+    right_ellipsis = "…" if len(right) > ctx else ""
+
+    before = f"{left_ellipsis}{left_tail}↵{right_head}{right_ellipsis}"
+    if join == "dehyphen":
+        merged_left = left_tail[:-1] if left_tail.endswith("-") else left_tail
+        after = f"{left_ellipsis}{merged_left}{right_head}{right_ellipsis}"
+    else:
+        after = f"{left_ellipsis}{left_tail} {right_head}{right_ellipsis}"
+    return before, after

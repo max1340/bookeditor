@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
-import { classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, pluralRu } from "./utils.js";
+import { classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu } from "./utils.js";
 import { api } from "./api.js";
 import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
@@ -165,17 +165,46 @@ export function renderProcTelemetry() {
   }
 
   if ($("proc-det-chapter")) {
-    const ch = t.chapter || (t.stageId === "proofread" ? "Основной текст" : humanStagePhrase(t.stageId));
+    const scopeRaw = t.scopeLabel != null ? String(t.scopeLabel).trim() : "";
+    const chapterRaw = t.chapter != null ? String(t.chapter).trim() : "";
+    const ch = scopeRaw
+      || chapterRaw
+      || (t.stageId === "proofread" ? "Основной текст" : "Вся книга");
     $("proc-det-chapter").textContent = ch || "—";
     $("proc-det-chapter").title = ch || "";
   }
 
   if ($("proc-det-batch")) {
-    if (t.parasTotal > 0) {
-      $("proc-det-batch").textContent = `${formatSpacedInt(t.parasDone)} / ${formatSpacedInt(t.parasTotal)} абз.`;
-    } else {
-      $("proc-det-batch").textContent = humanStagePhrase(t.stageId) || "Подготовка";
+    const numOr = (value, fallback) => {
+      if (value === null || value === undefined || value === "") return fallback;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const itemsDone = numOr(t.itemsDone, numOr(t.parasDone, 0));
+    const itemsInBatch = numOr(t.itemsInBatch, numOr(t.parasInBatch, 0));
+    const itemsTotal = numOr(t.itemsTotal, numOr(t.parasTotal, 0));
+    const itemUnit = String(t.itemUnit || (t.stageId === "proofread" ? "абз." : "")).trim();
+    let batchText = "—";
+    if (itemsTotal > 0) {
+      const doneTxt = formatSpacedInt(Math.max(0, Math.min(itemsDone, itemsTotal)));
+      const totalTxt = formatSpacedInt(itemsTotal);
+      if (t.stageId === "proofread" || itemUnit === "абз.") {
+        batchText = `${doneTxt} / ${totalTxt} ${itemUnit || "абз."}`;
+      } else if (itemUnit === "кандидатов") {
+        batchText = itemsDone > 0
+          ? `Проверено ${doneTxt} / ${totalTxt} ${itemUnit}`
+          : `Кандидатов: ${totalTxt}`;
+      } else {
+        batchText = `Проверено ${doneTxt} / ${totalTxt}${itemUnit ? ` ${itemUnit}` : ""}`;
+      }
+    } else if (Number(t.batchTotal || 0) > 0) {
+      batchText = `Порция ${Number(t.batchIdx || 0)} из ${Number(t.batchTotal || 0)}`;
+    } else if (itemsInBatch > 0) {
+      batchText = `${formatSpacedInt(itemsInBatch)}${itemUnit ? ` ${itemUnit}` : ""}`;
+    } else if (itemsDone > 0) {
+      batchText = `${formatSpacedInt(itemsDone)}${itemUnit ? ` ${itemUnit}` : ""}`;
     }
+    $("proc-det-batch").textContent = batchText;
   }
 
   if ($("proc-det-edits")) {
@@ -224,11 +253,21 @@ export function renderProcTelemetry() {
       : "";
     if (edKey !== t.lastRenderedEditId || (!edKey && !lastBtn.classList.contains("hidden"))) {
       t.lastRenderedEditId = edKey;
-      if (ed && (ed.span_before || ed.before || ed.after)) {
-        const sb = String(ed.span_before || ed.before || "").replace(/\s+/g, " ").trim();
-        const sa = String(ed.span_after || ed.after || "").replace(/\s+/g, " ").trim();
-        const beforeBody = ed.sentence_before_html || ed.before_html || escapeHtml(sb);
-        const afterBody = ed.sentence_after_html || ed.after_html || escapeHtml(sa);
+      if (ed && (
+        ed.sentence_before_html
+        || ed.sentence_after_html
+        || ed.sentence_before
+        || ed.sentence_after
+        || ed.span_before
+        || ed.before
+        || ed.after
+      )) {
+        const sbRaw = ed.sentence_before || ed.before || ed.span_before || "";
+        const saRaw = ed.sentence_after || ed.after || ed.span_after || "";
+        const sb = String(sbRaw).replace(/\s+/g, " ").trim();
+        const sa = String(saRaw).replace(/\s+/g, " ").trim();
+        const beforeBody = ed.sentence_before_html || escapeHtml(sb);
+        const afterBody = ed.sentence_after_html || escapeHtml(sa);
         const meta = [ed.chapter, ed.reason || ed.summary].filter(Boolean).join(" · ");
         lastBtn.classList.remove("hidden");
         lastBtn.innerHTML = `
@@ -323,8 +362,8 @@ export function renderProcLivePreview() {
 
   const recent = cards.slice(-16).reverse();
   feedBox.innerHTML = recent.map((c) => {
-    const beforeBody = c.sentence_before_html || c.before_html || escapeHtml(c.before);
-    const afterBody = c.sentence_after_html || c.after_html || escapeHtml(c.after);
+    const beforeBody = c.sentence_before_html || escapeHtml(String(c.sentence_before || c.before || ""));
+    const afterBody = c.sentence_after_html || escapeHtml(String(c.sentence_after || c.after || ""));
     const isPending = c.decision === "pending" || c.confidence === "review";
     return `
       <article class="edit-card ${isPending ? "is-review" : "is-confident"}">
@@ -462,7 +501,7 @@ export function syncProcStepperList() {
 }
 
 export function resetStepper(enabledList) {
-  const enabled = new Set(enabledList || ["encoding", "structure", "metadata", "headings", "ocr", "proofread", "save"]);
+  const enabled = new Set(enabledList || ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"]);
   document.querySelectorAll("#stepper .step-pill").forEach((pill) => {
     const sid = pill.dataset.stage;
     const glyph = pill.querySelector(".step-glyph");
@@ -503,7 +542,7 @@ export function setStageState(stageId, st) {
   syncProcStepperList();
 }
 
-export const STAGE_ORDER = ["encoding", "structure", "metadata", "headings", "ocr", "proofread", "save"];
+export const STAGE_ORDER = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"];
 
 export function editStableKey(card) {
   if (!card || typeof card !== "object") return "";
@@ -1139,7 +1178,7 @@ export async function pollEvents() {
       $("tel-title").textContent = `${it.book_title || it.name} · В работе`;
       $("proc-cover").innerHTML = renderCoverTileHtml(it);
       $("proc-book-title").textContent = it.book_title || it.name;
-      $("proc-book-author").textContent = it.book_author || `${String(it.ext || "").toUpperCase()} · ${formatFileSize(it.size_bytes)}`;
+      $("proc-book-author").textContent = it.book_author_display || it.author_display || normalizeAuthorDisplay(it.book_author);
       if (resume) {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
@@ -1206,7 +1245,14 @@ export async function pollEvents() {
           t.batchIdx = 0;
           t.batchTotal = 0;
           t.parasDone = 0;
+          t.parasInBatch = 0;
           t.parasTotal = 0;
+          t.itemsDone = 0;
+          t.itemsInBatch = 0;
+          t.itemsTotal = 0;
+          t.itemUnit = "";
+          t.scopeLabel = "";
+          t.chapter = "";
           t.phase = "idle";
           t.phaseDetail = humanStagePhrase(ev.stage_id);
         }
@@ -1227,10 +1273,23 @@ export async function pollEvents() {
       t.stageLabel = ev.stage_label || "";
       t.batchIdx = Number(ev.batch_idx || 0);
       t.batchTotal = Number(ev.batch_total || 0);
+      const itemsDoneVal = ev.items_done != null ? ev.items_done : ev.paragraphs_done;
+      const itemsInBatchVal = ev.items_in_batch != null ? ev.items_in_batch : ev.paragraphs_in_batch;
+      const itemsTotalVal = ev.items_total != null ? ev.items_total : ev.paragraphs_total;
+      if (itemsDoneVal != null) t.itemsDone = Number(itemsDoneVal);
+      if (itemsInBatchVal != null) t.itemsInBatch = Number(itemsInBatchVal);
+      if (itemsTotalVal != null) t.itemsTotal = Number(itemsTotalVal);
+      if (ev.item_unit) t.itemUnit = String(ev.item_unit);
+      const scopeVal = ev.scope_label != null ? ev.scope_label : ev.chapter;
+      if (scopeVal) t.scopeLabel = String(scopeVal);
       if (ev.paragraphs_done != null) t.parasDone = Number(ev.paragraphs_done);
+      else if (itemsDoneVal != null && t.stageId === "proofread") t.parasDone = Number(itemsDoneVal);
       if (ev.paragraphs_in_batch != null) t.parasInBatch = Number(ev.paragraphs_in_batch);
+      else if (itemsInBatchVal != null && t.stageId === "proofread") t.parasInBatch = Number(itemsInBatchVal);
       if (ev.paragraphs_total != null) t.parasTotal = Number(ev.paragraphs_total);
+      else if (itemsTotalVal != null && t.stageId === "proofread") t.parasTotal = Number(itemsTotalVal);
       if (ev.chapter) t.chapter = String(ev.chapter);
+      else if (scopeVal) t.chapter = String(scopeVal);
       t.tokens = 0;
       t.tokPerSec = 0;
       t.reqElapsedSec = 0;
@@ -1251,8 +1310,19 @@ export async function pollEvents() {
       scheduleProcTelemetryRender();
     } else if (ev.type === "batch_done") {
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
+      const itemsDoneVal = ev.items_done != null ? ev.items_done : ev.paragraphs_done;
+      const itemsTotalVal = ev.items_total != null ? ev.items_total : ev.paragraphs_total;
+      if (itemsDoneVal != null) t.itemsDone = Number(itemsDoneVal);
+      if (itemsTotalVal != null) t.itemsTotal = Number(itemsTotalVal);
+      if (ev.item_unit) t.itemUnit = String(ev.item_unit);
+      const scopeVal = ev.scope_label != null ? ev.scope_label : ev.chapter;
+      if (scopeVal) t.scopeLabel = String(scopeVal);
       if (ev.paragraphs_done != null) t.parasDone = Number(ev.paragraphs_done);
+      else if (itemsDoneVal != null && t.stageId === "proofread") t.parasDone = Number(itemsDoneVal);
       if (ev.paragraphs_total != null) t.parasTotal = Number(ev.paragraphs_total);
+      else if (itemsTotalVal != null && t.stageId === "proofread") t.parasTotal = Number(itemsTotalVal);
+      if (ev.chapter) t.chapter = String(ev.chapter);
+      else if (scopeVal) t.chapter = String(scopeVal);
       t.tokPerSec = 0;
       t.tokens = 0;
       t.reqElapsedSec = 0;

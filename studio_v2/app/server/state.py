@@ -47,6 +47,28 @@ STREAM_COALESCE_INTERVAL_SEC = 0.15
 COALESCED_EVENT_TYPES = frozenset({"stream", "progress", "usage", "stats", "ai_phase", "update_progress"})
 # Статусы книги, которые считаются уже завершённой обработкой и не идут в смету очереди.
 COMPLETED_ITEM_STATUSES = frozenset({"done", "completed", "ready"})
+# Канонический порядок этапов обработки (для enabled_stages, completed_stages, stage_states).
+CANONICAL_STAGE_ORDER = (
+    "encoding",
+    "structure",
+    "ocr",
+    "headings",
+    "metadata",
+    "proofread",
+    "save",
+)
+
+
+def canonical_stage_order(stages) -> list[str]:
+    """Возвращает уникальные этапы в каноническом порядке, неизвестные — в конце."""
+    seen: list[str] = []
+    for raw in stages or []:
+        sid = str(raw or "").strip()
+        if sid and sid not in seen:
+            seen.append(sid)
+    known = [sid for sid in CANONICAL_STAGE_ORDER if sid in seen]
+    unknown = [sid for sid in seen if sid not in CANONICAL_STAGE_ORDER]
+    return known + unknown
 
 STUDIO_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -1207,6 +1229,9 @@ class WebBridge:
         return {
             "book_title": str(item.get("book_title") or st.get("book_title") or item.get("name") or "Книга"),
             "book_author": str(item.get("book_author") or st.get("book_author") or ""),
+            "book_author_display": lib_store.normalize_author_display(
+                item.get("book_author") or st.get("book_author") or ""
+            ),
             "status": str(item.get("status") or st.get("status") or ""),
             "elapsed_sec": round(float(st.get("elapsed_sec") or item.get("elapsed_sec") or 0.0), 1),
             "finished_at": float(st.get("finished_at") or item.get("finished_at") or 0.0),
@@ -1261,6 +1286,7 @@ class WebBridge:
             "cover_url": it.get("cover_url") or "",
             "book_title": it.get("book_title") or "",
             "book_author": it.get("book_author") or "",
+            "book_author_display": lib_store.normalize_author_display(it.get("book_author")),
             "status": it["status"],
             "status_label": it["status_label"],
             "stage_detail": it["stage_detail"],
@@ -1334,7 +1360,47 @@ class WebBridge:
             "context_before": ev.get("context_before", ""),
             "context_after": ev.get("context_after", ""),
             "revertible": bool(ev.get("revertible", False)),
+            "extra": dict(ev.get("extra") or {}) if isinstance(ev.get("extra"), dict) else {},
         }
+
+    @staticmethod
+    def _normalize_batch_event(ev: dict, item_id: str) -> dict:
+        """Нормализует events batch/batch_done, добавляя единые items_* и сохраняя алиасы."""
+        out = dict(ev)
+        out["item_id"] = item_id
+        stage_id = str(ev.get("stage_id") or "")
+        unit_map = {"proofread": "абз.", "ocr": "пар", "headings": "кандидатов"}
+        out["item_unit"] = str(ev.get("item_unit") or unit_map.get(stage_id, "абз."))
+        paragraphs_done = ev.get("paragraphs_done")
+        paragraphs_in_batch = ev.get("paragraphs_in_batch")
+        paragraphs_total = ev.get("paragraphs_total")
+        items_done = ev.get("items_done")
+        if items_done is None:
+            items_done = paragraphs_done
+        items_in_batch = ev.get("items_in_batch")
+        if items_in_batch is None:
+            items_in_batch = paragraphs_in_batch
+        items_total = ev.get("items_total")
+        if items_total is None:
+            items_total = paragraphs_total
+        out["items_done"] = items_done
+        out["items_in_batch"] = items_in_batch
+        out["items_total"] = items_total
+        scope_label = str(ev.get("scope_label") or ev.get("chapter") or "Вся книга")
+        out["scope_label"] = scope_label
+        if stage_id == "proofread" or any(
+            k in ev for k in ("paragraphs_done", "paragraphs_in_batch", "paragraphs_total")
+        ):
+            # Сохраняем прежние имена полей как алиасы для вычитки/старого фронтенда.
+            if "paragraphs_done" not in ev and items_done is not None:
+                out["paragraphs_done"] = items_done
+            if "paragraphs_in_batch" not in ev and items_in_batch is not None:
+                out["paragraphs_in_batch"] = items_in_batch
+            if "paragraphs_total" not in ev and items_total is not None:
+                out["paragraphs_total"] = items_total
+            if not ev.get("chapter"):
+                out["chapter"] = scope_label
+        return out
 
     @staticmethod
     def _normalize_resume_event(ev: dict) -> dict:
@@ -1399,6 +1465,9 @@ class WebBridge:
             "eta_sec": eta_sec,
             "eta_text": eta_text,
         }
+        batch_progress = it.get("_batch_progress")
+        if isinstance(batch_progress, dict):
+            ev.update(batch_progress)
         pending = it.pop("_pending_resume_fields", None)
         if isinstance(pending, dict) and pending:
             ev.update(pending)
@@ -1485,6 +1554,7 @@ class WebBridge:
             "cover_url": item.get("cover_url") or "",
             "book_title": item.get("book_title") or meta.get("title") or "",
             "book_author": item.get("book_author") or "",
+            "book_author_display": lib_store.normalize_author_display(item.get("book_author")),
             "book_proper_nouns": list(item.get("book_proper_nouns") or []),
             "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "pending_review_count": pending_rev,
@@ -2850,6 +2920,24 @@ class WebBridge:
             mode = "light"
 
         pricing = self._current_pricing(pid, model)
+        base_url = aip.normalize_provider_url(pid, str(self._settings.get("base_url") or ""))
+        raw_char_budget = int(self._settings.get("batch_char_budget", 0) or 0)
+        char_budget = raw_char_budget if raw_char_budget > 0 else None
+        raw_max_paras = int(self._settings.get("batch_size", 0) or 0)
+        max_paragraphs = raw_max_paras if raw_max_paras > 0 else None
+        ai_ocr_on = bool(opts.get("ai_ocr", True))
+        ai_headings_on = bool(opts.get("ai_headings", True))
+        ai_metadata_on = bool(opts.get("ai_metadata", True))
+        estimate_kwargs = {
+            "provider_id": pid,
+            "model": model,
+            "base_url": base_url,
+            "char_budget": char_budget,
+            "max_paragraphs": max_paragraphs,
+            "ocr_pairs": 0 if not ai_ocr_on else None,
+            "heading_candidates": 0 if not ai_headings_on else None,
+            "metadata_items": 1 if ai_metadata_on else 0,
+        }
 
         queue_items = list(self._queue)
         all_done = bool(queue_items) and all(self._is_item_completed(it) for it in queue_items)
@@ -2873,6 +2961,7 @@ class WebBridge:
                 batch_size=batch_size,
                 fast_no_think=fast_no_think,
                 pricing=pricing,
+                **estimate_kwargs,
             ))
 
         if len(per_book) == 1:
@@ -2944,6 +3033,7 @@ class WebBridge:
                 batch_size=batch_size,
                 fast_no_think=fast_no_think,
                 pricing=pricing,
+                **estimate_kwargs,
             )
 
         total_portions = int(est.get("portions") or 0)
@@ -3200,7 +3290,7 @@ class WebBridge:
             it["_pushed_edit_keys"] = set()
             if keep_resume_state:
                 # Продолжение: сохраняем накопленные правки и счётчики до прихода resume_info/checkpoint.
-                it["completed_stages"] = list(it.get("completed_stages") or [])
+                it["completed_stages"] = canonical_stage_order(it.get("completed_stages") or [])
                 it["_edit_keys"] = {
                     self._edit_stable_key(c): idx
                     for idx, c in enumerate(it.get("edits") or [])
@@ -3227,7 +3317,7 @@ class WebBridge:
             "provider_id": provider_id,
             "model": model,
             "pricing": model_pricing,
-            "enabled_stages": sorted(enabled_stages),
+            "enabled_stages": canonical_stage_order(enabled_stages),
             "queue": [self._serialize_queue_item(it) for it in self._queue],
         })
 
@@ -3262,7 +3352,7 @@ class WebBridge:
                     "item": self._serialize_queue_item(item),
                     "index": idx,
                     "total": total,
-                    "enabled_stages": sorted(enabled_stages),
+                    "enabled_stages": canonical_stage_order(enabled_stages),
                 })
 
                 def on_log(msg: str, it=item):
@@ -3293,9 +3383,11 @@ class WebBridge:
                     etype = ev.get("type")
                     if etype == "resume_info":
                         info = self._normalize_resume_event(ev)
+                        completed_ordered = canonical_stage_order(info.get("completed_stages") or [])
+                        info["completed_stages"] = completed_ordered
                         it["resume_info"] = info
                         it["resumed"] = bool(info.get("resumed"))
-                        it["completed_stages"] = list(info.get("completed_stages") or [])
+                        it["completed_stages"] = list(completed_ordered)
                         it["completed_batches"] = info.get("completed_batches", 0)
                         it["total_batches"] = info.get("total_batches", 0)
                         it["current_batch"] = info.get("current_batch")
@@ -3334,9 +3426,9 @@ class WebBridge:
                         it["_pending_resume_fields"] = {
                             "item_id": it["id"],
                             "resumed": True,
-                            "completed_stages": list(info.get("completed_stages") or []),
+                            "completed_stages": list(completed_ordered),
                             "stage_states": {
-                                str(s): "done" for s in (info.get("completed_stages") or [])
+                                str(s): "done" for s in completed_ordered
                             },
                             "completed_batches": info.get("completed_batches", 0),
                             "total_batches": info.get("total_batches", 0),
@@ -3361,18 +3453,24 @@ class WebBridge:
                         sid = str(ev.get("stage_id") or "")
                         st_state = str(ev.get("state") or "")
                         if sid and st_state == "done":
-                            stages = it.setdefault("completed_stages", [])
-                            if sid not in stages:
-                                stages.append(sid)
+                            it["completed_stages"] = canonical_stage_order(
+                                list(it.get("completed_stages") or []) + [sid]
+                            )
                         self._push_event({"item_id": it["id"], **ev})
                         return
                     if etype == "batch_done":
+                        normalized = self._normalize_batch_event(ev, it["id"])
+                        it["_batch_progress"] = {
+                            k: normalized.get(k)
+                            for k in ("items_done", "items_in_batch", "items_total", "item_unit", "scope_label")
+                        }
                         self._eta.record_batch(
                             ev.get("duration", 1.0),
                             int(ev.get("batch_idx", 1)),
                             int(ev.get("batch_total", 1)),
                             stage_id=str(ev.get("stage_id") or ""),
                         )
+                        self._push_event(normalized)
                         eta_sec, eta_text = self._eta.estimate(last_overall_frac)
                         elapsed = int(max(0, time.monotonic() - self._run_started_at))
                         self._push_event(
@@ -3402,13 +3500,18 @@ class WebBridge:
                         self._push_event({"type": "edit", "item_id": it["id"], "card": card})
                         return
                     if etype == "batch":
+                        normalized = self._normalize_batch_event(ev, it["id"])
+                        it["_batch_progress"] = {
+                            k: normalized.get(k)
+                            for k in ("items_done", "items_in_batch", "items_total", "item_unit", "scope_label")
+                        }
                         self._eta.start_batch(
                             str(ev.get("stage_id") or ""),
                             int(ev.get("batch_idx", 1)),
                             int(ev.get("batch_total", 1)),
                         )
                         it["stage_detail"] = f"{ev.get('stage_label', '')}: батч {ev.get('batch_idx')}/{ev.get('batch_total')}"
-                        self._push_event({"type": "batch", "item_id": it["id"], **ev})
+                        self._push_event(normalized)
                         eta_sec, eta_text = self._eta.estimate(last_overall_frac)
                         elapsed = int(max(0, time.monotonic() - self._run_started_at))
                         self._push_event(
@@ -3525,7 +3628,7 @@ class WebBridge:
                     )
                     item["resume_info"] = info
                     item["resumed"] = True
-                    item["completed_stages"] = list(info.get("completed_stages") or [])
+                    item["completed_stages"] = canonical_stage_order(info.get("completed_stages") or [])
                     item["resume_pct"] = info.get("pct")
                     item["current_batch"] = info.get("current_batch")
                 item["used_ai"] = bool(stats.get("used_ai"))

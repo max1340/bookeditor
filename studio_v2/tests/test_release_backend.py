@@ -192,7 +192,7 @@ class CheckpointTests(unittest.TestCase):
 
     def _payload(self, preset: str, *, updated_at: float | None = None) -> dict:
         return {
-            "version": 3,
+            "version": 5,
             "source_sha256": bc.make_checkpoint_sig(self.src),
             "preset_sig": preset,
             "proofread_mode": "smart",
@@ -224,6 +224,74 @@ class CheckpointTests(unittest.TestCase):
             )
         )
         self.assertIsNone(bc.load_proofread_checkpoint(self.src, "full", checkpoint_dir=self.ckpt_dir))
+
+    def _write_raw_checkpoint(self, version: int, preset: str) -> Path:
+        payload = self._payload(preset)
+        payload["version"] = version
+        cp_path = bc.get_proofread_checkpoint_path(
+            self.src, checkpoint_dir=self.ckpt_dir, preset_sig=preset
+        )
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        cp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return cp_path
+
+    def test_v5_checkpoint_resumes_and_reports_version(self):
+        preset = bc.make_checkpoint_preset_sig("smart", 25)
+        cp_path = self._write_raw_checkpoint(5, preset)
+        self.assertTrue(cp_path.is_file())
+
+        info = bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["version"], 5)
+        self.assertEqual((info["completed_batches"], info["total_batches"]), (2, 5))
+
+        loaded = bc.load_proofread_checkpoint(
+            self.src, "smart", checkpoint_dir=self.ckpt_dir, preset_sig=preset
+        )
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["version"], 5)
+        self.assertEqual(loaded["book_proper_nouns"], ["Велес"])
+
+    def test_legacy_v3_v4_rejected_but_cleared_by_sha_without_crash(self):
+        cp_paths: list[Path] = []
+        for version in (3, 4):
+            preset = f"legacy-preset-v{version}"
+            cp_path = self._write_raw_checkpoint(version, preset)
+            cp_paths.append(cp_path)
+            snapshot = cp_path.with_name(f"{cp_path.stem}.snapshot.preprocess.xml")
+            snapshot.write_text("<FictionBook/>", encoding="utf-8")
+
+        self.assertIsNone(bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir))
+        self.assertIsNone(
+            bc.load_proofread_checkpoint(self.src, "smart", checkpoint_dir=self.ckpt_dir)
+        )
+        self.assertIsNone(
+            bc.load_resume_checkpoint(self.src, checkpoint_dir=self.ckpt_dir, mode="smart")
+        )
+
+        bc.clear_proofread_checkpoint(self.src, checkpoint_dir=self.ckpt_dir)
+        for cp_path in cp_paths:
+            self.assertFalse(cp_path.exists())
+            snapshot = cp_path.with_name(f"{cp_path.stem}.snapshot.preprocess.xml")
+            self.assertFalse(snapshot.exists())
+        self.assertEqual(list(self.ckpt_dir.glob("proofread_*.json")), [])
+        self.assertEqual(list(self.ckpt_dir.glob("proofread_*.snapshot.*")), [])
+
+    def test_future_version_999_is_rejected_safely(self):
+        preset = "future-preset-v999"
+        cp_path = self._write_raw_checkpoint(999, preset)
+        payload = json.loads(cp_path.read_text(encoding="utf-8"))
+
+        self.assertIsNone(bc.get_proofread_checkpoint_info(self.src, checkpoint_dir=self.ckpt_dir))
+        self.assertIsNone(
+            bc.load_resume_checkpoint(
+                self.src, checkpoint_dir=self.ckpt_dir, mode="smart", preset_sig=preset
+            )
+        )
+        self.assertFalse(bc.validate_checkpoint_resume(self.src, payload))
+
+        bc.clear_proofread_checkpoint(self.src, checkpoint_dir=self.ckpt_dir)
+        self.assertFalse(cp_path.exists())
 
     def test_clear_and_ttl_cleanup(self):
         preset = bc.make_checkpoint_preset_sig("smart", 25)
@@ -552,12 +620,18 @@ class ReleaseBuildTests(unittest.TestCase):
     def test_frontend_checkpoint_block_contract(self):
         _front = STUDIO_DIR / "frontend"
         app_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "js").glob("*.js")))
+        review_js = (_front / "js" / "review.js").read_text(encoding="utf-8")
         css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_front / "css").glob("*.css")))
-        self.assertIn("Найден сохранённый прогресс", app_js)
+        self.assertNotIn("Найден сохранённый прогресс", app_js)
+        self.assertIn("Порция ${", review_js)
+        self.assertIn("is-secondary", review_js)
+        self.assertIn("normalizeAuthorDisplay", review_js)
         self.assertIn("data-ckpt-resume", app_js)
         self.assertIn("data-ckpt-restart", app_js)
         self.assertIn("checkpoint_action", app_js)
         self.assertIn(".q-ckpt-block", css)
+        self.assertIn("grid-column: 1 / -1", css)
+        self.assertIn(".q-ckpt-btn.is-secondary", css)
 
     def test_ota_onedir_updates_whole_directory_with_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -653,6 +727,258 @@ class ReleaseBuildTests(unittest.TestCase):
             )
             self.assertFalse(result["ok"], result)
             self.assertIn("не прошёл проверку", result["message"])
+
+
+class Sub11AuthorAndEventsContractTests(unittest.TestCase):
+    def test_normalize_author_display_placeholders_and_real_author(self):
+        from app.core import library as lib_mod
+
+        for raw in ("", "   ", "Unknown", "UNKNOWN", "неизвестен", "Неизвестно",
+                    "Неизвестный автор", "n/a", "N/A", "none", "None", "-"):
+            self.assertEqual(lib_mod.normalize_author_display(raw), "Без автора", raw)
+        self.assertEqual(lib_mod.normalize_author_display("Иван Иванов"), "Иван Иванов")
+        self.assertEqual(lib_mod.normalize_author_display("  Лев Толстой  "), "Лев Толстой")
+
+    def test_library_entry_has_author_display_without_mutating_raw_author(self):
+        from app.core import library as lib_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = lib_mod.LibraryStore(Path(tmp) / "lib")
+            store.upsert_entry({"id": "lib_unknown", "author": "Unknown", "title": "Книга 1"})
+            store.upsert_entry({"id": "lib_real", "author": "Иван Иванов", "title": "Книга 2"})
+            by_id = {e["id"]: e for e in store.list_entries()}
+            self.assertEqual(by_id["lib_unknown"]["author"], "Unknown")
+            self.assertEqual(by_id["lib_unknown"]["author_display"], "Без автора")
+            self.assertEqual(by_id["lib_real"]["author"], "Иван Иванов")
+            self.assertEqual(by_id["lib_real"]["author_display"], "Иван Иванов")
+
+    def test_queue_and_preview_contain_book_author_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "unknown_author.fb2"
+            src.write_text(
+                _valid_fb2().replace(
+                    "<author><first-name>Иван</first-name><last-name>Иванов</last-name></author>",
+                    "<author><first-name></first-name><last-name>Unknown</last-name></author>",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            bridge = wu.WebBridge(
+                config_path=tmp_path / "cfg.json",
+                library_data_dir=tmp_path / "lib",
+            )
+            added = bridge.add_paths([str(src)])
+            item = added["queue"][0]
+            self.assertEqual(item.get("book_author"), "Unknown")
+            self.assertEqual(item.get("book_author_display"), "Без автора")
+            preview = added.get("preview") or {}
+            self.assertEqual(preview.get("book_author_display"), "Без автора")
+
+    def test_make_edit_card_preserves_new_engine_fields_and_extra(self):
+        ev = {
+            "kind": "ocr",
+            "category": "переносы",
+            "confidence": "confident",
+            "decision": "accepted",
+            "reason": "Склейка",
+            "summary": "Склейка переносов",
+            "group_key": "ocr_wrap",
+            "group_label": "Склейка переносов",
+            "before": "длин- ный",
+            "after": "длинный",
+            "span_before": "длин- ный",
+            "span_after": "длинный",
+            "before_html": "<b>длин-</b> ный",
+            "after_html": "<b>длинный</b>",
+            "sentence_before": "Он увидел длин- ный мост.",
+            "sentence_after": "Он увидел длинный мост.",
+            "sentence_before_html": "Он увидел <b>длин-</b> ный мост.",
+            "sentence_after_html": "Он увидел <b>длинный</b> мост.",
+            "search_text": "длинный",
+            "chapter": "Глава 1",
+            "p_idx": 5,
+            "context_before": "До.",
+            "context_after": "После.",
+            "revertible": False,
+            "extra": {"pair_id": "p-1", "merge_source": "hyphen", "hard_wrap": True},
+        }
+        card = wu.WebBridge._make_edit_card(ev, "ed_1")
+        for key in (
+            "category", "group_key", "group_label", "span_before", "span_after",
+            "sentence_before", "sentence_after", "sentence_before_html",
+            "sentence_after_html", "search_text", "extra",
+        ):
+            self.assertEqual(card.get(key), ev[key], key)
+        self.assertEqual(card["extra"]["pair_id"], "p-1")
+        self.assertEqual(card["extra"]["merge_source"], "hyphen")
+        self.assertTrue(card["extra"]["hard_wrap"])
+
+    def test_normalize_batch_event_items_and_paragraph_aliases(self):
+        ev_batch = {
+            "type": "batch",
+            "stage_id": "proofread",
+            "stage_label": "Корректура текста",
+            "batch_idx": 1,
+            "batch_total": 2,
+            "paragraphs_done": 0,
+            "paragraphs_in_batch": 10,
+            "paragraphs_total": 20,
+            "chapter": "Глава 1",
+        }
+        batch = wu.WebBridge._normalize_batch_event(ev_batch, "item_1")
+        self.assertEqual(batch["item_id"], "item_1")
+        self.assertEqual(batch["items_done"], 0)
+        self.assertEqual(batch["items_in_batch"], 10)
+        self.assertEqual(batch["items_total"], 20)
+        self.assertEqual(batch["item_unit"], "абз.")
+        self.assertEqual(batch["scope_label"], "Глава 1")
+        self.assertEqual(batch["paragraphs_done"], 0)
+        self.assertEqual(batch["paragraphs_in_batch"], 10)
+        self.assertEqual(batch["paragraphs_total"], 20)
+        self.assertEqual(batch["chapter"], "Глава 1")
+
+        ev_done = {
+            "type": "batch_done",
+            "stage_id": "proofread",
+            "batch_idx": 1,
+            "batch_total": 2,
+            "paragraphs_done": 10,
+            "paragraphs_total": 20,
+            "duration": 0.1,
+        }
+        done = wu.WebBridge._normalize_batch_event(ev_done, "item_1")
+        self.assertEqual(done["items_done"], 10)
+        self.assertIsNone(done["items_in_batch"])
+        self.assertEqual(done["items_total"], 20)
+        self.assertEqual(done["item_unit"], "абз.")
+        self.assertEqual(done["scope_label"], "Вся книга")
+        self.assertEqual(done["paragraphs_done"], 10)
+        self.assertEqual(done["paragraphs_total"], 20)
+        self.assertEqual(done["chapter"], "Вся книга")
+
+        ev_ocr = {
+            "type": "batch",
+            "stage_id": "ocr",
+            "items_done": 0,
+            "items_in_batch": 5,
+            "items_total": 10,
+            "item_unit": "пар",
+            "scope_label": "Вся книга",
+        }
+        ocr = wu.WebBridge._normalize_batch_event(ev_ocr, "item_1")
+        self.assertEqual(ocr["items_in_batch"], 5)
+        self.assertEqual(ocr["item_unit"], "пар")
+        self.assertEqual(ocr["scope_label"], "Вся книга")
+
+    def test_start_processing_emits_canonical_stages_and_batch_fields(self):
+        from app.core.pipeline import engine as engine_mod
+
+        real_engine_cls = engine_mod.FB2RepairEngineV2
+        observed: list[str] = []
+
+        class FakeEngine:
+            def __init__(self, on_event=None, **kwargs):
+                self._on_event = on_event
+
+            @staticmethod
+            def _empty_usage_totals(*args, **kwargs):
+                return real_engine_cls._empty_usage_totals(*args, **kwargs)
+
+            def process_file(self, _path, **kwargs):
+                observed.append("called")
+                if self._on_event:
+                    self._on_event({
+                        "type": "batch",
+                        "stage_id": "proofread",
+                        "stage_label": "Корректура текста",
+                        "batch_idx": 1,
+                        "batch_total": 2,
+                        "paragraphs_done": 0,
+                        "paragraphs_in_batch": 10,
+                        "paragraphs_total": 20,
+                        "chapter": "Глава 1",
+                    })
+                    self._on_event({
+                        "type": "batch_done",
+                        "stage_id": "proofread",
+                        "batch_idx": 1,
+                        "batch_total": 2,
+                        "paragraphs_done": 10,
+                        "paragraphs_total": 20,
+                        "duration": 0.05,
+                    })
+                return {
+                    "status": "error",
+                    "error": "fake-stop",
+                    "paragraphs_fixed": 0,
+                    "headings_found": 0,
+                    "ocr_merged": 0,
+                    "broken_links_removed": 0,
+                    "metadata_restored": 0,
+                    "fixed_path": None,
+                    "used_ai": False,
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "book.fb2"
+            src.write_text(_valid_fb2(), encoding="utf-8")
+            bridge = wu.WebBridge(
+                config_path=tmp_path / "cfg.json",
+                library_data_dir=tmp_path / "lib",
+            )
+            bridge.save_settings({"api_key": "k", "model": "m", "base_url": "http://127.0.0.1:1"})
+            bridge.add_paths([str(src)])
+            with mock.patch.object(engine_mod, "FB2RepairEngineV2", FakeEngine):
+                started = bridge.start_processing({
+                    "use_ai": True,
+                    "fix_structure": True,
+                    "fix_typography": True,
+                    "ai_metadata": True,
+                    "ai_headings": True,
+                    "ai_ocr": True,
+                    "ai_proofread": True,
+                })
+                self.assertTrue(started.get("ok"), started)
+                events: list[dict] = []
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    events.extend(bridge.poll_events())
+                    if any(e.get("type") == "run_done" for e in events):
+                        break
+                    time.sleep(0.02)
+            self.assertEqual(observed, ["called"])
+            run_start = next((e for e in events if e.get("type") == "run_start"), None)
+            self.assertIsNotNone(run_start)
+            expected_order = [
+                "encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"
+            ]
+            self.assertEqual(run_start.get("enabled_stages"), expected_order)
+            file_start = next((e for e in events if e.get("type") == "file_start"), None)
+            self.assertIsNotNone(file_start)
+            self.assertEqual(file_start.get("enabled_stages"), expected_order)
+
+            batch_ev = next((e for e in events if e.get("type") == "batch"), None)
+            self.assertIsNotNone(batch_ev)
+            self.assertEqual(batch_ev.get("items_done"), 0)
+            self.assertEqual(batch_ev.get("items_in_batch"), 10)
+            self.assertEqual(batch_ev.get("items_total"), 20)
+            self.assertEqual(batch_ev.get("item_unit"), "абз.")
+            self.assertEqual(batch_ev.get("scope_label"), "Глава 1")
+            self.assertEqual(batch_ev.get("paragraphs_done"), 0)
+            self.assertEqual(batch_ev.get("paragraphs_in_batch"), 10)
+            self.assertEqual(batch_ev.get("paragraphs_total"), 20)
+            self.assertEqual(batch_ev.get("chapter"), "Глава 1")
+
+            done_ev = next((e for e in events if e.get("type") == "batch_done"), None)
+            self.assertIsNotNone(done_ev)
+            self.assertEqual(done_ev.get("items_done"), 10)
+            self.assertEqual(done_ev.get("items_total"), 20)
+            self.assertEqual(done_ev.get("item_unit"), "абз.")
+            self.assertEqual(done_ev.get("scope_label"), "Вся книга")
+            self.assertEqual(done_ev.get("paragraphs_done"), 10)
+            self.assertEqual(done_ev.get("paragraphs_total"), 20)
 
 
 if __name__ == "__main__":
