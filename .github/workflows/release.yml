@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Версия релиза (например, 2.3.5). Должна совпадать с APP_VERSION."
+        description: "Версия релиза (например, 2.3.6). Должна совпадать с APP_VERSION."
         required: false
         type: string
 

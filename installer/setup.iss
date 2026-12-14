@@ -1,14 +1,17 @@
 ; FB2 Repair Studio — per-user installer for the PyInstaller --onedir build.
-; Build: ISCC.exe /DAppVersion=2.3.5 installer/setup.iss
+; Build: ISCC.exe /DAppVersion=2.3.6 installer/setup.iss
 ; AppId is permanent: never change it between releases.
 
 #ifndef AppVersion
-  #define AppVersion "2.3.5"
+  #define AppVersion "2.3.6"
 #endif
 
 #define AppName "FB2 Repair Studio"
 #define AppExeName "FB2RepairStudio_v" + AppVersion + ".exe"
-#define AppSourceDir "..\studio_v2\FB2RepairStudio_v" + AppVersion
+; Overridable only so a syntax/compile check can point at a stub directory.
+#ifndef AppSourceDir
+  #define AppSourceDir "..\studio_v2\FB2RepairStudio_v" + AppVersion
+#endif
 
 [Setup]
 AppId={{322E8A4C-48BC-4959-A112-C6F508C8BFB0}
@@ -100,4 +103,36 @@ end;
 function ShouldAutoStart: Boolean;
 begin
   Result := ExpandConstant('{param:AUTOSTART|0}') = '1';
+end;
+
+procedure DeleteOldVersionedExes;
+var
+  FindRec: TFindRec;
+  AppDir: String;
+  Candidate: String;
+begin
+  { Versioned exe files from previous releases stay behind after an in-place
+    update. Remove them (and their .config) once the new files are in place,
+    keeping only the current executable. Locked files are skipped silently. }
+  AppDir := ExpandConstant('{app}');
+  if not FindFirst(AddBackslash(AppDir) + 'FB2RepairStudio_v*.exe', FindRec) then
+    exit;
+  try
+    repeat
+      if CompareText(FindRec.Name, '{#AppExeName}') <> 0 then
+      begin
+        Candidate := AddBackslash(AppDir) + FindRec.Name;
+        DeleteFile(Candidate);
+        DeleteFile(Candidate + '.config');
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    DeleteOldVersionedExes;
 end;

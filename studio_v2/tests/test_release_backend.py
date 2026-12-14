@@ -421,6 +421,12 @@ class ReleaseBuildTests(unittest.TestCase):
             "{param:WAITPID|}",
             "WaitForSingleObject(ProcessHandle, 10000)",
             "{param:AUTOSTART|0}",
+            "procedure DeleteOldVersionedExes",
+            "FB2RepairStudio_v*.exe",
+            "CompareText(FindRec.Name, '{#AppExeName}')",
+            "DeleteFile(Candidate + '.config')",
+            "if CurStep = ssPostInstall then",
+            "#ifndef AppSourceDir",
         ):
             self.assertIn(needle, script)
         self.assertIn("Source: \"{#AppSourceDir}\\*\"", script)
