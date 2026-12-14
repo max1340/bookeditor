@@ -50,18 +50,18 @@ python studio_v2\web_ui.py --headless-server
 
 Готовый бинарник собирается в `studio_v2\FB2RepairStudio_v2.exe`.
 
-Отдельная версия для распространения (2.3.7) собирается с явным именем — прежние файлы не перезаписываются:
+Отдельная версия для распространения (2.3.8) собирается с явным именем — прежние файлы не перезаписываются:
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.7
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.8
 ```
 
-Результат: `studio_v2\FB2RepairStudio_v2.3.7.exe`.
+Результат: `studio_v2\FB2RepairStudio_v2.3.8.exe`.
 
 Публичный Windows-релиз собирается в режиме `--onedir` (папка с `_internal`, меньше ложных срабатываний Defender):
 
 ```powershell
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.7 --onedir
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.8 --onedir
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) запускается по тегу `v*` или вручную: проверяет соответствие тега и `APP_VERSION`, собирает onedir на `windows-latest` с Python 3.14.x, собирает установщик Inno Setup, пакует портативный `FB2-Repair-Studio-v{version}-win64.zip`, создаёт единый `sha256sums.txt` для обоих файлов и публикует три артефакта в GitHub Release.
@@ -69,6 +69,11 @@ GitHub Actions (`.github/workflows/release.yml`) запускается по т�
 Распространение: основной способ — установщик `FB2-Repair-Studio-Setup-v{version}-win64.exe` (`installer/setup.iss`), ставится без прав администратора в `%LOCALAPPDATA%\Programs\FB2 Repair Studio` с выбором папки; портативный ZIP сохранён как дополнительный артефакт. OTA-обновление по одному нажатию «Скачать и обновить» выбирает нужный файл по способу установки (Setup.exe для установленной версии, ZIP для портативной), скачивает его в `%TEMP%\fb2_repair_update`, обязательно проверяет SHA-256 по `sha256sums.txt` и только затем устанавливает: `Setup.exe` запускается тихо с `/VERYSILENT /AUTOSTART=1 /WAITPID=<pid>`, портативная сборка обновляется внешним PowerShell-установщиком с откатом. Настройки, библиотека и чекпоинты хранятся в `%APPDATA%\FB2RepairStudio` и не заменяются.
 
 Рядом с EXE в релиз кладётся `<имя>.exe.config` с `loadFromRemoteSources`, а приложение при старте снимает `Zone.Identifier` с DLL pythonnet/clr_loader/webview: иначе после распаковки скачанного из браузера ZIP .NET Framework отказывается загружать `Python.Runtime.dll`. CI перед публикацией помечает DLL меткой Mark of the Web и прогоняет `--smoke-test` (импорт `clr` и `webview.platforms.winforms`), поэтому битая сборка в релиз не попадёт.
+
+### Что нового в 2.3.8
+
+- **Исправлено оборачивание `<subtitle>` в `<p>`**: `subtitle` добавлен в `KEEP_TAGS` (`studio_v2/app/core/formats/fb2.py`), поэтому детерминированный структурный проход больше не превращает разделители сцен `<subtitle>* * *</subtitle>` в `<p><subtitle>…</subtitle></p>`. Результат — валидный FB2 без 40 ошибок XSD и без черновика `…_fixed_invalid4.fb2` вместо `…_fixed.fb2`.
+- **Регрессионный тест**: `SchemaTests.test_subtitle_stays_direct_child_of_section` (`studio_v2/tests/test_release_backend.py`) фиксирует, что `<subtitle>` остаётся прямым потомком `<section>`.
 
 ### Что нового в 2.3.7
 

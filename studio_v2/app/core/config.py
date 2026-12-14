@@ -14,7 +14,7 @@ from . import library as lib_store
 from .providers import catalog as aip
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.3.7"
+APP_VERSION = "2.3.8"
 GITHUB_REPO = "max1340/bookeditor"
 
 
