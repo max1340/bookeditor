@@ -68,6 +68,10 @@ Windows-десктоп для восстановления и корректур
 - **Этапы и состояния**: «Загрузка» (проценты + МБ) → «Проверка SHA-256» → «Тихая установка и перезапуск»; во время активной фазы закрытие и «Позже» заблокированы, загрузку отменяет отдельная кнопка; ошибка показывает причину, кнопка повторяет действие, busy-состояние не залипает; при запуске обновления UI сразу переходит в `downloading/installing`.
 - **Тесты**: `studio_v2/tests/release_notes_cases.mjs` + `test_release_notes.py` (Node, контракт разбора, XSS/таблицы/хеши/пробелы; скипается без Node), расширенный UI-контракт в `test_ota_and_batch.py` (структура окна, запрет `innerHTML` в `updater.js` и `release_notes.js`). Полный набор — **154 passed**.
 - Релизное описание 2.3.7 и последующих версий делается коротким: несколько пунктов «Что нового» без таблиц/хешей; полный список артефактов — в `sha256sums.txt` и на странице релиза.
+- Релиз опубликован (2026-12-14, тег `v2.3.7`, коммит `fafd307`), CI зелёный (2m46s); артефакты: Setup.exe `3bc5400e…`, ZIP `ad6512de…`, единый `sha256sums.txt`.
+- **Живой OTA-переход `2.3.6 → 2.3.7` подтверждён на реальной установке**: установленная 2.3.6 увидела `latest 2.3.7`, `update_available True`, Setup.exe и `sha256_expected`, совпавший с `sha256sums.txt`; загрузка 37 599 944 Б шла с прогрессом, завершилась сверкой SHA-256, приложение закрылось на ~32-й секунде, тихий Setup установил 2.3.7 в ту же папку и запустил GUI. После обновления: `DisplayVersion 2.3.7`, в папке только `FB2RepairStudio_v2.3.7.exe`, повторная проверка — «установлена последняя версия».
+- **Данные пользователя**: `library.json` (1 запись, выходной FB2 на месте), книга в `Documents\FB2 Repair Library` (16 fb2, 2.26 МБ), настройки и ключи провайдеров, `models_cache`, `custom_dictionary`, каталог библиотеки — сохранены. `settings.json` перезаписывается перед OTA штатным `_flush_settings_for_update()` (санитайз в порядок ключей), размер до/после совпал — 125 503 Б; значения (openrouter, модель, timeout, batch_size, concurrency, library_dir) не изменились.
+- **Проверка нового окна в установленной 2.3.7**: `_internal/frontend` содержит `release_notes.js` и новую разметку; headless-запуск установленного exe показывает `current_version 2.3.7`, а фикстура «2.3.7 → 2.3.8» рендерит чистое окно без Markdown-артефактов, с этапами и сворачиваемым changelog.
 
 ### v2.3.6 (тег `v2.3.6`)
 - **Установщик удаляет exe прошлых версий**: после `ssPostInstall` перебираются `{app}\FB2RepairStudio_v*.exe`, кроме текущего `{#AppExeName}`, и удаляются вместе с `.config`; занятые файлы пропускаются (`DeleteFile` без ошибок/перезагрузки). Раньше в папке накапливались 2.3.3, 2.3.4, 2.3.5.
@@ -94,6 +98,7 @@ Windows-десктоп для восстановления и корректур
 | v2.3.4 | `FB2-Repair-Studio-Setup-v2.3.4-win64.exe` | `32d7233110214b7d73a38ea96dd190e338caba5b8165aeabc8238d7b253d5db7` | `FB2-Repair-Studio-v2.3.4-win64.zip` | `965687cf9bd1db7b4e57c9a98b7581c09c93962abf641b099e996e040311f622` |
 | v2.3.5 | `FB2-Repair-Studio-Setup-v2.3.5-win64.exe` | `2265d66947470dbfc4e22d953e4175e7913926b6880da395ef05dff4abf1f02d` | `FB2-Repair-Studio-v2.3.5-win64.zip` | `02e782fb68c62ff1e85a1b7b8396fa3a4bbe0e3498195d00e3a2a270327d1ed2` |
 | v2.3.6 | `FB2-Repair-Studio-Setup-v2.3.6-win64.exe` | `4635f109fd839504b3f5607db293eaf1c3173fdca037f38d6647a154bfe966f5` | `FB2-Repair-Studio-v2.3.6-win64.zip` | `eed7a79726f9fa8db3f9626865729091f7d75a32e6970efd585eafb0b0b54e01` |
+| v2.3.7 | `FB2-Repair-Studio-Setup-v2.3.7-win64.exe` | `3bc5400e3d3f7d592a9eb2b82e0b0781284f200eeeb92024ca44120113602900` | `FB2-Repair-Studio-v2.3.7-win64.zip` | `ad6512de30f4ee565134c9fcd6cfaf5b25c0dd559ee3d6a694f4886a0f9f8ecd` |
 
 Все релизы: https://github.com/max1340/bookeditor/releases
 
@@ -153,7 +158,7 @@ python studio_v2\web_ui.py
 ## 5. Проверка и сборка
 
 ```powershell
-# Полный набор Studio v2: 137 тестов + self-test WebBridge (pytest -q: 153)
+# Полный набор Studio v2: 154 теста + self-test WebBridge
 .\.venv\Scripts\python.exe studio_v2\run_tests_v2.py
 
 # Регрессия корректора (54 абзаца)
@@ -163,16 +168,16 @@ python studio_v2\web_ui.py
 .\.venv\Scripts\python.exe run_tests.py
 
 # Локальные сборки
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.6            # onefile рядом
-.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.6 --onedir   # папка для релиза
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.7            # onefile рядом
+.\.venv\Scripts\python.exe studio_v2\build_v2_exe.py --name FB2RepairStudio_v2.3.7 --onedir   # папка для релиза
 
 # Проверки собранного EXE
-studio_v2\FB2RepairStudio_v2.3.6\FB2RepairStudio_v2.3.6.exe --smoke-test report.json
-studio_v2\FB2RepairStudio_v2.3.6\FB2RepairStudio_v2.3.6.exe --self-test report.json
+studio_v2\FB2RepairStudio_v2.3.7\FB2RepairStudio_v2.3.7.exe --smoke-test report.json
+studio_v2\FB2RepairStudio_v2.3.7\FB2RepairStudio_v2.3.7.exe --self-test report.json
 
 # Установщик (нужен Inno Setup 6; ISCC.exe обычно в %LOCALAPPDATA%\Programs\Inno Setup 6)
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.6" installer\setup.iss
-# → release-assets\FB2-Repair-Studio-Setup-v2.3.6-win64.exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=2.3.7" installer\setup.iss
+# → release-assets\FB2-Repair-Studio-Setup-v2.3.7-win64.exe
 ```
 
 ## 6. Как выпустить новый релиз
@@ -183,8 +188,8 @@ studio_v2\FB2RepairStudio_v2.3.6\FB2RepairStudio_v2.3.6.exe --self-test report.j
 4. Создай аннотированный тег и запушь его — это триггер релиза:
 
 ```powershell
-git tag -a v2.3.6 -m "FB2 Repair Studio v2.3.6"
-git push origin v2.3.6
+git tag -a v2.3.7 -m "FB2 Repair Studio v2.3.7"
+git push origin v2.3.7
 ```
 
 Workflow сам сверит тег с `APP_VERSION`, проверит тесты и совместимость Python/pythonnet,
@@ -208,7 +213,7 @@ Workflow сам сверит тег с `APP_VERSION`, проверит тест�
 - Подписи кода нет: Windows SmartScreen может предупреждать при первом запуске скачанного EXE. Это нормально для unsigned-сборок.
 - Установщик обновляет **ту же** папку, которая записана в `AppId`; при ручной установке путь выбирается на странице «Папка установки». Портативная сборка обновляется собственным механизмом, а не Setup.exe.
 - Все установки с общим `AppId` используют одну запись в «Приложениях и возможностях»: повторная установка обновляет предыдущую, а не создаёт дубль.
-- Полный живой OTA-переход подтверждён на переходе `2.3.4 → 2.3.5` (в самой 2.3.4 кнопка обновления в настройках отсутствовала — исправлено в 2.3.5). Переход `2.3.5 → 2.3.6` проверяется на установленной 2.3.5: кнопка «Обновить до v2.3.6» в настройках.
+- Полный живой OTA-переход подтверждён на переходах `2.3.4 → 2.3.5`, `2.3.5 → 2.3.6` и `2.3.6 → 2.3.7` (последний — уже с новым окном обновления и коротким релизным описанием).
 - Установщик начиная с 2.3.6 удаляет exe прошлых версий из папки установки (кроме текущего); занятые файлы остаются до следующего запуска.
 - Предупреждение в CI про Node.js 20 в экшенах — не блокирует релиз.
 - Визуальную проверку блока Resume на всех ширинах (1040/1360/1920) стоит повторить при следующем изменении UI; статическая проверка рендера выполнялась.
