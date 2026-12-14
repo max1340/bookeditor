@@ -2580,8 +2580,8 @@ class BackgroundLibraryReviewTests(unittest.TestCase):
             item_a = bridge._queue[0]
             item_a_id = item_a["id"]
             bridge._save_item_to_library(item_a)
-            entry_a = next(e for e in bridge.get_library()["library"] if e.get("source_path") == str(src_a))
-            entry_a_id = entry_a["id"]
+            entry_a_id = str(item_a.get("library_id") or "")
+            self.assertTrue(entry_a_id)
 
             stop_marks = threading.Event()
             ticks = {"n": 0}
