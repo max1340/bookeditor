@@ -136,6 +136,12 @@ export async function pickLibraryDir() {
   }
 }
 
+export function normalizeLibraryAuthor(author) {
+  const clean = String(author || "").trim();
+  if (!clean || /^(unknown|неизвестен|неизвестно|n\/a)$/i.test(clean)) return "Без автора";
+  return clean;
+}
+
 export function renderLibraryCardHtml(e) {
   const coverHtml = e.cover_url
     ? `<img src="${escapeHtml(e.cover_url)}" alt="">`
@@ -146,11 +152,16 @@ export function renderLibraryCardHtml(e) {
     formatLibDate(e.updated_at),
   ].filter(Boolean);
   const pct = Math.max(0, Math.min(100, Math.round(Number(e.checkpoint_pct || 0))));
+  const procPct = Math.max(0, Math.min(100, Math.round(Number(e.processing_pct || 0))));
   const pendingN = Number(e.pending_review_count || 0);
   const acceptedN = Number(e.accepted_count || 0);
+  const isProcessing = Boolean(e.is_processing);
+  const isPaused = !isProcessing && e.status !== "done" && e.status !== "error";
 
   const badges = [];
-  if (e.status === "done") {
+  if (isProcessing) {
+    badges.push(`<span class="lib-status-pill is-processing">В работе · ${procPct}%</span>`);
+  } else if (e.status === "done") {
     if (pendingN > 0) {
       badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
     } else {
@@ -190,15 +201,30 @@ export function renderLibraryCardHtml(e) {
     badges.push('<span class="lib-status-pill is-err" title="Книга не найдена по прежнему пути">Файл не найден</span>');
   }
 
-  let openLabel = "Открыть правки";
-  if (e.status !== "done" && e.has_checkpoint) {
-    openLabel = `Продолжить · ${pct}%`;
-  } else if (pendingN > 0) {
-    openLabel = `Проверить (${pendingN})`;
+  let mainAction = "open";
+  let mainLabel = pendingN > 0 ? `Проверить (${pendingN})` : "Открыть правки";
+  let secondaryAction = "";
+  let secondaryLabel = "";
+  if (isProcessing) {
+    mainAction = "return";
+    mainLabel = "К ходу работы";
+  } else if (isPaused) {
+    mainAction = "resume";
+    mainLabel = `Продолжить · ${pct}%`;
+    secondaryAction = "open";
+    secondaryLabel = "Открыть правки";
   }
 
+  const removeTitle = isProcessing
+    ? "Нельзя убрать книгу с полки, пока она обрабатывается"
+    : "Убрать с полки (файлы на диске не удаляются)";
+  const removeDisabled = isProcessing ? " disabled" : "";
+  const secondaryBtn = secondaryAction
+    ? `<button class="btn btn-secondary btn-xs btn-lib-secondary" type="button" data-lib-action="${secondaryAction}" aria-label="${escapeHtml(secondaryLabel)}">${escapeHtml(secondaryLabel)}</button>`
+    : "";
+
   return `
-    <article class="lib-card" data-lib-id="${escapeHtml(e.id)}">
+    <article class="lib-card${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
       <div class="lib-card-top">
         <div class="lib-card-cover" aria-hidden="true">${coverHtml}</div>
         <div class="lib-card-info">
@@ -207,17 +233,18 @@ export function renderLibraryCardHtml(e) {
           <div class="lib-card-badges">${badges.join("")}</div>
         </div>
       </div>
-      <div class="lib-card-actions">
-        <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="open" aria-label="${escapeHtml(openLabel)}">${escapeHtml(openLabel)}</button>
+      <div class="lib-card-actions${isPaused ? " is-paused" : ""}">
+        <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}">${escapeHtml(mainLabel)}</button>
+        ${secondaryBtn}
         <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">Папка книги</button>
         <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги" aria-label="Открыть файл книги">Файл</button>
         <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки книги" title="Статистика обработки книги">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
           </svg>
         </button>
-        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove" aria-label="Убрать книгу с полки" title="Убрать с полки (файлы на диске не удаляются)">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove"${removeDisabled} aria-label="Убрать книгу с полки" title="${escapeHtml(removeTitle)}">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
         </button>
@@ -299,7 +326,7 @@ export function renderLibraryShelf() {
 
   const groups = new Map();
   for (const item of filtered) {
-    const author = String(item.author || "").trim() || "Без автора";
+    const author = normalizeLibraryAuthor(item.author);
     if (!groups.has(author)) groups.set(author, []);
     groups.get(author).push(item);
   }
@@ -327,21 +354,40 @@ export function renderLibraryShelf() {
   }).join("");
 }
 
-export async function openLibraryBook(entryId) {
+export async function openLibraryBook(entryId, options = {}) {
   if (!api() || !api().open_from_library || !entryId) return;
-  if (state.running) {
-    showToast("Дождитесь завершения обработки", "info");
-    return;
-  }
-  const res = await api().open_from_library(entryId);
+  const reviewOnly = Boolean(state.running && options.reviewOnly !== false);
+  const res = await api().open_from_library(entryId, { review_only: reviewOnly });
   if (!res || !res.ok) {
     showToast((res && res.message) || "Не удалось открыть книгу из библиотеки", "warn");
     await refreshLibraryQuiet();
     return;
   }
   state.libraryOpen = false;
-  state.queue = res.queue || [];
-  state.activeId = res.active_id || null;
+  if (reviewOnly) {
+    const serverQueue = Array.isArray(res.queue) ? res.queue : [];
+    const detached = (state.queue || []).filter(
+      (x) => x && x._detached_review && !serverQueue.some((y) => y && y.id === x.id)
+    );
+    const nextQueue = [...serverQueue, ...detached];
+    const reviewItem = res.review_item || null;
+    if (reviewItem) {
+      const idx = nextQueue.findIndex((x) => x && x.id === reviewItem.id);
+      const merged = { ...(idx >= 0 ? nextQueue[idx] : {}), ...reviewItem, _detached_review: true };
+      if (idx >= 0) nextQueue[idx] = merged;
+      else nextQueue.push(merged);
+      state.activeId = reviewItem.id;
+    } else {
+      state.activeId = res.active_id || state.activeId;
+    }
+    state.queue = nextQueue;
+    state.runPreview = state.runPreview || state.activePreview;
+  } else {
+    state.queue = res.queue || [];
+    state.activeId = res.active_id || null;
+    state.runItemId = null;
+    state.runPreview = null;
+  }
   state.lastRunResult = null;
   state.workspaceForceReview = true;
   state.collapsedChapters.clear();
@@ -349,7 +395,7 @@ export async function openLibraryBook(entryId) {
   renderQueue();
   if (res.preview && res.preview.ok) {
     applyPreviewPayload(res.preview);
-    syncResumePreviewDisplay(res.preview, res.preview.id || res.active_id || state.activeId);
+    syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
   } else {
     clearPreview(false);
   }
@@ -357,18 +403,65 @@ export async function openLibraryBook(entryId) {
   updateRunButtonLabel();
   updateWorkspaceVisibility();
   syncActiveBookHeader();
-  showToast(res.open_mode === "resume" ? "Книга открыта — можно продолжить" : "Открыто из библиотеки", "ok");
+  showToast(
+    reviewOnly
+      ? "Открыта другая книга — обработка продолжается в фоне"
+      : (res.open_mode === "resume" ? "Книга открыта — можно продолжить" : "Открыто из библиотеки"),
+    "ok"
+  );
+  return res;
+}
+
+export function renderRunningReturnPill() {
+  const btn = $("btn-return-processing");
+  if (!btn) return;
+  const runningId = state.runItemId;
+  const active = Boolean(state.running && runningId);
+  const showingRun = Boolean(active && !state.libraryOpen && state.activeId === runningId);
+  const show = Boolean(active && !showingRun);
+  btn.classList.toggle("hidden", !show);
+  if (!show) return;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
+  btn.textContent = `● В работе · ${pct}%`;
+  btn.title = "Вернуться к текущей обработке и лайв-превью";
+}
+
+export async function returnToProcessing() {
+  if (!state.runItemId) return;
+  const runId = state.runItemId;
+  state.libraryOpen = false;
+  state.activeId = runId;
+  state.workspaceForceReview = false;
+  if (state.runPreview) state.activePreview = state.runPreview;
+  renderQueue();
+  updateWorkspaceVisibility();
+  syncActiveBookHeader();
+  try {
+    if (api() && api().select_item) {
+      const res = await api().select_item(runId);
+      if (res && res.ok && state.activeId === runId) {
+        state.runPreview = res;
+        state.activePreview = res;
+        applyPreviewPayload(res);
+        syncResumePreviewDisplay(res, runId);
+        renderQueue();
+        updateWorkspaceVisibility();
+        syncActiveBookHeader();
+      }
+    }
+  } catch (_e) { /* текущая лента уже восстановлена из runPreview */ }
 }
 
 export function updateWorkspaceVisibility() {
   const hasBooks = state.queue.length > 0 || Boolean(state.activePreview);
   const activeQ = state.queue.find((x) => x.id === state.activeId);
+  const showingRun = Boolean(state.running && state.runItemId && state.activeId === state.runItemId);
   let mode = "empty";
-  if (!state.running && state.libraryOpen) {
+  if (state.libraryOpen) {
     mode = "empty";
   } else if (!hasBooks) {
     mode = "empty";
-  } else if (state.running) {
+  } else if (showingRun) {
     mode = "processing";
   } else if (!state.workspaceForceReview && state.lastRunResult && (!activeQ || !state.lastRunResult.itemId || state.lastRunResult.itemId === activeQ.id)) {
     mode = "result";
@@ -399,6 +492,7 @@ export function updateWorkspaceVisibility() {
   } else if (mode === "review") {
     requestAnimationFrame(updateTabIndicator);
   }
+  renderRunningReturnPill();
 }
 
 export function syncActiveBookHeader() {
@@ -714,11 +808,7 @@ export function bindEvents() {
   }
   if ($("btn-open-library")) {
     $("btn-open-library").addEventListener("click", () => {
-      if (state.running) {
-        showToast("Дождитесь завершения обработки", "info");
-        return;
-      }
-      if (state.queue.length > 0 || state.activePreview) {
+      if (state.queue.length > 0 || state.activePreview || state.running) {
         state.libraryOpen = !state.libraryOpen;
         updateWorkspaceVisibility();
       } else {
@@ -730,6 +820,9 @@ export function bindEvents() {
         }
       }
     });
+  }
+  if ($("btn-return-processing")) {
+    $("btn-return-processing").addEventListener("click", returnToProcessing);
   }
   if ($("btn-open-lib-root")) {
     $("btn-open-lib-root").addEventListener("click", async () => {
@@ -781,6 +874,18 @@ export function bindEvents() {
       const action = actBtn.dataset.libAction;
       if (action === "open") {
         await openLibraryBook(entryId);
+      } else if (action === "resume") {
+        if (state.running) {
+          showToast("Сейчас уже идёт обработка — вернитесь к ней в шапке", "info");
+          return;
+        }
+        const opened = await openLibraryBook(entryId);
+        if (opened && opened.ok) {
+          state.checkpointAction = "resume";
+          await handleRunClick();
+        }
+      } else if (action === "return") {
+        await returnToProcessing();
       } else if (action === "stats") {
         const entry = (state.library || []).find((x) => x.id === entryId);
         if (entry) openBookStatsModal(buildBookStatsFromLibraryEntry(entry));

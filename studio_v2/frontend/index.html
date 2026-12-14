@@ -32,6 +32,7 @@
           <span>Библиотека</span>
           <span id="header-lib-count" class="lib-count-pill">0</span>
         </button>
+        <button id="btn-return-processing" class="btn-running-return hidden" type="button" title="Вернуться к текущей обработке">● В работе · 0%</button>
       </div>
 
       <div class="topbar-actions">
@@ -926,7 +927,11 @@
             <div id="set-or-provider-block" class="field-group or-provider-block hidden">
               <div class="or-provider-head">
                 <span class="field-label">Провайдер модели (хост)</span>
-                <button id="btn-refresh-or-providers" class="btn btn-ghost btn-xs or-provider-refresh" type="button" title="Обновить список провайдеров">Обновить</button>
+                <button id="btn-refresh-or-providers" class="btn btn-secondary model-refresh-icon-btn or-provider-refresh" type="button" title="Обновить список провайдеров" aria-label="Обновить список провайдеров">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
+                  </svg>
+                </button>
               </div>
               <div id="set-or-provider-select-wrap" class="or-provider-select-wrap">
                 <select id="set-or-provider" class="input or-provider-select" aria-label="Провайдер модели"></select>
@@ -1189,29 +1194,26 @@
             <span id="update-notes-title" class="update-notes-title">Что нового</span>
             <div class="update-notes-actions">
               <button id="btn-update-notes-toggle" class="update-link-btn hidden" type="button">Показать все изменения</button>
-              <button id="btn-update-release-page" class="update-link-btn hidden" type="button">Страница релиза ↗</button>
             </div>
           </div>
           <div id="update-notes" class="update-notes" role="document"></div>
         </section>
-        <div class="update-safe">
-          <span class="update-safe-icon" aria-hidden="true">✓</span>
-          <p><strong>Ваши данные останутся на месте.</strong> Настройки, ключи, словари, библиотека и прогресс книг хранятся отдельно от программы.</p>
-        </div>
+        <button id="btn-update-release-page" class="update-link-btn update-release-link hidden" type="button">Страница релиза ↗</button>
       </div>
       <div class="modal-foot update-foot">
         <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button">Позже</button>
-        <button id="btn-update-primary" class="btn btn-primary" type="button">Скачать и обновить</button>
+        <button id="btn-update-cancel-download" class="btn btn-danger-ghost btn-sm hidden" type="button">Отменить загрузку</button>
+        <button id="btn-update-primary" class="btn btn-primary" type="button">Обновить сейчас</button>
       </div>
     </div>
   </div>
 
-  <div id="modal-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-guide-title">
-    <div class="modal-card modal-lg">
+    <div id="modal-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-guide-title">
+    <div class="modal-card guide-modal-card">
       <div class="modal-head">
         <div>
           <h2 id="modal-guide-title">Справка и рекомендации</h2>
-          <p class="modal-sub">Как выбрать режим, настроить параметры и подобрать локальную модель ИИ для книг</p>
+          <p class="modal-sub">Режимы вычитки, выбор облачных и локальных моделей, настройка сохранения и паузы</p>
         </div>
         <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку">✕</button>
       </div>
@@ -1225,14 +1227,14 @@
         </div>
       </div>
 
-      <div class="modal-body">
+      <div class="modal-body guide-body">
         <div id="guide-panel-modes" class="guide-panel">
           <div class="guide-card">
             <div class="guide-card-head">
               <strong>Быстрая починка</strong>
               <span class="guide-badge is-ok">На каждый день</span>
             </div>
-            <p>Очищает символы, типографику и разметку, восстанавливает пустые метаданные и скрытые главы, а для текста запускает <strong>Умную вычитку</strong>: локальный предфильтр выбирает только подозрительные абзацы, поэтому книга проверяется в 3–5 раз быстрее.</p>
+            <p>Сначала офлайн наводит порядок в символах, типографике, разметке и метаданных, а затем запускает умную вычитку: ИИ получает только подозрительные абзацы. Поэтому книга обрабатывается заметно быстрее полного режима, но опечатки и спорные места всё равно находятся.</p>
           </div>
 
           <div class="guide-card">
@@ -1240,7 +1242,7 @@
               <strong>Полная с ИИ</strong>
               <span class="guide-badge">Максимум качества</span>
             </div>
-            <p>Отправляет в нейросеть <strong>каждый абзац</strong>, включает поиск разорванных OCR-строк и делает двойную проверку каждого спорного места. Лучше всего подходит для неаккуратных сканов, коротких тестов и важных книг.</p>
+            <p>Отправляет в модель каждый абзац, ищет разорванные OCR-строки и перепроверяет спорные места. Этот режим выбирают для неаккуратных сканов и важных книг, где важно не пропустить редкую ошибку.</p>
           </div>
 
           <div class="guide-card">
@@ -1248,36 +1250,36 @@
               <strong>Только типографика</strong>
               <span class="guide-badge">Без ИИ · офлайн</span>
             </div>
-            <p>Мгновенно чинит кодировку UTF-8, абзацы, прямые кавычки в «ёлочки», дефисы в диалогах на длинное тире «—», мягкие переносы и лишние пробелы. Орфографию, запятые по смыслу и скрытые главы не трогает.</p>
+            <p>Мгновенно исправляет кодировку, абзацы, прямые кавычки на «ёлочки», дефисы в диалогах на длинное тире, мягкие переносы и лишние пробелы. Смысл фраз, запятые и скрытые главы не меняются — нейросеть не используется.</p>
           </div>
 
           <div class="guide-tip">
-            <strong>Защита текста и «Проверьте»:</strong> программный фильтр (морфология и автословарь имён книги) блокирует замену падежей, чисел, прямой речи и имён героев вроде <em>«Велеса → Велес»</em>. Опечатки в словах и спорные места попадают в фильтр <strong>«Нужно проверить»</strong> и применяются только по вашему клику.
+            <strong>Защита текста и фильтр «Проверить»:</strong> программная проверка по морфологии и словарю имён книги не даёт заменить падеж, число, имя героя или слова прямой речи вроде <em>«Велеса → Велес»</em>. Опечатки и сомнительные места попадают в фильтр <strong>«Проверить»</strong> и применяются только после вашего решения.
           </div>
         </div>
 
         <div id="guide-panel-models" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Qwen 3 / Qwen 4 (например Qwen4-35B-A3B, Qwen3-30B-A3B)</strong>
-              <span class="guide-badge is-ok">Высокая точность JSON</span>
+              <strong>Облачные модели</strong>
+              <span class="guide-badge is-ok">Без локальной видеокарты</span>
             </div>
             <ul class="guide-list">
-              <li>Отлично ловит пунктуацию, слитно-раздельное написание и уверенно держит строгий JSON-формат правок.</li>
-              <li>Включайте <strong>«Ускоренный режим ответа»</strong>, чтобы модель не тратила минуты на длинное <code>&lt;think&gt;</code>.</li>
-              <li>Оптимальное квантование — <code>Q4_K_M</code> или <code>IQ4_XS</code> (не ниже 4 бит).</li>
+              <li><strong>OpenRouter</strong> даёт доступ к бесплатным и недорогим моделям DeepSeek, Qwen, Muse и другим. В настройках можно выбрать конкретного провайдера модели — хост с лучшей ценой, скоростью или кэшем.</li>
+              <li><strong>Google Gemini</strong> подключается напрямую по своему ключу. Это простой вариант, если вы уже пользуетесь сервисами Google.</li>
+              <li>Для облака важнее стабильность соединения и подходящий таймаут, чем мощность вашего компьютера.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Gemma 3 / Gemma 4 (12B, 27B, 26B-A4B, 31B)</strong>
-              <span class="guide-badge">Живой русский язык</span>
+              <strong>Локальные модели</strong>
+              <span class="guide-badge">LM Studio / Ollama</span>
             </div>
             <ul class="guide-list">
-              <li>Очень аккуратно чувствует авторский стиль, диалоги и естественные запятые в художественном тексте.</li>
-              <li>Для лучшего качества берите версии <strong>27B / 26B-A4B / 31B</strong> в квантовании <code>Q4_K_M</code> или <code>Q5_K_M</code>.</li>
-              <li>На компактных 4B–12B, если в журнале появляются повторы из-за формата ответа, уменьшите <em>размер порции текста</em> до <code>15</code> абзацев.</li>
+              <li>Запускаются на вашем компьютере через <strong>LM Studio</strong> или <strong>Ollama</strong> — данные книги не покидают устройство.</li>
+              <li>Хорошо подходят <strong>Qwen 3 / Qwen 4</strong> и <strong>Gemma 3 / Gemma 4</strong>. Рекомендуем модели от <code>7B</code> и квантование <code>Q4_K_M</code> или выше.</li>
+              <li>Для длинных книг и сложных абзацев лучше брать модели <code>14B–35B</code>, если хватает памяти.</li>
             </ul>
           </div>
 
@@ -1287,38 +1289,42 @@
               <span class="guide-badge is-warn">Частые ошибки</span>
             </div>
             <ul class="guide-list">
-              <li>Моделей меньше <code>7B</code> и сильного сжатия <code>Q2 / Q3</code> — они чаще ошибаются в падежах и придумывают несуществующие опечатки.</li>
-              <li>Долгого режима рассуждений без увеличения таймаута до <code>180–300 сек</code> и снижения порции до <code>10–15</code>.</li>
+              <li>Слишком маленьких моделей меньше <code>7B</code> и сильного сжатия <code>Q2 / Q3</code> — они чаще путают падежи и придумывают лишние правки.</li>
+              <li>Длинных рассуждений модели без увеличенного таймаута: если ответы обрываются, поднимите время ожидания до <code>180–300 сек</code> или включите ускоренный режим ответа.</li>
             </ul>
-          </div>
-
-          <div class="guide-tip">
-            <strong>Как быстро сравнить Qwen и Gemma:</strong> прогоните тестовый файл <em>«Тест_Сборник_косяков.epub»</em> в режиме <strong>«Полная с ИИ»</strong> на обеих моделях — за 1–2 минуты сразу видно скорость (ток/с) и качество правок на одних и тех же главах.
           </div>
         </div>
 
         <div id="guide-panel-settings" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Размер порции текста (абзацев)</strong>
-              <span class="guide-badge">По умолчанию: 25</span>
+              <strong>Размер порции текста</strong>
+              <span class="guide-badge">По умолчанию: 25 абзацев</span>
             </div>
             <ul class="guide-list">
-              <li><code>10–15</code> — быстрее отклик каждого шага и стабильнее JSON на слабом железе или компактных моделях.</li>
-              <li><code>25</code> — сбалансированный вариант для моделей 14B–35B.</li>
-              <li><code>40</code> — минимум накладных расходов для длинных книг на быстрой видеокарте.</li>
+              <li><code>10–15</code> — спокойнее для компактных моделей и медленного ответа.</li>
+              <li><code>25</code> — сбалансированный вариант для большинства книг и моделей.</li>
+              <li><code>40</code> — меньше промежуточных запросов для длинных книг, если модель уверенно держит большой фрагмент.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Время ожидания (таймаут) и ускоренный режим</strong>
+              <strong>Словарь имён и терминов</strong>
+              <span class="guide-badge">Автословарь книги</span>
+            </div>
+            <p>Автословарь сам собирает имена собственные из вашей книги и помогает защищать их от лишних замен. Ненужный термин можно удалить прямо в списке крестиком. Ручные исключения добавляются в <strong>«Настройки → Словарь»</strong>.</p>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>Куда сохраняется готовая книга</strong>
+              <span class="guide-badge">Настройки → Файлы</span>
             </div>
             <ul class="guide-list">
-              <li><strong>Таймаут 90–120 сек</strong> достаточен при включённом ускоренном режиме (без длинного <code>&lt;think&gt;</code>). Для тяжёлых 30B+ моделей без ускорения ставьте <code>180–300 сек</code>.</li>
-              <li><strong>Параллельные запросы (2–3) и перепроверка:</strong> ускоряйте вычитку параллельными батчами (если сервер поддерживает слоты) или отключайте повторную проверку спорных мест в режиме «Полная».</li>
-              <li><strong>Словарь имён и терминов</strong> автоматически собирает имена с заглавной буквы; редкие вымышленные термины можно дописать вручную через запятую в «Дополнительно».</li>
-              <li><strong>Рядом (_fixed)</strong> сохраняет новую книгу отдельно, а <strong>Перезаписать</strong> обновляет исходный <code>.fb2</code> с резервной копией <code>.bak</code>.</li>
+              <li><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам авторов, а исходник сохраняется в папке <code>backup</code>.</li>
+              <li><strong>Рядом</strong> — создаёт рядом с исходной книгой новый файл с суффиксом <code>_fixed</code>.</li>
+              <li><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию.</li>
             </ul>
           </div>
         </div>
@@ -1326,24 +1332,24 @@
         <div id="guide-panel-resume" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Как работает продолжение с N%</strong>
-              <span class="guide-badge is-ok">Автосохранение батчей</span>
+              <strong>Как работает продолжение с места остановки</strong>
+              <span class="guide-badge is-ok">Прогресс сохраняется</span>
             </div>
             <ul class="guide-list">
-              <li>Во время вычитки прогресс сохраняется после каждой порции текста в <code>%APPDATA%\FB2RepairStudio\checkpoints\</code>. Оригинал книги при этом не меняется.</li>
-              <li>Если нажать «Остановить» или закрыть программу, книга в очереди покажет <strong>«Приостановлено · N%»</strong> или <strong>«Можно продолжить · N%»</strong>, а после завершения 100% чекпоинт очищается сам.</li>
-              <li>Можно переключиться на другую книгу в очереди и обработать её отдельно — сохранённый прогресс первой книги при этом не пропадёт.</li>
+              <li>Во время работы сохраняются и пройденные предварительные этапы — символы, разметка, «О книге», главы и переносы, — и каждая завершённая порция вычитки. Исходный файл книги при этом не меняется.</li>
+              <li>Если нажать «Остановить» или закрыть программу, при продолжении книга сразу вернётся к месту остановки без повторного прогона начальных этапов.</li>
+              <li>Можно переключиться на другую книгу, посмотреть библиотеку или обработать другую книгу отдельно — сохранённый прогресс первой книги не пропадёт.</li>
             </ul>
           </div>
 
           <div class="guide-tip">
-            <strong>Чтобы продолжение подхватилось:</strong> не переключайте перед дозапуском режим <em>Умная / Полная</em>, <em>размер порции</em> и тумблеры <em>Глав / OCR</em>, а также не меняйте и не переименовывайте исходный файл книги.
+            <strong>Когда прогресс сбрасывается:</strong> если изменить или переименовать сам исходный файл книги либо переключить режим вычитки перед продолжением. В этом случае книга начнёт обработку заново — это ожидаемое поведение.
           </div>
         </div>
       </div>
 
       <div class="modal-foot">
-        <button id="btn-guide-open-settings" class="btn btn-secondary" type="button">Открыть настройки ИИ</button>
+        <button id="btn-guide-open-settings" class="btn btn-secondary" type="button">Открыть настройки</button>
         <div class="modal-foot-right">
           <button id="btn-guide-ok" class="btn btn-primary" type="button">Понятно</button>
         </div>
@@ -1351,7 +1357,7 @@
     </div>
   </div>
 
-  <!-- Модальное окно: Pre-flight предупреждение, если ИИ не настроен -->
+<!-- Модальное окно: Pre-flight предупреждение, если ИИ не настроен -->
   <div id="modal-preflight" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preflight-title">
     <div class="modal-card modal-sm">
       <div class="modal-head">

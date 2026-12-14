@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { pickProviderTag, ensureProviderSelection } from "../frontend/js/provider_utils.js";
+import { formatRateNumber } from "../frontend/js/utils.js";
 
 const endpoints = [
   { tag: "sail-research", provider_name: "Sail Research" },
@@ -33,5 +34,10 @@ assert.deepEqual(pickProviderTag([], "sail-research"), {
 });
 assert.equal(ensureProviderSelection(endpoints, "missing").tag, "");
 assert.equal(ensureProviderSelection(endpoints, "inferact-vllm").name, "Inferact vLLM");
+
+assert.equal(formatRateNumber(0.1), "0.10");
+assert.equal(formatRateNumber(0.5), "0.50");
+assert.equal(formatRateNumber(0.026), "0.026");
+assert.equal(formatRateNumber(0.26), "0.26");
 
 console.log("v24_frontend: ok");

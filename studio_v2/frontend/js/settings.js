@@ -129,7 +129,7 @@ export function formatCompactPriceTag(item, isLocal = false) {
     return { text: "Бесплатно", free: true };
   }
   return {
-    text: `$${formatRateNumber(item.input_per_1m)}/$${formatRateNumber(item.output_per_1m)}`,
+    text: `$${formatRateNumber(item.input_per_1m)} / $${formatRateNumber(item.output_per_1m)}`,
     free: false,
   };
 }
@@ -327,7 +327,7 @@ export function buildModelRowsHtml(list, pdef, selectedId, attrName) {
     const selected = Boolean(selectedId) && m.id === selectedId;
     const price = formatCompactPriceTag(m, pdef.is_local);
     const subParts = [];
-    if (m.name && m.name !== m.id) subParts.push(m.name);
+    if (!m.rec_key && m.name && m.name !== m.id) subParts.push(m.name);
     if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
     const role = m.rec_label ? `<span class="qm-role">${escapeHtml(m.rec_label)}</span>` : "";
     return `<button class="qm-item ${selected ? "is-selected" : ""} ${m.rec_key ? "is-recommended" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
@@ -588,7 +588,10 @@ export function renderOpenRouterProviderBlock() {
     : (Array.isArray(cached) ? cached : []);
 
   if (fallback) fallback.checked = Boolean(state.openrouterAllowFallbacks);
-  if (refreshBtn) refreshBtn.disabled = loading;
+  if (refreshBtn) {
+    refreshBtn.disabled = loading;
+    refreshBtn.classList.toggle("is-spin", loading);
+  }
 
   if (select) {
     const current = String(state.openrouterProvider || "").trim().toLowerCase();
@@ -608,7 +611,7 @@ export function renderOpenRouterProviderBlock() {
   }
 
   if (summary) {
-    summary.classList.remove("is-muted");
+    summary.classList.remove("is-muted", "hidden");
     summary.title = "";
     if (loading) {
       summary.textContent = "Загружаю провайдеров…";
@@ -623,8 +626,10 @@ export function renderOpenRouterProviderBlock() {
     } else {
       const ep = endpoints.find((x) => String(x.tag || "").toLowerCase() === String(state.openrouterProvider).toLowerCase());
       if (ep) {
-        summary.textContent = formatProviderSummary(ep);
+        // Цены уже видны в выбранном пункте селектора — не дублируем строку под ним.
+        summary.textContent = "";
         summary.title = formatProviderOptionLabel(ep);
+        summary.classList.add("hidden");
       } else {
         summary.textContent = "Тариф выбирает OpenRouter";
         summary.classList.add("is-muted");

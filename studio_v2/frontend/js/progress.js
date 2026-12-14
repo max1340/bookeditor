@@ -7,7 +7,7 @@ import { api } from "./api.js";
 import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
 import { handleUpdateEvent } from "./updater.js";
-import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderLibraryShelf, showAlert, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderLibraryShelf, renderRunningReturnPill, showAlert, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
 export function tickRunClock() {
   if (!state.running) return;
@@ -247,6 +247,7 @@ export function renderProcTelemetry() {
       }
     }
   }
+  renderRunningReturnPill();
 }
 
 export function renderCoverTileHtml(item) {
@@ -1009,6 +1010,8 @@ export async function pollEvents() {
       hideAlert();
       state.workspaceForceReview = false;
       state.lastRunResult = null;
+      state.runItemId = state.activeId || state.runItemId || null;
+      state.runPreview = state.activePreview || state.runPreview || null;
       state.runStartedAtMs = Date.now();
       state.etaAnchorSec = null;
       state.etaAnchorMs = 0;
@@ -1109,10 +1112,25 @@ export async function pollEvents() {
       cancelScheduledRenders();
       const it = ev.item;
       const idx = state.queue.findIndex((x) => x.id === it.id);
-      if (idx >= 0) state.queue[idx] = it;
-      state.activeId = it.id;
-      state.editsVisibleLimit = 50;
-      state.collapsedChapters.clear();
+      if (idx >= 0) state.queue[idx] = { ...state.queue[idx], ...it };
+      const previousRunId = state.runItemId;
+      const viewRun = !state.libraryOpen && (
+        !state.activeId || state.activeId === it.id || state.activeId === previousRunId
+      );
+      state.runItemId = it.id;
+      if (viewRun) state.activeId = it.id;
+      let previewObj = viewRun ? state.activePreview : state.runPreview;
+      if (!previewObj || previewObj.id !== it.id) {
+        previewObj = { ok: true, id: it.id, edits: [], metadata: {} };
+        if (viewRun) {
+          state.editsVisibleLimit = 50;
+          state.collapsedChapters.clear();
+          if ($("edits-feed")) $("edits-feed").innerHTML = "";
+        }
+      }
+      if (!Array.isArray(previewObj.edits)) previewObj.edits = [];
+      state.runPreview = previewObj;
+      if (viewRun) state.activePreview = previewObj;
       needQueueRender = true;
       const resumeIds = Array.isArray(state._runResumedIds) ? state._runResumedIds : [];
       const wasResumedRun = Boolean(state._runResumed)
@@ -1133,20 +1151,6 @@ export async function pollEvents() {
         t.phaseStartedAtMs = Date.now();
         t.stageId = "";
         t.stageLabel = "";
-        const samePreview = state.activePreview && state.activePreview.id === it.id;
-        if (samePreview) {
-          if (!Array.isArray(state.activePreview.edits)) state.activePreview.edits = [];
-        } else {
-          state.activePreview = { ok: true, id: it.id, edits: [], metadata: {} };
-          if ($("edits-feed")) $("edits-feed").innerHTML = "";
-        }
-        if ($("proc-live-badge")) {
-          $("proc-live-badge").textContent = String(
-            state.activePreview && Array.isArray(state.activePreview.edits)
-              ? state.activePreview.edits.length
-              : 0
-          );
-        }
         const phraseEl = $("proc-human-phrase");
         if (phraseEl) phraseEl.dataset.phrase = "";
         const rp = it.resume_pct != null
@@ -1176,19 +1180,22 @@ export async function pollEvents() {
           forceStages: true,
           skipEdits: true,
         });
+        if (viewRun && $("proc-live-badge")) {
+          $("proc-live-badge").textContent = String(previewObj.edits.length);
+        }
         renderProcTelemetry();
       } else {
         resetProcTelemetry(Number(ev.index || 0) > 0);
         resetStepper(ev.enabled_stages);
         $("proc-human-phrase").textContent = "Подготовка · 0%";
         renderProcTelemetry();
-        if (state.activePreview && state.activePreview.id === it.id) {
-          state.activePreview.edits = [];
-        } else {
-          state.activePreview = { ok: true, id: it.id, edits: [], metadata: {} };
+        previewObj.edits = [];
+        state.runPreview = previewObj;
+        if (viewRun) {
+          state.activePreview = previewObj;
+          if ($("edits-feed")) $("edits-feed").innerHTML = "";
         }
         if ($("proc-live-badge")) $("proc-live-badge").textContent = "0";
-        $("edits-feed").innerHTML = "";
       }
     } else if (ev.type === "stage") {
       setStageState(ev.stage_id, ev.state);
@@ -1350,16 +1357,20 @@ export async function pollEvents() {
       const t = state.procTelemetry;
       if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
       const card = ev.card || null;
+      const runId = state.runItemId || state.activeId;
       let isDuplicate = false;
-      if (ev.item_id === state.activeId) {
-        if (!state.activePreview || state.activePreview.id !== ev.item_id) {
-          state.activePreview = { ok: true, id: ev.item_id, edits: [], metadata: {} };
+      if (ev.item_id === runId) {
+        if (!state.runPreview || state.runPreview.id !== ev.item_id) {
+          state.runPreview = { ok: true, id: ev.item_id, edits: [], metadata: {} };
         }
-        if (!Array.isArray(state.activePreview.edits)) state.activePreview.edits = [];
+        if (!Array.isArray(state.runPreview.edits)) state.runPreview.edits = [];
         if (card) {
           const key = editStableKey(card);
-          isDuplicate = Boolean(key) && state.activePreview.edits.some((c) => editStableKey(c) === key);
-          if (!isDuplicate) state.activePreview.edits.push(card);
+          isDuplicate = Boolean(key) && state.runPreview.edits.some((c) => editStableKey(c) === key);
+          if (!isDuplicate) state.runPreview.edits.push(card);
+        }
+        if (state.activeId === runId && !state.libraryOpen) {
+          state.activePreview = state.runPreview;
         }
       }
       if (card && !isDuplicate) {
@@ -1368,11 +1379,11 @@ export async function pollEvents() {
         const lbl = card.group_label || KIND_LABELS[card.kind] || "Правка";
         t.liveGroupCounts[lbl] = (t.liveGroupCounts[lbl] || 0) + 1;
       }
-      if (ev.item_id === state.activeId) {
+      if (ev.item_id === runId && state.activeId === runId && !state.libraryOpen) {
         if ($("proc-live-badge")) {
           $("proc-live-badge").textContent = String(
-            state.activePreview && Array.isArray(state.activePreview.edits)
-              ? state.activePreview.edits.length
+            state.runPreview && Array.isArray(state.runPreview.edits)
+              ? state.runPreview.edits.length
               : 0
           );
         }
@@ -1472,10 +1483,15 @@ export async function pollEvents() {
       if (idx >= 0) state.queue[idx] = it;
       needQueueRender = true;
       updateCounters(ev.totals || {});
-      if (ev.preview && ev.preview.ok && it.id === state.activeId) {
-        applyPreviewPayload(ev.preview);
-        syncResumePreviewDisplay(ev.preview, it.id);
-        needEditsRender = false;
+      const runId = state.runItemId || state.activeId;
+      if (ev.preview && ev.preview.ok && it.id === runId) {
+        state.runPreview = ev.preview;
+        if (it.id === state.activeId && !state.libraryOpen) {
+          state.activePreview = ev.preview;
+          applyPreviewPayload(ev.preview);
+          syncResumePreviewDisplay(ev.preview, it.id);
+          needEditsRender = false;
+        }
       }
       if (Array.isArray(ev.library)) {
         state.library = ev.library;
@@ -1491,7 +1507,9 @@ export async function pollEvents() {
           if (pill.dataset.stage) setStageState(pill.dataset.stage, "done");
         });
         setStageState("save", "done");
-        const aq = state.queue.find((x) => x.id === state.activeId) || state.queue[0];
+        const runId = state.runItemId || state.activeId;
+        const aq = state.queue.find((x) => x.id === runId) || state.queue.find((x) => x.id === state.activeId) || state.queue[0];
+        const runPv = state.runPreview || state.activePreview;
         state.lastRunResult = {
           totals: ev.totals || {},
           usedAi: Boolean(ev.used_ai),
@@ -1500,8 +1518,8 @@ export async function pollEvents() {
           elapsedSec: Number(ev.elapsed_sec || 0),
           aiUsage: ev.ai_usage || (state.procTelemetry && state.procTelemetry.usage) || null,
           bookName: aq ? (aq.book_title || aq.name) : "Книга",
-          editsTotal: state.activePreview ? (state.activePreview.edits || []).length : 0,
-          itemId: aq ? aq.id : state.activeId,
+          editsTotal: runPv ? (runPv.edits || []).length : 0,
+          itemId: aq ? aq.id : runId,
         };
         state.workspaceForceReview = false;
       } else {

@@ -269,6 +269,60 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn("formatSpacedInt(t.tokPerSec)", js)
         self.assertNotIn("toFixed(1)} ток/с", js)
 
+    def test_help_modal_fixed_size_and_current_copy(self):
+        html, _js, css = self._assets()
+        start = html.find('<div id="modal-guide"')
+        end = html.find('<!-- Модальное окно: Pre-flight', start)
+        self.assertGreater(start, 0)
+        self.assertGreater(end, start)
+        guide = html[start:end]
+        for marker in (
+            "Режимы вычитки, выбор облачных и локальных моделей, настройка сохранения и паузы",
+            "Быстрая починка",
+            "Полная с ИИ",
+            "Только типографика",
+            "Проверить",
+            "OpenRouter",
+            "Google Gemini",
+            "LM Studio",
+            "Ollama",
+            "Qwen 3",
+            "Qwen 4",
+            "Gemma 3",
+            "Gemma 4",
+            "Q4_K_M",
+            "Настройки → Словарь",
+            "Настройки → Файлы",
+            "Библиотека",
+            "Рядом",
+            "Заменить",
+            "Как работает продолжение с места остановки",
+            "символы, разметка",
+            "Открыть настройки",
+        ):
+            self.assertIn(marker, guide)
+        for obsolete in (
+            "Тест_Сборник_косяков.epub",
+            "Автосохранение батчей",
+            "Как работает продолжение с N%",
+            "Нужно проверить",
+            "Проверьте",
+            "локальную модель ИИ для книг",
+            "Открыть настройки ИИ",
+            "через запятую",
+            "тумблеры",
+        ):
+            self.assertNotIn(obsolete, guide)
+        for css_marker in (
+            "#modal-guide .guide-modal-card",
+            "width: min(720px, calc(100vw - 40px))",
+            "height: min(620px, 84vh)",
+            "#modal-guide .modal-head,",
+            "#modal-guide .guide-body",
+            "overflow-y: auto",
+        ):
+            self.assertIn(css_marker, css)
+
 
 @unittest.skipUnless(NODE and CASES.is_file(), "Node.js недоступен — JS-проверка дат пропущена")
 class FrontendDateNodeTests(unittest.TestCase):

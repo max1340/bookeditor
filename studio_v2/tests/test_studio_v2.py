@@ -2503,6 +2503,144 @@ class StudioV2LibraryTests(unittest.TestCase):
             self.assertTrue(Path(entry["backup_path"]).is_file())
 
 
+class BackgroundLibraryReviewTests(unittest.TestCase):
+    def test_review_and_save_other_library_book_while_processing(self):
+        fb2 = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+            'xmlns:l="http://www.w3.org/1999/xlink">\n'
+            '  <description><title-info>'
+            '    <book-title>Готовая книга</book-title>'
+            '    <author><first-name>Максим</first-name><last-name>Волков</last-name></author>'
+            '  </title-info></description>\n'
+            '  <body><section><title><p>Глава 1</p></title>'
+            '    <p>В коридоре тускло светился фанарь ,и тишина давила на уши.</p>'
+            '  </section></body>\n'
+            '</FictionBook>'
+        )
+
+        def pr_handler(_user_msg, _p):
+            return {
+                "edits": [{
+                    "paragraph_id": 0,
+                    "before": "фанарь",
+                    "confidence": "low",
+                    "after": "фонарь",
+                    "category": "опечатка",
+                    "reason": "Опечатка",
+                }]
+            }
+
+        with _MockLLMServer(expected_key="k", proofread_handler=pr_handler) as srv, tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "app" / "settings.json"
+            lib_out = root / "MyBooks"
+            src_b = root / "in" / "ready.fb2"
+            src_a = root / "in" / "active.fb2"
+            src_b.parent.mkdir(parents=True, exist_ok=True)
+            src_b.write_text(fb2, encoding="utf-8")
+            src_a.write_text(fb2.replace("Готовая книга", "Активная книга"), encoding="utf-8")
+
+            first = wu.WebBridge(config_path=cfg)
+            first.save_settings({
+                "base_url": srv.base_url,
+                "api_key": "k",
+                "model": "qwen-test",
+                "save_mode": "library",
+                "library_dir": str(lib_out),
+                "backup_source": True,
+            })
+            first.test_connection(srv.base_url, "k", 5)
+            first.add_paths([str(src_b)])
+            first.start_processing({
+                "use_ai": True,
+                "fix_encoding": True,
+                "fix_structure": False,
+                "fix_typography": True,
+                "ai_metadata": False,
+                "ai_headings": False,
+                "ai_ocr": False,
+                "ai_proofread": True,
+                "proofread_mode": "full",
+                "verify_review_edits": False,
+                "save_mode": "library",
+            })
+            done_ev = None
+            for _ in range(160):
+                done_ev = next((e for e in first.poll_events() if e.get("type") == "run_done"), None)
+                if done_ev:
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(done_ev)
+            entry_b = first.get_library()["library"][0]
+            entry_b_id = entry_b["id"]
+
+            bridge = wu.WebBridge(config_path=cfg)
+            bridge.add_paths([str(src_a)])
+            item_a = bridge._queue[0]
+            item_a_id = item_a["id"]
+            bridge._save_item_to_library(item_a)
+            entry_a = next(e for e in bridge.get_library()["library"] if e.get("source_path") == str(src_a))
+            entry_a_id = entry_a["id"]
+
+            stop_marks = threading.Event()
+            ticks = {"n": 0}
+
+            def fake_active_worker():
+                while not stop_marks.wait(0.01):
+                    ticks["n"] += 1
+                    time.sleep(0.002)
+                bridge._running = False
+                with bridge._update_lock:
+                    bridge._run_item_ids.clear()
+
+            bridge._running = True
+            with bridge._update_lock:
+                bridge._run_item_ids = {item_a_id}
+            worker = threading.Thread(target=fake_active_worker, daemon=True)
+            worker.start()
+            self.addCleanup(stop_marks.set)
+            self.addCleanup(worker.join, 2)
+
+            active_before = ticks["n"]
+            opened = bridge.open_from_library(entry_b_id, review_only=True)
+            self.assertTrue(opened["ok"], opened)
+            self.assertTrue(opened["review_only"])
+            self.assertEqual(opened["active_id"], item_a_id)
+            self.assertEqual(bridge._active_id, item_a_id)
+            review_id = opened["review_item"]["id"]
+            self.assertNotEqual(review_id, item_a_id)
+            self.assertNotIn(review_id, [it["id"] for it in bridge._queue])
+            self.assertTrue(opened["preview"]["ok"])
+
+            lib_now = {e["id"]: e for e in bridge.get_library()["library"]}
+            self.assertTrue(lib_now[entry_a_id].get("is_processing"))
+            self.assertFalse(lib_now[entry_b_id].get("is_processing"))
+
+            pending = next((c for c in opened["preview"]["edits"] if c.get("decision") == "pending"), None)
+            self.assertIsNotNone(pending)
+            dec = bridge.set_edit_decision(review_id, pending["id"], "accepted")
+            self.assertTrue(dec["ok"], dec)
+            saved = bridge.save_item_edits(review_id, None, "library")
+            self.assertTrue(saved["ok"], saved)
+
+            self.assertGreater(ticks["n"], active_before)
+            self.assertTrue(bridge._running)
+
+            blocked_edit = bridge.set_edit_decision(item_a_id, "any", "accepted")
+            self.assertFalse(blocked_edit["ok"])
+            self.assertIn("обработки", blocked_edit["message"])
+            blocked_xml = bridge.live_edit_xml(item_a_id, "<FictionBook/>")
+            self.assertFalse(blocked_xml["ok"])
+            blocked_remove = bridge.remove_library_entry(entry_a_id)
+            self.assertFalse(blocked_remove["ok"])
+            self.assertIn("обрабатывается", blocked_remove["message"])
+
+            stop_marks.set()
+            worker.join(timeout=2)
+            self.assertFalse(bridge._running)
+
+
 class StudioV2CloudProvidersAndCostTests(unittest.TestCase):
     def test_provider_url_catalog_pricing_and_cost_calculator(self):
         import ai_providers as aip

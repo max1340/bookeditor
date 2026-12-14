@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -176,19 +179,28 @@ class OTAUpdaterTests(unittest.TestCase):
                     updater.download_update_asset(asset, Path(tmp))
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
-    def test_bridge_download_and_install_is_one_action(self):
+    def _prepare_ready_update(self, tmp: str, *, downloaded: bool = False):
+        root = Path(tmp)
+        bridge = wu.WebBridge(config_path=root / "cfg.json")
+        bridge._window = None
+        bridge._update_state["asset"] = {
+            "name": "FB2-Repair-Studio-v9.9.9-win64.zip",
+            "browser_download_url": "https://example.invalid/update.zip",
+            "size": 3,
+        }
+        bridge._update_state["update_available"] = True
+        bridge._update_state["latest_version"] = "9.9.9"
+        bridge._update_state["tag_name"] = "v9.9.9"
+        bridge._update_state["ready_to_install"] = downloaded
+        target = root / "update.zip"
+        target.write_bytes(b"zip")
+        if downloaded:
+            bridge._update_state["downloaded_path"] = str(target)
+        return bridge, target
+
+    def test_bridge_download_stops_at_ready_without_installing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
-            bridge._window = None
-            bridge._update_state["asset"] = {
-                "name": "FB2-Repair-Studio-v9.9.9-win64.zip",
-                "browser_download_url": "https://example.invalid/update.zip",
-                "size": 3,
-            }
-            bridge._update_state["update_available"] = True
-            bridge._update_state["latest_version"] = "9.9.9"
-            downloaded = Path(tmp) / "update.zip"
-            downloaded.write_bytes(b"zip")
+            bridge, downloaded = self._prepare_ready_update(tmp)
             seen = {}
 
             def fake_download(asset, dest_dir, on_progress=None, stop_event=None):
@@ -197,34 +209,144 @@ class OTAUpdaterTests(unittest.TestCase):
                     on_progress(3, 3, 100)
                 return downloaded
 
-            def fake_apply(path):
-                seen["apply"] = str(path)
-                return {"ok": True, "restarting": True, "mode": "onedir"}
-
             with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
                 mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
-                mock.patch.object(updater, "apply_windows_update", side_effect=fake_apply):
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
                 res = bridge.download_and_install_update()
                 self.assertTrue(res["ok"], res)
                 self.assertTrue(res.get("started"))
                 bridge._update_thread.join(timeout=5)
                 state = bridge.get_update_state()
             self.assertEqual(seen["download"]["name"], "FB2-Repair-Studio-v9.9.9-win64.zip")
+            apply_mock.assert_not_called()
+            self.assertTrue(state["ready_to_install"])
+            self.assertEqual(state["phase"], "ready_to_install")
+            self.assertFalse(state["installing"])
+            self.assertFalse(state["downloading"])
+            self.assertEqual(state["downloaded_path"], str(downloaded))
+
+    def test_bridge_install_requires_explicit_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp, downloaded=True)
+            seen = {}
+
+            def fake_apply(path):
+                seen["apply"] = str(path)
+                return {"ok": True, "restarting": True, "mode": "onedir"}
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "apply_windows_update", side_effect=fake_apply):
+                before = bridge.get_update_state()
+                self.assertTrue(before["ready_to_install"])
+                self.assertNotIn("apply", seen)
+                res = bridge.install_update_and_restart()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                state = bridge.get_update_state()
             self.assertEqual(seen["apply"], str(downloaded))
             self.assertTrue(state["installing"])
             self.assertEqual(state["phase"], "installing")
+            self.assertFalse(state["ready_to_install"])
+
+    def test_bridge_download_allowed_while_processing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp)
+            bridge._running = True
+            bridge._stop_event = threading.Event()
+
+            def fake_download(asset, dest_dir, on_progress=None, stop_event=None):
+                return downloaded
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                state = bridge.get_update_state()
+            apply_mock.assert_not_called()
+            self.assertTrue(state["ready_to_install"])
+            self.assertTrue(state["processing_active"])
+
+    def test_bridge_install_stops_processing_and_saves_checkpoint_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp, downloaded=True)
+            bridge._running = True
+            bridge._stop_event = threading.Event()
+            marker = Path(tmp) / "checkpoint.saved"
+            seen = {}
+
+            def fake_run():
+                bridge._stop_event.wait(timeout=2)
+                marker.write_text("saved", encoding="utf-8")
+                bridge._running = False
+
+            run_thread = threading.Thread(target=fake_run, daemon=True)
+            run_thread.start()
+
+            def fake_apply(path):
+                seen["apply"] = str(path)
+                seen["checkpoint_saved"] = marker.is_file()
+                return {"ok": True, "restarting": True, "mode": "onedir"}
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "apply_windows_update", side_effect=fake_apply):
+                res = bridge.install_update_and_restart()
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res["stopping_processing"])
+                bridge._update_thread.join(timeout=5)
+                run_thread.join(timeout=5)
+            self.assertEqual(seen["apply"], str(downloaded))
+            self.assertTrue(seen["checkpoint_saved"])
+
+    def test_bridge_install_failure_keeps_ready_and_does_not_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp, downloaded=True)
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "apply_windows_update", return_value={"ok": False, "message": "installer failed"}), \
+                mock.patch.object(bridge, "_schedule_close_for_update") as close_mock:
+                res = bridge.install_update_and_restart()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                state = bridge.get_update_state()
+            close_mock.assert_not_called()
+            self.assertTrue(state["ready_to_install"])
+            self.assertFalse(state["installing"])
+            self.assertEqual(state["phase"], "ready_to_install")
+            self.assertIn("installer failed", state["error"])
             self.assertEqual(state["downloaded_path"], str(downloaded))
 
-    def test_bridge_update_blocked_while_processing(self):
+    def test_auto_check_exposes_update_and_release_notes_without_installing(self):
         with tempfile.TemporaryDirectory() as tmp:
             bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
-            bridge._running = True
-            bridge._update_state["asset"] = {"browser_download_url": "https://example.invalid/u.zip"}
-            with mock.patch.object(sys, "frozen", True, create=True):
-                res = bridge.download_and_install_update()
-            self.assertFalse(res["ok"])
-            self.assertIn("остановите обработку", res["message"])
-            self.assertIsNone(bridge._update_thread)
+            release = {
+                "ok": True,
+                "update_available": True,
+                "current_version": "2.3.0",
+                "latest_version": "9.9.9",
+                "tag_name": "v9.9.9",
+                "release_name": "FB2 Repair Studio 9.9.9",
+                "release_notes": "- Исправлено окно справки\n- Ускорена загрузка",
+                "release_url": "https://github.com/example/repo/releases/tag/v9.9.9",
+                "asset": {"name": "FB2-Repair-Studio-v9.9.9-win64.zip", "browser_download_url": "https://example.invalid/update.zip"},
+                "install_mode": "portable",
+                "message": "Доступна новая версия v9.9.9",
+            }
+            with mock.patch.object(updater, "check_for_update", return_value=release), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                state = bridge.check_for_updates(manual=False)
+            self.assertTrue(state["ok"])
+            self.assertTrue(state["update_available"])
+            self.assertEqual(state["latest_version"], "9.9.9")
+            self.assertIn("Исправлено окно справки", state["release_notes"])
+            apply_mock.assert_not_called()
+            events = bridge.poll_events()
+            status_events = [e for e in events if e.get("type") == "update_status"]
+            self.assertTrue(status_events)
+            self.assertFalse(status_events[-1]["manual"])
+            self.assertEqual(status_events[-1]["release_notes"], state["release_notes"])
 
     def test_update_ui_contract(self):
         _front = STUDIO_DIR / "frontend"
@@ -244,7 +366,11 @@ class OTAUpdaterTests(unittest.TestCase):
         self.assertIn("Обновить до v", app_js)
         self.assertIn("btn-settings-update-action", app_js)
         # Ручная проверка при доступном обновлении открывает окно:
-        self.assertIn("res.update_available && res.latest_version) openUpdateModal()", app_js)
+        self.assertIn("res.update_available && res.latest_version", updater_js)
+        self.assertIn("openUpdateModal(null, { manual: true })", updater_js)
+        self.assertIn("dismissedUpdateTag", updater_js)
+        self.assertIn("autoPromptedTag", updater_js)
+        self.assertIn("readyPromptedTag", updater_js)
         # Ошибки не оставляют вечное busy-состояние:
         self.assertIn("Не удалось проверить обновления", app_js)
         self.assertIn("Не удалось запустить обновление", app_js)
@@ -262,9 +388,18 @@ class OTAUpdaterTests(unittest.TestCase):
             'id="update-step-download"',
             'id="update-step-verify"',
             'id="update-step-install"',
-            'class="update-safe"',
+            'id="btn-update-cancel-download"',
+            'class="update-link-btn update-release-link hidden"',
         ):
             self.assertIn(needle, html)
+        self.assertNotIn('class="update-safe"', html)
+        self.assertIn("Свернуть в фон", updater_js)
+        self.assertIn("Отменить загрузку", updater_js)
+        self.assertIn("Перезапустить и установить", updater_js)
+        self.assertIn("Обновить сейчас", updater_js)
+        self.assertIn("Обновление готово к установке", updater_js)
+        self.assertIn("Сейчас обрабатывается книга", updater_js)
+        self.assertIn("ready_to_install", updater_js)
         self.assertIn('import { parseReleaseNotes } from "./release_notes.js"', app_js)
         self.assertIn("parseReleaseNotes", app_js)
         self.assertIn("closeUpdateModal", app_js)
@@ -278,6 +413,22 @@ class OTAUpdaterTests(unittest.TestCase):
         self.assertIn(".update-notes.is-collapsed", css)
         self.assertIn(".update-progress-fill.is-indeterminate", css)
         self.assertIn("overflow-wrap:anywhere", css.replace(" ", ""))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js недоступен — OTA-проверка интерфейса пропущена")
+    def test_update_frontend_node_cases(self):
+        cases = STUDIO_DIR / "tests" / "update_frontend_cases.mjs"
+        self.assertTrue(cases.is_file(), cases)
+        proc = subprocess.run(
+            [shutil.which("node"), str(cases)],
+            cwd=str(STUDIO_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        self.assertIn("update_frontend: ok", proc.stdout)
 
 
 class FastBatchAcceptTests(unittest.TestCase):

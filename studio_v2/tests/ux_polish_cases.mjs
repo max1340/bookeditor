@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { formatLibDate, normalizeDateMs } from "../frontend/js/utils.js";
+import { formatLibDate, formatRateNumber, normalizeDateMs } from "../frontend/js/utils.js";
 
 const localNoon = new Date(2024, 0, 1, 12, 0, 0);
 const ms = localNoon.getTime();
@@ -17,5 +17,11 @@ assert.equal(formatLibDate(seconds), "01.01.2024", "секунды не прев
 assert.equal(formatLibDate("2024-01-01T12:00:00"), "01.01.2024", "ISO-строка");
 assert.equal(formatLibDate(0), "", "нулевое время скрывается");
 assert.equal(formatLibDate("not-a-date"), "", "мусор скрывается");
+
+assert.equal(formatRateNumber(0.1), "0.10", "цена 0.10 имеет два знака");
+assert.equal(formatRateNumber(0.5), "0.50", "цена 0.50 имеет два знака");
+assert.equal(formatRateNumber(0.026), "0.026", "малые цены сохраняют три знака");
+assert.equal(formatRateNumber(0.26), "0.26", "цена 0.26");
+assert.equal(formatRateNumber(0.004), "0.004", "очень малая цена");
 
 console.log("ux_polish: ok");

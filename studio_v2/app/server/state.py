@@ -90,6 +90,7 @@ class WebBridge:
         self._active_id: str | None = None
 
         self._running = False
+        self._run_item_ids: set[str] = set()
         self._stop_event = threading.Event()
         self._eta = bc.ETATracker()
         self._run_started_at: float = 0.0
@@ -120,6 +121,7 @@ class WebBridge:
             "phase": "idle",
             "update_available": False,
             "ready_to_install": False,
+            "processing_active": False,
             "downloaded_path": "",
             "progress_pct": 0,
             "downloaded_bytes": 0,
@@ -345,8 +347,44 @@ class WebBridge:
 
     # -- настройки и подключение к ИИ ---------------------------------------
 
+    def _processing_entry_match(self, entry_id: str, source_path: str = "") -> dict | None:
+        """Возвращает элемент очереди, если книга входит в текущий запуск обработки."""
+        if not self._running:
+            return None
+        with self._update_lock:
+            run_ids = set(self._run_item_ids)
+        for item_id in run_ids:
+            it = self._items_by_id.get(item_id)
+            if not isinstance(it, dict):
+                continue
+            if (entry_id and it.get("library_id") == entry_id) or (source_path and it.get("path") == source_path):
+                return it
+        return None
+
+    def _is_item_in_current_run(self, item_id: str) -> bool:
+        with self._update_lock:
+            return bool(self._running and item_id and item_id in self._run_item_ids)
+
+    def _processing_block(self, item_id: str, message: str) -> dict | None:
+        if self._is_item_in_current_run(item_id):
+            return {"ok": False, "message": message}
+        return None
+
     def _list_library(self) -> list[dict]:
-        return self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if not self._running:
+            return entries
+        for entry in entries:
+            item = self._processing_entry_match(
+                str(entry.get("id") or ""),
+                str(entry.get("source_path") or ""),
+            )
+            if item is None:
+                continue
+            pct = int(item.get("last_pct") or entry.get("checkpoint_pct") or 0)
+            entry["is_processing"] = True
+            entry["processing_pct"] = max(0, min(100, pct))
+        return entries
 
     def get_initial_state(self) -> dict:
         pid = self._current_provider_id()
@@ -375,9 +413,13 @@ class WebBridge:
 
     # -- OTA-обновления через GitHub Releases -------------------------------
 
-    def get_update_state(self) -> dict:
+    def _update_snapshot(self) -> dict:
         with self._update_lock:
-            return {"ok": True, **dict(self._update_state)}
+            self._update_state["processing_active"] = bool(self._running)
+            return dict(self._update_state)
+
+    def get_update_state(self) -> dict:
+        return {"ok": True, **self._update_snapshot()}
 
     def _set_update_state(self, **patch) -> dict:
         with self._update_lock:
@@ -385,13 +427,12 @@ class WebBridge:
             return dict(self._update_state)
 
     def _push_update_status(self, manual: bool = False) -> dict:
-        with self._update_lock:
-            snap = dict(self._update_state)
+        snap = self._update_snapshot()
         self._push_event({"type": "update_status", "manual": bool(manual), **snap})
         return snap
 
     def _has_unsaved_changes(self) -> bool:
-        return any(isinstance(it, dict) and it.get("_unsaved") for it in self._queue)
+        return any(isinstance(it, dict) and it.get("_unsaved") for it in self._items_by_id.values())
 
     def _update_busy(self) -> bool:
         with self._update_lock:
@@ -432,8 +473,22 @@ class WebBridge:
                     self._update_state["downloaded_path"] = ""
                     self._update_state["progress_pct"] = 0
                     self._update_state["downloaded_bytes"] = 0
+                if not res.get("update_available"):
+                    self._update_state["ready_to_install"] = False
+                    self._update_state["downloaded_path"] = ""
                 if not self._update_state.get("downloading") and not self._update_state.get("installing"):
-                    self._update_state["phase"] = "idle" if res.get("ok") else "error"
+                    ready_path = str(self._update_state.get("downloaded_path") or "")
+                    ready_pkg = bool(
+                        self._update_state.get("ready_to_install")
+                        and self._update_state.get("update_available")
+                        and ready_path
+                        and Path(ready_path).is_file()
+                    )
+                    if ready_pkg:
+                        self._update_state["phase"] = "ready_to_install"
+                        self._update_state["progress_pct"] = 100
+                    else:
+                        self._update_state["phase"] = "idle" if res.get("ok") else "error"
                 self._update_state["error"] = str(res.get("error") or "")
                 self._update_state["message"] = str(res.get("message") or "")
                 snap = dict(self._update_state)
@@ -508,22 +563,86 @@ class WebBridge:
                 phase="installing",
                 ready_to_install=False,
                 progress_pct=100,
+                error="",
                 message="Приложение сейчас закроется, установит новую версию и откроется снова…",
             )
             self._push_update_status(manual=False)
             self._schedule_close_for_update()
         return res
 
-    def download_and_install_update(self) -> dict:
-        """Полный OTA-цикл одним действием: скачать → проверить → установить → перезапустить."""
+    def _wait_for_processing_stop(self, timeout: float = 180.0) -> bool:
+        """Ждёт штатного завершения пайплайна: движок успевает сохранить чекпоинт."""
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while self._running and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not self._running
+
+    def _start_install_worker(self, downloaded_path: Path) -> None:
+        def install_worker():
+            try:
+                if self._running:
+                    self._set_update_state(
+                        downloading=False,
+                        installing=True,
+                        ready_to_install=True,
+                        phase="stopping_processing",
+                        error="",
+                        message="Аккуратно останавливаем обработку книги и сохраняем прогресс…",
+                    )
+                    self._push_update_status(manual=False)
+                    self._stop_event.set()
+                    if not self._wait_for_processing_stop():
+                        raise TimeoutError(
+                            "Обработка книги не остановилась вовремя — установка отложена, прогресс сохранён"
+                        )
+                if self._has_unsaved_changes():
+                    raise RuntimeError("Есть несохранённые правки книги — сохраните их и повторите установку")
+                self._set_update_state(
+                    downloading=False,
+                    installing=True,
+                    ready_to_install=True,
+                    phase="installing",
+                    progress_pct=100,
+                    error="",
+                    message="Запускаем установку и перезапуск приложения…",
+                )
+                self._push_update_status(manual=False)
+                res = self._install_downloaded_path(Path(downloaded_path))
+                if not res.get("ok"):
+                    raise RuntimeError(str(res.get("message") or "Не удалось подготовить установку обновления"))
+            except Exception as exc:
+                msg = diag.mask_secrets(str(exc))
+                self._set_update_state(
+                    downloading=False,
+                    installing=False,
+                    ready_to_install=True,
+                    phase="ready_to_install",
+                    progress_pct=100,
+                    error=msg,
+                    message=f"Установка отложена: {msg}",
+                )
+                self._push_update_status(manual=True)
+
+        self._update_thread = threading.Thread(target=install_worker, daemon=True)
+        self._update_thread.start()
+
+    def start_update_download(self) -> dict:
+        """Скачать и проверить пакет обновления. Установка запускается только отдельным подтверждением."""
         with self._update_lock:
             if self._update_state.get("downloading") or self._update_state.get("installing"):
                 return {"ok": False, "message": "Обновление уже выполняется"}
             if self._update_state.get("checking"):
                 return {"ok": False, "message": "Дождитесь завершения проверки обновлений"}
+            ready_path = (
+                str(self._update_state.get("downloaded_path") or "")
+                if self._update_state.get("ready_to_install")
+                else ""
+            )
             rel_url = str(self._update_state.get("release_url") or "")
             asset = self._update_state.get("asset")
-            ready_path = str(self._update_state.get("downloaded_path") or "") if self._update_state.get("ready_to_install") else ""
+            snap = dict(self._update_state)
+        if ready_path and Path(ready_path).is_file():
+            return {"ok": True, "started": False, **snap}
         if not getattr(sys, "frozen", False):
             if rel_url:
                 try:
@@ -536,12 +655,6 @@ class WebBridge:
                 "release_url": rel_url,
                 "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
             }
-        if self._running:
-            return {"ok": False, "message": "Сначала остановите обработку книги, затем обновляйте приложение"}
-        if self._has_unsaved_changes():
-            return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
-        if ready_path and Path(ready_path).is_file():
-            return self._install_downloaded_path(Path(ready_path))
         if not isinstance(asset, dict) or not asset.get("browser_download_url"):
             return {
                 "ok": False,
@@ -590,21 +703,15 @@ class WebBridge:
                 )
                 self._set_update_state(
                     downloading=False,
-                    phase="preparing",
+                    installing=False,
+                    ready_to_install=True,
+                    phase="ready_to_install",
                     downloaded_path=str(target_path),
                     progress_pct=100,
-                    message="Контрольная сумма SHA-256 совпала. Подготавливаем установку новой версии…",
+                    error="",
+                    message="Обновление скачано и проверено. Готово к установке.",
                 )
                 self._push_update_status(manual=False)
-
-                if self._running:
-                    raise RuntimeError("Обработка книги началась во время загрузки — обновление отменено")
-                if self._has_unsaved_changes():
-                    raise RuntimeError("Появились несохранённые правки книги — обновление отменено")
-
-                res = self._install_downloaded_path(target_path)
-                if not res.get("ok"):
-                    raise RuntimeError(str(res.get("message") or "Не удалось подготовить установку обновления"))
             except InterruptedError:
                 self._set_update_state(
                     downloading=False,
@@ -625,8 +732,9 @@ class WebBridge:
                     installing=False,
                     phase="error",
                     ready_to_install=False,
+                    downloaded_path="",
                     error=msg,
-                    message=f"Не удалось обновить приложение: {msg}",
+                    message=f"Не удалось загрузить обновление: {msg}",
                 )
                 self._push_update_status(manual=True)
 
@@ -634,13 +742,19 @@ class WebBridge:
         self._update_thread.start()
         return {"ok": True, "started": True}
 
-    def start_update_download(self) -> dict:
-        """Совместимый вход: раньше только скачивал; теперь запускает полный OTA-цикл."""
-        return self.download_and_install_update()
+    def download_and_install_update(self) -> dict:
+        """Совместимый алиас: скачивает пакет, но установку запускает только install_update_and_restart."""
+        return self.start_update_download()
 
     def install_update_and_restart(self) -> dict:
+        """Явное подтверждение установки. При активной обработке сначала штатно останавливает пайплайн."""
         with self._update_lock:
+            if self._update_state.get("downloading"):
+                return {"ok": False, "message": "Дождитесь завершения загрузки обновления"}
+            if self._update_state.get("installing"):
+                return {"ok": False, "message": "Установка обновления уже выполняется"}
             dl_path_s = str(self._update_state.get("downloaded_path") or "")
+            ready = bool(self._update_state.get("ready_to_install"))
             rel_url = str(self._update_state.get("release_url") or "")
         if not getattr(sys, "frozen", False):
             if rel_url:
@@ -654,13 +768,34 @@ class WebBridge:
                 "release_url": rel_url,
                 "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
             }
-        if not dl_path_s or not Path(dl_path_s).is_file():
-            return {"ok": False, "message": "Сначала нажмите «Скачать и обновить»"}
-        if self._running:
-            return {"ok": False, "message": "Сначала остановите обработку книги, затем обновляйте приложение"}
+        if not ready or not dl_path_s or not Path(dl_path_s).is_file():
+            return {"ok": False, "message": "Сначала скачайте и проверьте обновление"}
         if self._has_unsaved_changes():
             return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
-        return self._install_downloaded_path(Path(dl_path_s))
+
+        was_running = bool(self._running)
+        phase = "stopping_processing" if was_running else "installing"
+        message = (
+            "Аккуратно останавливаем обработку книги и сохраняем прогресс…"
+            if was_running
+            else "Запускаем установку и перезапуск приложения…"
+        )
+        with self._update_lock:
+            if self._update_state.get("downloading") or self._update_state.get("installing"):
+                return {"ok": False, "message": "Обновление уже выполняется"}
+            self._update_state.update({
+                "downloading": False,
+                "installing": True,
+                "ready_to_install": True,
+                "phase": phase,
+                "progress_pct": 100,
+                "error": "",
+                "message": message,
+            })
+            snap = dict(self._update_state)
+        self._push_event({"type": "update_status", "manual": False, **snap})
+        self._start_install_worker(Path(dl_path_s))
+        return {"ok": True, "started": True, "stopping_processing": was_running, **snap}
 
     def open_release_page(self, url: str = "") -> dict:
         with self._update_lock:
@@ -1527,6 +1662,9 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        blocked = self._processing_block(item_id, "Нельзя менять XML во время обработки книги")
+        if blocked:
+            return blocked
         if not str(editor_xml or "").strip():
             return {"ok": False, "message": "Пустой XML не применяется — книга не изменена"}
         self._cancel_lib_sync_timer(item_id)
@@ -1541,6 +1679,9 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        blocked = self._processing_block(item_id, "Нельзя менять метаданные во время обработки книги")
+        if blocked:
+            return blocked
         self._ensure_item_loaded(item)
         self._materialize_pending_xml_decisions(item)
         self._mark_unsaved(item)
@@ -1553,8 +1694,9 @@ class WebBridge:
 
     def edit_paragraph(self, item_id: str, p_idx: int, new_text: str) -> dict:
         """Живое редактирование одного текстового абзаца прямо в читалке До / После."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя править вручную во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя править книгу во время её обработки")
+        if blocked:
+            return blocked
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
@@ -1717,7 +1859,7 @@ class WebBridge:
         for iid in ids:
             self._cancel_lib_sync_timer(iid)
         if flush:
-            for it in list(self._queue):
+            for it in list(self._items_by_id.values()):
                 if it.get("_xml_dirty_decisions"):
                     try:
                         self._materialize_pending_xml_decisions(it)
@@ -1733,7 +1875,7 @@ class WebBridge:
 
         def _bg():
             self._lib_sync_timers.pop(item_id, None)
-            if self._running:
+            if self._is_item_in_current_run(item_id):
                 return
             try:
                 self._materialize_pending_xml_decisions(item)
@@ -1827,8 +1969,9 @@ class WebBridge:
 
     def accept_edits_batch(self, item_id: str, edit_ids: list[str] | None, decision: str = "accepted") -> dict:
         """Мгновенное пакетное обновление решений в памяти O(N) без пересборки XML на клике."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         dec = str(decision or "accepted").strip().lower()
         if dec not in ("accepted", "rejected", "pending"):
             return {"ok": False, "message": "Некорректное действие"}
@@ -1883,8 +2026,9 @@ class WebBridge:
         pending_only: bool = False,
     ) -> dict:
         """Мгновенно применяет/отклоняет все правки категории или главы (поддержка pending_<key>)."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
@@ -1911,8 +2055,9 @@ class WebBridge:
 
     def accept_all_pending(self, item_id: str, filter_kind: str = "all", query: str = "") -> dict:
         """Мгновенно принимает все непринятые правки (либо все в активном фильтре/поиске)."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
@@ -1938,8 +2083,9 @@ class WebBridge:
 
     def restore_decisions_batch(self, item_id: str, prev_decisions: dict[str, str] | None) -> dict:
         """Откатывает пачку решений к предыдущим статусам (Undo массового действия)."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
@@ -1992,8 +2138,9 @@ class WebBridge:
 
     def set_edit_decision(self, item_id: str, edit_id: str, decision: str) -> dict:
         """Принимает (accepted), отклоняет (rejected) или возвращает (pending) отдельную правку в FB2 XML."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         dec = str(decision or "").strip().lower()
         if dec not in ("accepted", "rejected", "pending"):
             return {"ok": False, "message": "Некорректное действие"}
@@ -2046,8 +2193,9 @@ class WebBridge:
 
     def set_edits_decision_bulk(self, item_id: str, edit_ids: list[str] | None, decision: str) -> dict:
         """Массово применяет или отклоняет список правок за один проход XML."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         dec = str(decision or "").strip().lower()
         if dec not in ("accepted", "rejected", "pending"):
             return {"ok": False, "message": "Некорректное действие"}
@@ -2125,8 +2273,9 @@ class WebBridge:
 
     def set_group_decision(self, item_id: str, chapter: str, decision: str) -> dict:
         """Массово принимает или отклоняет все откатываемые правки главы за один проход."""
-        if self._running:
-            return {"ok": False, "message": "Нельзя менять правки во время обработки"}
+        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        if blocked:
+            return blocked
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
@@ -2144,6 +2293,9 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        blocked = self._processing_block(item_id, "Нельзя откатывать правки во время обработки книги")
+        if blocked:
+            return blocked
         self._cancel_lib_sync_timer(item_id)
         self._mark_unsaved(item)
         item["_applied_decisions"] = {}
@@ -2319,8 +2471,8 @@ class WebBridge:
                     return {"ok": False, "message": str(exc)}
         return {"ok": False, "message": "Файл книги не найден на диске"}
 
-    def open_from_library(self, entry_id: str) -> dict:
-        if self._running:
+    def open_from_library(self, entry_id: str, review_only: bool = False) -> dict:
+        if self._running and not review_only:
             return {"ok": False, "message": "Дождитесь завершения текущей обработки"}
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is None:
@@ -2331,20 +2483,25 @@ class WebBridge:
         bak_s = str(entry.get("backup_path") or "")
         existing = next(
             (
-                it for it in self._queue
+                it for it in self._items_by_id.values()
                 if it.get("library_id") == entry_id or (src_s and it.get("path") == src_s)
             ),
             None,
         )
         if existing is not None:
-            self._active_id = existing["id"]
+            if review_only and self._is_item_in_current_run(existing["id"]):
+                return {"ok": False, "message": "Эта книга сейчас обрабатывается — вернитесь к ходу работы"}
+            if not review_only:
+                self._active_id = existing["id"]
             pv_payload = self._build_preview_payload(existing)
             return {
                 "ok": True,
                 "queue": [self._serialize_queue_item(it) for it in self._queue],
-                "active_id": existing["id"],
+                "active_id": self._active_id,
                 "preview": pv_payload,
                 "entry": entry,
+                "review_item": self._serialize_queue_item(existing),
+                "review_only": bool(review_only),
                 "open_mode": "resume" if existing.get("status") == "stopped" else "review",
             }
 
@@ -2492,22 +2649,35 @@ class WebBridge:
             ),
             "stats": sess_stats,
         }
-        self._queue.append(item)
         self._items_by_id[item_id] = item
-        self._active_id = item_id
+        if review_only:
+            item["_detached_review"] = True
+        else:
+            self._queue.append(item)
+            self._active_id = item_id
         pv_payload = self._build_preview_payload(item)
         return {
             "ok": True,
             "queue": [self._serialize_queue_item(it) for it in self._queue],
-            "active_id": item_id,
+            "active_id": self._active_id,
             "preview": pv_payload,
             "entry": entry,
+            "review_item": self._serialize_queue_item(item),
+            "review_only": bool(review_only),
             "open_mode": open_mode,
         }
 
     def remove_library_entry(self, entry_id: str) -> dict:
+        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is not None and self._processing_entry_match(
+            entry_id, str(entry.get("source_path") or "")
+        ) is not None:
+            return {
+                "ok": False,
+                "message": "Нельзя убрать книгу из библиотеки, пока она обрабатывается",
+            }
         removed = self._library.remove_entry(entry_id)
-        for it in self._queue:
+        for it in self._items_by_id.values():
             if it.get("library_id") == entry_id:
                 it.pop("library_id", None)
         return {"ok": True, "removed": removed, "library": self._list_library()}
@@ -2516,6 +2686,9 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
+        blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
+        if blocked:
+            return blocked
         self._cancel_lib_sync_timer(item_id)
         explicit_xml = editor_xml is not None and bool(str(editor_xml).strip())
         if not explicit_xml:
@@ -2610,8 +2783,9 @@ class WebBridge:
         item = self._items_by_id.get(str(item_id or ""))
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
-        if self._running:
-            return {"ok": False, "message": "Сначала остановите обработку"}
+        blocked = self._processing_block(item_id, "Нельзя сбросить прогресс во время обработки книги")
+        if blocked:
+            return blocked
         bc.clear_proofread_checkpoint(Path(item["path"]))
         return {
             "ok": True,
@@ -2993,6 +3167,8 @@ class WebBridge:
 
         pending = self._select_pending_items(opts)
         total = len(pending)
+        with self._update_lock:
+            self._run_item_ids = {str(it.get("id") or "") for it in pending if it.get("id")}
         if checkpoint_action == "restart":
             for it in pending:
                 bc.clear_proofread_checkpoint(Path(it["path"]))
@@ -3456,6 +3632,8 @@ class WebBridge:
             stopped = self._stop_event.is_set()
             elapsed = int(max(0, time.monotonic() - self._run_started_at))
             self._running = False
+            with self._update_lock:
+                self._run_item_ids.clear()
             self._push_event({
                 "type": "run_done",
                 "stopped": stopped,

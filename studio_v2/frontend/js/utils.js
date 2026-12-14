@@ -61,9 +61,9 @@ export function formatCostUsdShort(costUsd, isLocal = false) {
 export function formatRateNumber(val) {
   const v = Number(val);
   if (!Number.isFinite(v)) return "";
-  if (v === 0) return "0";
+  if (v === 0) return "0.00";
   if (v < 0.1) return v.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
-  return v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  return v.toFixed(2);
 }
 
 export function formatPriceRateRu(pricing) {

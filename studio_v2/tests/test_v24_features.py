@@ -572,6 +572,61 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn("lib-card-remove svg", lib_css)
         self.assertIn('aria-label="Убрать книгу с полки"', main_js)
 
+    def test_processing_library_navigation_and_cards_contract(self):
+        html = self._read("frontend/index.html")
+        main_js = self._read("frontend/js/main.js")
+        progress_js = self._read("frontend/js/progress.js")
+        state_js = self._read("frontend/js/state.js")
+        api_js = self._read("frontend/js/api.js")
+        lib_css = self._read("frontend/css/library-settings.css")
+        self.assertIn('id="btn-return-processing"', html)
+        self.assertIn('id="btn-open-library"', html)
+        self.assertIn("review_only", api_js)
+        self.assertIn("runItemId", state_js)
+        self.assertIn("runPreview", state_js)
+        self.assertIn("renderRunningReturnPill", main_js)
+        self.assertIn("returnToProcessing", main_js)
+        self.assertIn("state.runItemId", progress_js)
+        self.assertIn("state.runPreview", progress_js)
+        self.assertIn("state.libraryOpen = !state.libraryOpen", main_js)
+        self.assertNotIn('if (state.running) {\n        showToast("Дождитесь завершения обработки", "info");', main_js)
+        self.assertIn("normalizeLibraryAuthor", main_js)
+        self.assertIn('return "Без автора"', main_js)
+        self.assertIn('mainAction = "resume"', main_js)
+        self.assertIn('secondaryAction = "open"', main_js)
+        self.assertIn("Нельзя убрать книгу с полки, пока она обрабатывается", main_js)
+        self.assertIn("is_processing", main_js)
+        self.assertIn("is-processing", main_js)
+        self.assertIn("disabled", main_js)
+        for marker in (
+            ".btn-running-return",
+            ".lib-status-pill.is-processing",
+            ".lib-card-actions.is-paused",
+            ".lib-card-remove:disabled",
+        ):
+            self.assertIn(marker, lib_css)
+
+    def test_model_and_host_visual_contract(self):
+        html = self._read("frontend/index.html")
+        js = self._read("frontend/js/settings.js")
+        main_js = self._read("frontend/js/main.js")
+        lib_css = self._read("frontend/css/library-settings.css")
+        self.assertIn(" / $${formatRateNumber(item.output_per_1m)}", js)
+        self.assertIn("if (!m.rec_key && m.name && m.name !== m.id)", js)
+        self.assertIn("summary.classList.add(\"hidden\")", js)
+        self.assertIn("refreshBtn.classList.toggle(\"is-spin\", loading)", js)
+        self.assertIn('class="btn btn-secondary model-refresh-icon-btn or-provider-refresh"', html)
+        self.assertIn('aria-label="Обновить список провайдеров"', html)
+        self.assertIn("max-width: 340px", lib_css)
+        self.assertIn(".qm-search-input:focus-visible", lib_css)
+        self.assertIn("outline: none !important", lib_css)
+        self.assertIn("box-shadow: none !important", lib_css)
+        self.assertIn("width: 34px", lib_css)
+        self.assertIn("min-width: 34px", lib_css)
+        self.assertIn("height: 34px", lib_css)
+        self.assertIn(".or-provider-refresh.is-spin svg", lib_css)
+        self.assertIn("btn-refresh-or-providers", main_js)
+
     def test_provider_selection_reset_cases_with_node(self):
         node = shutil.which("node")
         cases = STUDIO_DIR / "tests" / "v24_frontend_cases.mjs"

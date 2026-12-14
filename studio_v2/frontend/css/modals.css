@@ -30,6 +30,26 @@
 .modal-lg {
   width: 680px;
 }
+#modal-guide .guide-modal-card {
+  width: min(720px, calc(100vw - 40px));
+  max-width: 720px;
+  height: min(620px, 84vh);
+  max-height: 84vh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#modal-guide .modal-head,
+#modal-guide .guide-tabs-bar,
+#modal-guide .modal-foot {
+  flex: 0 0 auto;
+}
+#modal-guide .guide-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .guide-tabs-bar {
   padding: 10px 20px;
   border-bottom: 1px solid var(--border);

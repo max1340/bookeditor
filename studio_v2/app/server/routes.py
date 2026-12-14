@@ -313,7 +313,8 @@ def _lib_open_root(service, p, body, q):
 
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/open")
 def _lib_open(service, p, body, q):
-    return service.open_from_library(p["entry_id"])
+    b = _body_dict(body)
+    return service.open_from_library(p["entry_id"], bool(b.get("review_only", False)))
 
 
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/open-folder")

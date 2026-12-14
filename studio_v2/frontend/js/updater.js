@@ -1,4 +1,4 @@
-/* Модуль updater.js — выделен из прежнего app.js без изменения поведения (no build step). */
+/* Модуль updater.js — модалка OTA, фоновая загрузка и капсула прогресса (no build step). */
 "use strict";
 
 import { api } from "./api.js";
@@ -10,6 +10,22 @@ export const updateUi = { info: {}, version: "" };
 
 const notesView = { raw: null, latest: "", blocks: [], textLength: 0, unitCount: 0, expanded: false };
 let updateTrigger = null;
+let autoPromptedTag = "";
+let dismissedUpdateTag = "";
+let readyPromptedTag = "";
+
+function currentTag(info = updateUi.info) {
+  return String(info.latest_version || info.tag_name || "").trim();
+}
+
+function closeSettingsBeforeUpdate() {
+  const modal = $("modal-settings");
+  if (modal && !modal.classList.contains("hidden")) {
+    modal.classList.add("hidden");
+  }
+  const dd = $("set-model-dropdown");
+  if (dd) dd.classList.add("hidden");
+}
 
 export function mergeUpdateInfo(src) {
   if (!src) return;
@@ -18,19 +34,59 @@ export function mergeUpdateInfo(src) {
   renderUpdateBadge();
   renderSettingsUpdateBlock();
   renderUpdateModal();
+  maybeAutoOpenUpdate();
 }
 
 export function renderUpdateBadge() {
   const b = $("btn-update-badge");
   if (!b) return;
   const i = updateUi.info;
-  const show = Boolean(i.update_available && i.latest_version);
+  const phase = updatePhase(i);
+  const tag = currentTag(i);
+  const busy = phase === "downloading" || phase === "preparing" || phase === "stopping" || phase === "installing";
+  const ready = phase === "ready" || Boolean(i.ready_to_install);
+  const show = Boolean((i.update_available && tag) || busy || ready);
   b.classList.toggle("hidden", !show);
-  if (show) b.textContent = `Доступно обновление v${i.latest_version}`;
+  b.classList.toggle("is-progress", busy);
+  b.classList.toggle("is-ready", ready && !busy);
+  b.dataset.updateState = busy ? "progress" : (ready ? "ready" : "available");
+  const pct = Math.max(0, Math.min(100, Math.round(Number(i.progress_pct || 0))));
+  b.style.setProperty("--update-pct", `${pct}%`);
+  if (!show) {
+    b.textContent = "";
+    b.removeAttribute("title");
+    return;
+  }
+  let label = "";
+  let title = "Открыть окно обновления";
+  if (phase === "downloading") {
+    label = `Обновление · ${pct}%`;
+    title = "Обновление загружается в фоне — нажмите, чтобы открыть подробности";
+  } else if (phase === "preparing") {
+    label = "Обновление · проверка";
+    title = "Проверяем контрольную сумму обновления";
+  } else if (phase === "stopping") {
+    label = "Обновление · пауза";
+    title = "Останавливаем обработку книги перед установкой";
+  } else if (phase === "installing") {
+    label = "Обновление · установка";
+    title = "Устанавливаем обновление";
+  } else if (ready) {
+    label = `Установить v${tag || ""}`.trim();
+    title = "Обновление скачано и проверено — нажмите для подтверждения установки";
+  } else {
+    label = `Доступно обновление v${tag}`;
+  }
+  b.textContent = label;
+  b.title = title;
+  b.setAttribute("aria-label", title);
 }
 
 export function updatePhase(i) {
-  if (i.phase) return i.phase;
+  const raw = String(i.phase || "");
+  if (raw === "ready_to_install" || raw === "ready") return "ready";
+  if (raw === "stopping_processing") return "stopping";
+  if (raw) return raw;
   if (i.installing) return "installing";
   if (i.downloading) return "downloading";
   if (i.checking) return "checking";
@@ -40,7 +96,14 @@ export function updatePhase(i) {
 
 export function updateBusy(i) {
   const phase = updatePhase(i);
-  return Boolean(i.downloading || i.installing || phase === "cancelling" || phase === "preparing");
+  return Boolean(
+    i.downloading
+    || i.installing
+    || phase === "cancelling"
+    || phase === "preparing"
+    || phase === "stopping"
+    || phase === "installing"
+  );
 }
 
 export function renderSettingsUpdateBlock() {
@@ -56,7 +119,9 @@ export function renderSettingsUpdateBlock() {
     s.textContent = phase === "checking" ? "проверяем…"
       : phase === "downloading" ? "загружаем…"
       : phase === "preparing" ? "проверяем обновление…"
+      : phase === "stopping" ? "останавливаем обработку…"
       : phase === "installing" ? "устанавливаем…"
+      : phase === "ready" || i.ready_to_install ? "готово к установке"
       : i.update_available ? `доступна v${i.latest_version}`
       : i.error ? "нет связи с GitHub"
       : i.latest_version ? "у вас последняя версия" : "не проверялось";
@@ -66,7 +131,9 @@ export function renderSettingsUpdateBlock() {
     action.classList.toggle("hidden", !show);
     action.textContent = phase === "downloading" ? "Загрузка…"
       : phase === "preparing" ? "Проверка…"
+      : phase === "stopping" ? "Остановка…"
       : phase === "installing" ? "Установка…"
+      : phase === "ready" || i.ready_to_install ? `Установить v${i.latest_version || ""}`.trim()
       : i.latest_version ? `Обновить до v${i.latest_version}` : "Обновить";
     action.disabled = busy;
   }
@@ -77,25 +144,46 @@ export function renderSettingsUpdateBlock() {
   }
 }
 
-export function openUpdateModal(trigger = null) {
+export function openUpdateModal(trigger = null, options = {}) {
   const modal = $("modal-update");
   if (!modal) return;
+  closeSettingsBeforeUpdate();
   updateTrigger = trigger instanceof HTMLElement ? trigger : document.activeElement;
   renderUpdateModal();
   modal.classList.remove("hidden");
   const primary = $("btn-update-primary");
-  if (primary) setTimeout(() => primary.focus(), 30);
+  if (primary && !primary.disabled) setTimeout(() => primary.focus(), 30);
 }
 
 export function closeUpdateModal(force = false) {
   const modal = $("modal-update");
   if (!modal || modal.classList.contains("hidden")) return;
-  if (!force && updateBusy(updateUi.info)) return;
+  // Закрытие окна никогда не отменяет фоновую загрузку или проверку SHA-256.
   modal.classList.add("hidden");
   if (updateTrigger && updateTrigger.isConnected) {
     try { updateTrigger.focus(); } catch (_e) { /* вкладка могла смениться */ }
   }
   updateTrigger = null;
+}
+
+function maybeAutoOpenUpdate() {
+  const i = updateUi.info;
+  const modal = $("modal-update");
+  if (!modal || !modal.classList.contains("hidden")) return;
+  const tag = currentTag(i);
+  if (!tag) return;
+  const phase = updatePhase(i);
+  if (phase === "ready" && i.ready_to_install) {
+    if (readyPromptedTag !== tag) {
+      readyPromptedTag = tag;
+      openUpdateModal(null, { auto: true });
+    }
+    return;
+  }
+  if (!i.update_available || phase !== "idle") return;
+  if (dismissedUpdateTag === tag || autoPromptedTag === tag) return;
+  autoPromptedTag = tag;
+  openUpdateModal(null, { auto: true });
 }
 
 function notesHaveMore() {
@@ -142,19 +230,18 @@ function appendInline(target, parts) {
 
 function renderReleaseNotes() {
   const box = $("update-notes");
+  const card = $("update-notes-card");
   const toggle = $("btn-update-notes-toggle");
   if (!box) return;
   box.textContent = "";
   box.classList.remove("is-collapsed");
 
   if (!notesView.blocks.length) {
-    const empty = document.createElement("p");
-    empty.className = "update-notes-empty";
-    empty.textContent = "Подробности этой версии — на странице релиза.";
-    box.append(empty);
+    if (card) card.classList.add("hidden");
     if (toggle) toggle.classList.add("hidden");
     return;
   }
+  if (card) card.classList.remove("hidden");
 
   for (const block of notesView.blocks) {
     if (block.type === "heading") {
@@ -204,7 +291,9 @@ function formatBytes(bytes) {
 
 function setUpdateStep(phase) {
   const order = ["download", "verify", "install"];
-  const activeIndex = phase === "preparing" ? 1 : phase === "installing" || phase === "ready" ? 2 : 0;
+  const activeIndex = phase === "preparing" ? 1
+    : phase === "stopping" || phase === "installing" || phase === "ready" ? 2
+    : 0;
   order.forEach((step, index) => {
     const el = $(`update-step-${step}`);
     if (!el) return;
@@ -229,8 +318,9 @@ export function renderUpdateModal() {
   const titles = {
     downloading: "Загружаем обновление",
     preparing: "Проверяем обновление",
+    stopping: "Останавливаем обработку",
     installing: "Устанавливаем обновление",
-    ready: "Готово к установке",
+    ready: "Обновление готово к установке",
     cancelling: "Отменяем загрузку",
     error: "Не удалось обновить",
   };
@@ -278,23 +368,33 @@ export function renderUpdateModal() {
   const msg = $("update-message");
   if (msg) {
     const isError = phase === "error";
-    const readyText = phase === "ready" ? (i.message || "Файл обновления проверен и готов к установке.") : "";
+    let readyText = "";
+    if (phase === "ready") {
+      readyText = i.processing_active
+        ? "Сейчас обрабатывается книга. Перед установкой обработка будет аккуратно приостановлена с сохранением прогресса."
+        : (i.message || "Файл обновления скачан, проверен и готов к установке.");
+    } else if (phase === "stopping") {
+      readyText = i.message || "Аккуратно останавливаем обработку книги и сохраняем прогресс…";
+    }
     msg.textContent = isError
       ? (i.message || i.error || "Не удалось обновить приложение")
       : readyText;
     msg.classList.toggle("is-error", isError);
     msg.classList.toggle("is-ready", !isError && Boolean(readyText));
+    msg.classList.toggle("is-warn", phase === "ready" && Boolean(i.processing_active));
   }
 
   const progressWrap = $("update-progress-wrap");
   const downloading = phase === "downloading" || phase === "cancelling";
   const pct = downloading ? Math.max(0, Math.min(100, Number(i.progress_pct || 0))) : 100;
-  const indeterminate = phase === "preparing" || phase === "installing";
-  const showProgress = phase === "downloading" || phase === "preparing" || phase === "installing" || phase === "ready" || phase === "cancelling";
+  const indeterminate = phase === "preparing" || phase === "stopping" || phase === "installing";
+  const showProgress = phase === "downloading" || phase === "preparing" || phase === "stopping"
+    || phase === "installing" || phase === "ready" || phase === "cancelling";
   if (progressWrap) progressWrap.classList.toggle("hidden", !showProgress);
   if (showProgress) {
     setUpdateStep(phase);
     const stageLabel = phase === "preparing" ? "Проверка SHA-256"
+      : phase === "stopping" ? "Пауза обработки и сохранение прогресса"
       : phase === "installing" ? "Тихая установка и перезапуск"
       : phase === "ready" ? "Пакет проверен"
       : phase === "cancelling" ? "Останавливаем загрузку"
@@ -310,6 +410,7 @@ export function renderUpdateModal() {
       : phase === "downloading"
       ? (total ? `${downloaded || "0 МБ"} из ${total}` : (downloaded ? `Скачано ${downloaded}` : "Получаем размер файла…"))
       : phase === "preparing" ? "Сверяем контрольную сумму"
+      : phase === "stopping" ? "Книга вернётся к месту остановки после перезапуска"
       : phase === "installing" ? "Приложение закроется и откроется заново"
       : "Можно установить сейчас";
   }
@@ -317,21 +418,30 @@ export function renderUpdateModal() {
   modal.querySelector(".modal-card")?.setAttribute("aria-busy", busy ? "true" : "false");
 
   const primary = $("btn-update-primary");
-  primary.textContent = !frozen || !hasAsset ? "Открыть страницу релиза"
-    : phase === "downloading" ? "Загрузка…"
-    : phase === "cancelling" ? "Отмена…"
-    : phase === "preparing" ? "Проверка…"
-    : phase === "installing" ? "Установка…"
-    : phase === "ready" || i.ready_to_install ? "Установить и перезапустить"
-    : "Скачать и обновить";
-  primary.disabled = busy || phase === "checking";
+  if (primary) {
+    primary.textContent = !frozen || !hasAsset ? "Открыть страницу релиза"
+      : phase === "downloading" ? "Загрузка…"
+      : phase === "preparing" ? "Проверка…"
+      : phase === "cancelling" ? "Отмена…"
+      : phase === "stopping" ? "Останавливаем обработку…"
+      : phase === "installing" ? "Установка…"
+      : phase === "ready" || i.ready_to_install ? "Перезапустить и установить"
+      : "Обновить сейчас";
+    primary.disabled = busy || phase === "checking";
+  }
 
-  const closeBtn = $("btn-close-update");
-  if (closeBtn) closeBtn.disabled = busy;
   const laterBtn = $("btn-update-later");
   if (laterBtn) {
-    laterBtn.textContent = phase === "downloading" ? "Отменить загрузку" : "Позже";
-    laterBtn.disabled = phase === "cancelling" || phase === "preparing" || phase === "installing";
+    const canBackground = phase === "downloading" || phase === "preparing" || phase === "cancelling";
+    laterBtn.textContent = canBackground ? "Свернуть в фон" : "Позже";
+    laterBtn.disabled = phase === "stopping" || phase === "installing";
+  }
+  const cancelBtn = $("btn-update-cancel-download");
+  if (cancelBtn) {
+    const canCancel = phase === "downloading" || phase === "preparing";
+    cancelBtn.textContent = phase === "cancelling" ? "Отмена…" : "Отменить загрузку";
+    cancelBtn.classList.toggle("hidden", !canCancel);
+    cancelBtn.disabled = phase === "cancelling";
   }
 }
 
@@ -342,8 +452,14 @@ export function handleUpdateEvent(ev) {
     return;
   }
   if (ev.manual && ev.type === "update_status" && !ev.checking) {
-    showToast(ev.update_available ? `Доступна версия v${ev.latest_version}`
-      : (ev.error ? (ev.message || "Не удалось проверить обновления") : "Установлена последняя версия"), "info");
+    if (ev.update_available && ev.latest_version && (ev.phase === "idle" || ev.phase === "error")) {
+      openUpdateModal(null, { manual: true });
+      return;
+    }
+    if (ev.phase !== "ready_to_install" && ev.phase !== "installing" && ev.phase !== "stopping_processing") {
+      showToast(ev.update_available ? `Доступна версия v${ev.latest_version}`
+        : (ev.error ? (ev.message || "Не удалось проверить обновления") : "Установлена последняя версия"), "info");
+    }
   }
 }
 
@@ -357,7 +473,11 @@ export async function handleCheckUpdates() {
     const res = await api().check_for_updates(true);
     updateUi.info.checking = false;
     mergeUpdateInfo(res);
-    if (res && res.update_available && res.latest_version) openUpdateModal();
+    if (res && res.update_available && res.latest_version) {
+      const tag = currentTag(res);
+      autoPromptedTag = tag;
+      openUpdateModal(null, { manual: true });
+    }
   } catch (_e) {
     updateUi.info.checking = false;
     updateUi.info.phase = "error";
@@ -376,14 +496,16 @@ export async function handleUpdatePrimaryAction() {
     if (api()) api().open_release_page(i.release_url || "");
     return;
   }
+  const phase = updatePhase(i);
+  const isInstall = phase === "ready" || Boolean(i.ready_to_install);
   try {
     let res = null;
-    if (api() && api().download_and_install_update) {
-      res = await api().download_and_install_update();
-    } else if (i.ready_to_install) {
+    if (isInstall && api() && api().install_update_and_restart) {
       res = await api().install_update_and_restart();
-    } else {
+    } else if (api() && api().start_update_download) {
       res = await api().start_update_download();
+    } else if (api() && api().download_and_install_update) {
+      res = await api().download_and_install_update();
     }
     if (res && !res.ok && res.message) {
       updateUi.info.phase = "error";
@@ -393,12 +515,24 @@ export async function handleUpdatePrimaryAction() {
       updateUi.info.installing = false;
       mergeUpdateInfo(updateUi.info);
       showToast(res.message, "warn");
+      return;
     }
     if (res && res.ok) {
-      const installing = Boolean(updateUi.info.ready_to_install);
-      updateUi.info.phase = installing ? "installing" : "downloading";
-      updateUi.info.downloading = !installing;
-      updateUi.info.installing = installing;
+      if (isInstall) {
+        updateUi.info.phase = res.phase || (res.stopping_processing ? "stopping_processing" : "installing");
+        updateUi.info.downloading = false;
+        updateUi.info.installing = true;
+      } else if (res.ready_to_install && !res.started) {
+        updateUi.info.phase = "ready_to_install";
+        updateUi.info.ready_to_install = true;
+        updateUi.info.downloading = false;
+        updateUi.info.installing = false;
+      } else {
+        updateUi.info.phase = "downloading";
+        updateUi.info.downloading = true;
+        updateUi.info.installing = false;
+        updateUi.info.ready_to_install = false;
+      }
       updateUi.info.error = "";
       updateUi.info.message = "";
       mergeUpdateInfo(updateUi.info);
@@ -418,17 +552,31 @@ export function initUpdateUi() {
   const badge = $("btn-update-badge");
   const settingsAction = $("btn-settings-update-action");
   if (badge) badge.addEventListener("click", () => openUpdateModal(badge));
-  if (settingsAction) settingsAction.addEventListener("click", () => openUpdateModal(settingsAction));
+  if (settingsAction) settingsAction.addEventListener("click", () => {
+    closeSettingsBeforeUpdate();
+    openUpdateModal(settingsAction, { manual: true });
+  });
 
-  $("btn-close-update").addEventListener("click", () => closeUpdateModal(false));
-  $("btn-update-later").addEventListener("click", async () => {
-    if (updateUi.info.downloading) {
-      if (api() && api().cancel_update_download) await api().cancel_update_download();
-      return;
+  const closeBtn = $("btn-close-update");
+  if (closeBtn) closeBtn.addEventListener("click", () => closeUpdateModal(false));
+  const laterBtn = $("btn-update-later");
+  if (laterBtn) laterBtn.addEventListener("click", () => {
+    const phase = updatePhase(updateUi.info);
+    if (phase === "idle" && updateUi.info.update_available) {
+      dismissedUpdateTag = currentTag();
+      autoPromptedTag = dismissedUpdateTag;
     }
+    if (phase === "ready") readyPromptedTag = currentTag();
     closeUpdateModal(false);
   });
-  $("btn-update-primary").addEventListener("click", handleUpdatePrimaryAction);
+  const cancelBtn = $("btn-update-cancel-download");
+  if (cancelBtn) cancelBtn.addEventListener("click", async () => {
+    if (api() && api().cancel_update_download) {
+      await api().cancel_update_download();
+    }
+  });
+  const primary = $("btn-update-primary");
+  if (primary) primary.addEventListener("click", handleUpdatePrimaryAction);
 
   const notesToggle = $("btn-update-notes-toggle");
   if (notesToggle) {
@@ -451,7 +599,8 @@ export function initUpdateUi() {
     e.stopPropagation();
   }, true);
 
-  $("btn-check-updates").addEventListener("click", handleCheckUpdates);
+  const checkBtn = $("btn-check-updates");
+  if (checkBtn) checkBtn.addEventListener("click", handleCheckUpdates);
 
   setTimeout(async () => {
     try {

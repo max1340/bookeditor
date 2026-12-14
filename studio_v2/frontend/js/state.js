@@ -77,6 +77,8 @@ export const state = {
   collapsedLibAuthors: new Set(),
   activeId: null,
   activePreview: null,
+  runItemId: null,
+  runPreview: null,
   activeTab: "edits",
   editFilter: "all",
   editQuery: "",
