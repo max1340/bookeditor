@@ -70,6 +70,7 @@ Windows-десктоп для восстановления и корректур
 - **Видимый пробельный diff**: `render_inline_word_diff()` показывает «·», «⍽», «⇥» и «↵» для изменённых пробелов; лайв-превью использует готовый HTML и не схлопывает пробелы.
 - **Полировка**: кнопки карточек библиотеки выровнены, нулевая стоимость показывается как «Бесплатно», скорость токенов округляется, подпись «отсечено защитой», блок «Обновления» в настройках объединён.
 - **Тесты**: новый `studio_v2/tests/test_ux_polish.py` + `ux_polish_cases.mjs`; полный `pytest -q` — **175 passed**, `run_tests_v2.py` — **159 tests OK** + self-test.
+- Релиз опубликован (2026-12-14, тег `v2.3.9`), workflow run `49346023675` — success; 3 ассета: Setup.exe, ZIP, `sha256sums.txt`. Страница релиза: https://github.com/max1340/bookeditor/releases/tag/v2.3.9
 
 ### v2.3.8 (тег `v2.3.8`)
 - **Багфикс `<subtitle>` вне `<p>`**: `subtitle` добавлен в `KEEP_TAGS` (`studio_v2/app/core/formats/fb2.py`), поэтому детерминированный структурный проход больше не оборачивает разделители сцен `<subtitle>* * *</subtitle>` в `<p>`. Сохранение даёт валидный `…_fixed.fb2` вместо черновика `…_fixed_invalid4.fb2` с 40 ошибками XSD FictionBook.
@@ -114,9 +115,7 @@ Windows-десктоп для восстановления и корректур
 | v2.3.6 | `FB2-Repair-Studio-Setup-v2.3.6-win64.exe` | `4635f109fd839504b3f5607db293eaf1c3173fdca037f38d6647a154bfe966f5` | `FB2-Repair-Studio-v2.3.6-win64.zip` | `eed7a79726f9fa8db3f9626865729091f7d75a32e6970efd585eafb0b0b54e01` |
 | v2.3.7 | `FB2-Repair-Studio-Setup-v2.3.7-win64.exe` | `3bc5400e3d3f7d592a9eb2b82e0b0781284f200eeeb92024ca44120113602900` | `FB2-Repair-Studio-v2.3.7-win64.zip` | `ad6512de30f4ee565134c9fcd6cfaf5b25c0dd559ee3d6a694f4886a0f9f8ecd` |
 | v2.3.8 | `FB2-Repair-Studio-Setup-v2.3.8-win64.exe` | `1404ba3070a7f43f1c5f513deff393a0e5308e8535d6819e8d877af9eb61ca22` | `FB2-Repair-Studio-v2.3.8-win64.zip` | `f7f0d1fdaa49675ee3d5ccd0361d43d97a1099a6429d0a63e8d434c74e102bcf` |
-| v2.3.9 | `FB2-Repair-Studio-Setup-v2.3.9-win64.exe` | — | `FB2-Repair-Studio-v2.3.9-win64.zip` | — |
-
-SHA-256 для v2.3.9 будут добавлены после публикации релиза.
+| v2.3.9 | `FB2-Repair-Studio-Setup-v2.3.9-win64.exe` | `4adaf6eb033f742aac25926838cb4129304dc312604053ef706fcb333ae6e5d5` | `FB2-Repair-Studio-v2.3.9-win64.zip` | `7d2723a234e72eba0ddf59c239656a9f617c24b9c2ba4d16b352e868d3b6f9b9` |
 
 Все релизы: https://github.com/max1340/bookeditor/releases
 
