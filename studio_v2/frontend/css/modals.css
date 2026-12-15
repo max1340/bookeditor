@@ -9,7 +9,22 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  animation: fadeIn var(--dur-fast) var(--ease);
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--dur-2) var(--ease-out), visibility 0s linear 0s;
+}
+/* Закрытая модалка остаётся в потоке невидимой, чтобы закрытие тоже анимировалось
+   (opacity и scale). Перекрывает общий .hidden (display: none), специфичность выше. */
+.modal-backdrop.hidden {
+  display: flex !important;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--dur-2) var(--ease-out), visibility 0s linear var(--dur-2);
+}
+.modal-backdrop.hidden .modal-card {
+  opacity: 0;
+  transform: scale(0.98);
 }
 .modal-card {
   width: 580px;
@@ -22,7 +37,9 @@
   box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
-  animation: modalPop var(--dur-base) var(--ease);
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
 }
 .modal-sm {
   width: 480px;

@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 import webbrowser
 import zipfile
 from pathlib import Path
@@ -36,7 +38,10 @@ from app.core import config as app_meta
 from app.core import diagnostics as diag
 from app.core import messages as msg_catalog
 from app.core import library as lib_store
+from app.core import metadata_fix as mfix
+from app.core import usage_ledger
 from app.core.formats import fb2 as core
+from app.core.formats import fb2_meta
 from app.core.formats import preview as pv
 from app.core.formats import xsd as fbs
 from app.core.formats.fb2 import FB2Document
@@ -254,6 +259,18 @@ class WebBridge:
             else (Path(config_path).parent / "library" if config_path is not None else lib_store.get_library_data_dir())
         )
         self._library = lib_store.LibraryStore(lib_dir)
+        # Журнал расходов лежит рядом с каталогом библиотеки (%APPDATA%\FB2RepairStudio\usage_ledger.jsonl).
+        self._ledger = usage_ledger.UsageLedger(Path(lib_dir).parent / usage_ledger.LEDGER_FILENAME)
+        try:
+            # Единоразовый бэкфилл из сохранённых стоимостей библиотеки (индекс только читается)
+            self._ledger.ensure_backfill(self._library.list_entries(), app=app_meta.APP_VERSION)
+        except Exception:
+            _log.warning("Не удалось подготовить журнал расходов")
+
+        self._meta_lock = threading.Lock()
+        self._meta_seq = 0
+        self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "ai_used": False,
+                                 "model": "", "error": "", "seq": 0}
 
         self._queue: list[dict] = []
         self._items_by_id: dict[str, dict] = {}
@@ -559,7 +576,16 @@ class WebBridge:
 
     def _list_library(self) -> list[dict]:
         entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        try:
+            ledger_costs = usage_ledger.costs_by_book(self._ledger.read_events())
+        except Exception:
+            ledger_costs = {}
         for entry in entries:
+            lc = ledger_costs.get(str(entry.get("id") or ""))
+            if lc is not None:
+                # Только в ответе API (в индекс библиотеки не пишется)
+                entry["ledger_cost_usd"] = lc["cost_usd"]
+                entry["ledger_cost_estimate"] = lc["has_estimate"]
             pct = WebBridge._normalize_pct_value(entry.get("checkpoint_pct"))
             if self._running:
                 item = self._processing_entry_match(
@@ -570,6 +596,13 @@ class WebBridge:
                     pct = WebBridge._unified_item_pct(item)
                     entry["is_processing"] = True
                     entry["processing_pct"] = pct
+            fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
+            entry["metadata_suspect"] = bool(
+                not (fix and fix.get("state") in (mfix.STATE_APPLIED, mfix.STATE_REVERTED))
+                and mfix.is_suspect(entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem)
+                and not entry.get("is_processing")
+                and str(entry.get("status") or "") == "done"
+            )
             entry_pct = pct if pct is not None else 0
             entry["checkpoint_pct"] = entry_pct
             entry["item_pct"] = entry_pct
@@ -3345,6 +3378,19 @@ class WebBridge:
 
         title = str(item.get("book_title") or st.get("book_title") or "").strip() or src.stem
         author = str(item.get("book_author") or st.get("book_author") or "").strip()
+        # Повторное сохранение (в т.ч. после нового прогона) не должно откатывать исправление названия
+        try:
+            prev_entry = self._library.get_entry(entry_id)
+            prev_fix = (prev_entry or {}).get("metadata_fix")
+            if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
+                orig = prev_fix.get("original") or {}
+                applied = prev_fix.get("applied") or {}
+                if title == str(orig.get("title") or "") or title == src.stem:
+                    title = str(applied.get("title") or title)
+                if not author or author == str(orig.get("author") or ""):
+                    author = str(applied.get("author") or author)
+        except Exception:
+            pass
         totals_clean = {
             k: int(st.get(k, 0) or 0)
             for k in (
@@ -3471,6 +3517,86 @@ class WebBridge:
     def get_library(self) -> dict:
         return {"ok": True, "library": self._list_library(), "library_dir": self._settings.get("library_dir", "")}
 
+    # -- Журнал расходов ------------------------------------------------------------
+
+    def _make_ledger_sink(self, item: dict):
+        """Приёмник приростов расходов движка: по одной записи журнала на запрос к модели."""
+        job_id = uuid.uuid4().hex[:12]
+        counter = itertools.count(1)
+        ledger = self._ledger
+
+        def sink(ev: dict) -> None:
+            path_s = str(item.get("path") or "")
+            book_id = str(item.get("library_id") or (lib_store.make_entry_id(Path(path_s)) if path_s else ""))
+            title = str(item.get("book_title") or "").strip() or (Path(path_s).stem if path_s else "")
+            ledger.append(
+                usage_ledger.make_event(
+                    event_id=f"{job_id}-{next(counter)}",
+                    book_id=book_id,
+                    book_title=title,
+                    book_sha256=str(item.get("source_sha256") or ""),
+                    job_id=job_id,
+                    stage=usage_ledger.normalize_stage(str(ev.get("stage_label") or "")),
+                    provider=str(ev.get("provider_id") or ""),
+                    model=str(ev.get("model") or ""),
+                    requests=1,
+                    tokens_in=int(ev.get("tokens_in") or 0),
+                    tokens_out=int(ev.get("tokens_out") or 0),
+                    tokens_cached=int(ev.get("tokens_cached") or 0),
+                    cost_usd=ev.get("cost_usd"),
+                    cost_exact=bool(ev.get("cost_exact")),
+                    estimated=bool(ev.get("estimated")),
+                    source=usage_ledger.SOURCE_LOCAL if ev.get("is_local") else usage_ledger.SOURCE_OWN_KEY,
+                    app=app_meta.APP_VERSION,
+                )
+            )
+
+        return sink
+
+    @staticmethod
+    def _usage_opts(opts: dict | None) -> dict:
+        o = opts if isinstance(opts, dict) else {}
+        period = str(o.get("period") or "30d")
+        if period not in ("7d", "30d", "all"):
+            period = "30d"
+        bucket = str(o.get("bucket") or "auto")
+        if bucket not in ("auto", "day", "week", "month"):
+            bucket = "auto"
+        try:
+            tz = int(o.get("tz_offset_min"))
+        except (TypeError, ValueError):
+            tz = usage_ledger.local_tz_offset_minutes()
+        tz = max(-14 * 60, min(14 * 60, tz))
+        return {"period": period, "bucket": bucket, "tz_offset_min": tz, "book_id": str(o.get("book_id") or "")}
+
+    def get_usage_stats(self, opts: dict | None = None) -> dict:
+        """Агрегаты расходов для окна «Расходы» (по дням, книгам, моделям)."""
+        o = self._usage_opts(opts)
+        try:
+            events = self._ledger.read_events()
+            data = usage_ledger.aggregate(
+                events,
+                period=o["period"],
+                bucket=o["bucket"],
+                tz_offset_min=o["tz_offset_min"],
+                book_id=o["book_id"],
+            )
+        except Exception:
+            _log.warning("Не удалось прочитать журнал расходов")
+            return {"ok": False, "message": "Не удалось прочитать журнал расходов"}
+        by_id = {str(e.get("id") or ""): e for e in self._library.list_entries()}
+        for row in data["books"]:
+            entry = by_id.get(row["book_id"])
+            row["edits"] = int(entry.get("accepted_count") or 0) if entry else 0
+            row["in_library"] = entry is not None
+            if entry and entry.get("title"):
+                row["title"] = str(entry.get("title"))
+        if o["book_id"]:
+            entry = by_id.get(o["book_id"])
+            data["book_title"] = str((entry or {}).get("title") or (data["books"][0]["title"] if data["books"] else ""))
+        data["ok"] = True
+        return data
+
     def pick_library_dir(self) -> dict:
         if self._native_bridge is None:
             return {"ok": False, "cancelled": True}
@@ -3480,6 +3606,358 @@ class WebBridge:
         chosen = str(Path(chosen_raw[0])) if isinstance(chosen_raw, (list, tuple)) else str(Path(chosen_raw))
         self._settings = self._store.save({"library_dir": chosen})
         return {"ok": True, "library_dir": chosen, "settings": dict(self._settings)}
+
+    # -- Исправление названий, авторов и серий (этап 3) -----------------------------
+
+    def _meta_backup_path(self, entry_id: str) -> Path:
+        return Path(self._library.data_dir) / "meta_backups" / f"{lib_store.sanitize_fs_name(entry_id, 'book')}.fb2"
+
+    def _meta_entry_file(self, entry: dict) -> Path | None:
+        for key in ("output_path", "backup_path", "source_path"):
+            p = str(entry.get(key) or "")
+            if p and Path(p).is_file() and Path(p).suffix.lower() == ".fb2":
+                return Path(p)
+        return None
+
+    def _meta_sample(self, entry: dict) -> str:
+        """Начало книги для запроса к ИИ: аннотация + первые символы текста (без картинок)."""
+        path = self._meta_entry_file(entry)
+        if path is None:
+            return ""
+        try:
+            full_xml, _enc = FB2Document.load(path).xml_with_encoding()
+            stripped, _bins = pv.strip_binaries_for_editor(full_xml)
+            parser = etree.XMLParser(recover=True, resolve_entities=False, huge_tree=True)
+            root = etree.fromstring(stripped.encode("utf-8"), parser)
+            if root is None:
+                return ""
+            ann = root.find(f".//{core.F}title-info/{core.F}annotation")
+            ann_txt = " ".join("".join(ann.itertext()).split())[:500] if ann is not None else ""
+            body = bc.FB2RepairEngineV2._body_sample(root, 1500)
+            return (f"Аннотация: {ann_txt}\n\n" if ann_txt else "") + body
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _meta_view(entry: dict) -> dict:
+        fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
+        return {
+            "id": entry.get("id"),
+            "title": str(entry.get("title") or ""),
+            "author": str(entry.get("author") or ""),
+            "series": str(entry.get("series") or ""),
+            "series_no": entry.get("series_no"),
+            "state": str((fix or {}).get("state") or ""),
+        }
+
+    def _meta_candidates(self, ids: list[str] | None) -> list[dict]:
+        entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        out = []
+        for e in entries:
+            eid = str(e.get("id") or "")
+            if ids is not None and eid not in ids:
+                continue
+            if self._running and self._processing_entry_match(eid, str(e.get("source_path") or "")) is not None:
+                continue
+            fix = e.get("metadata_fix") if isinstance(e.get("metadata_fix"), dict) else None
+            if ids is None:
+                if fix and fix.get("state") in (mfix.STATE_APPLIED, mfix.STATE_REVERTED):
+                    continue
+                stem = Path(str(e.get("source_path") or "")).stem
+                if not mfix.is_suspect(e.get("title"), e.get("author"), stem):
+                    continue
+            out.append(e)
+        return out
+
+    def _meta_ai_settings(self) -> dict | None:
+        """Параметры ИИ для разовых запросов; ``None``, если модель не настроена."""
+        provider_id = self._current_provider_id()
+        model = str(self._settings.get("model") or "").strip()
+        if not model:
+            return None
+        base_url = aip.normalize_provider_url(provider_id, self._settings.get("base_url", ""))
+        api_key = (self._settings.get("api_key") or "").strip()
+        is_local = bool(aip.get_provider_def(provider_id).get("is_local", False) or aip.is_local_url(base_url))
+        if not api_key and not is_local:
+            return None
+        return {
+            "provider_id": provider_id,
+            "model": model,
+            "base_url": base_url,
+            "api_key": api_key,
+            "timeout": min(float(self._settings.get("timeout", 120)), 120.0),
+            "pricing": self._current_pricing(provider_id, model),
+            "fast_no_think": bool(self._settings.get("fast_no_think", True)),
+        }
+
+    def start_metadata_scan(self, ids: list | None = None) -> dict:
+        with self._meta_lock:
+            if self._meta_scan.get("running"):
+                return {"ok": True, **self._meta_scan_snapshot_unlocked()}
+        wanted = [str(x) for x in ids] if isinstance(ids, list) and ids else None
+        candidates = self._meta_candidates(wanted)
+        ai = self._meta_ai_settings()
+        with self._meta_lock:
+            self._meta_seq += 1
+            seq = self._meta_seq
+            self._meta_scan = {
+                "running": True, "done": 0, "total": len(candidates), "results": [],
+                "ai_used": bool(ai), "model": (ai or {}).get("model", ""), "error": "", "seq": seq,
+            }
+        threading.Thread(target=self._meta_scan_worker, args=(seq, candidates, ai), daemon=True).start()
+        return {"ok": True, **self._meta_scan_snapshot()}
+
+    def _meta_scan_snapshot_unlocked(self) -> dict:
+        s = dict(self._meta_scan)
+        s["results"] = list(s.get("results") or [])
+        s["write_to_file"] = bool(self._settings.get("metadata_write_to_file"))
+        return s
+
+    def _meta_scan_snapshot(self) -> dict:
+        with self._meta_lock:
+            return self._meta_scan_snapshot_unlocked()
+
+    def get_metadata_scan(self) -> dict:
+        return {"ok": True, **self._meta_scan_snapshot()}
+
+    def _meta_scan_worker(self, seq: int, candidates: list[dict], ai: dict | None) -> None:
+        error = ""
+        engine = None
+        client = None
+        try:
+            for entry in candidates:
+                with self._meta_lock:
+                    if self._meta_scan.get("seq") != seq:
+                        return
+                eid = str(entry.get("id") or "")
+                title = str(entry.get("title") or "")
+                author = str(entry.get("author") or "")
+                stem = Path(str(entry.get("source_path") or "")).stem
+                ai_res = None
+                ai_failed = False
+                if ai:
+                    try:
+                        if engine is None:
+                            engine = bc.FB2RepairEngineV2()
+                            engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
+                            client = engine.make_client(
+                                ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"], provider_id=ai["provider_id"]
+                            )
+                        # приёмник расходов привязан к текущей книге
+                        engine._usage_sink = self._make_ledger_sink(
+                            {"library_id": eid, "book_title": title, "path": str(entry.get("source_path") or "")}
+                        )
+                        sample = self._meta_sample(entry)
+                        raw = engine.suggest_book_metadata(
+                            client, ai["model"], filename=Path(str(entry.get("source_path") or "")).name,
+                            title=title, author=author, sample=sample, fast_no_think=ai["fast_no_think"],
+                        )
+                        ai_res = mfix.validate_ai_result(raw, sample=sample, filename_text=stem + " " + title)
+                    except Exception as exc:
+                        ai_failed = True
+                        _log.warning("Запрос метаданных к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
+                prop = mfix.build_proposal(current_title=title, current_author=author, stem=stem, ai=ai_res)
+                if prop is not None:
+                    result = {
+                        **self._meta_view(entry),
+                        "proposal": {
+                            "title": prop.title, "first_name": prop.first_name, "last_name": prop.last_name,
+                            "author": prop.author, "series": prop.series, "series_no": prop.series_no,
+                            "confidence": round(prop.confidence, 2), "method": prop.method, "notes": prop.notes,
+                        },
+                        "auto": mfix.is_auto_applicable(prop),
+                        "ai_failed": ai_failed,
+                    }
+                    with self._meta_lock:
+                        if self._meta_scan.get("seq") == seq:
+                            self._meta_scan["results"].append(result)
+                with self._meta_lock:
+                    if self._meta_scan.get("seq") == seq:
+                        self._meta_scan["done"] += 1
+        except Exception as exc:
+            error = diag.mask_secrets(str(exc))[:200]
+            _log.warning("Сбой поиска исправлений метаданных: %s", error)
+        finally:
+            try:
+                if engine is not None:
+                    engine._close_active_http_client()
+            except Exception:
+                pass
+            with self._meta_lock:
+                if self._meta_scan.get("seq") == seq:
+                    self._meta_scan["running"] = False
+                    self._meta_scan["error"] = error
+
+    def _patch_xml_title_info(self, xml_text: str, **kw) -> str | None:
+        """Правит title-info в XML-строке (сессия/редактор); ``None``, если разобрать не удалось."""
+        try:
+            parser = etree.XMLParser(recover=False, resolve_entities=False, huge_tree=True)
+            root = etree.fromstring(xml_text.encode("utf-8"), parser)
+            fb2_meta.apply_title_info(root, **kw)
+            return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True).decode("utf-8")
+        except Exception:
+            return None
+
+    def _sync_fix_to_session(self, entry_id: str, *, title: str, first_name: str, last_name: str,
+                             series: str, series_no, overwrite: bool) -> dict | None:
+        """Подмена метаданных в сохранённой сессии и открытой книге; возвращает новую сессию или None."""
+        kw = dict(title=title, first_name=first_name, last_name=last_name, series=series,
+                  series_no=series_no, overwrite=overwrite)
+        for it in self._items_by_id.values():
+            if it.get("library_id") != entry_id:
+                continue
+            if self._is_item_in_current_run(it["id"]):
+                continue
+            patched = self._patch_xml_title_info(str(it.get("editor_xml") or ""), **kw) if it.get("editor_xml") else None
+            if patched:
+                it["editor_xml"] = patched
+                try:
+                    it["current_full_xml"] = pv.restore_binaries_from_editor(patched, it.get("bin_map") or {})
+                except Exception:
+                    pass
+            it["book_title"] = title
+            a = f"{first_name} {last_name}".strip()
+            if a or overwrite:
+                it["book_author"] = a
+        sess = self._library.load_session(entry_id)
+        if not sess or not str(sess.get("editor_xml") or "").strip():
+            return None
+        patched = self._patch_xml_title_info(str(sess["editor_xml"]), **kw)
+        if not patched:
+            return None
+        sess = dict(sess)
+        sess["editor_xml"] = patched
+        return sess
+
+    def _apply_one_metadata_fix(self, entry_id: str, prop: dict) -> dict:
+        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is None:
+            return {"id": entry_id, "ok": False, "message": "Книги нет в библиотеке"}
+        if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
+            return {"id": entry_id, "ok": False, "message": "Книга сейчас обрабатывается"}
+        title = str(prop.get("title") or "").strip() or str(entry.get("title") or "")
+        first = str(prop.get("first_name") or "").strip()
+        last = str(prop.get("last_name") or "").strip()
+        series = str(prop.get("series") or "").strip()
+        series_no = prop.get("series_no") if series else None
+        prev_fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
+        if prev_fix and prev_fix.get("state") == mfix.STATE_APPLIED:
+            original = dict(prev_fix.get("original") or {})  # оригинал пишется один раз
+        else:
+            original = {
+                "title": str(entry.get("title") or ""), "author": str(entry.get("author") or ""),
+                "series": str(entry.get("series") or ""), "series_no": entry.get("series_no"),
+            }
+        new_author = f"{first} {last}".strip() or str(entry.get("author") or "")
+
+        file_written = False
+        note = ""
+        sha_before = sha_after = ""
+        if self._settings.get("metadata_write_to_file"):
+            out_s = str(entry.get("output_path") or "")
+            blocked = ""
+            if not out_s or not Path(out_s).is_file():
+                blocked = "готового файла нет"
+            elif Path(out_s).suffix.lower() != ".fb2":
+                blocked = "файл не FB2"
+            elif entry.get("unsaved"):
+                blocked = "в книге есть несохранённые правки"
+            elif entry.get("has_checkpoint") or entry.get("status") == "stopped":
+                blocked = "обработка книги не завершена"
+            if blocked:
+                note = f"В файл не записано: {blocked}"
+            else:
+                w = fb2_meta.write_metadata_only(
+                    Path(out_s), backup_path=self._meta_backup_path(entry_id), title=title,
+                    first_name=first, last_name=last, series=series, series_no=series_no,
+                )
+                if w["ok"]:
+                    file_written = bool(w["changed"])
+                    sha_before, sha_after = w["sha256_before"], w["sha256_after"]
+                else:
+                    note = "В файл не записано: " + str(w["message"])
+
+        sess = self._sync_fix_to_session(
+            entry_id, title=title, first_name=first, last_name=last, series=series,
+            series_no=series_no, overwrite=False,
+        )
+        record = mfix.make_fix_record(
+            original=original,
+            applied={"title": title, "author": new_author, "series": series, "series_no": series_no},
+            method=str(prop.get("method") or "clean"), confidence=float(prop.get("confidence") or 0.0),
+            applied_at_ms=int(time.time() * 1000), file_written=file_written,
+            sha256_before=sha_before or str((prev_fix or {}).get("sha256_before") or ""),
+            sha256_after=sha_after,
+        )
+        fields = {"title": title, "author": new_author, "series": series, "series_no": series_no,
+                  "metadata_fix": record}
+        if file_written:
+            try:
+                fields["size_bytes"] = int(Path(str(entry.get("output_path"))).stat().st_size)
+            except OSError:
+                pass
+        self._library.patch_entry(entry_id, fields, session_payload=sess)
+        return {"id": entry_id, "ok": True, "file_written": file_written, "message": note}
+
+    def apply_metadata_fixes(self, ids: list | None = None) -> dict:
+        """Применяет найденные последним поиском исправления (по умолчанию все)."""
+        with self._meta_lock:
+            results = {str(r["id"]): r for r in (self._meta_scan.get("results") or [])}
+            running = bool(self._meta_scan.get("running"))
+        wanted = [str(x) for x in ids] if isinstance(ids, list) and ids else list(results)
+        done = []
+        for eid in wanted:
+            r = results.get(eid)
+            if r is None:
+                continue
+            done.append(self._apply_one_metadata_fix(eid, r["proposal"]))
+        ok_ids = {d["id"] for d in done if d.get("ok")}
+        with self._meta_lock:
+            self._meta_scan["results"] = [r for r in (self._meta_scan.get("results") or []) if str(r["id"]) not in ok_ids]
+        return {
+            "ok": True, "applied": done, "applied_count": len(ok_ids), "scan_running": running,
+            "library": self._list_library(),
+        }
+
+    def revert_metadata_fix(self, entry_id: str) -> dict:
+        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is None:
+            return {"ok": False, "message": "Книги нет в библиотеке"}
+        fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
+        if not fix or fix.get("state") != mfix.STATE_APPLIED:
+            return {"ok": False, "message": "У этой книги нет исправления, которое можно вернуть"}
+        if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
+            return {"ok": False, "message": "Книга сейчас обрабатывается"}
+        orig = dict(fix.get("original") or {})
+        note = ""
+        if fix.get("file_written"):
+            out_s = str(entry.get("output_path") or "")
+            ok, msg = fb2_meta.restore_from_backup(
+                Path(out_s), self._meta_backup_path(entry_id), expect_sha256=str(fix.get("sha256_after") or "")
+            ) if out_s else (False, "Готового файла нет")
+            if not ok:
+                note = msg
+        o_title = str(orig.get("title") or "")
+        o_author = str(orig.get("author") or "")
+        parts = o_author.split(" ", 1)
+        o_first, o_last = (parts[0], parts[1]) if len(parts) == 2 else ("", o_author)
+        o_series = str(orig.get("series") or "")
+        sess = self._sync_fix_to_session(
+            entry_id, title=o_title, first_name=o_first, last_name=o_last, series=o_series,
+            series_no=orig.get("series_no"), overwrite=True,
+        )
+        new_fix = dict(fix)
+        new_fix["state"] = mfix.STATE_REVERTED
+        new_fix["file_written"] = False if not note else fix.get("file_written")
+        fields = {"title": o_title, "author": o_author, "series": o_series, "series_no": orig.get("series_no"),
+                  "metadata_fix": new_fix}
+        if fix.get("file_written") and not note:
+            try:
+                fields["size_bytes"] = int(Path(str(entry.get("output_path"))).stat().st_size)
+            except OSError:
+                pass
+        self._library.patch_entry(entry_id, fields, session_payload=sess)
+        return {"ok": True, "message": note, "library": self._list_library()}
 
     def open_library_root(self) -> dict:
         root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
@@ -4606,6 +5084,7 @@ class WebBridge:
                     stop_event=self._stop_event,
                     on_preview=on_preview,
                     on_event=on_event,
+                    usage_sink=self._make_ledger_sink(item),
                 )
                 try:
                     stats = engine.process_file(

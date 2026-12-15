@@ -1139,9 +1139,9 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn(".q-card.is-selected::before", layout_css)
         self.assertIn("content: none", layout_css)
         self.assertIn(".workspace-hero.has-queue .hero-dropzone", lib_css)
-        self.assertIn("hero-compact-line", self._read("frontend/index.html"))
-        self.assertIn("lib-card-remove svg", lib_css)
-        self.assertIn('aria-label="Убрать книгу с полки"', main_js)
+        self.assertNotIn("hero-compact-line", self._read("frontend/index.html"))
+        self.assertIn("lib-card-more svg", lib_css)
+        self.assertIn('data-menu-action="remove"', main_js)
 
     def test_processing_library_navigation_and_cards_contract(self):
         html = self._read("frontend/index.html")
@@ -1165,7 +1165,7 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertNotIn("normalizeLibraryAuthor", main_js)
         self.assertIn('mainLabel = "Продолжить"', main_js)
         self.assertIn('mainAction = "resume"', main_js)
-        self.assertIn('secondaryAction = "open"', main_js)
+        self.assertNotIn('secondaryAction = "open"', main_js)  # «Правки» — в меню «⋯»
         self.assertIn("Нельзя убрать книгу с полки, пока она обрабатывается", main_js)
         self.assertIn("is_processing", main_js)
         self.assertIn("is-processing", main_js)
@@ -1174,7 +1174,7 @@ class FrontendV24ContractTests(unittest.TestCase):
             ".btn-running-return",
             ".lib-status-pill.is-processing",
             ".lib-card-actions.is-paused",
-            ".lib-card-remove:disabled",
+            ".lib-menu-item:disabled",
         ):
             self.assertIn(marker, lib_css)
 

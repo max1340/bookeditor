@@ -113,7 +113,7 @@ class StepperStageStatesTests(unittest.TestCase):
     def test_skipped_stage_recorded_in_stage_states(self):
         class FakeEngine:
             def __init__(self, on_log=None, on_progress=None, stop_event=None,
-                         on_preview=None, on_event=None):
+                         on_preview=None, on_event=None, usage_sink=None):
                 self.on_event = on_event
 
             @staticmethod

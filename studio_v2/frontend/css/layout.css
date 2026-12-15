@@ -312,7 +312,8 @@
   color: var(--ink);
   font-family: var(--font-ui);
   cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  /* Кольцо выбора плавно переезжает на новую карточку сценария */
+  transition: border-color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
 .preset-opt:hover {
   border-color: var(--border-hover);

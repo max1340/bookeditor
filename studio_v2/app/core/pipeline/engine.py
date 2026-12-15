@@ -581,9 +581,11 @@ def network_retry_delay(exc: BaseException, attempt_index: int) -> float:
 class FB2RepairEngineV2(core.FB2RepairEngine):
     """Надстройка над FB2RepairEngine: no-think, json_schema, устойчивый парсинг и учёт токенов/стоимости."""
 
-    def __init__(self, *args, language_profile=None, **kwargs):
+    def __init__(self, *args, language_profile=None, usage_sink=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._language_profile = language_profile or RussianLanguageProfile()
+        # Необязательный приёмник приростов расходов (журнал расходов); вызывается на каждый запрос к модели.
+        self._usage_sink = usage_sink
         self._no_think_supported: bool = True
         self._no_think_mode: str = "both"  # id текущего профиля рассуждений (или legacy none)
         self._json_schema_supported: bool = True
@@ -1071,8 +1073,34 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         api_cost_usd: float | None = None,
     ) -> None:
         r_tok = max(0, int(reasoning_tokens or 0))
+        sink_event: dict | None = None
+        sink = getattr(self, "_usage_sink", None)
         with self._usage_lock:
             u = self._usage_totals
+            if sink is not None:
+                # Прирост именно этого запроса (не итог): после Resume итоги содержат токены чекпоинта.
+                if api_cost_usd is not None:
+                    inc_cost = float(api_cost_usd)
+                else:
+                    inc_cost = aip.calculate_cost_usd(
+                        max(0, int(prompt_tokens or 0)),
+                        max(0, int(completion_tokens or 0)),
+                        self._active_pricing,
+                        cached_tokens=max(0, int(cached_tokens or 0)),
+                    )
+                sink_event = {
+                    "stage_label": stage_label,
+                    "provider_id": str(u.get("provider_id") or ""),
+                    "model": str(u.get("model") or ""),
+                    "is_local": bool(u.get("is_local")),
+                    "tokens_in": max(0, int(prompt_tokens or 0)),
+                    "tokens_out": max(0, int(completion_tokens or 0)),
+                    "tokens_cached": max(0, int(cached_tokens or 0)),
+                    "reasoning_tokens": r_tok,
+                    "cost_usd": inc_cost,
+                    "cost_exact": api_cost_usd is not None,
+                    "estimated": bool(estimated),
+                }
             u["requests"] = int(u.get("requests", 0)) + 1
             u["prompt_tokens"] = int(u.get("prompt_tokens", 0)) + max(0, int(prompt_tokens or 0))
             u["completion_tokens"] = int(u.get("completion_tokens", 0)) + max(0, int(completion_tokens or 0))
@@ -1092,6 +1120,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     cached_tokens=u["cached_tokens"],
                 )
             snap = dict(u)
+        if sink_event is not None:
+            try:
+                sink(sink_event)
+            except Exception:
+                pass  # учёт расходов не должен ронять обработку
         self._emit_event({"type": "usage", **snap})
         if r_tok > 0:
             prefix = f"[{stage_label}] " if stage_label else ""
@@ -2805,6 +2838,48 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             })
         return removed
 
+    def suggest_book_metadata(
+        self,
+        client,
+        model: str,
+        *,
+        filename: str,
+        title: str,
+        author: str,
+        sample: str,
+        fast_no_think: bool = True,
+    ) -> dict | None:
+        """Просит модель определить название, автора и серию по имени файла и началу текста.
+
+        Возвращает сырой JSON-ответ; проверка на выдумывание — ``metadata_fix.validate_ai_result``.
+        """
+        system = (
+            "Ты помогаешь исправить метаданные электронной книги. Тебе дают имя файла, текущие "
+            "метаданные и начало текста. Определи настоящее название книги, автора и серию. "
+            "Используй ТОЛЬКО то, что есть в имени файла или тексте: ничего не выдумывай и не "
+            "угадывай по памяти. Если не уверен, верни пустую строку для поля. "
+            "Название пиши на языке текста (не транслитом), без номеров файлов и приписок вроде "
+            "«-spcs_me». Ответь СТРОГО JSON-объектом вида "
+            '{"title": "...", "first_name": "...", "last_name": "...", "series": "...", '
+            '"series_no": 0, "confidence": 0.0}, где confidence от 0 до 1. Без другого текста.'
+        )
+        user = (
+            f"Имя файла: {filename}\n"
+            f"Текущее название: {title or '(пусто)'}\n"
+            f"Текущий автор: {author or '(пусто)'}\n\n"
+            f"Начало текста:\n{sample or '(текст недоступен)'}"
+        )
+        return self._ask_llm(
+            client,
+            model,
+            system,
+            user,
+            stage_label="Метаданные",
+            no_think=fast_no_think,
+            stage_effort=_STAGE_REASONING_EFFORT["metadata"],
+            max_tokens=1024 if fast_no_think else 3072,
+        )
+
     def restore_metadata(self, root, client, model, *, fast_no_think: bool = True) -> int:
         ti = root.find(f".//{F}title-info")
         if ti is None:
@@ -2829,7 +2904,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         user = (
             f"Фрагмент начала книги:\n{sample}"
             if sample
-            else "Метаданные пусты, фрагмент недоступен. Предложи правдоподобные значения."
+            else "Метаданные пусты, фрагмент недоступен. Верни пустые строки: выдумывать значения нельзя."
         )
         data = self._ask_llm(
             client,

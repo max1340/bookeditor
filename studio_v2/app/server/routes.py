@@ -310,6 +310,35 @@ def _edit_group(service, p, body, q):
     return service.set_group_decision(p["item_id"], str(b.get("chapter") or ""), str(b.get("decision") or ""))
 
 
+@route("POST", r"/api/usage/stats")
+def _usage_stats(service, p, body, q):
+    return service.get_usage_stats(_body_dict(body))
+
+
+@route("POST", r"/api/library/metadata-scan/start")
+def _meta_scan_start(service, p, body, q):
+    b = _body_dict(body)
+    ids = b.get("ids")
+    return service.start_metadata_scan(ids if isinstance(ids, list) else None)
+
+
+@route("POST", r"/api/library/metadata-scan/status")
+def _meta_scan_status(service, p, body, q):
+    return service.get_metadata_scan()
+
+
+@route("POST", r"/api/library/metadata-fix/apply")
+def _meta_fix_apply(service, p, body, q):
+    b = _body_dict(body)
+    ids = b.get("ids")
+    return service.apply_metadata_fixes(ids if isinstance(ids, list) else None)
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/metadata-fix/revert")
+def _meta_fix_revert(service, p, body, q):
+    return service.revert_metadata_fix(p["entry_id"])
+
+
 @route("POST", r"/api/library/pick-dir")
 def _lib_pick_dir(service, p, body, q):
     return service.pick_library_dir()

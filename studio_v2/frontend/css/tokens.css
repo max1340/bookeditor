@@ -126,6 +126,15 @@
   --tint-2: rgba(107, 114, 128, 0.28);
   --tint-3: rgba(107, 114, 128, 0.42);
   --tint-4: rgba(107, 114, 128, 0.52);
+  /* Типографские обложки без картинки: монохромные оттенки серого (подбор по хэшу названия) */
+  --cover-tone-0: #2A2C31;
+  --cover-tone-1: #33363C;
+  --cover-tone-2: #3C3F46;
+  --cover-tone-3: #464A52;
+  --cover-tone-4: #50545C;
+  --cover-tone-5: #5A5E66;
+  --cover-tone-6: #2F3237;
+  --cover-tone-7: #40434A;
   --overlay-white-soft: rgba(255, 255, 255, 0.16);
   --overlay-white-strong: rgba(255, 255, 255, 0.2);
   --overlay-scrim: rgba(17, 18, 20, 0.28);
@@ -160,6 +169,20 @@
   --dur-fast: 150ms;
   --dur-base: 180ms;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Система анимаций (только transform и opacity); отключается ниже при reduced-motion */
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0.01ms;
+    --dur-2: 0.01ms;
+    --dur-3: 0.01ms;
+  }
 }
 
 *, *::before, *::after {

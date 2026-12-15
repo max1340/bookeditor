@@ -24,10 +24,13 @@ studio_v2/
 │   │   ├── schemas.py         # EditItem, ProgressEvent, JobConfig, CostEstimate
 │   │   ├── config.py          # APP_VERSION, SettingsStoreV2, пути %APPDATA%
 │   │   ├── diagnostics.py     # Лог с ротацией, маскирование секретов
-│   │   ├── library.py         # LibraryStore, папки библиотеки, бэкапы
+│   │   ├── library.py         # LibraryStore, папки библиотеки, бэкапы, patch_entry
+│   │   ├── usage_ledger.py    # Журнал расходов на ИИ (usage_ledger.jsonl), агрегация для «Расходов»
+│   │   ├── metadata_fix.py    # Очистка названий, проверка ответов ИИ, предложения, запись об исправлении
 │   │   ├── formats/
 │   │   │   ├── base.py        # BookDocument (ABC) + ParagraphInfo + фабрика
 │   │   │   ├── fb2.py         # FB2Document, legacy-движок, конвертеры, рендер
+│   │   │   ├── fb2_meta.py    # Запись только title-info в готовый FB2 (XSD, бэкап, откат)
 │   │   │   ├── preview.py     # Чистые XML/diff/metadata функции (без Tk)
 │   │   │   └── xsd.py         # XSD-валидация и безопасная запись FB2
 │   │   ├── languages/
@@ -52,7 +55,8 @@ studio_v2/
 │   ├── css/             # tokens.css, base, layout, processing, review, modals,
 │   │                    # library-settings, v23 (порядок каскада сохранён)
 │   ├── js/              # main.js, api.js (HTTP/SSE+fallback), state.js,
-│   │                    # utils.js, progress.js, review.js, settings.js, updater.js
+│   │                    # utils.js, progress.js, review.js, settings.js, updater.js,
+│   │                    # usage.js (окно «Расходы»), metafix.js («Исправить названия»)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
 ├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)

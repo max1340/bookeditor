@@ -471,6 +471,24 @@ export function setSettingsTab(tabId) {
     const panel = $(`settings-panel-${id}`);
     if (panel) panel.classList.toggle("hidden", id !== clean);
   });
+  syncSettingsNavIndicator();
+}
+
+// Единый скользящий индикатор активной вкладки (transform через --ind-y).
+// instant — без анимации (первое позиционирование при открытии окна).
+function syncSettingsNavIndicator(instant = false) {
+  const nav = $("settings-tabs");
+  const ind = $("settings-nav-indicator");
+  if (!nav || !ind) return;
+  const active = nav.querySelector(".settings-nav-btn.is-active");
+  if (!active) return;
+  if (instant) ind.classList.add("is-instant");
+  ind.style.setProperty("--ind-y", `${active.offsetTop}px`);
+  ind.style.height = `${active.offsetHeight}px`;
+  if (instant) {
+    void ind.offsetWidth;
+    ind.classList.remove("is-instant");
+  }
 }
 
 export function flushCurrentProviderDraft() {
@@ -1059,6 +1077,7 @@ export function populateSettingsModal() {
   $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);
   if ($("set-ai-arbiter")) $("set-ai-arbiter").checked = s.ai_arbiter_enabled !== false;
   if ($("set-check-updates")) $("set-check-updates").checked = s.check_updates_on_start !== false;
+  if ($("set-meta-write")) $("set-meta-write").checked = Boolean(s.metadata_write_to_file);
   renderSettingsUpdateBlock();
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
   if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
@@ -1136,6 +1155,7 @@ export function openSettingsModal(tabId = "providers") {
   populateSettingsModal();
   setSettingsTab(typeof tabId === "string" ? tabId : "providers");
   $("modal-settings").classList.remove("hidden");
+  syncSettingsNavIndicator(true);
   refreshSettingsDictionary();
 }
 
@@ -1510,6 +1530,7 @@ export async function saveSettingsFromModal() {
     verify_review_edits: $("set-verify-review").checked,
     ai_arbiter_enabled: $("set-ai-arbiter") ? $("set-ai-arbiter").checked : true,
     check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
+    metadata_write_to_file: $("set-meta-write") ? $("set-meta-write").checked : Boolean(state.settings.metadata_write_to_file),
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
     save_mode: state.saveMode,
     use_ai: Boolean(state.settings.use_ai),

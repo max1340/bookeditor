@@ -114,8 +114,8 @@ assert.ok(main.includes("retryFailedPreview()"), "A4: повтор после в
 // Баннер «Нет связи» не дублируется тостом и не перекрывает шапку.
 assert.ok(main.includes("isConnectionLost()") && /Нет связи с приложением/.test(main), "нет дубля тоста при баннере");
 assert.ok(/\.conn-banner\s*\{[^}]*bottom:\s*24px/.test(read("css/modals.css")), "баннер в нижнем углу");
-// Тонкая строка над библиотекой — без переноса.
-assert.ok(/\.workspace-hero\.has-library \.hero-dropzone\s*\{[^}]*flex-wrap:\s*nowrap/.test(read("css/library-settings.css")), "dropzone — одна строка");
+// Этап 2: полосы dropzone над библиотекой нет — дропзона всё окно (полноэкранный оверлей).
+assert.ok(/\.workspace-hero\.has-library \.hero-dropzone[^{]*\{[^}]*display:\s*none/.test(read("css/library-settings.css")), "dropzone над библиотекой скрыта");
 assert.ok(reviewJs.includes('scrollIntoView({ block: "nearest" })'), "F9: активная карточка в видимой области");
 
 // ---------------------------------------------------------------------------
@@ -153,11 +153,13 @@ assert.ok(indexHtml.includes('class="section-head label-caps"'), "section-head �
 assert.ok(indexHtml.includes("bstat-section-title label-caps") && indexHtml.includes("update-eyebrow label-caps"));
 assert.ok(read("css/layout.css").includes(".section-head {") && !/\.section-head \{[^}]*text-transform/.test(read("css/layout.css")), "дубль uppercase снят");
 
-// Библиотека: dropzone — однострочная полоса при непустой библиотеке.
+// Библиотека: при непустой библиотеке dropzone-блок скрыт (зона сброса — всё окно).
 const libCss = read("css/library-settings.css");
 assert.ok(libCss.includes(".workspace-hero.has-library .hero-dropzone"));
-assert.ok(libCss.includes(".workspace-hero.has-library .hero-title"), "заголовок dropzone скрыт в полосе");
-assert.ok(!mainJs.includes("Бекап") && mainJs.includes(">Копия</span>"), "бейдж библиотеки «Копия»");
+assert.ok(!libCss.includes("hero-compact-line"), "полоса «Перетащите ещё книги» удалена");
+// «Копия» больше не бейдж карточки: живёт в подсказке строки метаданных и в меню книги.
+assert.ok(!mainJs.includes("Бекап") && !mainJs.includes(">Копия</span>"), "«Копия» убрана с карточки");
+assert.ok(mainJs.includes("Есть копия исходного файла"), "«Копия» доступна в меню книги");
 
 // Пилюля ИИ: одна система, отличается только точка.
 const baseCss = read("css/base.css");

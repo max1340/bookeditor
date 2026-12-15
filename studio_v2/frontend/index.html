@@ -66,6 +66,13 @@
         </div>
 
         <button id="btn-update-badge" class="btn btn-ghost btn-sm topbar-btn update-badge-btn hidden" type="button" title="Доступно обновление"></button>
+        <button id="btn-open-usage" class="btn btn-secondary btn-sm topbar-btn topbar-usage-btn" type="button" aria-label="Открыть расходы на ИИ" title="Расходы на ИИ: по дням, книгам и моделям">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5"/>
+            <path d="M16 13h.01"/>
+          </svg>
+          <span class="topbar-btn-label">Расходы</span>
+        </button>
         <button id="btn-open-guide" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть справку и рекомендации" title="Гайд по режимам, настройкам и выбору моделей ИИ">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
@@ -304,7 +311,6 @@
             </div>
             <h1 id="hero-drop-title" class="hero-title">Перетащите книгу сюда</h1>
             <p id="hero-drop-sub" class="hero-sub">FB2, EPUB, DOCX, TXT, HTML или RTF — бережная корректура, тире и кавычки с наглядным «Было → Стало»</p>
-            <div class="hero-compact-line">Перетащите ещё книги сюда для добавления в очередь</div>
 
             <div class="hero-actions">
               <button id="btn-hero-files" class="btn btn-primary" type="button">
@@ -344,6 +350,15 @@
                 <span class="lib-sub">Готовые книги, резервные копии и сохранённые правки</span>
               </div>
               <div class="lib-head-actions">
+                <button id="btn-lib-fix-meta" class="btn btn-secondary btn-sm hidden" type="button" title="Найти книги с названием из имени файла или без автора и предложить исправления">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  <span>Исправить названия</span>
+                  <span id="lib-fix-meta-count" class="metafix-count">0</span>
+                </button>
+                <button id="btn-lib-add" class="btn btn-secondary btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" title="Добавить книги в очередь (можно перетащить файлы в окно)">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  <span>Добавить</span>
+                </button>
                 <button id="btn-open-lib-root" class="btn btn-sm" type="button" title="Открыть общую папку библиотеки в Проводнике">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
@@ -354,21 +369,35 @@
             </div>
 
             <div class="lib-toolbar">
-              <div id="lib-group-modes" class="lib-seg" role="group" aria-label="Группировка библиотеки">
-                <button class="lib-seg-btn is-active" type="button" data-lib-group="author">По авторам</button>
-                <button class="lib-seg-btn" type="button" data-lib-group="recent">Недавние</button>
+              <div id="lib-filters" class="lib-filters" role="tablist" aria-label="Фильтр библиотеки">
+                <button class="filter-chip is-active" type="button" role="tab" data-lib-filter="all">Все</button>
+                <button class="filter-chip" type="button" role="tab" data-lib-filter="done">Готовые</button>
+                <button class="filter-chip" type="button" role="tab" data-lib-filter="stopped">На паузе</button>
+                <button class="filter-chip" type="button" role="tab" data-lib-filter="review">Проверить</button>
               </div>
-              <div id="lib-filters" class="lib-filters" role="group" aria-label="Фильтр библиотеки">
-                <button class="filter-chip is-active" type="button" data-lib-filter="all">Все</button>
-                <button class="filter-chip" type="button" data-lib-filter="done">Готовые</button>
-                <button class="filter-chip" type="button" data-lib-filter="stopped">На паузе</button>
-                <button class="filter-chip" type="button" data-lib-filter="review">Проверить</button>
-              </div>
-              <div class="lib-search-wrap">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-                </svg>
-                <input id="lib-search" class="lib-search-input" type="search" placeholder="Поиск по автору или книге…" aria-label="Поиск по библиотеке">
+              <div class="lib-toolbar-right">
+                <div id="lib-group-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Группировка библиотеки">
+                  <button class="lib-seg-btn is-active" type="button" data-lib-group="author" title="По авторам" aria-label="По авторам">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+                  </button>
+                  <button class="lib-seg-btn" type="button" data-lib-group="recent" title="Недавние" aria-label="Недавние">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                  </button>
+                </div>
+                <div id="lib-view-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Вид библиотеки">
+                  <button class="lib-seg-btn is-active" type="button" data-lib-view="list" title="Список" aria-label="Список">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+                  </button>
+                  <button class="lib-seg-btn" type="button" data-lib-view="grid" title="Сетка обложек" aria-label="Сетка обложек">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                  </button>
+                </div>
+                <div class="lib-search-wrap">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                  </svg>
+                  <input id="lib-search" class="lib-search-input" type="search" placeholder="Поиск по автору или книге…" aria-label="Поиск по библиотеке">
+                </div>
               </div>
             </div>
 
@@ -832,6 +861,7 @@
 
       <div class="settings-shell">
         <nav id="settings-tabs" class="settings-sidebar" role="tablist" aria-orientation="vertical" aria-label="Разделы настроек">
+          <span class="settings-nav-indicator" id="settings-nav-indicator" aria-hidden="true"></span>
           <button class="settings-nav-btn is-active" type="button" data-settings-tab="providers" role="tab" aria-selected="true">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>
@@ -984,6 +1014,16 @@
                 </div>
                 <span class="task-switch">
                   <input id="set-ai-arbiter" type="checkbox" checked>
+                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                </span>
+              </label>
+              <label class="setting-row">
+                <div class="setting-row-text">
+                  <span class="setting-row-title">Записывать исправленные названия в файл книги</span>
+                  <span class="setting-row-desc">Выключено: меняется только показ в библиотеке. Включено: в готовый FB2 пишутся название, автор и серия; исходный файл сохраняется в копии, исправление можно вернуть</span>
+                </div>
+                <span class="task-switch">
+                  <input id="set-meta-write" type="checkbox">
                   <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
                 </span>
               </label>
@@ -1412,6 +1452,65 @@
       <div class="modal-foot">
         <button id="btn-confirm-clear-cancel" class="btn btn-ghost" type="button">Отмена</button>
         <button id="btn-confirm-clear-ok" class="btn btn-danger" type="button">Очистить очередь</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Исправление названий, авторов и серий -->
+  <div id="modal-metafix" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metafix-title">
+    <div class="modal-card modal-metafix-card">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="metafix-title">Исправить названия</h2>
+          <p id="metafix-subtitle" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-metafix" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div id="metafix-note" class="metafix-note hidden"></div>
+      <div id="metafix-body" class="metafix-body"></div>
+      <div class="metafix-foot">
+        <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span>Выбрать все</span></label>
+        <span id="metafix-foot-info" class="metafix-foot-info"></span>
+        <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" disabled>Применить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Расходы на ИИ (журнал usage_ledger) -->
+  <div id="modal-usage" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="usage-title">
+    <div class="modal-card modal-usage-card">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="usage-title">Расходы</h2>
+          <p id="usage-subtitle" class="modal-sub">Траты на ИИ по вашим ключам</p>
+        </div>
+        <button id="btn-close-usage" class="btn-icon" type="button" aria-label="Закрыть расходы"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="usage-body">
+        <div class="usage-top">
+          <div class="usage-total">
+            <div id="usage-total-value" class="usage-total-value">—</div>
+            <div id="usage-total-sub" class="usage-total-sub"></div>
+          </div>
+          <div class="usage-controls">
+            <div id="usage-period" class="lib-seg usage-period" role="tablist" aria-label="Период">
+              <button class="usage-seg-btn" type="button" role="tab" data-usage-period="7d">7 дней</button>
+              <button class="usage-seg-btn is-active" type="button" role="tab" data-usage-period="30d">30 дней</button>
+              <button class="usage-seg-btn" type="button" role="tab" data-usage-period="all">Всё время</button>
+            </div>
+          </div>
+        </div>
+        <div id="usage-book-chip" class="usage-book-chip hidden">
+          <span id="usage-book-chip-text"></span>
+          <button id="btn-usage-chip-clear" class="usage-chip-x" type="button" aria-label="Показать все книги" title="Показать все книги"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div id="usage-chart" class="usage-chart" role="img" aria-label="График расходов по дням"></div>
+        <div id="usage-tooltip" class="usage-tooltip hidden" role="presentation"></div>
+        <div class="usage-tabs" role="tablist" aria-label="Разрез таблицы">
+          <button class="usage-tab is-active" type="button" role="tab" data-usage-tab="books">По книгам</button>
+          <button class="usage-tab" type="button" role="tab" data-usage-tab="models">По моделям</button>
+        </div>
+        <div id="usage-table" class="usage-table-wrap"></div>
       </div>
     </div>
   </div>

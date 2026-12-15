@@ -227,10 +227,46 @@ class SavedStateLibraryV25Tests(unittest.TestCase):
             self.assertFalse(entries["lib_unsaved"]["saved_current"])
 
 
+class LibraryViewSettingTests(unittest.TestCase):
+    """Этап 2 UI: вид библиотеки (list/grid) хранится как аддитивное поле настроек."""
+
+    def test_library_view_default_and_sanitize(self):
+        from app.core.config import DEFAULT_SETTINGS_V2, SettingsStoreV2
+
+        self.assertEqual(DEFAULT_SETTINGS_V2.get("library_view"), "list")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "settings_v2.json"
+            # Старый файл без поля: безопасное значение по умолчанию
+            path.write_text("{}", encoding="utf-8")
+            store = SettingsStoreV2(path)
+            self.assertEqual(store.load().get("library_view"), "list")
+            self.assertEqual(store.save({"library_view": "grid"}).get("library_view"), "grid")
+            self.assertEqual(SettingsStoreV2(path).load().get("library_view"), "grid")
+            # Мусор приводится к «list»
+            self.assertEqual(store.save({"library_view": "carousel"}).get("library_view"), "list")
+
+
 class FrontendV25ContractTests(unittest.TestCase):
     @staticmethod
     def _read(rel: str) -> str:
         return (STUDIO_DIR / rel).read_text(encoding="utf-8")
+
+    def test_library_list_grid_and_drop_window_contract(self):
+        html = self._read("frontend/index.html")
+        main_js = self._read("frontend/js/main.js")
+        lib_css = self._read("frontend/css/library-settings.css")
+        # Верхняя полоса «Перетащите ещё книги» убрана; добавление — кнопка в шапке библиотеки
+        self.assertNotIn("hero-compact-line", html)
+        self.assertIn('id="btn-lib-add"', html)
+        # Вид списка/сетки и иконки группировки
+        self.assertIn('data-lib-view="list"', html)
+        self.assertIn('data-lib-view="grid"', html)
+        self.assertIn("library_view", main_js)
+        for marker in (".lib-row", ".lib-tile", ".lib-cover[data-tone", ".lib-author-body", "grid-template-rows: 0fr", ".lib-progress"):
+            self.assertIn(marker, lib_css)
+        # Нулевые вкладки скрываются, оверлей перетаскивания работает над всем окном
+        self.assertIn("btn.hidden = key !== \"all\" && n === 0", main_js)
+        self.assertIn("state.library.length > 0", main_js)
 
     def test_save_now_and_library_badges_contract(self):
         html = self._read("frontend/index.html")
@@ -243,8 +279,6 @@ class FrontendV25ContractTests(unittest.TestCase):
         for marker in (
             "btn-save-now",
             "saved_current",
-            "Сохранено",
-            "is-saved",
             "Не сохранено",
             "is-unsaved",
             "res.library",
@@ -255,7 +289,8 @@ class FrontendV25ContractTests(unittest.TestCase):
             self.assertIn(marker, main_js)
         self.assertIn("syncActiveQueueReviewCount", review_js)
         self.assertIn("syncActiveBookHeader", review_js)
-        self.assertIn(".lib-status-pill.is-saved", lib_css)
+        # Нормальные состояния («Сохранено», «Готово») на карточке не показываются
+        self.assertNotIn("lib-status-pill is-saved", main_js)
         self.assertIn(".lib-status-pill.is-unsaved", lib_css)
 
     def test_library_filter_counts_sync_contract(self):

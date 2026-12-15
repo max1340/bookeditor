@@ -10,6 +10,8 @@ import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTile
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
+import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
+import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, revertMetaFix } from "./metafix.js";
 
 function debounce(fn, wait) {
   let timer = null;
@@ -163,34 +165,62 @@ export async function pickLibraryDir() {
   }
 }
 
-export function renderLibraryCardHtml(e) {
+// Оттенок обложки без картинки: стабильный по названию (8 монохромных серых тонов из tokens.css)
+function libCoverTone(e) {
+  const s = String(e.title || e.author_display || e.author || e.id || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return h % 8;
+}
+
+// Типографская обложка: инициалы берутся из названия книги (а не из имени файла) и автора
+function libCoverHtml(e, authorDisplay) {
+  const tone = libCoverTone(e);
+  const hasAuthor = authorDisplay && authorDisplay !== "Без автора";
+  const initials = computeBookInitials(e.title, hasAuthor ? authorDisplay : "", "");
+  const inner = e.cover_url
+    ? `<img src="${escapeHtml(e.cover_url)}" alt="" loading="lazy">`
+    : `<span class="lib-cover-mono">${escapeHtml(initials)}</span><span class="lib-cover-title">${escapeHtml(e.title || "Без названия")}</span>`;
+  return `<div class="lib-cover" data-tone="${tone}" aria-hidden="true">${inner}</div>`;
+}
+
+const LIB_JUST_DONE_MS = 2600;
+
+export function renderLibraryCardHtml(e, opts = {}) {
+  const view = opts.view || state.libView || "list";
+  const showAuthor = opts.showAuthor !== false;
   const authorDisplay = normalizeAuthorDisplay(e.author_display || e.author);
-  const coverHtml = e.cover_url
-    ? `<img src="${escapeHtml(e.cover_url)}" alt="">`
-    : `<span>${escapeHtml(computeBookInitials(e.title, authorDisplay, e.source_path))}</span>${e.ext ? `<span class="lib-cover-ext">${escapeHtml(String(e.ext).toUpperCase())}</span>` : ""}`;
-  const metaParts = [
-    String(e.ext || "").toUpperCase(),
-    formatFileSize(e.size_bytes),
-    formatLibDate(e.updated_at),
-  ].filter(Boolean);
+  const acceptedN = Number(e.accepted_count || 0);
+  const editsText = acceptedN > 0 ? `${acceptedN} ${pluralRu(acceptedN, "правка", "правки", "правок")}` : "";
+  // Формат и размер — мелким шрифтом; цена и прочее — в меню «три точки»
+  const fileMeta = [String(e.ext || "").toUpperCase(), formatFileSize(e.size_bytes)].filter(Boolean).join(" · ");
+  const dateText = formatLibDate(e.updated_at);
+  const metaTitle = [dateText, e.backup_exists ? "Исходный файл сохранён в резервной копии" : ""]
+    .filter(Boolean)
+    .join(" · ");
   const pct = Math.max(0, Math.min(100, Math.round(Number(e.checkpoint_pct || 0))));
   const procPct = Math.max(0, Math.min(100, Math.round(Number(e.processing_pct || 0))));
   const pendingN = Number(e.pending_review_count || 0);
-  const acceptedN = Number(e.accepted_count || 0);
   const fileSaved = Boolean(e.file_saved || e.output_exists);
   const unsaved = Boolean(e.unsaved);
   const savedCurrent = Boolean(e.saved_current || (fileSaved && !unsaved));
   const isProcessing = Boolean(e.is_processing);
   const isPaused = !isProcessing && e.status !== "done" && e.status !== "error";
 
+  // Бейджи только для того, что требует внимания; нормальные состояния
+  // («Готово», «Сохранено», «Копия», «Бесплатно», цена) не показываются.
   const badges = [];
   if (isProcessing) {
     badges.push(`<span class="lib-status-pill is-processing">В работе · ${procPct}%</span>`);
   } else if (e.status === "done") {
+    const doneAt = state.libJustDone.get(e.id) || 0;
+    const elapsed = Date.now() - doneAt;
+    if (doneAt && elapsed >= 0 && elapsed < LIB_JUST_DONE_MS) {
+      // Единичная пульсация точки сразу после завершения обработки; затем плашка исчезает
+      badges.push(`<span class="lib-status-pill is-just-done" style="--el:-${Math.round(elapsed)}ms">Готово</span>`);
+    }
     if (pendingN > 0) {
       badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
-    } else {
-      badges.push(`<span class="lib-status-pill is-done">${icon("check", "xs")} Готово</span>`);
     }
   } else if (e.status === "error") {
     badges.push('<span class="lib-status-pill is-err">Ошибка</span>');
@@ -203,87 +233,354 @@ export function renderLibraryCardHtml(e) {
       badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
     }
   }
-  if (savedCurrent) {
-    badges.push('<span class="lib-status-pill is-saved" title="Файл на диске содержит все текущие решения">Сохранено</span>');
-  } else if (fileSaved && unsaved) {
+  if (!savedCurrent && fileSaved && unsaved) {
     badges.push('<span class="lib-status-pill is-unsaved" title="Есть решения, которых ещё нет в файле на диске">Не сохранено</span>');
   }
-  if (pendingN === 0 && acceptedN > 0) {
-    badges.push(`<span class="lib-status-pill">Правок: ${acceptedN}</span>`);
-  }
-  if (e.backup_exists) {
-    badges.push('<span class="lib-status-pill" title="Исходный файл сохранён в резервной копии">Копия</span>');
-  }
-  const usage = e.ai_usage;
-  if (usage && Number(usage.total_tokens || 0) > 0) {
-    const cost = usage.cost_usd;
-    if (usage.is_local || (cost != null && Number(cost) <= 0)) {
-      badges.push(
-        '<span class="lib-status-pill" title="Обработка без оплаты: локальная модель или бесплатный тариф">Бесплатно</span>'
-      );
-    } else if (cost != null) {
-      badges.push(
-        `<span class="lib-status-pill" title="${escapeHtml(formatUsageDetailedRu(usage))}">${escapeHtml(formatCostUsdShort(cost, false))}</span>`
-      );
-    }
+  if (entryHasMetaFix(e)) {
+    const o = (e.metadata_fix && e.metadata_fix.original) || {};
+    const was = [o.title, o.author].filter(Boolean).join(" · ") || "без названия";
+    badges.push(`<span class="lib-status-pill is-fixed" title="${escapeHtml("Исправлено. Было: " + was)}">исправлено</span>`);
   }
   if (e.missing_files) {
     badges.push('<span class="lib-status-pill is-err" title="Книга не найдена по прежнему пути">Файл не найден</span>');
   }
 
+  // Главное действие — контурная кнопка. Вторичные («Правки» для книги на паузе и др.) — в меню «три точки».
   let mainAction = "open";
   let mainLabel = pendingN > 0 ? `Проверить (${pendingN})` : "Открыть правки";
-  let secondaryAction = "";
-  let secondaryLabel = "";
   if (isProcessing) {
     mainAction = "return";
     mainLabel = "К ходу работы";
   } else if (isPaused) {
     mainAction = "resume";
     mainLabel = "Продолжить";
-    secondaryAction = "open";
-    secondaryLabel = "Правки";
+  }
+  const mainBtnHtml = `<button class="btn btn-secondary btn-xs btn-lib-main" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}">${escapeHtml(mainLabel)}</button>`;
+  const moreBtnHtml = `<button class="btn btn-ghost btn-xs lib-card-more" type="button" data-lib-action="menu" aria-haspopup="menu" aria-expanded="false" aria-label="Действия с книгой" title="Действия с книгой">${icon("more", "md")}</button>`;
+  const progressHtml = isProcessing
+    ? `<span class="lib-progress" style="--p:${(procPct / 100).toFixed(2)}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${procPct}"></span>`
+    : "";
+  const cover = libCoverHtml(e, authorDisplay);
+  const titleText = e.title || "Без названия";
+  const seriesLabel = e.series ? (e.series_no ? `${e.series} · №${e.series_no}` : String(e.series)) : "";
+  const subParts = [];
+  if (showAuthor && authorDisplay !== "Без автора") subParts.push(authorDisplay);
+  if (seriesLabel) subParts.push(seriesLabel);
+  const subText = subParts.join(" · ");
+  const showSub = Boolean(subText);
+
+  if (view === "grid") {
+    return `
+    <article class="lib-card lib-tile${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
+      <div class="lib-tile-cover">
+        ${cover}
+        ${moreBtnHtml}
+        ${mainBtnHtml.replace("btn-lib-main", "btn-lib-main lib-tile-open")}
+        ${progressHtml}
+      </div>
+      <div class="lib-tile-info">
+        <h3 class="lib-tile-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>
+        ${showSub ? `<div class="lib-tile-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
+        <div class="lib-card-badges">${badges.join("")}</div>
+      </div>
+    </article>
+  `;
   }
 
-  const removeTitle = isProcessing
-    ? "Нельзя убрать книгу с полки, пока она обрабатывается"
-    : "Убрать с полки (файлы на диске не удаляются)";
-  const removeDisabled = isProcessing ? " disabled" : "";
-  const secondaryBtn = secondaryAction
-    ? `<button class="btn btn-secondary btn-xs btn-lib-secondary" type="button" data-lib-action="${secondaryAction}" aria-label="${escapeHtml(secondaryLabel)}">${escapeHtml(secondaryLabel)}</button>`
-    : "";
-  const folderLabel = isPaused ? "Папка" : "Папка книги";
-
   return `
-    <article class="lib-card${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
-      <div class="lib-card-top">
-        <div class="lib-card-cover" aria-hidden="true">${coverHtml}</div>
-        <div class="lib-card-info">
-          <h3 class="lib-card-title" title="${escapeHtml(e.title || "")}">${escapeHtml(e.title || "Без названия")}</h3>
-          <div class="lib-card-meta">${escapeHtml(metaParts.join(" · "))}</div>
-          <div class="lib-card-badges">${badges.join("")}</div>
-        </div>
-        <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove"${removeDisabled} aria-label="Убрать книгу с полки" title="${escapeHtml(removeTitle)}">
-          ${icon("close", "md")}
-        </button>
+    <article class="lib-card lib-row${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
+      ${cover}
+      <div class="lib-row-main">
+        <h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>
+        ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
       </div>
-      <div class="lib-card-actions${isPaused ? " is-paused" : ""}">
-        <button class="btn btn-primary btn-xs btn-lib-main" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}">${escapeHtml(mainLabel)}</button>
-        ${secondaryBtn}
-        <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">${escapeHtml(folderLabel)}</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги" aria-label="Открыть файл книги">Файл</button>
-        <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки книги" title="Статистика обработки книги">
-          ${icon("stats", "md")}
-        </button>
+      <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
+      <div class="lib-row-edits">
+        <span>${editsText ? escapeHtml(editsText) : "—"}</span>
+        ${fileMeta ? `<small>${escapeHtml(fileMeta)}</small>` : ""}
       </div>
+      <div class="lib-row-date" title="${escapeHtml(metaTitle)}">${escapeHtml(dateText)}</div>
+      <div class="lib-card-actions">
+        ${mainBtnHtml}
+        ${moreBtnHtml}
+      </div>
+      ${progressHtml}
     </article>
   `;
 }
 
+// ---- Меню «три точки» книги: единое место вторичных действий ----
+let libMenuEl = null;
+let libMenuCardId = "";
+let libMenuAnchor = null;
+
+export function closeLibraryMenu() {
+  if (!libMenuEl) return;
+  const el = libMenuEl;
+  libMenuEl = null;
+  libMenuCardId = "";
+  if (libMenuAnchor) libMenuAnchor.setAttribute("aria-expanded", "false");
+  libMenuAnchor = null;
+  el.classList.remove("is-open");
+  setTimeout(() => el.remove(), 140);
+}
+
+function libraryMenuEntryCost(entry) {
+  // Основной источник — журнал расходов (сумма по всем запускам книги); ai_usage — запасной вариант.
+  if (entry && entry.ledger_cost_usd != null) {
+    const v = Number(entry.ledger_cost_usd);
+    if (!Number.isFinite(v) || v <= 0) return "";
+    const s = formatCostUsdShort(v, false);
+    return entry.ledger_cost_estimate ? `≈${s}` : s;
+  }
+  const usage = entry && entry.ai_usage;
+  if (!usage || Number(usage.total_tokens || 0) <= 0 || usage.is_local) return "";
+  const cost = Number(usage.cost_usd);
+  if (!Number.isFinite(cost) || cost <= 0) return "";
+  return formatCostUsdShort(cost, false);
+}
+
+export function openLibraryMenu(entryId, anchorEl, point = null) {
+  const entry = (state.library || []).find((x) => x.id === entryId);
+  if (!entry) return;
+  const reopenSame = libMenuEl && libMenuCardId === entryId && !point;
+  closeLibraryMenu();
+  if (reopenSame) return;
+
+  const isProcessing = Boolean(entry.is_processing);
+  const cost = libraryMenuEntryCost(entry);
+  const items = [];
+  if (cost) {
+    items.push(`<div class="lib-menu-info" role="presentation" title="${escapeHtml(formatUsageDetailedRu(entry.ai_usage))}">Потрачено · ${escapeHtml(cost)}</div>`);
+  }
+  if (entry.backup_exists) {
+    items.push('<div class="lib-menu-info" role="presentation">Есть копия исходного файла</div>');
+  }
+  items.push(
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="open">Открыть правки</button>',
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder">Папка книги</button>',
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file">Показать файл</button>',
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">Статистика обработки</button>',
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">Расходы на книгу</button>',
+    ...(entryHasMetaFix(entry) && !isProcessing
+      ? ['<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="revert-meta">Вернуть исходные название и автора</button>']
+      : []),
+    '<div class="lib-menu-sep" role="separator"></div>',
+    `<button class="lib-menu-item is-danger" type="button" role="menuitem" data-menu-action="remove"${isProcessing ? ' disabled title="Нельзя убрать книгу с полки, пока она обрабатывается"' : ""}>Убрать из библиотеки</button>`
+  );
+
+  mountLibraryMenu(items, entryId, anchorEl, point);
+}
+
+// Меню «Добавить» в шапке библиотеки (те же стили и клавиатура, что у меню книги)
+export function openLibraryAddMenu(anchorEl) {
+  const reopenSame = libMenuEl && libMenuCardId === LIB_ADD_MENU_KEY;
+  closeLibraryMenu();
+  if (reopenSame) return;
+  mountLibraryMenu([
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-files">Выбрать файлы…</button>',
+    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-folder">Выбрать папку…</button>',
+  ], LIB_ADD_MENU_KEY, anchorEl, null);
+}
+
+const LIB_ADD_MENU_KEY = "__add__";
+
+function mountLibraryMenu(items, entryId, anchorEl, point) {
+  const menu = document.createElement("div");
+  menu.className = "lib-menu";
+  menu.setAttribute("role", "menu");
+  menu.innerHTML = items.join("");
+  document.body.appendChild(menu);
+
+  // Позиция: у кнопки «три точки» или у курсора; не выходит за края окна.
+  const rect = menu.getBoundingClientRect();
+  const a = anchorEl ? anchorEl.getBoundingClientRect() : null;
+  let x = point ? point.x : a ? a.right - rect.width : 8;
+  let y = point ? point.y : a ? a.bottom + 4 : 8;
+  x = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  if (y + rect.height > window.innerHeight - 8) {
+    y = a && !point ? a.top - rect.height - 4 : window.innerHeight - rect.height - 8;
+  }
+  y = Math.max(8, y);
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  menu.style.transformOrigin = `${Math.round((a ? a.left + a.width / 2 : (point ? point.x : x)) - x)}px ${y >= (a ? a.bottom : 0) ? "0" : "100%"}`;
+
+  libMenuEl = menu;
+  libMenuCardId = entryId;
+  libMenuAnchor = anchorEl || null;
+  if (libMenuAnchor) libMenuAnchor.setAttribute("aria-expanded", "true");
+  requestAnimationFrame(() => menu.classList.add("is-open"));
+  const first = menu.querySelector(".lib-menu-item:not(:disabled)");
+  if (first && !point) first.focus({ preventScroll: true });
+
+  menu.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-menu-action]");
+    if (!btn || btn.disabled) return;
+    const id = libMenuCardId;
+    closeLibraryMenu();
+    await runLibraryMenuAction(btn.dataset.menuAction, id);
+  });
+  menu.addEventListener("keydown", (ev) => {
+    const list = Array.from(menu.querySelectorAll(".lib-menu-item:not(:disabled)"));
+    const idx = list.indexOf(document.activeElement);
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      (list[(idx + 1) % list.length] || list[0]).focus();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      (list[(idx - 1 + list.length) % list.length] || list[0]).focus();
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      if (list[0]) list[0].focus();
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      if (list.length) list[list.length - 1].focus();
+    } else if (ev.key === "Tab") {
+      closeLibraryMenu();
+    }
+  });
+}
+
+async function runLibraryMenuAction(action, entryId) {
+  if (action === "add-files") {
+    triggerPickFiles();
+  } else if (action === "add-folder") {
+    triggerPickFolder();
+  } else if (action === "open") {
+    await openLibraryBook(entryId);
+  } else if (action === "stats") {
+    const entry = (state.library || []).find((x) => x.id === entryId);
+    if (entry) openBookStatsModal(buildBookStatsFromLibraryEntry(entry));
+  } else if (action === "usage") {
+    const entry = (state.library || []).find((x) => x.id === entryId);
+    if (entry) openUsageModal(entryId, entry.title || "");
+  } else if (action === "revert-meta") {
+    await revertMetaFix(entryId);
+  } else if (action === "folder") {
+    if (api() && api().open_library_book_folder) {
+      const res = await api().open_library_book_folder(entryId);
+      if (res && !res.ok && res.message) showToast(res.message, "warn");
+    }
+  } else if (action === "file") {
+    if (api() && api().open_library_book_file) {
+      const res = await api().open_library_book_file(entryId);
+      if (res && !res.ok && res.message) showToast(res.message, "warn");
+    }
+  } else if (action === "remove") {
+    removeLibraryEntrySoft(entryId);
+  }
+}
+
+// Мягкое удаление: карточка прячется сразу, фактическое удаление из индекса — когда тост
+// «Отменить» истёк. Если окно закрыли раньше срока, книга остаётся на полке (безопасный исход).
+const LIB_REMOVE_GRACE_MS = 6500;
+
+function removeLibraryEntrySoft(entryId) {
+  if (!entryId || state.pendingLibRemove.has(entryId)) return;
+  state.pendingLibRemove.add(entryId);
+  // Карточка плавно уходит, остальные сдвигаются (FLIP); при «уменьшении движения» — сразу
+  const cardEl = document.querySelector(`#lib-grid .lib-card[data-lib-id="${CSS.escape(entryId)}"]`);
+  const animateOut = Boolean(cardEl) && !(LIB_REDUCED_MOTION && LIB_REDUCED_MOTION.matches);
+  if (animateOut) cardEl.classList.add("is-leaving");
+  const rerender = () => {
+    state.libForceFlip = true;
+    renderLibraryShelf();
+    updateWorkspaceVisibility();
+  };
+  if (animateOut) setTimeout(rerender, 200);
+  else rerender();
+  let undone = false;
+  const commit = async () => {
+    if (undone) return;
+    if (!api() || !api().remove_library_entry) {
+      state.pendingLibRemove.delete(entryId);
+      renderLibraryShelf();
+      return;
+    }
+    const res = await api().remove_library_entry(entryId);
+    state.pendingLibRemove.delete(entryId);
+    if (res && res.ok) {
+      state.library = res.library || [];
+      if (!state.library.length) state.libraryOpen = false;
+    }
+    renderLibraryShelf();
+    updateWorkspaceVisibility();
+  };
+  const timer = setTimeout(commit, LIB_REMOVE_GRACE_MS);
+  showToast("Книга убрана из библиотеки (файлы на диске сохранены)", "info", {
+    label: "Отменить",
+    onClick: () => {
+      undone = true;
+      clearTimeout(timer);
+      state.pendingLibRemove.delete(entryId);
+      renderLibraryShelf();
+      updateWorkspaceVisibility();
+    },
+  });
+}
+
+const LIB_REDUCED_MOTION = typeof window !== "undefined" && window.matchMedia
+  ? window.matchMedia("(prefers-reduced-motion: reduce)")
+  : null;
+
+// Позиции карточек до перерисовки — для плавной перестановки (FLIP)
+function snapshotLibraryRects(grid) {
+  const rects = new Map();
+  if (!grid) return rects;
+  grid.querySelectorAll(".lib-card[data-lib-id]").forEach((el) => {
+    if (el.classList.contains("is-leaving")) return;
+    const r = el.getBoundingClientRect();
+    if (r.width && r.height) rects.set(el.dataset.libId, r);
+  });
+  return rects;
+}
+
+// Каскадное появление новых карточек (шаг 30 мс, не более 10) и плавный сдвиг остальных
+function animateLibraryCards(grid, oldRects, view) {
+  if (!grid || (LIB_REDUCED_MOTION && LIB_REDUCED_MOTION.matches)) return;
+  let entering = 0;
+  grid.querySelectorAll(".lib-card[data-lib-id]").forEach((el) => {
+    const prev = oldRects.get(el.dataset.libId);
+    if (prev && oldRects.viewKey === view) {
+      const now = el.getBoundingClientRect();
+      const dx = prev.left - now.left;
+      const dy = prev.top - now.top;
+      if ((Math.abs(dx) > 1 || Math.abs(dy) > 1) && el.animate) {
+        el.animate(
+          [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }],
+          { duration: 200, easing: "cubic-bezier(.2,.8,.2,1)" }
+        );
+      }
+    } else if (entering < 10) {
+      el.style.setProperty("--i", String(entering));
+      el.classList.add("is-entering");
+      entering += 1;
+      el.addEventListener("animationend", () => el.classList.remove("is-entering"), { once: true });
+    }
+  });
+}
+
 export function renderLibraryShelf() {
-  const items = Array.isArray(state.library) ? state.library : [];
+  // Книги, ожидающие окончания тоста «Отменить», на полке не показываем
+  const all = Array.isArray(state.library) ? state.library : [];
+  const items = all.filter((x) => !state.pendingLibRemove.has(x.id));
+  // Завершение обработки: запоминаем момент, чтобы один раз пульсировала точка статуса
+  for (const entry of all) {
+    if (entry.is_processing) {
+      state.libWasProcessing.add(entry.id);
+    } else if (state.libWasProcessing.has(entry.id)) {
+      state.libWasProcessing.delete(entry.id);
+      if (entry.status === "done") state.libJustDone.set(entry.id, Date.now());
+    }
+  }
   if ($("header-lib-count")) {
     $("header-lib-count").textContent = String(items.length);
+  }
+  const suspectN = countSuspectBooks(items);
+  if ($("btn-lib-fix-meta")) {
+    $("btn-lib-fix-meta").classList.toggle("hidden", suspectN === 0);
+    if ($("lib-fix-meta-count")) $("lib-fix-meta-count").textContent = String(suspectN);
   }
   const hero = $("workspace-empty-hero");
   const shelf = $("library-shelf-section");
@@ -292,12 +589,18 @@ export function renderLibraryShelf() {
   if (shelf) shelf.classList.toggle("hidden", items.length === 0);
   if (!items.length || !grid) {
     if (grid) grid.innerHTML = "";
+    state.libSig = "";
     return;
   }
 
   if ($("lib-group-modes")) {
     $("lib-group-modes").querySelectorAll("[data-lib-group]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.libGroup === state.libGrouping);
+    });
+  }
+  if ($("lib-view-modes")) {
+    $("lib-view-modes").querySelectorAll("[data-lib-view]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.libView === state.libView);
     });
   }
 
@@ -310,17 +613,20 @@ export function renderLibraryShelf() {
     else if (item.status !== "done") cntStopped += 1;
     if (pending > 0) cntReview += 1;
   }
-  const filterLabels = {
-    all: `Все (${items.length})`,
-    done: `Готовые (${cntDone})`,
-    stopped: `На паузе (${cntStopped})`,
-    review: `Проверить (${cntReview})`,
-  };
+  const filterCounts = { all: items.length, done: cntDone, stopped: cntStopped, review: cntReview };
+  const filterNames = { all: "Все", done: "Готовые", stopped: "На паузе", review: "Проверить" };
+  // Вкладка с нулевым счётчиком скрыта (кроме «Все» и выбранной в данный момент)
+  if (state.libFilter !== "all" && !filterCounts[state.libFilter]) state.libFilter = "all";
   if ($("lib-filters")) {
     $("lib-filters").querySelectorAll("[data-lib-filter]").forEach((btn) => {
       const key = btn.dataset.libFilter;
-      if (filterLabels[key]) btn.textContent = filterLabels[key];
-      btn.classList.toggle("is-active", key === state.libFilter);
+      if (!filterNames[key]) return;
+      const n = filterCounts[key];
+      btn.innerHTML = `${escapeHtml(filterNames[key])}<span class="lib-tab-count">${n}</span>`;
+      btn.hidden = key !== "all" && n === 0 && key !== state.libFilter;
+      const active = key === state.libFilter;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
     });
   }
   if ($("lib-search") && document.activeElement !== $("lib-search")) {
@@ -339,24 +645,65 @@ export function renderLibraryShelf() {
     return true;
   });
 
+  // Анимация нужна при смене раскладки (вид, группировка, фильтр, поиск) и при первом показе полки,
+  // но не при каждой перерисовке из-за прогресса обработки.
+  const heroVisible = Boolean(hero && !hero.classList.contains("hidden"));
+  const sig = `${state.libView}|${state.libGrouping}|${state.libFilter}|${q}`;
+  const animate = heroVisible && (sig !== state.libSig || !state.libShelfShown || state.libForceFlip);
+  state.libSig = sig;
+  state.libShelfShown = heroVisible;
+  const flipForced = state.libForceFlip;
+  state.libForceFlip = false;
+  const oldRects = animate ? snapshotLibraryRects(grid) : new Map();
+  oldRects.viewKey = grid.dataset.libViewKey || "";
+  const viewKey = `${state.libView}|${state.libGrouping}`;
+  // Положения сравниваются только внутри одной раскладки; смена вида/группировки — каскадное появление
+  if (oldRects.viewKey !== viewKey && !flipForced) oldRects.clear();
+  oldRects.viewKey = viewKey;
+  grid.dataset.libViewKey = viewKey;
+
   if (!filtered.length) {
     grid.innerHTML = '<div class="lib-empty-filtered">Книги не найдены. Измените фильтр или поисковый запрос.</div>';
     return;
   }
 
+  const cardOpts = { view: state.libView, showAuthor: state.libGrouping === "recent" };
+  const gridClass = state.libView === "grid" ? "lib-cards-grid is-covers" : "lib-cards-grid";
   if (state.libGrouping === "recent") {
     const sorted = [...filtered].sort(
       (a, b) => (normalizeDateMs(b.updated_at) || 0) - (normalizeDateMs(a.updated_at) || 0)
     );
-    grid.innerHTML = `<div class="lib-cards-grid">${sorted.map(renderLibraryCardHtml).join("")}</div>`;
+    grid.innerHTML = `<div class="${gridClass}">${sorted.map((e) => renderLibraryCardHtml(e, cardOpts)).join("")}</div>`;
+    if (animate) animateLibraryCards(grid, oldRects, viewKey);
     return;
   }
 
+  // Книги серии без автора переезжают к автору, если тот известен по другой книге этой же серии
+  const authorBySeries = new Map();
+  for (const item of items) {
+    const a = normalizeAuthorDisplay(item.author_display || item.author);
+    const s = String(item.series || "").trim().toLowerCase();
+    if (s && a !== "Без автора" && !authorBySeries.has(s)) authorBySeries.set(s, a);
+  }
   const groups = new Map();
   for (const item of filtered) {
-    const author = normalizeAuthorDisplay(item.author_display || item.author);
+    let author = normalizeAuthorDisplay(item.author_display || item.author);
+    if (author === "Без автора") {
+      const s = String(item.series || "").trim().toLowerCase();
+      if (s && authorBySeries.has(s)) author = authorBySeries.get(s);
+    }
     if (!groups.has(author)) groups.set(author, []);
     groups.get(author).push(item);
+  }
+  // Внутри автора книги серии идут подряд по номеру
+  for (const list of groups.values()) {
+    if (!list.some((x) => x.series)) continue;
+    list.sort((a, b) => {
+      const sa = String(a.series || "").toLowerCase();
+      const sb = String(b.series || "").toLowerCase();
+      if (sa !== sb) return !sa ? 1 : !sb ? -1 : sa.localeCompare(sb, "ru");
+      return (Number(a.series_no) || 0) - (Number(b.series_no) || 0);
+    });
   }
   const authors = Array.from(groups.keys()).sort((a, b) => {
     if (a === "Без автора") return 1;
@@ -376,10 +723,13 @@ export function renderLibraryShelf() {
           </span>
           <span class="lib-author-count">${groupItems.length}</span>
         </button>
-        <div class="lib-cards-grid">${groupItems.map(renderLibraryCardHtml).join("")}</div>
+        <div class="lib-author-body">
+          <div class="${gridClass}">${groupItems.map((e) => renderLibraryCardHtml(e, cardOpts)).join("")}</div>
+        </div>
       </div>
     `;
   }).join("");
+  if (animate) animateLibraryCards(grid, oldRects, viewKey);
 }
 
 export async function openLibraryBook(entryId, options = {}) {
@@ -503,6 +853,11 @@ export function updateWorkspaceVisibility() {
   if (heroBox) {
     heroBox.classList.toggle("has-queue", state.queue.length > 0);
     heroBox.classList.toggle("hidden", mode !== "empty");
+  }
+  // Полка появляется заново при возврате из очереди/обработки — тогда строки снова плавно проявляются
+  if (mode !== "empty") state.libShelfShown = false;
+  else if (!state.libShelfShown && !state.libraryDirty) {
+    state.libraryDirty = true;
   }
   if (mode === "empty" && state.libraryDirty) {
     state.libraryDirty = false;
@@ -1251,6 +1606,21 @@ export function bindEvents() {
       renderLibraryShelf();
     });
   }
+  if ($("lib-view-modes")) {
+    $("lib-view-modes").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-lib-view]");
+      if (!btn) return;
+      const next = btn.dataset.libView === "grid" ? "grid" : "list";
+      if (next === state.libView) return;
+      state.libView = next;
+      state.settings.library_view = next;
+      if (api() && api().save_settings) api().save_settings({ library_view: next });
+      renderLibraryShelf();
+    });
+  }
+  if ($("btn-lib-add")) {
+    $("btn-lib-add").addEventListener("click", () => openLibraryAddMenu($("btn-lib-add")));
+  }
   if ($("lib-filters")) {
     $("lib-filters").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-lib-filter]");
@@ -1270,9 +1640,13 @@ export function bindEvents() {
       const toggleBtn = e.target.closest("[data-lib-toggle-author]");
       if (toggleBtn) {
         const author = toggleBtn.dataset.libToggleAuthor || "Без автора";
-        if (state.collapsedLibAuthors.has(author)) state.collapsedLibAuthors.delete(author);
-        else state.collapsedLibAuthors.add(author);
-        renderLibraryShelf();
+        // Без перерисовки: CSS плавно сворачивает группу (grid-template-rows 1fr → 0fr)
+        const collapsedNow = !state.collapsedLibAuthors.has(author);
+        if (collapsedNow) state.collapsedLibAuthors.add(author);
+        else state.collapsedLibAuthors.delete(author);
+        const groupEl = toggleBtn.closest(".lib-author-group");
+        if (groupEl) groupEl.classList.toggle("is-collapsed", collapsedNow);
+        toggleBtn.setAttribute("aria-expanded", String(!collapsedNow));
         return;
       }
       const actBtn = e.target.closest("[data-lib-action]");
@@ -1280,7 +1654,9 @@ export function bindEvents() {
       if (!actBtn || !card) return;
       const entryId = card.dataset.libId;
       const action = actBtn.dataset.libAction;
-      if (action === "open") {
+      if (action === "menu") {
+        openLibraryMenu(entryId, actBtn);
+      } else if (action === "open") {
         await openLibraryBook(entryId);
       } else if (action === "resume") {
         if (state.running) {
@@ -1294,33 +1670,36 @@ export function bindEvents() {
         }
       } else if (action === "return") {
         await returnToProcessing();
-      } else if (action === "stats") {
-        const entry = (state.library || []).find((x) => x.id === entryId);
-        if (entry) openBookStatsModal(buildBookStatsFromLibraryEntry(entry));
-      } else if (action === "folder") {
-        if (api() && api().open_library_book_folder) {
-          const res = await api().open_library_book_folder(entryId);
-          if (res && !res.ok && res.message) showToast(res.message, "warn");
-        }
-      } else if (action === "file") {
-        if (api() && api().open_library_book_file) {
-          const res = await api().open_library_book_file(entryId);
-          if (res && !res.ok && res.message) showToast(res.message, "warn");
-        }
-      } else if (action === "remove") {
-        if (api() && api().remove_library_entry) {
-          const res = await api().remove_library_entry(entryId);
-          if (res && res.ok) {
-            state.library = res.library || [];
-            if (!state.library.length) state.libraryOpen = false;
-            renderLibraryShelf();
-            updateWorkspaceVisibility();
-            showToast("Книга убрана с полки (файлы на диске сохранены)", "info");
-          }
-        }
       }
     });
+    // Правый клик по карточке открывает то же меню у курсора
+    $("lib-grid").addEventListener("contextmenu", (e) => {
+      const card = e.target.closest(".lib-card[data-lib-id]");
+      if (!card) return;
+      e.preventDefault();
+      openLibraryMenu(card.dataset.libId, null, { x: e.clientX, y: e.clientY });
+    });
   }
+  // Закрытие меню «три точки»: клик вне, Esc (в фазе захвата, чтобы не закрыть заодно модалки), прокрутка, ресайз
+  document.addEventListener("mousedown", (e) => {
+    if (libMenuEl && !e.target.closest(".lib-menu") && !e.target.closest('[data-lib-action="menu"]') && !e.target.closest("#btn-lib-add")) {
+      closeLibraryMenu();
+    }
+  });
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape" && libMenuEl) {
+        e.stopPropagation();
+        const anchor = libMenuAnchor;
+        closeLibraryMenu();
+        if (anchor && anchor.isConnected) anchor.focus({ preventScroll: true });
+      }
+    },
+    true
+  );
+  window.addEventListener("resize", closeLibraryMenu);
+  document.addEventListener("scroll", closeLibraryMenu, true);
   $("btn-open-guide").addEventListener("click", () => openGuideModal("modes"));
   $("btn-open-settings").addEventListener("click", () => openSettingsModal("providers"));
   $("btn-alert-settings").addEventListener("click", () => openSettingsModal("providers"));
@@ -1673,9 +2052,20 @@ export function bindEvents() {
       closeSettingsModal();
       closeGuideModal();
       closeBookStatsModal();
+      closeUsageModal();
+      closeMetaFixModal();
       closePf();
       closeConfirmClear();
     }
+  });
+  initUsageUi();
+  initMetaFixUi({
+    toast: (text, kind) => showToast(text, kind),
+    onLibrary: (lib) => {
+      state.library = Array.isArray(lib) ? lib : state.library;
+      state.libForceFlip = true;
+      renderLibraryShelf();
+    },
   });
 
   // Навигация «Список / В тексте», статистика и меню инструментов
@@ -2032,7 +2422,9 @@ export function bindEvents() {
     $("sidebar").classList.toggle("is-dragover", active);
     $("hero-dropzone").classList.toggle("is-dragover", active);
     $("hero-drop-title").textContent = active ? "Отпустите, чтобы добавить" : "Перетащите книги сюда";
-    const hasBooks = state.queue.length > 0 || Boolean(state.activePreview);
+    // Окно целиком — зона сброса: полноэкранная подсветка везде, кроме пустого приветствия (там своя зона)
+    const hasBooks = state.queue.length > 0 || Boolean(state.activePreview)
+      || (Array.isArray(state.library) && state.library.length > 0);
     $("drag-overlay").classList.toggle("hidden", !(active && hasBooks));
   };
   document.addEventListener("dragenter", (e) => {
@@ -2117,6 +2509,7 @@ export async function bootstrap() {
   state.openrouterAllowFallbacks = Boolean(state.settings && state.settings.openrouter_allow_fallbacks);
   state.queue = init.queue || [];
   state.library = Array.isArray(init.library) ? init.library : [];
+  state.libView = state.settings.library_view === "grid" ? "grid" : "list";
   state.activeId = init.active_id || null;
 
   setSaveMode(state.settings.save_mode || "library", false);

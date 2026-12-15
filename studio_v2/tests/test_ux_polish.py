@@ -311,11 +311,12 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn("e.author_display || e.author", main_js)
         self.assertIn('mainLabel = "Продолжить"', main_js)
         self.assertNotIn("Продолжить · ${pct}%", main_js)
-        self.assertIn('secondaryLabel = "Правки"', main_js)
-        self.assertIn('folderLabel = isPaused ? "Папка" : "Папка книги"', main_js)
-        self.assertIn('lib-card-actions${isPaused ? " is-paused" : ""}', main_js)
-        self.assertIn('data-lib-action="remove"', main_js)
-        self.assertIn('aria-label="Убрать книгу с полки"', main_js)
+        # Этап 1-2 UI-обновления: вторичные действия («Правки») живут в меню «⋯», а не в строке.
+        self.assertNotIn('secondaryLabel = "Правки"', main_js)
+        self.assertIn('class="lib-card-actions"', main_js)
+        self.assertIn('data-lib-action="menu"', main_js)
+        self.assertIn('data-menu-action="remove"', main_js)
+        self.assertIn("Убрать из библиотеки", main_js)
 
     def test_paused_checkpoint_actions_fill_row_without_left_gap(self):
         v23_css = (STUDIO_DIR / "frontend" / "css" / "layout.css").read_text(encoding="utf-8")

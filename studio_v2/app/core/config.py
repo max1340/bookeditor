@@ -14,7 +14,7 @@ from . import library as lib_store
 from .providers import catalog as aip
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.6.4"
+APP_VERSION = "2.7.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -52,6 +52,8 @@ DEFAULT_SETTINGS_V2 = {
     "backup_source": True,
     "check_updates_on_start": True,
     "ai_arbiter_enabled": True,
+    "library_view": "list",   # вид библиотеки: "list" (плотный список) | "grid" (сетка обложек)
+    "metadata_write_to_file": False,  # записывать исправленные название/автора/серию в готовый FB2
     "settings_version": CURRENT_SETTINGS_VERSION,
 }
 
@@ -234,6 +236,11 @@ class SettingsStoreV2:
             out["check_updates_on_start"] = bool(raw.get("check_updates_on_start"))
         if "ai_arbiter_enabled" in raw:
             out["ai_arbiter_enabled"] = bool(raw.get("ai_arbiter_enabled"))
+        if "library_view" in raw:
+            lv = str(raw.get("library_view") or "list").strip().lower()
+            out["library_view"] = lv if lv in ("list", "grid") else "list"
+        if "metadata_write_to_file" in raw:
+            out["metadata_write_to_file"] = bool(raw.get("metadata_write_to_file"))
         migrating_v1 = _raw_settings_version(raw) < 2
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))

@@ -23,6 +23,8 @@ _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
 # Значения меньше этого порога считаем Unix-секундами, больше — миллисекундами.
 _MS_THRESHOLD = 100_000_000_000
+# Поля записи, которые переносятся из прежней записи при повторном сохранении книги
+PRESERVED_ENTRY_FIELDS = ("metadata_fix", "series", "series_no")
 _WIN_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -452,6 +454,10 @@ class LibraryStore:
                 )
                 if not rec.get("backup_path") and prev.get("backup_path"):
                     rec["backup_path"] = prev["backup_path"]
+                # Исправление метаданных (этап 3): повторное сохранение книги не должно его стирать
+                for key in PRESERVED_ENTRY_FIELDS:
+                    if key not in rec and key in prev:
+                        rec[key] = prev[key]
                 entries = [rec if e.get("id") == eid else e for e in entries]
             else:
                 entries.insert(0, rec)
@@ -466,6 +472,35 @@ class LibraryStore:
                     gz.write(raw_bytes)
                 os.replace(tmp, sess_path)
 
+            return self._annotate_entry(rec)
+
+    def patch_entry(
+        self, entry_id: str, fields: dict, session_payload: dict | None = None
+    ) -> dict | None:
+        """Точечно обновляет поля записи (и, если передан, снимок сессии); остальное не трогает."""
+        eid = str(entry_id or "").strip()
+        if not eid:
+            return None
+        with self._lock:
+            entries = self._read_index_unlocked()
+            idx = next((i for i, e in enumerate(entries) if e.get("id") == eid), -1)
+            if idx < 0:
+                return None
+            rec = dict(entries[idx])
+            rec.update(fields)
+            if "author" in fields:
+                rec["author_display"] = normalize_author_display(rec.get("author"))
+            rec["updated_at"] = int(time.time() * 1000)
+            entries[idx] = rec
+            self._write_index_unlocked(entries)
+            if session_payload is not None:
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                sess_path = self.sessions_dir / f"{eid}.json.gz"
+                tmp = sess_path.with_suffix(".gz.tmp")
+                raw_bytes = json.dumps(session_payload, ensure_ascii=False).encode("utf-8")
+                with gzip.open(tmp, "wb", compresslevel=5) as gz:
+                    gz.write(raw_bytes)
+                os.replace(tmp, sess_path)
             return self._annotate_entry(rec)
 
     def load_session(self, entry_id: str) -> dict | None:
