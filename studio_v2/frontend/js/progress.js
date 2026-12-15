@@ -6,7 +6,7 @@ import { classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, f
 import { api } from "./api.js";
 import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
-import { handleUpdateEvent } from "./updater.js";
+import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
 import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderLibraryShelf, renderRunningReturnPill, showAlert, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
 export function tickRunClock() {
@@ -1031,10 +1031,23 @@ export function setRunningUI(isRunning) {
   updateBookEditableState();
   updateWorkspaceVisibility();
   if (!isRunning) syncActiveBookHeader();
-  setPollRate(isRunning ? 150 : 750);
+  setPollRate(desiredPollRate());
 }
 
 // Поллинг событий от Python-движка
+
+function desiredPollRate() {
+  const info = updateUi.info || {};
+  const phase = String(info.phase || "");
+  const updateActive = updateBusy(info)
+    || phase === "downloading"
+    || phase === "preparing"
+    || phase === "cancelling"
+    || phase === "stopping"
+    || phase === "installing";
+  if (updateActive) return 300;
+  return state.running ? 150 : 750;
+}
 
 export function setPollRate(ms) {
   if (state.pollTimer) clearInterval(state.pollTimer);
@@ -1708,4 +1721,5 @@ export async function pollEvents() {
 
   if (needQueueRender) renderQueue();
   if (needEditsRender) renderEditsFeed();
+  setPollRate(desiredPollRate());
 }

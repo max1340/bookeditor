@@ -44,12 +44,13 @@ export function renderUpdateBadge() {
   const phase = updatePhase(i);
   const tag = currentTag(i);
   const busy = phase === "downloading" || phase === "preparing" || phase === "stopping" || phase === "installing";
-  const ready = phase === "ready" || Boolean(i.ready_to_install);
-  const show = Boolean((i.update_available && tag) || busy || ready);
+  const ready = phase === "ready" && Boolean(i.ready_to_install);
+  const isError = phase === "error";
+  const show = Boolean((i.update_available && tag) || busy || ready || isError);
   b.classList.toggle("hidden", !show);
   b.classList.toggle("is-progress", busy);
   b.classList.toggle("is-ready", ready && !busy);
-  b.dataset.updateState = busy ? "progress" : (ready ? "ready" : "available");
+  b.dataset.updateState = busy ? "progress" : (isError ? "error" : (ready ? "ready" : "available"));
   const pct = Math.max(0, Math.min(100, Math.round(Number(i.progress_pct || 0))));
   b.style.setProperty("--update-pct", `${pct}%`);
   if (!show) {
@@ -71,6 +72,9 @@ export function renderUpdateBadge() {
   } else if (phase === "installing") {
     label = "Обновление · установка";
     title = "Устанавливаем обновление";
+  } else if (isError) {
+    label = "Обновление · ошибка";
+    title = "Не удалось подготовить обновление — нажмите, чтобы открыть подробности";
   } else if (ready) {
     label = `Установить v${tag || ""}`.trim();
     title = "Обновление скачано и проверено — нажмите для подтверждения установки";
@@ -85,6 +89,7 @@ export function renderUpdateBadge() {
 export function updatePhase(i) {
   const raw = String(i.phase || "");
   if (raw === "ready_to_install" || raw === "ready") return "ready";
+  if (raw === "verification_failed") return "error";
   if (raw === "stopping_processing") return "stopping";
   if (raw) return raw;
   if (i.installing) return "installing";
@@ -121,25 +126,27 @@ export function renderSettingsUpdateBlock() {
       : phase === "preparing" ? "проверяем обновление…"
       : phase === "stopping" ? "останавливаем обработку…"
       : phase === "installing" ? "устанавливаем…"
-      : phase === "ready" || i.ready_to_install ? "готово к установке"
+      : phase === "error" ? "ошибка обновления"
+      : phase === "ready" && i.ready_to_install ? "готово к установке"
       : i.update_available ? `доступна v${i.latest_version}`
       : i.error ? "нет связи с GitHub"
       : i.latest_version ? "у вас последняя версия" : "не проверялось";
   }
   if (action) {
-    const show = Boolean(i.update_available && i.latest_version);
+    const show = Boolean((i.update_available && i.latest_version) || (phase === "error" && i.latest_version));
     action.classList.toggle("hidden", !show);
     action.textContent = phase === "downloading" ? "Загрузка…"
       : phase === "preparing" ? "Проверка…"
       : phase === "stopping" ? "Остановка…"
       : phase === "installing" ? "Установка…"
-      : phase === "ready" || i.ready_to_install ? `Установить v${i.latest_version || ""}`.trim()
+      : phase === "error" ? "Повторить"
+      : phase === "ready" && i.ready_to_install ? `Установить v${i.latest_version || ""}`.trim()
       : i.latest_version ? `Обновить до v${i.latest_version}` : "Обновить";
     action.disabled = busy;
   }
   if (settingsMessage) {
     const isError = phase === "error" || Boolean(i.error);
-    settingsMessage.textContent = isError ? (i.message || i.error || "Не удалось проверить обновления") : "";
+    settingsMessage.textContent = isError ? (i.message || i.error || "Не удалось подготовить обновление") : "";
     settingsMessage.classList.toggle("is-error", isError);
   }
 }
@@ -322,7 +329,7 @@ export function renderUpdateModal() {
     installing: "Устанавливаем обновление",
     ready: "Обновление готово к установке",
     cancelling: "Отменяем загрузку",
-    error: "Не удалось обновить",
+    error: "Не удалось подготовить обновление",
   };
   $("update-title").textContent = titles[phase] || "Доступно обновление";
   if (currentVersion && latestVersion) {
@@ -368,19 +375,21 @@ export function renderUpdateModal() {
   const msg = $("update-message");
   if (msg) {
     const isError = phase === "error";
-    let readyText = "";
-    if (phase === "ready") {
-      readyText = i.processing_active
+    const isVerification = String(i.phase || "") === "verification_failed";
+    let text = "";
+    if (isError) {
+      text = i.message || i.error || "Не удалось подготовить обновление";
+    } else if (phase === "ready") {
+      text = i.processing_active
         ? "Сейчас обрабатывается книга. Перед установкой обработка будет аккуратно приостановлена с сохранением прогресса."
-        : (i.message || "Файл обновления скачан, проверен и готов к установке.");
+        : "";
     } else if (phase === "stopping") {
-      readyText = i.message || "Аккуратно останавливаем обработку книги и сохраняем прогресс…";
+      text = i.message || "Аккуратно останавливаем обработку книги и сохраняем прогресс…";
     }
-    msg.textContent = isError
-      ? (i.message || i.error || "Не удалось обновить приложение")
-      : readyText;
+    msg.textContent = text;
     msg.classList.toggle("is-error", isError);
-    msg.classList.toggle("is-ready", !isError && Boolean(readyText));
+    msg.classList.toggle("is-verification", isError && isVerification);
+    msg.classList.toggle("is-ready", !isError && Boolean(text) && !(phase === "ready" && Boolean(i.processing_active)));
     msg.classList.toggle("is-warn", phase === "ready" && Boolean(i.processing_active));
   }
 
@@ -389,23 +398,27 @@ export function renderUpdateModal() {
   const pct = downloading ? Math.max(0, Math.min(100, Number(i.progress_pct || 0))) : 100;
   const indeterminate = phase === "preparing" || phase === "stopping" || phase === "installing";
   const showProgress = phase === "downloading" || phase === "preparing" || phase === "stopping"
-    || phase === "installing" || phase === "ready" || phase === "cancelling";
+    || phase === "installing" || phase === "ready" || phase === "cancelling" || phase === "error";
   if (progressWrap) progressWrap.classList.toggle("hidden", !showProgress);
   if (showProgress) {
     setUpdateStep(phase);
-    const stageLabel = phase === "preparing" ? "Проверка SHA-256"
+    const isError = phase === "error";
+    const stageLabel = isError ? "Проверка не пройдена"
+      : phase === "preparing" ? "Проверка SHA-256"
       : phase === "stopping" ? "Пауза обработки и сохранение прогресса"
       : phase === "installing" ? "Тихая установка и перезапуск"
       : phase === "ready" ? "Пакет проверен"
       : phase === "cancelling" ? "Останавливаем загрузку"
       : "Загрузка обновления";
     $("update-stage-label").textContent = stageLabel;
-    $("update-progress-text").textContent = `${Math.round(pct)}%`;
-    $("update-progress-bar").style.width = `${pct}%`;
-    $("update-progress-bar").classList.toggle("is-indeterminate", indeterminate);
+    $("update-progress-text").textContent = isError ? "—" : `${Math.round(pct)}%`;
+    $("update-progress-bar").style.width = isError ? "0%" : `${pct}%`;
+    $("update-progress-bar").classList.toggle("is-indeterminate", indeterminate && !isError);
     const downloaded = formatBytes(i.downloaded_bytes);
     const total = formatBytes(i.total_bytes);
-    $("update-progress-bytes").textContent = phase === "cancelling"
+    $("update-progress-bytes").textContent = isError
+      ? "Пакет не готов к установке"
+      : phase === "cancelling"
       ? "Останавливаем загрузку…"
       : phase === "downloading"
       ? (total ? `${downloaded || "0 МБ"} из ${total}` : (downloaded ? `Скачано ${downloaded}` : "Получаем размер файла…"))
@@ -419,10 +432,7 @@ export function renderUpdateModal() {
 
   // Готовность к установке определяется только серверным статусом ready_to_install,
   // а не progress==100 в фазах downloading/preparing.
-  const readyToInstall = phase === "ready"
-    || (Boolean(i.ready_to_install)
-      && phase !== "downloading" && phase !== "preparing" && phase !== "cancelling"
-      && phase !== "stopping" && phase !== "installing");
+  const readyToInstall = phase === "ready" && Boolean(i.ready_to_install);
   const canBackground = phase === "downloading" || phase === "preparing" || phase === "cancelling";
   const canCancel = phase === "downloading" || phase === "preparing" || phase === "cancelling";
 
@@ -439,6 +449,8 @@ export function renderUpdateModal() {
       label = "Останавливаем обработку…";
     } else if (phase === "installing") {
       label = "Установка…";
+    } else if (phase === "error") {
+      label = hasAsset ? "Повторить" : "Открыть страницу релиза";
     } else if (readyToInstall) {
       label = "Перезапустить и установить";
     }
@@ -449,7 +461,9 @@ export function renderUpdateModal() {
 
   const laterBtn = $("btn-update-later");
   if (laterBtn) {
-    laterBtn.textContent = canBackground ? "Свернуть в фон" : "Позже";
+    laterBtn.textContent = canBackground ? "Свернуть в фон"
+      : phase === "error" ? "Закрыть"
+      : "Позже";
     laterBtn.classList.toggle("is-primary-action", canBackground);
     laterBtn.disabled = phase === "stopping" || phase === "installing";
   }
@@ -468,11 +482,13 @@ export function handleUpdateEvent(ev) {
     return;
   }
   if (ev.manual && ev.type === "update_status" && !ev.checking) {
-    if (ev.update_available && ev.latest_version && (ev.phase === "idle" || ev.phase === "error")) {
+    if (ev.update_available && ev.latest_version
+      && (ev.phase === "idle" || ev.phase === "error" || ev.phase === "verification_failed")) {
       openUpdateModal(null, { manual: true });
       return;
     }
-    if (ev.phase !== "ready_to_install" && ev.phase !== "installing" && ev.phase !== "stopping_processing") {
+    if (ev.phase !== "ready_to_install" && ev.phase !== "installing" && ev.phase !== "stopping_processing"
+      && ev.phase !== "verification_failed") {
       showToast(ev.update_available ? `Доступна версия v${ev.latest_version}`
         : (ev.error ? (ev.message || "Не удалось проверить обновления") : "Установлена последняя версия"), "info");
     }
@@ -513,7 +529,11 @@ export async function handleUpdatePrimaryAction() {
     return;
   }
   const phase = updatePhase(i);
-  const isInstall = phase === "ready" || Boolean(i.ready_to_install);
+  const isInstall = phase === "ready" && Boolean(i.ready_to_install);
+  if (phase === "error") {
+    updateUi.info.error = "";
+    updateUi.info.message = "";
+  }
   try {
     let res = null;
     if (isInstall && api() && api().install_update_and_restart) {

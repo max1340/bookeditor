@@ -580,7 +580,11 @@ class WebBridge:
 
     def _install_downloaded_path(self, downloaded_path: Path) -> dict:
         self._flush_settings_for_update()
-        res = updater.apply_windows_update(Path(downloaded_path))
+        res = updater.apply_windows_update(
+            Path(downloaded_path),
+            current_exe=Path(sys.executable).resolve(),
+            pid=os.getpid(),
+        )
         if res.get("ok"):
             self._set_update_state(
                 downloading=False,
@@ -609,7 +613,7 @@ class WebBridge:
                     self._set_update_state(
                         downloading=False,
                         installing=True,
-                        ready_to_install=True,
+                        ready_to_install=False,
                         phase="stopping_processing",
                         error="",
                         message="Аккуратно останавливаем обработку книги и сохраняем прогресс…",
@@ -625,7 +629,7 @@ class WebBridge:
                 self._set_update_state(
                     downloading=False,
                     installing=True,
-                    ready_to_install=True,
+                    ready_to_install=False,
                     phase="installing",
                     progress_pct=100,
                     error="",
@@ -637,14 +641,15 @@ class WebBridge:
                     raise RuntimeError(str(res.get("message") or "Не удалось подготовить установку обновления"))
             except Exception as exc:
                 msg = diag.mask_secrets(str(exc))
+                phase = "verification_failed" if isinstance(exc, ValueError) else "error"
                 self._set_update_state(
                     downloading=False,
                     installing=False,
-                    ready_to_install=True,
-                    phase="ready_to_install",
-                    progress_pct=100,
+                    ready_to_install=False,
+                    phase=phase,
+                    progress_pct=0,
                     error=msg,
-                    message=f"Установка отложена: {msg}",
+                    message=f"Не удалось подготовить обновление: {msg}",
                 )
                 self._push_update_status(manual=True)
 
@@ -784,14 +789,21 @@ class WebBridge:
                 self._push_update_status(manual=True)
             except Exception as exc:
                 msg = diag.mask_secrets(str(exc))
+                low = msg.lower()
+                is_verification = isinstance(exc, ValueError) and any(
+                    token in low
+                    for token in ("sha-256", "sha256", "pe", "размер", "контрольн", "контрольную сумму")
+                )
+                phase = "verification_failed" if is_verification else "error"
                 self._set_update_state(
                     downloading=False,
                     installing=False,
-                    phase="error",
+                    phase=phase,
                     ready_to_install=False,
                     downloaded_path="",
+                    progress_pct=0,
                     error=msg,
-                    message=f"Не удалось загрузить обновление: {msg}",
+                    message=f"Не удалось подготовить обновление: {msg}",
                 )
                 self._push_update_status(manual=True)
 
@@ -843,7 +855,7 @@ class WebBridge:
             self._update_state.update({
                 "downloading": False,
                 "installing": True,
-                "ready_to_install": True,
+                "ready_to_install": False,
                 "phase": phase,
                 "progress_pct": 100,
                 "error": "",

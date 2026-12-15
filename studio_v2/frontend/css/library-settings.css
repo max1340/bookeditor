@@ -1566,7 +1566,8 @@
 .update-notes-empty{margin:0;color:var(--ink-3,#6b7280);font-size:var(--text-sm,13px)}
 .update-message{font-size:var(--text-sm,13px);line-height:1.5;color:var(--ink-2,#525760);margin:0;padding:10px 12px;border-radius:var(--radius-md,10px);background:var(--bg-subtle,#f3f4f6);border:1px solid var(--border,#e5e7eb)}
 .update-message:empty{display:none}
-.update-message.is-error{color:var(--err,#991b1b);background:var(--err-bg,#fef2f2);border-color:var(--err-border,#fecaca)}
+.update-message.is-error{color:#8a3b2a;background:#fdf5f2;border-color:#f0d6cb}
+.update-message.is-verification{color:var(--warn,#92400e);background:var(--warn-bg,#fffbeb);border-color:var(--warn-border,#fde68a)}
 .update-message.is-ready{color:var(--ok,#166534);background:var(--ok-bg,#ecfdf3);border-color:var(--ok-border,#bbf7d0)}
 .update-message.is-warn{color:var(--warn,#92400e);background:var(--warn-bg,#fffbeb);border-color:var(--warn-border,#fde68a)}
 .update-release-link{display:inline-flex;align-self:flex-start;padding:2px 0}
@@ -1576,6 +1577,8 @@
 .update-progress-track{height:6px;border-radius:999px;background:var(--bg-muted,#eceef1);overflow:hidden}
 .update-progress-fill{height:100%;width:0;background:var(--ink,#18181b);transition:width .18s ease-out}
 .update-progress-fill.is-indeterminate{animation:updateBarPulse 1.15s ease-in-out infinite alternate}
+.update-progress.is-error{border-color:var(--warn-border,#fde68a);background:var(--bg-surface,#fff)}
+.update-progress-fill.is-error{background:var(--warn-dot,#d97706);animation:none}
 @keyframes updateBarPulse{from{opacity:.35}to{opacity:1}}
 .update-progress-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-3,#6b7280)}
 .update-steps{display:flex;align-items:center;gap:12px;list-style:none;margin:0;padding:0}

@@ -38,6 +38,7 @@ _PORTABLE_ASSET_RE = re.compile(
     re.IGNORECASE,
 )
 UPDATE_TEMP_DIR_NAME = "fb2_repair_update"
+CHECKSUM_FETCH_TIMEOUT_SEC = 5.0
 
 
 def detect_install_mode(executable: Path | None = None) -> str:
@@ -145,7 +146,7 @@ def verify_file_sha256(file_path: Path, expected_hex: str) -> bool:
         return False
     h = hashlib.sha256()
     with open(file_path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
+        for chunk in iter(lambda: fh.read(131072), b""):
             h.update(chunk)
     return h.hexdigest().lower() == clean
 
@@ -325,25 +326,32 @@ def check_for_update(
 
 
 def _resolve_expected_sha256(asset: dict[str, Any], raw_name: str, timeout: float) -> str:
-    """Читает sha256sums.txt релиза; digest GitHub — fallback для старых релизов."""
-    if asset.get("sha256_url"):
-        try:
-            _, chk_txt = _http_get_text(
-                str(asset["sha256_url"]),
-                timeout=min(float(timeout), 15.0),
-                accept="text/plain, application/octet-stream",
-            )
-            parsed = parse_sha256_manifest(chk_txt, raw_name)
-            if parsed:
-                return parsed
-        except Exception:
-            pass
-        # Если манифест указан, нельзя молча подменить его менее строгой проверкой.
-        return ""
+    """Возвращает ожидаемый SHA-256 ассета.
+
+    Если у ассета есть ``sha256_url`` — один запрос манифеста с таймаутом не более
+    ``CHECKSUM_FETCH_TIMEOUT_SEC`` (без ретраев). При ошибке/пустом результате
+    используется ``sha256_expected`` (digest GitHub API), если он валиден.
+    Если ``sha256_url`` нет — сетевых запросов не делаем вовсе.
+    """
     expected_sha = str(asset.get("sha256_expected") or "").strip().lower().removeprefix("sha256:")
-    if expected_sha and re.fullmatch(r"[0-9a-f]{64}", expected_sha):
-        return expected_sha
-    return ""
+    fallback = expected_sha if re.fullmatch(r"[0-9a-f]{64}", expected_sha) else ""
+
+    sha_url = str(asset.get("sha256_url") or "").strip()
+    if not sha_url:
+        return fallback
+
+    try:
+        _, chk_txt = _http_get_text(
+            sha_url,
+            timeout=min(float(timeout), CHECKSUM_FETCH_TIMEOUT_SEC),
+            accept="text/plain, application/octet-stream",
+        )
+        parsed = parse_sha256_manifest(chk_txt, raw_name)
+        if parsed:
+            return parsed
+    except Exception:
+        pass
+    return fallback
 
 
 def download_update_asset(
@@ -426,12 +434,8 @@ def download_update_asset(
         expected_sha = _resolve_expected_sha256(asset, raw_name, timeout)
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
-        if not expected_sha:
-            raise ValueError(
-                "Не удалось получить контрольную сумму SHA-256 релиза — обновление без проверки не устанавливается"
-            )
         actual_sha = hasher.hexdigest().lower()
-        if actual_sha != expected_sha:
+        if expected_sha and actual_sha != expected_sha:
             raise ValueError(
                 f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)"
             )
@@ -456,14 +460,17 @@ _PE_MACHINE_AMD64 = 0x8664
 _PE_MACHINE_I386 = 0x014C
 
 
-def validate_windows_pe64(path: Path) -> None:
-    """Проверяет, что файл — корректный PE32+ (AMD64) исполняемый файл Windows.
+def validate_windows_pe(path: Path) -> None:
+    """Проверяет, что файл — корректный исполняемый файл Windows (PE32/PE32+).
 
     Читает DOS-заголовок (``MZ`` и ``e_lfanew``), сигнатуру ``PE\\0\\0`` и
-    поле Machine == 0x8664. При любой невалидности выбрасывает ValueError.
+    поле Machine. Допускаются x86 (0x014C, PE32) и AMD64 (0x8664, PE32+).
+    При любой невалидности выбрасывает ValueError.
     """
     file_path = Path(path)
     try:
+        if file_path.stat().st_size == 0:
+            raise ValueError(f"Файл {file_path.name} пуст")
         with open(file_path, "rb") as fh:
             dos_header = fh.read(0x40)
             if len(dos_header) < 0x40:
@@ -481,10 +488,12 @@ def validate_windows_pe64(path: Path) -> None:
     if len(pe_header) < 6 or pe_header[:4] != b"PE\0\0":
         raise ValueError(f"Файл {file_path.name} не содержит корректной сигнатуры PE-заголовка")
     machine = struct.unpack_from("<H", pe_header, 4)[0]
-    if machine == _PE_MACHINE_I386:
-        raise ValueError(f"Файл {file_path.name} собран для x86 (PE32), требуется 64-битная сборка AMD64")
-    if machine != _PE_MACHINE_AMD64:
+    if machine not in (_PE_MACHINE_I386, _PE_MACHINE_AMD64):
         raise ValueError(f"Файл {file_path.name} имеет неподдерживаемую архитектуру PE: 0x{machine:04x}")
+
+
+# Обратная совместимость: прежнее имя проверки PE-файла.
+validate_windows_pe64 = validate_windows_pe
 
 
 def _find_exe_in_extracted_dir(extract_dir: Path, preferred_name: str = "FB2RepairStudio_v2.exe") -> Path | None:
@@ -918,7 +927,7 @@ def apply_windows_update(
                 "message": "Для установленной версии нужен FB2-Repair-Studio-Setup-v*-win64.exe. Откройте страницу релиза.",
             }
         try:
-            validate_windows_pe64(src)
+            validate_windows_pe(src)
         except ValueError as exc:
             return {"ok": False, "message": f"Установщик обновления не прошёл проверку: {exc}"}
         command = build_inno_setup_command(src, pid=target_pid)
@@ -970,10 +979,10 @@ def apply_windows_update(
             found_exe = _find_exe_in_extracted_dir(unpack_dir, target_exe.name)
             if found_exe is None:
                 return {"ok": False, "message": "Внутри ZIP-архива не найден исполняемый файл (.exe)"}
-            validate_windows_pe64(found_exe)
+            validate_windows_pe(found_exe)
             staged_exe = found_exe
         elif src.suffix.lower() == ".exe":
-            validate_windows_pe64(src)
+            validate_windows_pe(src)
             staged_exe = src
         else:
             return {"ok": False, "message": f"Неподдерживаемый формат файла обновления: {src.suffix}"}

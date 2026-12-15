@@ -37,14 +37,14 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nrelease-binary-fixture"
 PNG_B64 = base64.b64encode(PNG_BYTES).decode("ascii")
 
 
-def _minimal_pe_bytes(tag: bytes = b"pe64-stub") -> bytes:
-    """Минимальный валидный PE32+ (AMD64) стаб для проверок validate_windows_pe64."""
+def _minimal_pe_bytes(tag: bytes = b"pe64-stub", machine: int = 0x8664) -> bytes:
+    """Минимальный валидный PE-стаб (по умолчанию PE32+ AMD64) для проверок validate_windows_pe64."""
     e_lfanew = 0x80
     stub = bytearray(e_lfanew + 6)
     stub[0:2] = b"MZ"
     struct.pack_into("<I", stub, 0x3C, e_lfanew)
     stub[e_lfanew:e_lfanew + 4] = b"PE\0\0"
-    struct.pack_into("<H", stub, e_lfanew + 4, 0x8664)
+    struct.pack_into("<H", stub, e_lfanew + 4, machine)
     return bytes(stub) + tag
 
 
@@ -971,6 +971,21 @@ class ReleaseBuildTests(unittest.TestCase):
             )
             self.assertFalse(result["ok"], result)
             self.assertIn("не прошёл проверку", result["message"])
+
+    def test_ota_installed_accepts_pe32_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current_exe = root / "FB2RepairStudio_v2.3.0.exe"
+            current_exe.write_bytes(_minimal_pe_bytes(b"old"))
+            (root / "unins000.exe").write_bytes(_minimal_pe_bytes(b"unins"))
+            setup = root / "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
+            setup.write_bytes(_minimal_pe_bytes(b"setup", machine=0x014C))
+            result = updater.apply_windows_update(
+                setup, current_exe=current_exe, pid=12345, dry_run=True
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["installer_mode"], "inno-setup")
+            self.assertIn("/WAITPID=12345", result["command"])
 
 
 class Sub11AuthorAndEventsContractTests(unittest.TestCase):

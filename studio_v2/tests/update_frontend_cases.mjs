@@ -7,6 +7,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const frontend = path.resolve(here, "../frontend");
 const updater = fs.readFileSync(path.join(frontend, "js/updater.js"), "utf8");
 const api = fs.readFileSync(path.join(frontend, "js/api.js"), "utf8");
+const progress = fs.readFileSync(path.join(frontend, "js/progress.js"), "utf8");
+const statePy = fs.readFileSync(path.resolve(here, "../app/server/state.py"), "utf8");
 const html = fs.readFileSync(path.join(frontend, "index.html"), "utf8");
 const css = fs.readFileSync(path.join(frontend, "css/library-settings.css"), "utf8");
 const baseCss = fs.readFileSync(path.join(frontend, "css/base.css"), "utf8");
@@ -141,6 +143,13 @@ assert.ok(api.includes("if (eventsSource || pollTimer"), "ensureEvents must be i
 assert.ok(api.includes("let pollTimer"), "REST polling timer state must be tracked");
 assert.ok(api.includes("POLL_MAX_RUNTIME_MS"), "REST fallback must be bounded in time");
 assert.ok(api.includes("POLL_INTERVAL_MS"), "REST fallback must poll with an interval");
+const pollIntervalMatch = api.match(/const POLL_INTERVAL_MS\s*=\s*(\d+)/);
+assert.ok(pollIntervalMatch, "POLL_INTERVAL_MS must be a numeric constant");
+assert.ok(Number(pollIntervalMatch[1]) <= 300, "POLL_INTERVAL_MS must be <= 300 ms for responsive updates");
+assert.ok(
+  /if \(updateActive\) return 300;/.test(progress),
+  "progress.js must use fast 300 ms poll rate while update is active"
+);
 
 // requestJson: bounded timeout через AbortController, сигнал опциональный для старых вызовов.
 assert.ok(requestBlock.includes("AbortController"), "requestJson must use AbortController");
@@ -151,9 +160,15 @@ assert.ok(requestBlock.includes("timeoutMs"), "timeout must be configurable opti
 
 // Готовность обновления определяется статусом ready_to_install, а не progress==100.
 assert.ok(updater.includes('if (phase === "ready" && i.ready_to_install)'));
-assert.ok(updater.includes('const ready = phase === "ready" || Boolean(i.ready_to_install)'));
+assert.ok(updater.includes('const ready = phase === "ready" && Boolean(i.ready_to_install)'));
 assert.ok(!/progress_pct\s*===\s*100/.test(updater), "progress_pct === 100 must not define readiness");
 assert.ok(!/progress\s*===\s*100/.test(updater), "progress === 100 must not define readiness");
+assert.ok(
+  updater.includes('if (raw === "verification_failed") return "error";'),
+  "updatePhase must map verification_failed to error"
+);
+assert.ok(!updater.includes("Установка отложена"), "updater must not show deferred-install banner");
+assert.ok(!statePy.includes("Установка отложена"), "state.py must not emit deferred-install banner");
 
 // Клик «Обновить» из настроек: новая логика без промежуточной модалки с повторной кнопкой.
 const settingsHandlerBlock = block(
@@ -210,19 +225,24 @@ assert.ok(
   "install button label is gated by readyToInstall"
 );
 assert.ok(
-  /const readyToInstall = phase === "ready"\s*\|\| \(Boolean\(i\.ready_to_install\)/.test(modalBlock),
-  "readyToInstall requires ready_to_install status"
+  /const readyToInstall = phase === "ready" && Boolean\(i\.ready_to_install\);/.test(modalBlock),
+  "readyToInstall requires phase ready and ready_to_install status"
+);
+const updatePhaseBlock = block(updater, "export function updatePhase", "export function updateBusy");
+assert.ok(
+  !/raw === "(?:downloading|preparing)"\)\s*return "ready"/.test(updatePhaseBlock),
+  "downloading/preparing must never be mapped to ready"
 );
 assert.ok(
-  modalBlock.includes('&& phase !== "downloading" && phase !== "preparing"'),
-  "downloading/preparing must never be treated as ready"
+  !/i\.downloading\)\s*return "ready"/.test(updatePhaseBlock),
+  "downloading flag must never be mapped to ready"
 );
 assert.ok(!/pct\s*>=\s*100/.test(modalBlock), "progress percentage must not gate install button");
 
 // Подтверждение установки сохранено: ready открывает модалку, primary вызывает install_update_and_restart.
 assert.ok(updater.includes("api().install_update_and_restart"), "install still requires explicit confirm action");
 assert.ok(
-  updater.includes('const isInstall = phase === "ready" || Boolean(i.ready_to_install)'),
+  updater.includes('const isInstall = phase === "ready" && Boolean(i.ready_to_install)'),
   "primary action branches on ready_to_install"
 );
 
@@ -232,7 +252,38 @@ assert.ok(modalBlock.includes('phase === "preparing" ? "Проверка SHA-256
 // Error-состояние показывает причину и позволяет повторить через primary-кнопку.
 assert.ok(modalBlock.includes('const isError = phase === "error"'), "error phase handled");
 assert.ok(modalBlock.includes('let label = "Обновить сейчас"'), "primary allows retry after error");
-assert.ok(modalBlock.includes("i.message || i.error || \"Не удалось обновить приложение\""), "error reason text is shown");
+assert.ok(
+  modalBlock.includes('error: "Не удалось подготовить обновление"'),
+  "error modal title must be «Не удалось подготовить обновление»"
+);
+assert.ok(
+  modalBlock.includes('i.message || i.error || "Не удалось подготовить обновление"'),
+  "error reason text is shown"
+);
+assert.ok(
+  /isError\s*\?\s*"Проверка не пройдена"/.test(modalBlock),
+  "error stage label must not claim package verified"
+);
+assert.ok(
+  /isError\s*\?\s*"Пакет не готов к установке"/.test(modalBlock),
+  "error progress text must not claim package ready"
+);
+assert.ok(
+  /phase === "ready"\s*\?\s*"Пакет проверен"/.test(modalBlock),
+  "«Пакет проверен» must be shown only in ready phase"
+);
+assert.ok(
+  /phase === "installing"\s*\?\s*"Приложение закроется и откроется заново"\s*:\s*"Можно установить сейчас"/.test(modalBlock),
+  "«Можно установить сейчас» must be the non-error fallback only"
+);
+assert.ok(
+  modalBlock.includes('phase === "error" ? "Закрыть"'),
+  "error modal must offer «Закрыть» button"
+);
+assert.ok(
+  modalBlock.includes('label = hasAsset ? "Повторить" : "Открыть страницу релиза"'),
+  "error modal must offer «Повторить» / release page button"
+);
 
 // Порядок кнопок модалки обновления: «Отменить загрузку» слева, «Свернуть в фон»/«Позже» правее,
 // primary («Перезапустить и установить») — крайняя правая.
