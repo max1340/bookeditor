@@ -202,6 +202,25 @@ class WhitespaceDiffTests(unittest.TestCase):
         self.assertIn("·", before)
         self.assertIn('class="diff-ws ws-space"', after)
 
+    def test_single_spaces_inside_inserted_words_are_not_marked(self):
+        _before, after = bc.render_inline_word_diff("а", "а один два три")
+        self.assertNotIn("diff-ws", after)
+
+    def test_glue_rows_show_join_markers_and_count(self):
+        def book(paras):
+            body = "".join(f"<p>{p}</p>" for p in paras)
+            return etree.fromstring(
+                '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+                f"<body><section>{body}</section></body></FictionBook>"
+            )
+
+        old = book(["Первая часть фразы", "вторая часть фразы", "третья часть."])
+        new = book(["Первая часть фразы вторая часть фразы третья часть."])
+        out = bc.build_book_compare_html(old, new)["html"]
+        self.assertIn("cmp-join", out)
+        self.assertIn("Склеено 3 строки", out)
+        self.assertNotIn("удалено / склеено", out)
+
     def test_nbsp_tab_and_newline_have_distinct_markers(self):
         before, _after = bc.render_inline_word_diff("a\u00a0b\tc\nd", "a b c d")
         self.assertIn("ws-nbsp", before)

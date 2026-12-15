@@ -183,7 +183,7 @@ class HardWrapProtectionTests(unittest.TestCase):
             {"text": "Обычная строка"}, {"text": "[1] текст сноски"}, "footnote"
         )
         self._assert_protected(
-            {"text": "— реплика диалога"}, right_plain, "dialog"
+            {"text": "Обычная строка"}, {"text": "— новая реплика"}, "dialog"
         )
         self._assert_protected(
             {"text": "Обычная строка"}, {"text": "– ответ собеседника"}, "dialog"
@@ -203,6 +203,62 @@ class HardWrapProtectionTests(unittest.TestCase):
         self.assertEqual(plan.deterministic_decisions, [])
         self.assertEqual(plan.ambiguous_pairs, [])
         self.assertEqual(plan.skipped_empty, 1)
+
+
+class DialogGlueAndLocalWrapTests(unittest.TestCase):
+    """Склейка оборванных реплик, узкие терминаторы, локальный порог."""
+
+    def _plan(self, texts, is_hw=False):
+        return hw.plan_hard_wrap(
+            texts, morph=_StubMorph(set()), stats=_forced_stats(is_hw)
+        )
+
+    def test_broken_dialog_line_is_glued_with_lowercase_continuation(self):
+        plan = self._plan(
+            ["-Пижоны грёбанные. – Пробормотал пожилой мужчина, местами", "драный плащ, мужчина вновь посмотрел"]
+        )
+        self.assertEqual(len(plan.deterministic_decisions), 1)
+
+    def test_new_dialog_line_is_never_glued(self):
+        plan = self._plan(["Обычная строка без точки", "— Привет, — сказал он."])
+        self.assertEqual(plan.deterministic_decisions, [])
+        self.assertEqual(plan.ambiguous_pairs, [])
+
+    def test_closing_quote_after_word_is_not_terminal(self):
+        self.assertFalse(hw._left_ends_terminal("в зоне «Периметр»"))
+        self.assertFalse(hw._left_ends_terminal("посмотрел (быстро)"))
+        self.assertTrue(hw._left_ends_terminal("сказал он.»"))
+        self.assertTrue(hw._left_ends_terminal("«Что?!»"))
+
+    def test_line_ending_with_closing_quote_is_glued(self):
+        plan = self._plan(["в зоне «Периметр»", "и дальше пошёл"])
+        self.assertEqual(len(plan.deterministic_decisions), 1)
+
+    def test_local_wrap_zone_sends_uppercase_break_to_ai_without_global_flag(self):
+        texts = [
+            "Предложение закончилось тут.",
+            "Строка без конца",
+            "ещё строка без конца",
+            "третья строка без конца",
+            "на",
+            "Кордоне не помрут",
+            "Нормальное завершённое предложение.",
+        ]
+        plan = self._plan(texts, is_hw=False)
+        self.assertTrue(any(p.a_idx == 4 for p in plan.ambiguous_pairs))
+
+    def test_isolated_uppercase_break_stays_untouched_without_global_flag(self):
+        texts = ["Нормально.", "Обрыв без конца", "Новая строка", "Нормально."]
+        plan = self._plan(texts, is_hw=False)
+        self.assertEqual(plan.ambiguous_pairs, [])
+
+    def test_chain_of_broken_lines_is_merged_in_one_pass(self):
+        texts = ["первая часть", "вторая часть", "третья часть."]
+        plan = self._plan(texts)
+        applied = hw.apply_merge_decisions_reverse(
+            texts, plan.deterministic_pairs, plan.deterministic_decisions
+        )
+        self.assertEqual(len(applied), 2)
 
 
 class HyphenStageATests(unittest.TestCase):
@@ -391,9 +447,10 @@ class NonHardWrapSkipTests(unittest.TestCase):
     def test_unsafe_breaks_not_mass_ambiguous_without_hard_wrap(self):
         paragraphs = [
             "Начало строки без точки",
-            "Заглавная следующая строка",
+            "Заглавная следующая строка.",
+            "Обычный завершённый абзац.",
             "Ещё одна строка без точки",
-            "Снова заглавная",
+            "Снова заглавная.",
         ]
         plan = hw.plan_hard_wrap(
             paragraphs, morph=_StubMorph(), stats=_forced_stats(False)

@@ -1201,8 +1201,22 @@ h4.book-h { font-size: var(--text-base); }
   color: var(--diff-add-ink);
   border-radius: 2px;
   padding: 0 1px;
-  font-weight: var(--fw-semibold);
+  font-weight: inherit;
 }
+.cmp-join {
+  display: inline-block;
+  margin: 0 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-muted);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  user-select: none;
+}
+.cmp-line { display: block; }
+.cmp-more { display: block; color: var(--ink-3); font-style: italic; margin: 2px 0; }
+.cmp-badge-glue { background: var(--bg-muted); color: var(--ink-2); }
 .diff-ws {
   display: inline-block;
   min-width: 0.62em;

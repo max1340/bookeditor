@@ -2744,16 +2744,24 @@ def _render_diff_segment(text: str, mark_class: str) -> str:
         return ""
     out: list[str] = []
     buf: list[str] = []
+    # Одиночный обычный пробел внутри изменённого текста со словами — норма,
+    # маркер «·» на каждом слове превращает абзац в шум. Помечаем пробел,
+    # только если сегмент состоит из одних пробелов или пробелов подряд ≥ 2.
+    has_words = any(not c.isspace() for c in text)
+    chars = [c for c in text if c != "\r"]
 
     def flush() -> None:
         if buf:
             out.append(html.escape("".join(buf)))
             buf.clear()
 
-    for ch in text:
-        if ch == "\r":
-            continue
+    for pos, ch in enumerate(chars):
         marker = _DIFF_WS_MARKERS.get(ch)
+        if marker is not None and ch == " " and has_words:
+            prev_sp = pos > 0 and chars[pos - 1] == " "
+            next_sp = pos + 1 < len(chars) and chars[pos + 1] == " "
+            if not (prev_sp or next_sp):
+                marker = None
         if marker is None:
             buf.append(ch)
             continue
@@ -3056,6 +3064,65 @@ def _plural_paragraphs_ru(n: int) -> str:
     return "абзацев"
 
 
+def _plural_lines_ru(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "строка"
+    if 2 <= (n % 10) <= 4 and not (12 <= (n % 100) <= 14):
+        return "строки"
+    return "строк"
+
+
+def _cmp_norm(text: str) -> str:
+    """Только буквы и цифры в нижнем регистре: сравнение «с точностью до склейки»."""
+    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+
+
+_GLUE_MAX_LINES = 40
+_GLUE_VISIBLE_LINES = 6
+
+
+def _find_glue_group(olds: list, start: int, new_block) -> int | None:
+    """Если новый абзац — склейка ≥2 подряд идущих старых, вернуть конец группы."""
+    target = _cmp_norm(new_block[1])
+    if len(target) < 2:
+        return None
+    acc = ""
+    limit = min(len(olds), start + _GLUE_MAX_LINES)
+    for k in range(start, limit):
+        if olds[k][0] != "p":
+            return None
+        acc += _cmp_norm(olds[k][1])
+        if k == start:
+            continue
+        if acc == target:
+            return k + 1
+        if len(acc) > len(target) + max(6, len(target) // 20):
+            return None
+        if abs(len(acc) - len(target)) <= max(6, len(target) // 20) and len(target) <= 4000:
+            sm = difflib.SequenceMatcher(None, acc, target, autojunk=False)
+            if sm.real_quick_ratio() >= 0.96 and sm.quick_ratio() >= 0.96 and sm.ratio() >= 0.96:
+                return k + 1
+    return None
+
+
+def _render_glue_left(lines: list[str]) -> str:
+    """Склеенные строки столбиком, на стыках маркер ↵; длинные группы сворачиваются."""
+    marker = '<span class="cmp-join" title="Перевод строки">↵</span>'
+
+    def one(text: str, last: bool) -> str:
+        return f'<span class="cmp-line">{html.escape(text)}{"" if last else marker}</span>'
+
+    n = len(lines)
+    if n <= _GLUE_VISIBLE_LINES:
+        return "".join(one(t, i == n - 1) for i, t in enumerate(lines))
+    head, tail = lines[:3], lines[-2:]
+    hidden = n - len(head) - len(tail)
+    parts = [one(t, False) for t in head]
+    parts.append(f'<span class="cmp-more">… ещё {hidden} {_plural_lines_ru(hidden)} …</span>')
+    parts.extend(one(t, i == len(tail) - 1) for i, t in enumerate(tail))
+    return "".join(parts)
+
+
 def build_book_compare_html(
     orig_root: etree._Element | None,
     curr_root: etree._Element | None,
@@ -3076,30 +3143,39 @@ def build_book_compare_html(
     curr_texts = [b[1] for b in curr_blocks]
     sm = difflib.SequenceMatcher(None, orig_texts, curr_texts, autojunk=False)
 
-    aligned: list[tuple[tuple[str, str, int | None] | None, tuple[str, str, int | None] | None]] = []
+    # Элемент: (старый блок, новый блок, склеенные старые блоки | None).
+    aligned: list[tuple] = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             for k in range(i2 - i1):
-                aligned.append((orig_blocks[i1 + k], curr_blocks[j1 + k]))
+                aligned.append((orig_blocks[i1 + k], curr_blocks[j1 + k], None))
         elif tag == "replace":
-            di, dj = i2 - i1, j2 - j1
-            pair_n = min(di, dj)
-            for k in range(pair_n):
-                aligned.append((orig_blocks[i1 + k], curr_blocks[j1 + k]))
-            for k in range(pair_n, di):
-                aligned.append((orig_blocks[i1 + k], None))
-            for k in range(pair_n, dj):
-                aligned.append((None, curr_blocks[j1 + k]))
+            olds = orig_blocks[i1:i2]
+            oi = 0
+            for nb in curr_blocks[j1:j2]:
+                if oi >= len(olds):
+                    aligned.append((None, nb, None))
+                    continue
+                k_end = _find_glue_group(olds, oi, nb)
+                if k_end is not None:
+                    group = olds[oi:k_end]
+                    aligned.append((group[0], nb, group))
+                    oi = k_end
+                else:
+                    aligned.append((olds[oi], nb, None))
+                    oi += 1
+            for ob in olds[oi:]:
+                aligned.append((ob, None, None))
         elif tag == "delete":
             for k in range(i1, i2):
-                aligned.append((orig_blocks[k], None))
+                aligned.append((orig_blocks[k], None, None))
         elif tag == "insert":
             for k in range(j1, j2):
-                aligned.append((None, curr_blocks[k]))
+                aligned.append((None, curr_blocks[k], None))
 
     n_rows = len(aligned)
     changed_flags = []
-    for old_b, new_b in aligned:
+    for old_b, new_b, _glue in aligned:
         if old_b is None or new_b is None:
             changed_flags.append(True)
         elif old_b[0] != new_b[0] or old_b[1] != new_b[1]:
@@ -3144,7 +3220,7 @@ def build_book_compare_html(
             return "cmp-k-note"
         return "cmp-k-p"
 
-    for row_idx, (old_b, new_b) in enumerate(aligned):
+    for row_idx, (old_b, new_b, glue) in enumerate(aligned):
         is_chg = changed_flags[row_idx]
         is_ctx = context_flags[row_idx]
         if not is_chg and not is_ctx:
@@ -3158,12 +3234,23 @@ def build_book_compare_html(
         if old_b is not None and new_b is not None:
             o_kind, o_txt, _ = old_b
             n_kind, n_txt, p_idx = new_b
-            if o_txt != n_txt:
+            badge = '<span class="cmp-badge">Заголовок главы</span> ' if (o_kind != n_kind and n_kind == "h") else ""
+            if glue:
+                left_inner = _render_glue_left([g[1] for g in glue])
+                joined = " ".join(g[1] for g in glue)
+                if _cmp_norm(joined) == _cmp_norm(n_txt):
+                    right_inner = html.escape(n_txt)
+                else:
+                    _lh, right_inner = render_inline_word_diff(joined, n_txt)
+                badge += (
+                    f'<span class="cmp-badge cmp-badge-glue">'
+                    f'Склеено {len(glue)} {_plural_lines_ru(len(glue))}</span> '
+                )
+            elif o_txt != n_txt:
                 left_inner, right_inner = render_inline_word_diff(o_txt, n_txt)
             else:
                 left_inner = html.escape(o_txt)
                 right_inner = html.escape(n_txt)
-            badge = '<span class="cmp-badge">Заголовок главы</span> ' if (o_kind != n_kind and n_kind == "h") else ""
             left_cls = f"cmp-cell cmp-left {_cell_cls(o_kind)}"
             right_cls = f"cmp-cell cmp-right {_cell_cls(n_kind)}"
             search_src = n_txt[:55]

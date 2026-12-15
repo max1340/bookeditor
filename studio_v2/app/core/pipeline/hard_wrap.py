@@ -381,8 +381,16 @@ def _is_footnote_text(text: str) -> bool:
     return bool(_FOOTNOTE_RE.match(str(text or "")))
 
 
-def single_paragraph_protection_reason(p: Any) -> str | None:
-    """Причина, по которой абзац нельзя склеивать с соседним (или ``None``)."""
+def single_paragraph_protection_reason(
+    p: Any, *, allow_dialog: bool = False
+) -> str | None:
+    """Причина, по которой абзац нельзя склеивать с соседним (или ``None``).
+
+    ``allow_dialog=True`` — абзац стоит СЛЕВА в паре: оборванная реплика
+    диалога может продолжаться на следующей строке, поэтому тире в начале
+    левого абзаца не запрещает склейку. Правый абзац с тире — это начало
+    новой реплики, он защищён всегда.
+    """
     para = p if isinstance(p, _Para) else _to_para(p, 0)
     if not para.text.strip():
         return "empty"
@@ -401,10 +409,11 @@ def single_paragraph_protection_reason(p: Any) -> str | None:
         return "list_item"
     if para.is_footnote:
         return "footnote"
-    if para.is_dialog:
-        return "dialog"
-    if _is_dialog_text(para.text):
-        return "dialog"
+    if not allow_dialog:
+        if para.is_dialog:
+            return "dialog"
+        if _is_dialog_text(para.text):
+            return "dialog"
     if _is_list_text(para.text):
         return "list_item"
     if _is_footnote_text(para.text):
@@ -416,7 +425,7 @@ def pair_protection_reason(left: Any, right: Any) -> str | None:
     """Причина запрета склейки пары соседних абзацев (или ``None``)."""
     lp = left if isinstance(left, _Para) else _to_para(left, 0)
     rp = right if isinstance(right, _Para) else _to_para(right, 1)
-    lr = single_paragraph_protection_reason(lp)
+    lr = single_paragraph_protection_reason(lp, allow_dialog=True)
     if lr:
         return lr
     rr = single_paragraph_protection_reason(rp)
@@ -613,11 +622,46 @@ def is_mandatory_hyphen(left_word: str, right_word: str) -> bool:
     return lw in _HYPHEN_KEEP_PREFIXES_NORM or rw in _HYPHEN_KEEP_SUFFIXES_NORM
 
 
+_CLOSERS = "»\")”’]"
+_CORE_TERMINAL_CHARS = ".!?…:;"
+
+
 def _left_ends_terminal(text: str) -> bool:
+    """Строка закончена, если перед закрывающими кавычками/скобками стоит
+    конечная пунктуация. ``слово»`` или ``(слово)`` — не конец предложения,
+    а ``слово.»`` — конец."""
     stripped = str(text or "").rstrip()
     if not stripped:
         return True
-    return stripped[-1] in PLAIN_TERMINAL_CHARS
+    core = stripped.rstrip(_CLOSERS)
+    if not core:
+        return True
+    return core[-1] in _CORE_TERMINAL_CHARS
+
+
+_LOCAL_WRAP_RADIUS = 3
+_LOCAL_WRAP_MIN_UNTERMINATED = 3
+
+
+def _local_wrap_flags(paras: Sequence["_Para"]) -> list[bool]:
+    """Для каждой пары (i, i+1): стоит ли она в зоне жёсткого переноса.
+
+    Глобальный порог ``is_hard_wrap`` плохо работает на «грязных» книгах, где
+    разрывы встречаются пачками, а остальной текст нормальный. Локальный
+    признак: среди соседних абзацев (±3) не меньше трёх обрываются без
+    конечной пунктуации.
+    """
+    n = len(paras)
+    open_ends = [
+        1 if (p.text.strip() and not _left_ends_terminal(p.text)) else 0
+        for p in paras
+    ]
+    flags: list[bool] = []
+    for i in range(n):
+        lo = max(0, i - _LOCAL_WRAP_RADIUS)
+        hi = min(n, i + _LOCAL_WRAP_RADIUS + 2)
+        flags.append(sum(open_ends[lo:hi]) >= _LOCAL_WRAP_MIN_UNTERMINATED)
+    return flags
 
 
 def _is_plain_break(left_text: str, right_text: str) -> bool:
@@ -691,6 +735,7 @@ def plan_hard_wrap(
         stats = _analyze_paras(paras)
 
     plan = HardWrapPlan(stats=stats)
+    local_wrap = _local_wrap_flags(paras)
 
     for i in range(len(paras) - 1):
         left = paras[i]
@@ -745,7 +790,7 @@ def plan_hard_wrap(
         # Ступень B: обрыв без терминальной пунктуации перед заглавной буквой.
         # В ИИ — только при подтверждённом hard-wrap.
         if _is_uppercase_break(left.text, right.text):
-            if stats.is_hard_wrap:
+            if stats.is_hard_wrap or local_wrap[i]:
                 plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
             else:
                 plan.skipped_not_wrap += 1
@@ -755,7 +800,7 @@ def plan_hard_wrap(
         # буквы (сокращение/продолжение мысли). Только при подтверждённом
         # hard-wrap.
         if _is_dot_continuation(left.text, right.text):
-            if stats.is_hard_wrap:
+            if stats.is_hard_wrap or local_wrap[i]:
                 plan.ambiguous_pairs.append(_make_pair(left, right, "plain"))
             else:
                 plan.skipped_not_wrap += 1
