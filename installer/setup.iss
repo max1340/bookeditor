@@ -1,9 +1,9 @@
 ; FB2 Repair Studio — per-user installer for the PyInstaller --onedir build.
-; Build: ISCC.exe /DAppVersion=2.6.1 installer/setup.iss
+; Build: ISCC.exe /DAppVersion=2.6.2installer/setup.iss
 ; AppId is permanent: never change it between releases.
 
 #ifndef AppVersion
-  #define AppVersion "2.6.1"
+  #define AppVersion "2.6.2"
 #endif
 
 #define AppName "FB2 Repair Studio"
