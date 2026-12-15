@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -21,7 +22,10 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from app.core import diagnostics as diag
 from app.core.config import APP_VERSION, GITHUB_REPO
+
+_log = logging.getLogger(diag.LOGGER_NAME)
 
 _SEMVER_RE = re.compile(
     r"^\s*[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$"
@@ -38,7 +42,9 @@ _PORTABLE_ASSET_RE = re.compile(
     re.IGNORECASE,
 )
 UPDATE_TEMP_DIR_NAME = "fb2_repair_update"
-CHECKSUM_FETCH_TIMEOUT_SEC = 5.0
+DOWNLOAD_CHUNK_SIZE = 65536
+HASH_CHUNK_SIZE = 131072
+CHECKSUM_FETCH_TIMEOUT_SEC = 3.0
 
 
 def detect_install_mode(executable: Path | None = None) -> str:
@@ -146,7 +152,7 @@ def verify_file_sha256(file_path: Path, expected_hex: str) -> bool:
         return False
     h = hashlib.sha256()
     with open(file_path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(131072), b""):
+        for chunk in iter(lambda: fh.read(HASH_CHUNK_SIZE), b""):
             h.update(chunk)
     return h.hexdigest().lower() == clean
 
@@ -325,32 +331,69 @@ def check_for_update(
     return base_res
 
 
+def _fetch_checksum_manifest(sha_url: str, raw_name: str, timeout: float) -> str:
+    """Загружает манифест контрольных сумм с жёстким общим дедлайном.
+
+    ``urllib`` timeout не ограничивает DNS и цепочку редиректов GitHub asset →
+    objects.githubusercontent.com, поэтому запрос выполняется в daemon-потоке,
+    а ожидание ограничено ``join(deadline)``. Если поток не завершился — возвращаем
+    пустую строку, чтобы вызывающий код мог использовать digest GitHub API.
+    """
+    deadline = max(0.1, min(float(timeout), CHECKSUM_FETCH_TIMEOUT_SEC))
+    result: dict[str, str] = {"text": ""}
+
+    def _worker() -> None:
+        try:
+            _, body = _http_get_text(
+                sha_url,
+                timeout=deadline,
+                accept="text/plain, application/octet-stream",
+            )
+            result["text"] = str(body or "")
+        except Exception as exc:
+            _log.warning(
+                "OTA: не удалось загрузить манифест контрольных сумм %s: %s",
+                sha_url,
+                exc,
+            )
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    worker.join(deadline)
+    if worker.is_alive():
+        _log.warning(
+            "OTA: таймаут загрузки манифеста контрольных сумм (%.1f с): %s",
+            deadline,
+            sha_url,
+        )
+        return ""
+    return result["text"]
+
+
 def _resolve_expected_sha256(asset: dict[str, Any], raw_name: str, timeout: float) -> str:
     """Возвращает ожидаемый SHA-256 ассета.
 
-    Если у ассета есть ``sha256_url`` — один запрос манифеста с таймаутом не более
-    ``CHECKSUM_FETCH_TIMEOUT_SEC`` (без ретраев). При ошибке/пустом результате
-    используется ``sha256_expected`` (digest GitHub API), если он валиден.
-    Если ``sha256_url`` нет — сетевых запросов не делаем вовсе.
+    Если ``sha256_expected`` (digest GitHub API) валиден — используем его сразу
+    без сетевого запроса. Если ``sha256_url`` нет — сетевых запросов не делаем.
+    Иначе один запрос манифеста с жёстким дедлайном не более
+    ``CHECKSUM_FETCH_TIMEOUT_SEC`` (без ретраев); при ошибке/пустом результате
+    возвращается ``fallback``.
     """
     expected_sha = str(asset.get("sha256_expected") or "").strip().lower().removeprefix("sha256:")
     fallback = expected_sha if re.fullmatch(r"[0-9a-f]{64}", expected_sha) else ""
+
+    if fallback:
+        _log.info("OTA: используется SHA-256 из digest GitHub API для %s", raw_name)
+        return fallback
 
     sha_url = str(asset.get("sha256_url") or "").strip()
     if not sha_url:
         return fallback
 
-    try:
-        _, chk_txt = _http_get_text(
-            sha_url,
-            timeout=min(float(timeout), CHECKSUM_FETCH_TIMEOUT_SEC),
-            accept="text/plain, application/octet-stream",
-        )
-        parsed = parse_sha256_manifest(chk_txt, raw_name)
-        if parsed:
-            return parsed
-    except Exception:
-        pass
+    chk_txt = _fetch_checksum_manifest(sha_url, raw_name, timeout)
+    parsed = parse_sha256_manifest(chk_txt, raw_name)
+    if parsed:
+        return parsed
     return fallback
 
 
@@ -390,6 +433,7 @@ def download_update_asset(
     expected_size = int(asset.get("size") or 0)
     total_size = expected_size
     last_emit = 0.0
+    download_started = time.monotonic()
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -401,7 +445,7 @@ def download_update_asset(
                 while True:
                     if stop_event is not None and stop_event.is_set():
                         raise InterruptedError("Загрузка обновления отменена")
-                    chunk = resp.read(65536)
+                    chunk = resp.read(DOWNLOAD_CHUNK_SIZE)
                     if not chunk:
                         break
                     out_f.write(chunk)
@@ -419,11 +463,19 @@ def download_update_asset(
         target.unlink(missing_ok=True)
         raise
 
+    _log.info(
+        "OTA: загрузка %s завершена за %.2f с, байт: %d",
+        raw_name,
+        time.monotonic() - download_started,
+        downloaded,
+    )
+
     try:
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
         if on_phase is not None:
             on_phase("preparing")
+        _log.info("OTA: начало проверки (preparing) для %s", raw_name)
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
         if expected_size > 0 and downloaded != expected_size:
@@ -431,14 +483,24 @@ def download_update_asset(
                 f"Размер скачанного файла не совпадает с релизом (ожидалось {expected_size}, получено {downloaded})"
             )
 
+        resolve_started = time.monotonic()
         expected_sha = _resolve_expected_sha256(asset, raw_name, timeout)
+        _log.info(
+            "OTA: _resolve_expected_sha256 занял %.2f с, expected_sha=%s",
+            time.monotonic() - resolve_started,
+            "да" if expected_sha else "нет",
+        )
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
         actual_sha = hasher.hexdigest().lower()
-        if expected_sha and actual_sha != expected_sha:
-            raise ValueError(
-                f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)"
-            )
+        if expected_sha:
+            if actual_sha != expected_sha:
+                raise ValueError(
+                    f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)"
+                )
+            _log.info("OTA: SHA-256 совпадает (%s…)", actual_sha[:12])
+        else:
+            _log.info("OTA: ожидаемый SHA-256 отсутствует — сравнение пропущено")
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
     except BaseException:
@@ -447,8 +509,10 @@ def download_update_asset(
         raise
 
     os.replace(part_path, target)
+    _log.info("OTA: файл переименован в %s", target)
     if on_progress is not None:
         on_progress(downloaded, total_size or downloaded, 100)
+    _log.info("OTA: финальный on_progress(100) отправлен")
     return target
 
 

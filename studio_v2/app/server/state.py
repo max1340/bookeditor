@@ -831,11 +831,15 @@ class WebBridge:
                         "progress_pct": int(pct),
                     })
 
+                prepare_started: float | None = None
+
                 def on_phase(phase_name: str):
+                    nonlocal prepare_started
                     if str(phase_name or "") != "preparing":
                         return
                     if self._update_stop_event.is_set():
                         return
+                    prepare_started = time.monotonic()
                     self._set_update_state(
                         downloading=True,
                         installing=False,
@@ -845,6 +849,11 @@ class WebBridge:
                         message="Проверяем размер, контрольную сумму SHA-256 и заголовок PE…",
                     )
                     snap = self._push_update_status(manual=False)
+                    _log.info(
+                        "OTA: статус preparing отправлен (downloaded=%s, total=%s)",
+                        int(snap.get("downloaded_bytes") or 0),
+                        int(snap.get("total_bytes") or 0),
+                    )
                     self._push_event({
                         "type": "update_progress",
                         "item_id": "ota",
@@ -876,6 +885,13 @@ class WebBridge:
                     message="Обновление скачано и проверено. Готово к установке.",
                 )
                 self._push_update_status(manual=False)
+                if prepare_started is not None:
+                    _log.info(
+                        "OTA: preparing → ready_to_install за %.2f с",
+                        time.monotonic() - prepare_started,
+                    )
+                else:
+                    _log.info("OTA: ready_to_install достигнут без фазы preparing")
             except InterruptedError:
                 self._set_update_state(
                     downloading=False,

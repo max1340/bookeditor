@@ -411,7 +411,7 @@ export function renderUpdateModal() {
       : phase === "cancelling" ? "Останавливаем загрузку"
       : "Загрузка обновления";
     $("update-stage-label").textContent = stageLabel;
-    $("update-progress-text").textContent = isError ? "—" : `${Math.round(pct)}%`;
+    $("update-progress-text").textContent = isError ? "—" : indeterminate ? "…" : `${Math.round(pct)}%`;
     $("update-progress-bar").style.width = isError ? "0%" : `${pct}%`;
     $("update-progress-bar").classList.toggle("is-indeterminate", indeterminate && !isError);
     const downloaded = formatBytes(i.downloaded_bytes);

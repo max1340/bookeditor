@@ -196,7 +196,6 @@ class OTAUpdaterTests(unittest.TestCase):
             "browser_download_url": "https://example.invalid/setup.exe",
             "size": len(payload),
             "sha256_url": "https://example.invalid/sha256sums.txt",
-            "sha256_expected": "0" * 64,
         }
         manifest = f"{digest}  {name}\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,6 +205,29 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), payload)
             get_text.assert_called_once()
             self.assertLessEqual(get_text.call_args.kwargs.get("timeout", 0), 5.0)
+
+    def test_download_uses_digest_without_network_when_present(self):
+        payload = b"update-payload-digest"
+        digest = hashlib.sha256(payload).hexdigest()
+        asset = {
+            "name": "FB2-Repair-Studio-v9.9.9-win64.zip",
+            "browser_download_url": "https://example.invalid/update.zip",
+            "size": len(payload),
+            "sha256_expected": digest,
+            "sha256_url": "https://example.invalid/sha256sums.txt",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload), \
+                mock.patch.object(
+                    updater, "_http_get_text", side_effect=AssertionError("network call")
+                ) as get_text:
+                t0 = time.perf_counter()
+                target = updater.download_update_asset(asset, Path(tmp))
+                elapsed = time.perf_counter() - t0
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.read_bytes(), payload)
+            get_text.assert_not_called()
+            self.assertLess(elapsed, 0.5)
 
     def test_download_sha_mismatch_leaves_no_file(self):
         payload = b"update-payload-123"
@@ -263,7 +285,7 @@ class OTAUpdaterTests(unittest.TestCase):
                 target = updater.download_update_asset(asset, Path(tmp))
                 elapsed = time.perf_counter() - t0
             self.assertEqual(target.read_bytes(), payload)
-            self.assertEqual(get_text.call_count, 1)
+            get_text.assert_not_called()
             self.assertLess(elapsed, 0.5)
 
         asset_no_expected = {k: v for k, v in asset.items() if k != "sha256_expected"}
@@ -275,6 +297,33 @@ class OTAUpdaterTests(unittest.TestCase):
                 target = updater.download_update_asset(asset_no_expected, Path(tmp))
             self.assertEqual(target.read_bytes(), payload)
             self.assertEqual(get_text.call_count, 1)
+
+    def test_download_manifest_hard_timeout_is_bounded(self):
+        payload = b"setup-update-payload"
+        name = "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
+        digest = hashlib.sha256(payload).hexdigest()
+        asset = {
+            "name": name,
+            "browser_download_url": "https://example.invalid/setup.exe",
+            "size": len(payload),
+            "sha256_url": "https://example.invalid/sha256sums.txt",
+        }
+        manifest = f"{digest}  {name}\n"
+
+        def slow_get_text(*_args, **_kwargs):
+            time.sleep(2.0)
+            return 200, manifest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._fake_urlopen(payload), \
+                mock.patch.object(updater, "CHECKSUM_FETCH_TIMEOUT_SEC", 0.2), \
+                mock.patch.object(updater, "_http_get_text", side_effect=slow_get_text):
+                t0 = time.perf_counter()
+                target = updater.download_update_asset(asset, Path(tmp))
+                elapsed = time.perf_counter() - t0
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertLess(elapsed, 1.0)
 
     def test_download_without_manifest_uses_digest_and_reports_preparing_phase(self):
         payload = b"update-payload-no-manifest"
@@ -621,6 +670,51 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["installer_mode"], "inno-setup")
             self.assertIn("/WAITPID=4321", result["command"])
+
+    def test_bridge_verifying_with_slow_manifest_reaches_ready_fast(self):
+        payload = b"setup-update-payload"
+        name = "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
+        digest = hashlib.sha256(payload).hexdigest()
+        manifest = f"{digest}  {name}\n"
+
+        def slow_get_text(*_args, **_kwargs):
+            time.sleep(2.0)
+            return 200, manifest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = wu.WebBridge(config_path=root / "cfg.json")
+            bridge._window = None
+            bridge._update_state["asset"] = {
+                "name": name,
+                "browser_download_url": "https://example.invalid/setup.exe",
+                "size": len(payload),
+                "sha256_url": "https://example.invalid/sha256sums.txt",
+            }
+            bridge._update_state["update_available"] = True
+            bridge._update_state["latest_version"] = "9.9.9"
+            bridge._update_state["tag_name"] = "v9.9.9"
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=root), \
+                mock.patch.object(updater, "CHECKSUM_FETCH_TIMEOUT_SEC", 0.2), \
+                mock.patch.object(updater, "_http_get_text", side_effect=slow_get_text), \
+                self._fake_urlopen(payload), \
+                mock.patch.object(updater, "apply_windows_update") as apply_mock:
+                t0 = time.perf_counter()
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+                elapsed = time.perf_counter() - t0
+                self.assertFalse(bridge._update_thread.is_alive())
+                state = bridge.get_update_state()
+                events = bridge.poll_events()
+            apply_mock.assert_not_called()
+            self.assertEqual(state["phase"], "ready_to_install")
+            self.assertTrue(state["ready_to_install"])
+            self.assertLess(elapsed, 1.5)
+            status_phases = [e.get("phase") for e in events if e.get("type") == "update_status"]
+            self.assertIn("preparing", status_phases)
+            self.assertIn("ready_to_install", status_phases)
 
     def test_bridge_download_pe32_payload_with_matching_sha256_reaches_ready(self):
         payload = self._minimal_pe_bytes(0x014C)

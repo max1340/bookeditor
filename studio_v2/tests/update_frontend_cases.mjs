@@ -249,6 +249,12 @@ assert.ok(
 // Preparing отображается как проверка SHA-256.
 assert.ok(modalBlock.includes('phase === "preparing" ? "Проверка SHA-256"'), "preparing stage label is SHA-256 check");
 
+// Indeterminate-фазы (preparing/stopping/installing) не показывают 100%.
+assert.ok(
+  modalBlock.includes('indeterminate ? "…" : `${Math.round(pct)}%`'),
+  "indeterminate phases must show ellipsis instead of 100%"
+);
+
 // Error-состояние показывает причину и позволяет повторить через primary-кнопку.
 assert.ok(modalBlock.includes('const isError = phase === "error"'), "error phase handled");
 assert.ok(modalBlock.includes('let label = "Обновить сейчас"'), "primary allows retry after error");
