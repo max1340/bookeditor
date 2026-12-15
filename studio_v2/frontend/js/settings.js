@@ -1159,7 +1159,7 @@ export function buildBookStatsFromLibraryEntry(e) {
   const pen = Number(e.pending_review_count || 0);
   const rej = Number(e.rejected_count || 0);
   const totEd = Number(e.edits_total || (acc + pen + rej));
-  const authorDisplay = e.author_display || e.book_author_display || e.author || "";
+  const authorDisplay = normalizeAuthorDisplay(e.author_display || e.book_author_display || e.author || "");
   return {
     book_title: e.title || "Книга",
     book_author: e.author || "",
@@ -1195,7 +1195,11 @@ export function getActiveBookStats() {
     const pid = String(r.providerId || "").toLowerCase();
     base = {
       book_title: (activeQ && (activeQ.book_title || activeQ.name)) || r.bookName || "Книга",
-      book_author: (activeQ && activeQ.book_author) || "",
+      book_author: (activeQ && activeQ.book_author) || r.bookAuthor || "",
+      book_author_display: normalizeAuthorDisplay(
+        (activeQ && (activeQ.book_author_display || activeQ.author_display || activeQ.book_author))
+          || r.bookAuthorDisplay || r.bookAuthor || ""
+      ),
       status: (activeQ && activeQ.status) || "done",
       elapsed_sec: Number(r.elapsedSec || 0),
       finished_at: 0,

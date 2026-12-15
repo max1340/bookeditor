@@ -3,6 +3,37 @@
 
 import { createEmptyProcTelemetry, state } from "./state.js";
 
+export const STAGE_ORDER = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"];
+
+export function resolveDoneStageStates(payload) {
+  const p = payload && typeof payload === "object" ? payload : null;
+  if (!p) return null;
+  const rawStates = p.stage_states && typeof p.stage_states === "object" ? p.stage_states : null;
+  if (rawStates && Object.keys(rawStates).length > 0) {
+    return { ...rawStates };
+  }
+  const completed = Array.isArray(p.completed_stages)
+    ? p.completed_stages.filter((s) => s != null && String(s).trim() !== "").map(String)
+    : [];
+  if (completed.length > 0) {
+    const completedSet = new Set(completed);
+    const result = {};
+    for (const sid of STAGE_ORDER) {
+      result[sid] = completedSet.has(sid) ? "done" : "skipped";
+    }
+    for (const sid of completed) {
+      if (!(sid in result)) result[sid] = "done";
+    }
+    return result;
+  }
+  if (p.status === "done") {
+    const result = {};
+    for (const sid of STAGE_ORDER) result[sid] = "done";
+    return result;
+  }
+  return null;
+}
+
 export function escapeHtml(str) {
   return String(str || "")
     .replace(/&/g, "&amp;")
@@ -192,6 +223,15 @@ export function normalizeAuthorDisplay(author) {
   if (!tokens.length) return "Без автора";
   if (tokens.every((t) => AUTHOR_PLACEHOLDER_TOKENS.has(t))) return "Без автора";
   return clean;
+}
+
+export function normalizeAuthorParts(first, last) {
+  return normalizeAuthorDisplay([first, last].filter(Boolean).join(" "));
+}
+
+export function normalizeAuthorField(value) {
+  if (normalizeAuthorDisplay(value) === "Без автора") return "";
+  return String(value).trim();
 }
 
 export function computeBookInitials(title, author, fallbackName) {

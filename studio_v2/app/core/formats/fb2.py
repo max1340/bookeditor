@@ -45,6 +45,7 @@ DEFAULT_BASE_URL = "http://127.0.0.1:1337/v1"
 
 from . import preview as pv
 from .base import BookDocument, ParagraphInfo, ValidationResult
+from ..library import normalize_author_display
 
 
 # ---------------------------------------------------------------------------
@@ -2796,8 +2797,9 @@ def render_fb2_html(root: etree._Element | None) -> str:
     meta = pv.extract_metadata(root)
     cover_url = extract_cover_data_url(root)
     author_full = " ".join(p for p in (meta["first_name"], meta["last_name"]) if p).strip()
+    author_display = normalize_author_display(author_full) if author_full else ""
 
-    if cover_url or meta["title"] or author_full or meta["annotation"]:
+    if cover_url or meta["title"] or author_display or meta["annotation"]:
         chunks.append('<header class="book-header">')
         if cover_url:
             chunks.append(f'<img class="book-cover" src="{cover_url}" alt="Обложка">')
@@ -2805,9 +2807,9 @@ def render_fb2_html(root: etree._Element | None) -> str:
         if meta["title"]:
             ds = html.escape(meta["title"][:55], quote=True)
             chunks.append(f'<h1 class="book-title" data-search="{ds}">{html.escape(meta["title"])}</h1>')
-        if author_full:
-            ds = html.escape(author_full[:55], quote=True)
-            chunks.append(f'<div class="book-author" data-search="{ds}">{html.escape(author_full)}</div>')
+        if author_display:
+            ds = html.escape(author_display[:55], quote=True)
+            chunks.append(f'<div class="book-author" data-search="{ds}">{html.escape(author_display)}</div>')
         if meta["annotation"]:
             ds = html.escape(meta["annotation"][:50], quote=True)
             chunks.append(
@@ -2849,7 +2851,7 @@ def _extract_compare_blocks(
     if meta["title"]:
         blocks.append(("h-title", meta["title"], None))
     if author_full:
-        blocks.append(("sub", author_full, None))
+        blocks.append(("sub", normalize_author_display(author_full), None))
     if meta["annotation"]:
         blocks.append(("quote", meta["annotation"], None))
 

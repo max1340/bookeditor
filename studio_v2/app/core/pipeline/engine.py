@@ -912,6 +912,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             chunk_index = done
         return {
             "completed_stages": completed_stages,
+            "enabled_stages": enabled_stages,
             "pct": round(float(pct_val), 1),
             "completed_batches": done,
             "total_batches": total,
@@ -4501,6 +4502,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             ai_metadata=bool(ai_metadata),
             ai_proofread=bool(ai_proofread),
         )
+        stats["enabled_stages"] = list(enabled_stages)
 
         def _save_prelim_checkpoint(stage_id: str) -> None:
             if stage_id not in completed_prelim_stages:

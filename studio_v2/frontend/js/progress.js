@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
-import { classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu } from "./utils.js";
+import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
 import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
@@ -98,17 +98,90 @@ export function scheduleLogsRender() {
   });
 }
 
-export function getLiveEditCounts() {
-  const edits = state.activePreview && Array.isArray(state.activePreview.edits)
-    ? state.activePreview.edits
-    : [];
+function resetPreviewEditCaches(preview) {
+  if (!preview || typeof preview !== "object") return;
+  preview._editKeySet = null;
+  preview._editKeyIndex = null;
+  preview._editCountsCache = null;
+  preview._editGroupCache = null;
+}
+
+function ensureEditKeySet(preview) {
+  if (!preview || typeof preview !== "object") return new Set();
+  if (preview._editKeySet instanceof Set) return preview._editKeySet;
+  const set = new Set();
+  const edits = Array.isArray(preview.edits) ? preview.edits : [];
+  for (const c of edits) {
+    const k = editStableKey(c);
+    if (k) set.add(k);
+  }
+  preview._editKeySet = set;
+  return set;
+}
+
+function ensureEditKeyIndex(preview) {
+  if (!preview || typeof preview !== "object") return new Map();
+  if (preview._editKeyIndex instanceof Map) return preview._editKeyIndex;
+  const map = new Map();
+  const edits = Array.isArray(preview.edits) ? preview.edits : [];
+  for (let i = 0; i < edits.length; i += 1) {
+    const k = editStableKey(edits[i]);
+    if (k && !map.has(k)) map.set(k, i);
+  }
+  preview._editKeyIndex = map;
+  return map;
+}
+
+function getPreviewEditCounts(preview) {
+  const pv = preview && typeof preview === "object" ? preview : null;
+  const edits = pv && Array.isArray(pv.edits) ? pv.edits : [];
+  const pendingSig = pv && pv.pending_review_count != null ? Number(pv.pending_review_count) : null;
+  const cache = pv && pv._editCountsCache ? pv._editCountsCache : null;
+  if (cache && cache.editsRef === edits && cache.total === edits.length && cache.pendingSig === pendingSig) {
+    return cache;
+  }
   let accepted = 0;
   let review = 0;
   for (const c of edits) {
     if (c.decision === "pending") review += 1;
     else if (c.decision !== "rejected") accepted += 1;
   }
-  return { accepted, review, total: edits.length };
+  const next = { accepted, review, total: edits.length, editsRef: edits, pendingSig };
+  if (pv) pv._editCountsCache = next;
+  return next;
+}
+
+function getPreviewGroupCounts(preview) {
+  const pv = preview && typeof preview === "object" ? preview : null;
+  const edits = pv && Array.isArray(pv.edits) ? pv.edits : [];
+  const cache = pv && pv._editGroupCache ? pv._editGroupCache : null;
+  if (cache && cache.editsRef === edits && cache.total === edits.length) {
+    return cache.entries;
+  }
+  const counts = new Map();
+  for (const c of edits) {
+    const lbl = c.group_label || KIND_LABELS[c.kind] || "Правка";
+    counts.set(lbl, (counts.get(lbl) || 0) + 1);
+  }
+  const entries = Array.from(counts.entries());
+  if (pv) pv._editGroupCache = { editsRef: edits, total: edits.length, entries };
+  return entries;
+}
+
+export function getLiveEditCounts() {
+  const t = state.procTelemetry;
+  if (state.running && t) {
+    const edits = state.activePreview && Array.isArray(state.activePreview.edits)
+      ? state.activePreview.edits
+      : [];
+    return {
+      accepted: Number(t.acceptedCount || 0),
+      review: Number(t.reviewCount || 0),
+      total: edits.length,
+    };
+  }
+  const c = getPreviewEditCounts(state.activePreview);
+  return { accepted: c.accepted, review: c.review, total: c.total };
 }
 
 export function renderProcTelemetry() {
@@ -349,12 +422,7 @@ export function renderProcLivePreview() {
   if (state.running && t && t.liveGroupCounts && Object.keys(t.liveGroupCounts).length > 0) {
     countEntries = Object.entries(t.liveGroupCounts);
   } else {
-    const counts = new Map();
-    for (const c of cards) {
-      const lbl = c.group_label || KIND_LABELS[c.kind] || "Правка";
-      counts.set(lbl, (counts.get(lbl) || 0) + 1);
-    }
-    countEntries = Array.from(counts.entries());
+    countEntries = getPreviewGroupCounts(pv);
   }
   chipsBox.innerHTML = countEntries
     .map(([lbl, cnt]) => `<span class="proc-live-chip tabular">${escapeHtml(lbl)}: <strong>${cnt}</strong></span>`)
@@ -517,9 +585,37 @@ export function resetStepper(enabledList) {
 }
 
 export function syncIdleStepper() {
-  if (!state.running) {
-    resetStepper(computeEnabledStagesFromUI());
+  if (state.running) return;
+  const activeQ = state.queue.find((x) => x && x.id === state.activeId) || null;
+  const pv = state.activePreview && typeof state.activePreview === "object" ? state.activePreview : null;
+  const doneSource = (pv && pv.status === "done")
+    ? pv
+    : (activeQ && activeQ.status === "done" ? activeQ : null);
+  if (doneSource) {
+    const merged = { ...(activeQ || {}) };
+    if (pv) {
+      for (const [k, v] of Object.entries(pv)) {
+        if (v === undefined || v === null) continue;
+        if (k === "stage_states" && (typeof v !== "object" || !Object.keys(v).length)) continue;
+        if (k === "completed_stages" && (!Array.isArray(v) || !v.length)) continue;
+        merged[k] = v;
+      }
+    }
+    merged.status = "done";
+    if (applyDoneBookStepper(merged)) return;
   }
+  resetStepper(computeEnabledStagesFromUI());
+}
+
+let _stepperBatchDepth = 0;
+
+function beginStepperBatch() {
+  _stepperBatchDepth += 1;
+}
+
+function endStepperBatch() {
+  _stepperBatchDepth = Math.max(0, _stepperBatchDepth - 1);
+  if (_stepperBatchDepth === 0) syncProcStepperList();
 }
 
 export function setStageState(stageId, st) {
@@ -539,10 +635,10 @@ export function setStageState(stageId, st) {
   } else {
     if (glyph) glyph.innerHTML = "";
   }
-  syncProcStepperList();
+  if (_stepperBatchDepth === 0) syncProcStepperList();
 }
 
-export const STAGE_ORDER = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"];
+export { STAGE_ORDER };
 
 export function editStableKey(card) {
   if (!card || typeof card !== "object") return "";
@@ -558,6 +654,37 @@ export function editStableKey(card) {
     ? card.span_after
     : (card.after != null ? card.after : "");
   return `${pIdx}|${String(spanBefore)}=>${String(spanAfter)}`;
+}
+
+export function applyDoneBookStepper(payload) {
+  if (typeof document === "undefined") return false;
+  const states = resolveDoneStageStates(payload);
+  if (!states) return false;
+  const pills = Array.from(document.querySelectorAll("#stepper .step-pill"));
+  if (!pills.length) {
+    syncProcStepperList();
+    return true;
+  }
+  for (const pill of pills) {
+    const sid = String(pill.dataset.stage || "");
+    const st = states[sid];
+    pill.classList.remove("is-active", "is-done", "is-skipped");
+    const glyph = pill.querySelector(".step-glyph");
+    if (st === "done") {
+      pill.classList.add("is-done");
+      if (glyph) glyph.innerHTML = SVG_CHECK_XS;
+    } else if (st === "skipped") {
+      pill.classList.add("is-skipped");
+      if (glyph) glyph.innerHTML = "";
+    } else if (st === "active") {
+      pill.classList.add("is-active");
+      if (glyph) glyph.innerHTML = "";
+    } else if (glyph) {
+      glyph.innerHTML = "";
+    }
+  }
+  syncProcStepperList();
+  return true;
 }
 
 export function applyCompletedStages(completedStages, options = {}) {
@@ -753,24 +880,29 @@ function recomputeEditCountersFromPreview(t) {
   if (edits.length && !t.lastEdit) t.lastEdit = edits[edits.length - 1];
 }
 
-function mergeEditsIntoActivePreview(itemId, incomingEdits) {
+function mergeEditsIntoActivePreview(itemId, incomingEdits, options = {}) {
   if (!Array.isArray(incomingEdits)) return { changed: false, editsCount: 0 };
   const targetId = itemId || (state.activePreview && state.activePreview.id) || state.activeId;
   if (!targetId) return { changed: false, editsCount: 0 };
   if (incomingEdits.length === 0 && (!state.activePreview || state.activePreview.id !== targetId)) {
     return { changed: false, editsCount: 0 };
   }
+  let freshPreview = false;
   if (!state.activePreview || state.activePreview.id !== targetId) {
     state.activePreview = { ok: true, id: targetId, edits: [], metadata: {} };
+    freshPreview = true;
   } else if (!Array.isArray(state.activePreview.edits)) {
     state.activePreview.edits = [];
+    resetPreviewEditCaches(state.activePreview);
+    freshPreview = true;
   }
-  const edits = state.activePreview.edits;
-  const keyToIdx = new Map();
-  edits.forEach((c, i) => {
-    const k = editStableKey(c);
-    if (k && !keyToIdx.has(k)) keyToIdx.set(k, i);
-  });
+  const preview = state.activePreview;
+  const edits = preview.edits;
+  const keyToIdx = ensureEditKeyIndex(preview);
+  const keySet = ensureEditKeySet(preview);
+  const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
+  if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
+  const fullRecompute = options.fullRecompute === true || freshPreview;
   let changed = false;
   for (const raw of incomingEdits) {
     if (!raw || typeof raw !== "object") continue;
@@ -779,6 +911,7 @@ function mergeEditsIntoActivePreview(itemId, incomingEdits) {
     if (keyToIdx.has(key)) {
       const existing = edits[keyToIdx.get(key)];
       if (existing && typeof existing === "object") {
+        const oldLabel = existing.group_label || KIND_LABELS[existing.kind] || "Правка";
         let updated = false;
         for (const [k, v] of Object.entries(raw)) {
           if (k === "decision" || k === "id") continue;
@@ -788,17 +921,39 @@ function mergeEditsIntoActivePreview(itemId, incomingEdits) {
             updated = true;
           }
         }
-        if (updated) changed = true;
+        if (updated) {
+          changed = true;
+          if (!fullRecompute) {
+            const newLabel = existing.group_label || KIND_LABELS[existing.kind] || "Правка";
+            if (newLabel !== oldLabel) {
+              const prevCnt = Number(t.liveGroupCounts[oldLabel] || 0);
+              if (prevCnt <= 1) delete t.liveGroupCounts[oldLabel];
+              else t.liveGroupCounts[oldLabel] = prevCnt - 1;
+              t.liveGroupCounts[newLabel] = Number(t.liveGroupCounts[newLabel] || 0) + 1;
+            }
+          }
+        }
       }
     } else {
       edits.push(raw);
       keyToIdx.set(key, edits.length - 1);
+      keySet.add(key);
       changed = true;
+      if (!fullRecompute) {
+        if (raw.decision === "pending") t.reviewCount = Number(t.reviewCount || 0) + 1;
+        else if (raw.decision !== "rejected") t.acceptedCount = Number(t.acceptedCount || 0) + 1;
+        const lbl = raw.group_label || KIND_LABELS[raw.kind] || "Правка";
+        t.liveGroupCounts[lbl] = Number(t.liveGroupCounts[lbl] || 0) + 1;
+      }
     }
   }
-  const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
-  if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
-  if (incomingEdits.length > 0) recomputeEditCountersFromPreview(t);
+  if (fullRecompute) {
+    recomputeEditCountersFromPreview(t);
+  } else if (edits.length && !t.lastEdit) {
+    t.lastEdit = edits[edits.length - 1];
+  }
+  preview._editCountsCache = null;
+  preview._editGroupCache = null;
   if ($("proc-live-badge")) $("proc-live-badge").textContent = String(edits.length);
   if (state.procView === "live") {
     if (typeof requestAnimationFrame === "function") scheduleLivePreviewRender();
@@ -840,7 +995,7 @@ export function restoreResumePayload(payload, options = {}) {
     activeStage = applyCompletedStages(completedStages, {
       stageStates: stageStates || undefined,
       currentStage: options.currentStage || p.current_stage || "",
-      enabledStages: options.enabledStages || options.enabled_stages || undefined,
+      enabledStages: options.enabledStages || options.enabled_stages || p.enabled_stages || p.enabledStages || undefined,
     });
   }
 
@@ -905,7 +1060,7 @@ export function restoreResumePayload(payload, options = {}) {
 
   let editsChanged = false;
   if (!options.skipEdits && Array.isArray(p.edits)) {
-    const merged = mergeEditsIntoActivePreview(itemId, p.edits);
+    const merged = mergeEditsIntoActivePreview(itemId, p.edits, { fullRecompute: true });
     editsChanged = Boolean(merged && merged.changed);
   } else if (!options.skipEdits && itemId && state.activePreview && state.activePreview.id === itemId) {
     const count = Array.isArray(state.activePreview.edits) ? state.activePreview.edits.length : 0;
@@ -960,6 +1115,10 @@ export function restoreResumePayload(payload, options = {}) {
 
 export function syncResumePreviewDisplay(preview, itemId) {
   if (!preview || typeof preview !== "object") return false;
+  if (preview.status === "done") {
+    applyDoneBookStepper(preview);
+    return true;
+  }
   const hasResume = preview.resumed === true
     || (Array.isArray(preview.completed_stages) && preview.completed_stages.length > 0)
     || Number(preview.resume_pct || 0) > 0;
@@ -970,6 +1129,18 @@ export function syncResumePreviewDisplay(preview, itemId) {
     { itemId: id, skipEdits: true, resetPhrase: true }
   );
   return true;
+}
+
+export function syncPreviewStepper(pv, itemId) {
+  if (!pv || typeof pv !== "object") return false;
+  if (pv.status === "done") {
+    return applyDoneBookStepper(pv);
+  }
+  const hasResume = pv.resumed === true
+    || (Array.isArray(pv.completed_stages) && pv.completed_stages.length > 0)
+    || Number(pv.resume_pct || 0) > 0;
+  if (!hasResume) return false;
+  return syncResumePreviewDisplay(pv, itemId);
 }
 
 export function updateCounters(t) {
@@ -1222,7 +1393,10 @@ export async function pollEvents() {
           if ($("edits-feed")) $("edits-feed").innerHTML = "";
         }
       }
-      if (!Array.isArray(previewObj.edits)) previewObj.edits = [];
+      if (!Array.isArray(previewObj.edits)) {
+        previewObj.edits = [];
+        resetPreviewEditCaches(previewObj);
+      }
       state.runPreview = previewObj;
       if (viewRun) state.activePreview = previewObj;
       needQueueRender = true;
@@ -1233,7 +1407,7 @@ export async function pollEvents() {
       $("tel-title").textContent = `${it.book_title || it.name} · В работе`;
       $("proc-cover").innerHTML = renderCoverTileHtml(it);
       $("proc-book-title").textContent = it.book_title || it.name;
-      $("proc-book-author").textContent = it.book_author_display || it.author_display || normalizeAuthorDisplay(it.book_author);
+      $("proc-book-author").textContent = normalizeAuthorDisplay(it.book_author_display || it.author_display || normalizeAuthorDisplay(it.book_author));
       if (resume) {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
@@ -1284,6 +1458,7 @@ export async function pollEvents() {
         $("proc-human-phrase").textContent = "Подготовка · 0%";
         renderProcTelemetry();
         previewObj.edits = [];
+        resetPreviewEditCaches(previewObj);
         state.runPreview = previewObj;
         if (viewRun) {
           state.activePreview = previewObj;
@@ -1488,11 +1663,25 @@ export async function pollEvents() {
         if (!state.runPreview || state.runPreview.id !== ev.item_id) {
           state.runPreview = { ok: true, id: ev.item_id, edits: [], metadata: {} };
         }
-        if (!Array.isArray(state.runPreview.edits)) state.runPreview.edits = [];
+        if (!Array.isArray(state.runPreview.edits)) {
+          state.runPreview.edits = [];
+          resetPreviewEditCaches(state.runPreview);
+        }
         if (card) {
           const key = editStableKey(card);
-          isDuplicate = Boolean(key) && state.runPreview.edits.some((c) => editStableKey(c) === key);
-          if (!isDuplicate) state.runPreview.edits.push(card);
+          const keySet = ensureEditKeySet(state.runPreview);
+          isDuplicate = Boolean(key) && keySet.has(key);
+          if (!isDuplicate) {
+            state.runPreview.edits.push(card);
+            if (key) {
+              keySet.add(key);
+              if (state.runPreview._editKeyIndex instanceof Map) {
+                state.runPreview._editKeyIndex.set(key, state.runPreview.edits.length - 1);
+              }
+            }
+            state.runPreview._editCountsCache = null;
+            state.runPreview._editGroupCache = null;
+          }
         }
         if (state.activeId === runId && !state.libraryOpen) {
           state.activePreview = state.runPreview;
@@ -1651,10 +1840,15 @@ export async function pollEvents() {
         needQueueRender = true;
       }
       if (!ev.stopped) {
-        document.querySelectorAll("#stepper .step-pill.is-active").forEach((pill) => {
-          if (pill.dataset.stage) setStageState(pill.dataset.stage, "done");
-        });
-        setStageState("save", "done");
+        beginStepperBatch();
+        try {
+          document.querySelectorAll("#stepper .step-pill.is-active").forEach((pill) => {
+            if (pill.dataset.stage) setStageState(pill.dataset.stage, "done");
+          });
+          setStageState("save", "done");
+        } finally {
+          endStepperBatch();
+        }
         const runId = state.runItemId || state.activeId;
         const aq = state.queue.find((x) => x.id === runId) || state.queue.find((x) => x.id === state.activeId) || state.queue[0];
         const runPv = state.runPreview || state.activePreview;
@@ -1666,6 +1860,8 @@ export async function pollEvents() {
           elapsedSec: Number(ev.elapsed_sec || 0),
           aiUsage: ev.ai_usage || (state.procTelemetry && state.procTelemetry.usage) || null,
           bookName: aq ? (aq.book_title || aq.name) : "Книга",
+          bookAuthorDisplay: aq ? (aq.book_author_display || aq.author_display || aq.book_author || "") : "",
+          bookAuthor: aq ? (aq.book_author || "") : "",
           editsTotal: runPv ? (runPv.edits || []).length : 0,
           itemId: aq ? aq.id : runId,
         };

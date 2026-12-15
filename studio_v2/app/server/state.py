@@ -73,6 +73,12 @@ def canonical_stage_order(stages) -> list[str]:
 STUDIO_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = Path(__file__).resolve().parents[3]
 
+# Отложенные gzip-сессии библиотеки: entry_id -> item. Позволяет другому
+# экземпляру WebBridge (перезапуск/переоткрытие) сбросить актуальную сессию
+# на диск до чтения, не теряя отложенную запись.
+_PENDING_SESSION_FLUSH: dict[str, dict] = {}
+_PENDING_SESSION_LOCK = threading.Lock()
+
 
 class WebBridge:
     """JSON-API для WebView2-интерфейса. Не зависит от окна — тестируется напрямую."""
@@ -1234,10 +1240,50 @@ class WebBridge:
     # -- очередь файлов и импорт --------------------------------------------
 
     @staticmethod
+    def _edit_decision_counts(edits) -> dict:
+        """Один проход по карточкам правок: total/accepted/pending/rejected."""
+        edits_list = edits or []
+        accepted = pending = rejected = 0
+        for c in edits_list:
+            d = c.get("decision") or "accepted"
+            if d == "pending":
+                pending += 1
+            elif d == "rejected":
+                rejected += 1
+            else:
+                accepted += 1
+        return {
+            "total": len(edits_list),
+            "accepted": accepted,
+            "pending": pending,
+            "rejected": rejected,
+        }
+
+    @staticmethod
+    def _bump_edits_version(item: dict) -> None:
+        """Инвалидирует кэш счётчиков решений после изменения edits/решений."""
+        item["_edits_version"] = int(item.get("_edits_version") or 0) + 1
+        item.pop("_decision_counts_cache", None)
+
+    @staticmethod
+    def _get_decision_counts(item: dict) -> dict:
+        """O(1) счётчики решений с кэшем по ссылке/длине/версии списка edits."""
+        edits_list = item.get("edits") or []
+        version = int(item.get("_edits_version") or 0)
+        cached = item.get("_decision_counts_cache")
+        if isinstance(cached, tuple) and len(cached) == 4:
+            c_list, c_len, c_ver, c_counts = cached
+            if c_list is edits_list and c_len == len(edits_list) and c_ver == version:
+                return c_counts
+        counts = WebBridge._edit_decision_counts(edits_list)
+        item["_decision_counts_cache"] = (edits_list, len(edits_list), version, counts)
+        return counts
+
+    @staticmethod
     def _build_book_stats_summary(item: dict) -> dict | None:
         st = item.get("stats") or {}
         ai_u = st.get("ai_usage") or item.get("ai_usage")
-        edits_list = list(item.get("edits") or [])
+        edits_list = item.get("edits") or []
         if not st and not ai_u and not edits_list and item.get("status") not in ("done", "stopped", "error"):
             return None
 
@@ -1257,9 +1303,10 @@ class WebBridge:
             pid = ""
             p_label = "Без ИИ (базовая очистка)"
 
-        accepted_cnt = sum(1 for c in edits_list if c.get("decision", "accepted") == "accepted")
-        pending_cnt = sum(1 for c in edits_list if c.get("decision") == "pending")
-        rejected_cnt = sum(1 for c in edits_list if c.get("decision") == "rejected")
+        counts = WebBridge._get_decision_counts(item)
+        accepted_cnt = counts["accepted"]
+        pending_cnt = counts["pending"]
+        rejected_cnt = counts["rejected"]
         totals_clean = {
             k: int(st.get(k, 0) or 0)
             for k in (
@@ -1347,7 +1394,7 @@ class WebBridge:
             + st.get("text_corrected", 0)
             + st.get("typography_fixed", 0)
         )
-        pending_rev = sum(1 for c in edits_list if c.get("decision") == "pending")
+        pending_rev = WebBridge._get_decision_counts(it)["pending"]
         ckpt_info = bc.get_proofread_checkpoint_info(Path(it["path"]))
         ckpt_pct = WebBridge._normalize_pct_value(ckpt_info.get("pct")) if ckpt_info else None
         item_pct = WebBridge._unified_item_pct(it, ckpt_info)
@@ -1374,6 +1421,8 @@ class WebBridge:
             "pending_review_count": pending_rev,
             "resumed": bool(it.get("resumed")),
             "completed_stages": list(it.get("completed_stages") or []),
+            "stage_states": dict(it.get("stage_states") or {}),
+            "enabled_stages": list(it.get("enabled_stages") or []),
             "resume_pct": it.get("resume_pct"),
             "current_batch": it.get("current_batch"),
             "cover_url": it.get("cover_url") or "",
@@ -1530,6 +1579,7 @@ class WebBridge:
         return {
             "resumed": bool(ev.get("resumed", True)),
             "completed_stages": stages,
+            "enabled_stages": [str(s) for s in (ev.get("enabled_stages") or []) if str(s)],
             "pct": round(pct_val, 1),
             "completed_batches": _to_int(ev.get("completed_batches")),
             "total_batches": _to_int(ev.get("total_batches")),
@@ -1664,6 +1714,8 @@ class WebBridge:
             "encoding": item["encoding"],
             "resumed": bool(item.get("resumed")),
             "completed_stages": list(item.get("completed_stages") or []),
+            "stage_states": dict(item.get("stage_states") or {}),
+            "enabled_stages": list(item.get("enabled_stages") or []),
             "resume_pct": item.get("resume_pct"),
             "checkpoint_pct": item_pct,
             "item_pct": item_pct,
@@ -2102,6 +2154,7 @@ class WebBridge:
 
             if changed_xml:
                 self._commit_root_to_item(item, root)
+            self._bump_edits_version(item)
             item["_xml_dirty_decisions"] = False
             return changed_xml
 
@@ -2113,28 +2166,17 @@ class WebBridge:
         prev_decisions: dict[str, str],
         skipped_non_revertible: int = 0,
     ) -> dict:
-        edits_list = item.get("edits") or []
-        acc_cnt = 0
-        pen_cnt = 0
-        rej_cnt = 0
-        for c in edits_list:
-            d = c.get("decision") or "accepted"
-            if d == "pending":
-                pen_cnt += 1
-            elif d == "rejected":
-                rej_cnt += 1
-            else:
-                acc_cnt += 1
+        counts = WebBridge._get_decision_counts(item)
         return {
             "ok": True,
             "updated": updated,
             "skipped_non_revertible": skipped_non_revertible,
             "prev_decisions": prev_decisions,
             "counts": {
-                "total": len(edits_list),
-                "accepted": acc_cnt,
-                "pending": pen_cnt,
-                "rejected": rej_cnt,
+                "total": counts["total"],
+                "accepted": counts["accepted"],
+                "pending": counts["pending"],
+                "rejected": counts["rejected"],
             },
             "xml_dirty": bool(item.get("_xml_dirty_decisions")),
         }
@@ -2174,6 +2216,8 @@ class WebBridge:
                 updated += 1
                 if is_rev:
                     item["_xml_dirty_decisions"] = True
+            if updated:
+                self._bump_edits_version(item)
             res = self._batch_decision_summary(
                 item,
                 updated=updated,
@@ -2183,7 +2227,8 @@ class WebBridge:
 
         if updated:
             self._mark_unsaved(item)
-            lib_list = self._sync_library_if_tracked(item)
+            # Индекс библиотеки (счётчики) обновляем синхронно, тяжёлую gzip-сессию — отложенно.
+            lib_list = self._sync_library_index_if_tracked(item)
             if lib_list is not None:
                 res["library"] = lib_list
             self._schedule_lib_sync(item)
@@ -2282,11 +2327,13 @@ class WebBridge:
                     updated += 1
                     if c.get("revertible") and c.get("p_idx") is not None:
                         item["_xml_dirty_decisions"] = True
+            if updated:
+                self._bump_edits_version(item)
             res = self._batch_decision_summary(item, updated=updated, prev_decisions={})
 
         if updated:
             self._mark_unsaved(item)
-            lib_list = self._sync_library_if_tracked(item)
+            lib_list = self._sync_library_index_if_tracked(item)
             if lib_list is not None:
                 res["library"] = lib_list
             self._schedule_lib_sync(item)
@@ -2308,8 +2355,14 @@ class WebBridge:
                 out["library"] = lib_list
         return out
 
-    def set_edit_decision(self, item_id: str, edit_id: str, decision: str) -> dict:
-        """Принимает (accepted), отклоняет (rejected) или возвращает (pending) отдельную правку в FB2 XML."""
+    def set_edit_decision(
+        self, item_id: str, edit_id: str, decision: str, *, light: bool = False
+    ) -> dict:
+        """Принимает (accepted), отклоняет (rejected) или возвращает (pending) отдельную правку в FB2 XML.
+
+        ``light=True`` пропускает сборку preview (для быстрых одиночных кликов); по умолчанию
+        контракт с ``preview`` сохраняется.
+        """
         blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
         if blocked:
             return blocked
@@ -2338,7 +2391,15 @@ class WebBridge:
                 }
             card["decision"] = dec
             item.setdefault("_applied_decisions", {})[card["id"]] = dec
-            return {"ok": True, "card": dict(card), "preview": self._build_preview_payload(item)}
+            self._bump_edits_version(item)
+            out = {"ok": True, "card": dict(card)}
+            if not light:
+                out["preview"] = self._build_preview_payload(item)
+            lib_list = self._sync_library_index_if_tracked(item)
+            if lib_list is not None:
+                out["library"] = lib_list
+            self._schedule_lib_sync(item)
+            return out
 
         self._ensure_item_loaded(item)
         full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
@@ -2356,11 +2417,14 @@ class WebBridge:
         item.setdefault("_applied_decisions", {})[card["id"]] = dec
         if xml_changed:
             self._commit_root_to_item(item, root)
-        res_pv = self._build_preview_payload(item)
-        lib_list = self._sync_library_if_tracked(item)
-        out = {"ok": True, "card": dict(card), "preview": res_pv}
+        self._bump_edits_version(item)
+        out = {"ok": True, "card": dict(card)}
+        if not light:
+            out["preview"] = self._build_preview_payload(item)
+        lib_list = self._sync_library_index_if_tracked(item)
         if lib_list is not None:
             out["library"] = lib_list
+        self._schedule_lib_sync(item)
         return out
 
     def set_edits_decision_bulk(self, item_id: str, edit_ids: list[str] | None, decision: str) -> dict:
@@ -2420,8 +2484,11 @@ class WebBridge:
 
         if updated_cnt > 0:
             self._mark_unsaved(item)
+            self._bump_edits_version(item)
         res_pv = self._build_preview_payload(item)
-        lib_list = self._sync_library_if_tracked(item)
+        lib_list = self._sync_library_index_if_tracked(item)
+        if updated_cnt > 0:
+            self._schedule_lib_sync(item)
         out = {
             "ok": True,
             "updated": updated_cnt,
@@ -2484,7 +2551,9 @@ class WebBridge:
 
         return NativeBridge.open_path_in_explorer(target, select_file=select_file)
 
-    def _save_item_to_library(self, item: dict, *, model: str = "", save_mode: str = "") -> dict | None:
+    def _save_item_to_library(
+        self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True
+    ) -> dict | None:
         src_s = str(item.get("path") or "")
         if not src_s:
             return None
@@ -2499,10 +2568,11 @@ class WebBridge:
         saved_current = bool(file_saved and not unsaved)
         bak_path = str(st.get("backup_path") or item.get("backup_path") or "")
         book_dir = str(st.get("book_dir") or item.get("book_dir") or (Path(out_path).parent if out_path else ""))
-        edits_list = list(item.get("edits") or [])
-        accepted_cnt = sum(1 for c in edits_list if c.get("decision", "accepted") == "accepted")
-        pending_cnt = sum(1 for c in edits_list if c.get("decision") == "pending")
-        rejected_cnt = sum(1 for c in edits_list if c.get("decision") == "rejected")
+        edits_list = item.get("edits") or []
+        counts = WebBridge._get_decision_counts(item)
+        accepted_cnt = counts["accepted"]
+        pending_cnt = counts["pending"]
+        rejected_cnt = counts["rejected"]
 
         size_bytes = int(item.get("size_bytes") or 0)
         if out_path and Path(out_path).is_file():
@@ -2563,6 +2633,9 @@ class WebBridge:
             "finished_at": float(summary.get("finished_at") or time.time()),
             "ai_usage": summary.get("ai_usage") or st.get("ai_usage") or item.get("ai_usage"),
             "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
+            "completed_stages": list(item.get("completed_stages") or []),
+            "stage_states": dict(item.get("stage_states") or {}),
+            "enabled_stages": list(item.get("enabled_stages") or []),
             "edits_total": len(edits_list),
             "accepted_count": accepted_cnt,
             "pending_review_count": pending_cnt,
@@ -2570,25 +2643,59 @@ class WebBridge:
             "totals": totals_clean,
             "updated_at": time.time(),
         }
-        session_payload = {
-            "edits": edits_list,
-            "baseline_editor_xml": str(item.get("baseline_editor_xml") or ""),
-            "editor_xml": str(item.get("editor_xml") or ""),
-            "stats": {
-                k: v for k, v in st.items()
-                if k not in ("original_xml", "result_xml", "preview_lines")
-            },
-            "book_proper_nouns": list(item.get("book_proper_nouns") or []),
-            "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
-            "log_entries": list(item.get("log_entries") or [])[-200:],
-        }
-        return self._library.upsert_entry(entry, session_payload=session_payload)
+        session_payload = None
+        if write_session:
+            session_payload = {
+                "edits": edits_list,
+                "baseline_editor_xml": str(item.get("baseline_editor_xml") or ""),
+                "editor_xml": str(item.get("editor_xml") or ""),
+                "stats": {
+                    k: v for k, v in st.items()
+                    if k not in ("original_xml", "result_xml", "preview_lines")
+                },
+                "book_proper_nouns": list(item.get("book_proper_nouns") or []),
+                "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
+                "completed_stages": list(item.get("completed_stages") or []),
+                "stage_states": dict(item.get("stage_states") or {}),
+                "enabled_stages": list(item.get("enabled_stages") or []),
+                "log_entries": list(item.get("log_entries") or [])[-200:],
+            }
+        result = self._library.upsert_entry(entry, session_payload=session_payload)
+        if write_session:
+            with _PENDING_SESSION_LOCK:
+                _PENDING_SESSION_FLUSH.pop(entry_id, None)
+        return result
 
-    def _sync_library_if_tracked(self, item: dict) -> list[dict] | None:
+    def _sync_library_if_tracked(self, item: dict, *, write_session: bool = True) -> list[dict] | None:
         if not (item.get("library_id") or item.get("status") in ("done", "stopped")):
             return None
-        self._save_item_to_library(item)
+        self._save_item_to_library(item, write_session=write_session)
         return self._list_library()
+
+    def _sync_library_index_if_tracked(self, item: dict) -> list[dict] | None:
+        """Синхронно обновляет только запись индекса (счётчики), без gzip-записи сессии."""
+        res = self._sync_library_if_tracked(item, write_session=False)
+        if res is not None:
+            eid = str(item.get("library_id") or "")
+            if eid:
+                with _PENDING_SESSION_LOCK:
+                    _PENDING_SESSION_FLUSH[eid] = item
+        return res
+
+    def _flush_pending_session(self, entry_id: str) -> None:
+        """Сбрасывает отложенную gzip-сессию книги перед чтением с диска."""
+        eid = str(entry_id or "")
+        if not eid:
+            return
+        with _PENDING_SESSION_LOCK:
+            item = _PENDING_SESSION_FLUSH.pop(eid, None)
+        if item is None:
+            return
+        try:
+            self._materialize_pending_xml_decisions(item)
+            self._save_item_to_library(item, write_session=True)
+        except Exception:
+            pass
 
     def get_library(self) -> dict:
         return {"ok": True, "library": self._list_library(), "library_dir": self._settings.get("library_dir", "")}
@@ -2700,6 +2807,7 @@ class WebBridge:
         if load_p is None:
             return {"ok": False, "message": "Файлы этой книги удалены или перемещены на диске"}
 
+        self._flush_pending_session(entry_id)
         sess = self._library.load_session(entry_id) or {}
         full_xml, enc = FB2Document.load(load_p).xml_with_encoding()
         disk_stripped, bin_map = pv.strip_binaries_for_editor(full_xml)
@@ -2816,6 +2924,15 @@ class WebBridge:
             "elapsed_sec": float(sess_stats.get("elapsed_sec") or 0.0),
             "finished_at": float(sess_stats.get("finished_at") or 0.0),
             "ai_usage": sess_stats.get("ai_usage"),
+            "completed_stages": list(
+                sess.get("completed_stages") or entry.get("completed_stages") or []
+            ),
+            "stage_states": dict(
+                sess.get("stage_states") or entry.get("stage_states") or {}
+            ),
+            "enabled_stages": list(
+                sess.get("enabled_stages") or entry.get("enabled_stages") or []
+            ),
             "edits": list(sess.get("edits") or []),
             "_applied_decisions": {
                 str(c.get("id")): str(c.get("decision") or "accepted")
@@ -2862,6 +2979,8 @@ class WebBridge:
                 "ok": False,
                 "message": "Нельзя убрать книгу из библиотеки, пока она обрабатывается",
             }
+        with _PENDING_SESSION_LOCK:
+            _PENDING_SESSION_FLUSH.pop(str(entry_id or ""), None)
         removed = self._library.remove_entry(entry_id)
         for it in self._items_by_id.values():
             if it.get("library_id") == entry_id:
@@ -3402,6 +3521,8 @@ class WebBridge:
             it["resume_info"] = None
             it["resume_pct"] = None
             it["current_batch"] = None
+            it["stage_states"] = {}
+            it["enabled_stages"] = []
             it.pop("_pending_resume_fields", None)
             it["_pushed_edit_keys"] = set()
             if keep_resume_state:
@@ -3417,6 +3538,7 @@ class WebBridge:
                 it["last_pct"] = 0
                 it["overall_pct"] = 0.0
                 it["edits"] = []
+                self._bump_edits_version(it)
                 it["_applied_decisions"] = {}
                 it["_xml_dirty_decisions"] = False
                 it["completed_stages"] = []
@@ -3510,6 +3632,17 @@ class WebBridge:
                         it["resume_info"] = info
                         it["resumed"] = bool(info.get("resumed"))
                         it["completed_stages"] = list(completed_ordered)
+                        resume_stage_states = {
+                            str(s): "done" for s in completed_ordered
+                        }
+                        resume_enabled = info.get("enabled_stages") or []
+                        if resume_enabled:
+                            enabled_ordered = canonical_stage_order(resume_enabled)
+                            it["enabled_stages"] = list(enabled_ordered)
+                            for s in CANONICAL_STAGE_ORDER:
+                                if s not in enabled_ordered and s not in resume_stage_states:
+                                    resume_stage_states[s] = "skipped"
+                        it["stage_states"] = resume_stage_states
                         it["completed_batches"] = info.get("completed_batches", 0)
                         it["total_batches"] = info.get("total_batches", 0)
                         it["current_batch"] = info.get("current_batch")
@@ -3542,6 +3675,7 @@ class WebBridge:
                                 edits_list.append(card)
                                 keys_map[key] = len(edits_list) - 1
                                 it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
+                                self._bump_edits_version(it)
                             if key in pushed_keys:
                                 continue
                             pushed_keys.add(key)
@@ -3550,9 +3684,7 @@ class WebBridge:
                             "item_id": it["id"],
                             "resumed": True,
                             "completed_stages": list(completed_ordered),
-                            "stage_states": {
-                                str(s): "done" for s in completed_ordered
-                            },
+                            "stage_states": dict(resume_stage_states),
                             "completed_batches": info.get("completed_batches", 0),
                             "total_batches": info.get("total_batches", 0),
                             "current_batch": info.get("current_batch"),
@@ -3561,9 +3693,7 @@ class WebBridge:
                             "resume_pct": info.get("pct", 0.0),
                             "edits": [dict(c) for c in edits_list],
                             "edits_count": len(edits_list),
-                            "pending_review_count": sum(
-                                1 for c in edits_list if c.get("decision") == "pending"
-                            ),
+                            "pending_review_count": WebBridge._get_decision_counts(it)["pending"],
                             "usage": dict(usage) if isinstance(usage, dict) else {},
                             "cost_usd": info.get("cost_usd"),
                             "auto_dictionary": list(info.get("auto_dictionary") or []),
@@ -3575,6 +3705,8 @@ class WebBridge:
                     if etype == "stage":
                         sid = str(ev.get("stage_id") or "")
                         st_state = str(ev.get("state") or "")
+                        if sid and st_state in ("active", "done", "skipped"):
+                            it.setdefault("stage_states", {})[sid] = st_state
                         if sid and st_state == "done":
                             it["completed_stages"] = canonical_stage_order(
                                 list(it.get("completed_stages") or []) + [sid]
@@ -3617,6 +3749,7 @@ class WebBridge:
                             edits_list.append(card)
                             keys_map[key] = len(edits_list) - 1
                             it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
+                            self._bump_edits_version(it)
                         if key in pushed_keys:
                             return
                         pushed_keys.add(key)
@@ -3660,7 +3793,7 @@ class WebBridge:
                             "type": "stats",
                             "item_id": it["id"],
                             "status": it["status"],
-                            "pending_review_count": sum(1 for c in it["edits"] if c.get("decision") == "pending"),
+                            "pending_review_count": WebBridge._get_decision_counts(it)["pending"],
                             "totals": live_totals,
                             "item_stats": item_stats,
                         })

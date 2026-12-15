@@ -2,9 +2,9 @@
 "use strict";
 
 import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHECK_XS, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
-import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, ruPlural } from "./utils.js";
+import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
 import { api } from "./api.js";
-import { cancelScheduledRenders, renderCoverTileHtml, syncRunControls, trimLogBuffers } from "./progress.js";
+import { cancelScheduledRenders, renderCoverTileHtml, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
 import { refreshLibraryQuiet, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
@@ -219,6 +219,7 @@ export function clearPreview(isLoading = false) {
   $("book-change-counter").textContent = "Правок: 0";
   if ($("meta-summary-line")) $("meta-summary-line").textContent = "О книге";
   state.activeChangePos = -1;
+  invalidateChangeRowsCache();
   $("xml-editor").value = "";
   $("xml-highlight").innerHTML = "";
   $("xml-gutter").textContent = "1";
@@ -254,10 +255,14 @@ export const KIND_LABELS = {
 export function updateEditFilterCounts(cards) {
   const list = cards || [];
   const counts = { all: list.length, review: 0 };
+  let acceptAllN = 0;
+  let unacceptedConf = 0;
   for (const c of list) {
     const k = c.kind || "edit";
     counts[k] = (counts[k] || 0) + 1;
     if (c.decision === "pending") counts.review += 1;
+    if (c.decision !== "accepted" && c.revertible !== false) acceptAllN += 1;
+    if (c.confidence === "confident" && c.decision !== "accepted" && c.revertible !== false) unacceptedConf += 1;
   }
   const revPill = $("pill-filter-review");
   if (revPill) {
@@ -272,10 +277,9 @@ export function updateEditFilterCounts(cards) {
     if (badge) badge.textContent = String(cnt);
     pill.classList.toggle("is-zero", kind !== "all" && kind !== "review" && cnt === 0);
   });
-  updateAcceptAllButton(list);
+  updateAcceptAllButton(list, acceptAllN);
   const accConfBtn = $("btn-accept-confident");
   if (accConfBtn) {
-    const unacceptedConf = list.filter((c) => c.confidence === "confident" && c.decision !== "accepted" && c.revertible !== false).length;
     const hasPendingRev = counts.review > 0;
     accConfBtn.classList.toggle("hidden", !unacceptedConf && !hasPendingRev);
     accConfBtn.disabled = unacceptedConf === 0;
@@ -304,6 +308,42 @@ function recomputePreviewPending(pv) {
   return n;
 }
 
+function updateQueueCardReviewCount(it, pending) {
+  const list = $("queue-list");
+  if (!list) return false;
+  let card = null;
+  for (const c of list.querySelectorAll(".q-card")) {
+    if (c.dataset && c.dataset.id === it.id) { card = c; break; }
+  }
+  if (!card) return false;
+  const statusEl = card.querySelector(".q-status");
+  if (!statusEl) return false;
+  const doneRev = it.status === "done" ? pending : 0;
+  const stCls = it.status === "running" ? "is-running"
+    : it.status === "done" ? (doneRev > 0 ? "is-review" : "is-done")
+    : it.status === "error" ? "is-error"
+    : (it.status === "stopped" || it.has_checkpoint) ? "is-stopped" : "";
+  statusEl.className = `q-status ${stCls}`.trim();
+  const pct = Number(it.checkpoint_pct || 0);
+  let shortStatus = "В очереди";
+  if (it.status === "running") {
+    shortStatus = state.lastPct > 0 ? `Обработка · ${state.lastPct}%` : "В работе";
+  } else if (it.status === "stopped") {
+    shortStatus = pct > 0 ? `Приостановлено · ${pct}%` : "Приостановлено";
+  } else if (it.status === "done") {
+    shortStatus = doneRev > 0 ? `Проверить: ${doneRev}` : "Готово";
+  } else if (it.status === "error") {
+    shortStatus = "Ошибка";
+  } else if (it.has_checkpoint) {
+    shortStatus = pct > 0 ? `Можно продолжить · ${pct}%` : "Можно продолжить";
+  }
+  const iconHtml = (it.status === "done" && doneRev === 0)
+    ? SVG_CHECK_XS
+    : '<span class="q-status-dot" aria-hidden="true"></span>';
+  statusEl.innerHTML = `${iconHtml}<span>${escapeHtml(shortStatus)}</span>`;
+  return true;
+}
+
 function syncActiveQueueReviewCount(pv = null) {
   const src = pv || state.activePreview;
   if (!src || !state.queue || !state.queue.length) return;
@@ -316,15 +356,25 @@ function syncActiveQueueReviewCount(pv = null) {
   if (Number(it.pending_review_count || 0) !== pending || Number(it.edits_total || 0) !== editsTotal) {
     it.pending_review_count = pending;
     it.edits_total = editsTotal;
-    renderQueue();
+    if (!updateQueueCardReviewCount(it, pending)) renderQueue();
   }
   syncActiveBookHeader();
+}
+
+function isLibraryShelfVisible() {
+  const hero = $("workspace-empty-hero");
+  return Boolean(hero && !hero.classList.contains("hidden"));
 }
 
 function applyLibraryFromResponse(res) {
   if (res && Array.isArray(res.library)) {
     state.library = res.library;
-    renderLibraryShelf();
+    if (isLibraryShelfVisible()) {
+      state.libraryDirty = false;
+      renderLibraryShelf();
+    } else {
+      state.libraryDirty = true;
+    }
   } else {
     refreshLibraryQuiet();
   }
@@ -338,12 +388,18 @@ export async function handleEditDecision(editId, decision) {
   }
   const feed = $("edits-feed");
   const prevScroll = feed ? feed.scrollTop : 0;
-  const res = await api().set_edit_decision(state.activeId, editId, decision);
+  const res = await api().accept_edits_batch(state.activeId, [editId], decision);
   if (res && res.ok) {
-    if (res.preview && res.preview.ok) {
-      applyPreviewPayload(res.preview);
-      if (feed) feed.scrollTop = prevScroll;
+    if (decision === "rejected" && Number(res.skipped_non_revertible || 0) > 0) {
+      showToast("Эту правку нельзя отклонить: она необратима", "warn");
+      return;
     }
+    applyLocalDecisions([editId], decision);
+    state.bookCompareDirty = true;
+    recomputePreviewPending(state.activePreview);
+    renderEditsFeed();
+    if (feed) feed.scrollTop = prevScroll;
+    syncActiveQueueReviewCount();
     applyLibraryFromResponse(res);
     showToast(decision === "rejected" ? "Правка отклонена" : "Правка принята", "ok");
   } else if (res && res.message) {
@@ -422,10 +478,12 @@ export async function handleAcceptConfident() {
 
 // ---- Принять всё + Undo -------------------------------------------------
 
-export function updateAcceptAllButton(list) {
+export function updateAcceptAllButton(list, precomputedN) {
   const btn = $("btn-accept-all");
   if (!btn) return;
-  const n = (list || []).filter((c) => c.decision !== "accepted" && c.revertible !== false).length;
+  const n = typeof precomputedN === "number"
+    ? precomputedN
+    : (list || []).filter((c) => c.decision !== "accepted" && c.revertible !== false).length;
   btn.textContent = n > 0 ? `Принять всё (${n})` : "Всё принято";
   btn.disabled = n === 0;
 }
@@ -570,6 +628,192 @@ export function renderEditCardHtml(c) {
     </article>`;
 }
 
+// Реестр групп type-группировки: id для «Принять все» храним в Map, а не в data-атрибутах.
+const editsTypeGroupRegistry = new Map();
+
+// Кэш строк сравнения для навигации по изменениям: пересобирается только после
+// перерисовки #book-compare-grid, чтобы стрелки не сканировали весь DOM на каждый клик.
+let _changedRowsCache = null;
+let _activeChangeRow = null;
+
+function invalidateChangeRowsCache() {
+  _changedRowsCache = null;
+  _activeChangeRow = null;
+}
+
+function editTypeGroupKey(c) {
+  return c.decision === "pending"
+    ? `pending_${c.group_key || c.kind || "other"}`
+    : (c.group_key || c.kind || "other");
+}
+
+function getTypeGroupRevertibleIds(gkey) {
+  const entry = editsTypeGroupRegistry.get(gkey);
+  if (entry) return entry.revertibleIds;
+  const edits = (state.activePreview && state.activePreview.edits) || [];
+  const ids = [];
+  for (const c of edits) {
+    if (editTypeGroupKey(c) !== gkey) continue;
+    if (c.revertible !== false && c.p_idx != null && c.id) ids.push(c.id);
+  }
+  return ids;
+}
+
+function findEditCardEl(feed, editId) {
+  if (!feed || !editId) return null;
+  const cards = feed.querySelectorAll(".edit-card[data-edit-id]");
+  for (const el of cards) {
+    if (el.dataset.editId === editId) return el;
+  }
+  return null;
+}
+
+function ensureEditsFeedDelegation(feed) {
+  if (!feed || feed.dataset.delegated === "1") return;
+  feed.dataset.delegated = "1";
+  feed.addEventListener("click", handleEditsFeedClick);
+}
+
+function handleEditsFeedClick(ev) {
+  const target = ev.target;
+  if (!target || typeof target.closest !== "function") return;
+  const feed = ev.currentTarget;
+
+  const errLogBtn = target.closest(".js-err-open-log");
+  if (errLogBtn) {
+    switchTab("log");
+    return;
+  }
+
+  const resetBtn = target.closest(".js-reset-filters");
+  if (resetBtn) {
+    state.editFilter = "all";
+    state.editQuery = "";
+    state.editsVisibleLimit = 50;
+    $("edit-search").value = "";
+    updateSearchUI();
+    document.querySelectorAll("#edit-filters .filter-pill").forEach((p) => {
+      p.classList.toggle("is-active", p.dataset.kind === "all");
+    });
+    renderEditsFeed();
+    return;
+  }
+
+  const decisionBtn = target.closest("[data-decision][data-edit-id]");
+  if (decisionBtn) {
+    ev.stopPropagation();
+    handleEditDecision(decisionBtn.dataset.editId, decisionBtn.dataset.decision);
+    return;
+  }
+
+  const groupDecisionBtn = target.closest("[data-group-decision][data-chapter]");
+  if (groupDecisionBtn) {
+    ev.stopPropagation();
+    handleGroupDecision(groupDecisionBtn.dataset.chapter, groupDecisionBtn.dataset.groupDecision);
+    return;
+  }
+
+  const typeToggle = target.closest(".type-toggle");
+  if (typeToggle) {
+    const k = typeToggle.dataset.gkey || "";
+    const grp = typeToggle.closest(".type-group");
+    if (state.collapsedTypeGroups.has(k)) {
+      state.collapsedTypeGroups.delete(k);
+      if (grp) grp.classList.remove("is-collapsed");
+      typeToggle.setAttribute("aria-expanded", "true");
+    } else {
+      state.collapsedTypeGroups.add(k);
+      if (grp) grp.classList.add("is-collapsed");
+      typeToggle.setAttribute("aria-expanded", "false");
+    }
+    return;
+  }
+
+  const toggleExpand = target.closest(".js-toggle-type-expand");
+  if (toggleExpand) {
+    const k = toggleExpand.dataset.gkey || "";
+    const prevTop = feed.scrollTop;
+    if (state.expandedTypeGroups.has(k)) state.expandedTypeGroups.delete(k);
+    else state.expandedTypeGroups.add(k);
+    renderEditsFeed();
+    feed.scrollTop = prevTop;
+    return;
+  }
+
+  const acceptTypeGroup = target.closest(".js-accept-type-group");
+  if (acceptTypeGroup) {
+    const ids = getTypeGroupRevertibleIds(acceptTypeGroup.dataset.gkey || "");
+    handleFastBatch(ids);
+    return;
+  }
+
+  const chapterToggle = target.closest(".chapter-toggle:not(.type-toggle)");
+  if (chapterToggle) {
+    const ch = chapterToggle.dataset.chapter || "";
+    const grp = chapterToggle.closest(".chapter-group");
+    if (state.collapsedChapters.has(ch)) {
+      state.collapsedChapters.delete(ch);
+      if (grp) grp.classList.remove("is-collapsed");
+      chapterToggle.setAttribute("aria-expanded", "true");
+    } else {
+      state.collapsedChapters.add(ch);
+      if (grp) grp.classList.add("is-collapsed");
+      chapterToggle.setAttribute("aria-expanded", "false");
+    }
+    return;
+  }
+
+  const moreEdits = target.closest(".js-more-edits");
+  if (moreEdits) {
+    const prevTop = feed.scrollTop;
+    state.editsVisibleLimit = (Number(state.editsVisibleLimit) || 50) + 50;
+    renderEditsFeed();
+    feed.scrollTop = prevTop;
+    return;
+  }
+
+  const allEdits = target.closest(".js-all-edits");
+  if (allEdits) {
+    const prevTop = feed.scrollTop;
+    const total = ((state.activePreview && state.activePreview.edits) || []).length;
+    state.editsVisibleLimit = total + 1000;
+    renderEditsFeed();
+    feed.scrollTop = prevTop;
+    return;
+  }
+
+  const moreType = target.closest(".js-more-type-edits");
+  if (moreType) {
+    const prevTop = feed.scrollTop;
+    state.editsVisibleLimit = (Number(state.editsVisibleLimit) || 50) + 50;
+    renderEditsFeed();
+    feed.scrollTop = prevTop;
+    return;
+  }
+
+  const allType = target.closest(".js-all-type-edits");
+  if (allType) {
+    const prevTop = feed.scrollTop;
+    const gkey = allType.dataset.gkey || "";
+    const entry = editsTypeGroupRegistry.get(gkey);
+    const total = entry ? entry.cards.length : 0;
+    state.editsVisibleLimit = Math.max(Number(state.editsVisibleLimit) || 50, total);
+    if (gkey) state.expandedTypeGroups.add(gkey);
+    renderEditsFeed();
+    feed.scrollTop = prevTop;
+    return;
+  }
+
+  const card = target.closest(".edit-card[data-jump]");
+  if (card) {
+    if (target.closest("button")) return;
+    const needle = card.dataset.jump || "";
+    if (!needle) return;
+    switchTab("reader");
+    jumpToTextInBook(needle);
+  }
+}
+
 export function renderEditsFeed() {
   const feed = $("edits-feed");
   const groupBar = $("edits-group-bar");
@@ -578,6 +822,9 @@ export function renderEditsFeed() {
   const cards = (pv && pv.edits) ? pv.edits : [];
   const activeQ = state.queue.find((x) => x.id === state.activeId);
   const hasError = (pv && pv.status === "error") || (activeQ && activeQ.status === "error");
+
+  ensureEditsFeedDelegation(feed);
+  editsTypeGroupRegistry.clear();
 
   if (toolbar) toolbar.classList.toggle("hidden", cards.length === 0);
   $("tab-edits-badge").textContent = String(cards.length);
@@ -595,8 +842,6 @@ export function renderEditsFeed() {
           <button class="btn btn-secondary btn-sm js-err-open-log" type="button">Открыть журнал</button>
         </div>
       </div>`;
-    const logBtn = feed.querySelector(".js-err-open-log");
-    if (logBtn) logBtn.addEventListener("click", () => switchTab("log"));
     return;
   }
 
@@ -642,35 +887,26 @@ export function renderEditsFeed() {
           <button class="btn btn-secondary btn-sm js-reset-filters" type="button">Сбросить фильтры</button>
         </div>
       </div>`;
-    const resetBtn = feed.querySelector(".js-reset-filters");
-    if (resetBtn) {
-      resetBtn.addEventListener("click", () => {
-        state.editFilter = "all";
-        state.editQuery = "";
-        state.editsVisibleLimit = 50;
-        $("edit-search").value = "";
-        updateSearchUI();
-        document.querySelectorAll("#edit-filters .filter-pill").forEach((p) => {
-          p.classList.toggle("is-active", p.dataset.kind === "all");
-        });
-        renderEditsFeed();
-      });
-    }
     return;
   }
 
-  const acceptedTotal = filtered.filter((c) => c.decision === "accepted").length;
-  const pendingTotal = filtered.filter((c) => c.decision === "pending").length;
+  let acceptedTotal = 0;
+  let pendingTotal = 0;
+  for (const c of filtered) {
+    if (c.decision === "accepted") acceptedTotal += 1;
+    else if (c.decision === "pending") pendingTotal += 1;
+  }
   groupBar.classList.remove("hidden");
   $("edits-summary-text").textContent = pendingTotal > 0
     ? `Принято ${acceptedTotal} из ${filtered.length} · Нужно проверить ${pendingTotal}`
     : `Принято ${acceptedTotal} из ${filtered.length}`;
 
   let bodyHtml = "";
+  const visibleLimit = Math.max(1, Number(state.editsVisibleLimit) || 50);
   if (state.editsGrouping === "type") {
     const typeMap = new Map();
     for (const c of filtered) {
-      const gKey = c.decision === "pending" ? `pending_${c.group_key || c.kind || "other"}` : (c.group_key || c.kind || "other");
+      const gKey = editTypeGroupKey(c);
       const baseLbl = c.group_label || KIND_LABELS[c.kind] || "Прочее";
       const gLabel = c.decision === "pending" ? `Проверьте: ${baseLbl}` : baseLbl;
       if (!typeMap.has(gKey)) typeMap.set(gKey, { key: gKey, label: gLabel, hasPending: c.decision === "pending", cards: [] });
@@ -683,17 +919,32 @@ export function renderEditsFeed() {
     bodyHtml = orderedGroups.map((grp) => {
       const isCollapsed = state.collapsedTypeGroups.has(grp.key);
       const isExpandedAll = state.expandedTypeGroups.has(grp.key) || grp.hasPending;
-      const shownCards = isExpandedAll ? grp.cards : grp.cards.slice(0, 3);
-      const revertibleIds = grp.cards.filter((c) => c.revertible !== false && c.p_idx != null && c.id).map((c) => c.id);
-      const needsAccept = grp.cards.some((c) => c.decision !== "accepted" && c.revertible !== false && c.id);
+      const shownCards = isExpandedAll ? grp.cards.slice(0, visibleLimit) : grp.cards.slice(0, 3);
+      const hiddenCount = grp.cards.length - shownCards.length;
+      const revertibleIds = [];
+      let needsAccept = false;
+      for (const c of grp.cards) {
+        if (c.revertible !== false && c.p_idx != null && c.id) revertibleIds.push(c.id);
+        if (c.decision !== "accepted" && c.revertible !== false && c.id) needsAccept = true;
+      }
+      editsTypeGroupRegistry.set(grp.key, { cards: grp.cards, revertibleIds });
       const cardsHtml = shownCards.map(renderEditCardHtml).join("");
-      const moreBtn = grp.cards.length > 3 && !grp.hasPending
-        ? `<div class="type-group-foot">
-            <button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">
-              ${isExpandedAll ? "Свернуть до 3 примеров" : `Показать все ${grp.cards.length}`}
-            </button>
-          </div>`
-        : "";
+      let footHtml = "";
+      if (isExpandedAll) {
+        const footBtns = [];
+        if (hiddenCount > 0) {
+          footBtns.push(`<button class="btn btn-secondary btn-xs js-more-type-edits" data-gkey="${escapeHtml(grp.key)}" type="button">Показать ещё ${Math.min(50, hiddenCount)}</button>`);
+          footBtns.push(`<button class="btn btn-ghost btn-xs js-all-type-edits" data-gkey="${escapeHtml(grp.key)}" type="button">Показать все (${grp.cards.length})</button>`);
+        }
+        if (!grp.hasPending && grp.cards.length > 3) {
+          footBtns.push(`<button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">Свернуть до 3 примеров</button>`);
+        }
+        if (footBtns.length) footHtml = `<div class="type-group-foot">${footBtns.join("")}</div>`;
+      } else if (grp.cards.length > 3) {
+        footHtml = `<div class="type-group-foot">
+            <button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">Показать все ${grp.cards.length}</button>
+          </div>`;
+      }
       return `
         <section class="type-group ${isCollapsed ? "is-collapsed" : ""}">
           <div class="type-group-head">
@@ -703,16 +954,16 @@ export function renderEditsFeed() {
             </button>
             <div class="chapter-actions">
               ${revertibleIds.length
-                ? `<button class="btn btn-secondary btn-xs js-accept-type-group" data-gkey="${escapeHtml(grp.key)}" data-gids="${escapeHtml(revertibleIds.join(","))}" type="button" ${needsAccept ? "" : "disabled"}>${needsAccept ? "Принять все" : "Всё принято"}</button>`
+                ? `<button class="btn btn-secondary btn-xs js-accept-type-group" data-gkey="${escapeHtml(grp.key)}" type="button" ${needsAccept ? "" : "disabled"}>${needsAccept ? "Принять все" : "Всё принято"}</button>`
                 : ""}
             </div>
           </div>
           <div class="type-group-body">${cardsHtml}</div>
-          ${moreBtn}
+          ${footHtml}
         </section>`;
     }).join("");
   } else {
-    const visible = filtered.slice(0, state.editsVisibleLimit);
+    const visible = filtered.slice(0, visibleLimit);
     const groupsMap = new Map();
     for (const c of visible) {
       const ch = c.chapter || (c.kind === "metadata" ? "Данные о книге" : "Без главы");
@@ -754,99 +1005,70 @@ export function renderEditsFeed() {
   }
 
   feed.innerHTML = `<div class="edits-feed-inner">${bodyHtml}</div>`;
+}
 
-  feed.querySelectorAll(".type-toggle").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const k = btn.dataset.gkey || "";
-      const grp = btn.closest(".type-group");
-      if (state.collapsedTypeGroups.has(k)) {
-        state.collapsedTypeGroups.delete(k);
-        if (grp) grp.classList.remove("is-collapsed");
-        btn.setAttribute("aria-expanded", "true");
-      } else {
-        state.collapsedTypeGroups.add(k);
-        if (grp) grp.classList.add("is-collapsed");
-        btn.setAttribute("aria-expanded", "false");
+// Раскрывает карточку правки, если она скрыта лимитом/свёрнутой группой, и прокручивает к ней.
+export function revealEditCard(editId) {
+  if (!editId) return false;
+  const feed = $("edits-feed");
+  if (!feed) return false;
+  let card = findEditCardEl(feed, editId);
+  if (!card) {
+    const pv = state.activePreview;
+    const edits = (pv && pv.edits) || [];
+    const fKind = state.editFilter;
+    const q = (state.editQuery || "").trim().toLowerCase();
+    const filtered = edits.filter((c) => {
+      if (fKind === "review") {
+        if (c.decision !== "pending") return false;
+      } else if (fKind !== "all" && c.kind !== fKind) {
+        return false;
       }
+      if (q) {
+        const hay = `${c.reason || ""} ${c.summary || ""} ${c.before || ""} ${c.after || ""} ${c.chapter || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-  });
-
-  feed.querySelectorAll(".js-toggle-type-expand").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const k = btn.dataset.gkey || "";
-      const prevTop = feed.scrollTop;
-      if (state.expandedTypeGroups.has(k)) state.expandedTypeGroups.delete(k);
-      else state.expandedTypeGroups.add(k);
-      renderEditsFeed();
-      feed.scrollTop = prevTop;
-    });
-  });
-
-  feed.querySelectorAll(".js-accept-type-group").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ids = (btn.dataset.gids || "").split(",").filter(Boolean);
-      handleFastBatch(ids);
-    });
-  });
-
-  feed.querySelectorAll(".chapter-toggle:not(.type-toggle)").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ch = btn.dataset.chapter || "";
-      const grp = btn.closest(".chapter-group");
+    const idx = filtered.findIndex((c) => c.id === editId);
+    if (idx < 0) return false;
+    const target = filtered[idx];
+    let changed = false;
+    if (state.editsGrouping === "type") {
+      const gkey = editTypeGroupKey(target);
+      const groupCards = filtered.filter((c) => editTypeGroupKey(c) === gkey);
+      const gIdx = groupCards.findIndex((c) => c.id === editId);
+      const needed = gIdx + 1;
+      if ((Number(state.editsVisibleLimit) || 50) < needed) {
+        state.editsVisibleLimit = needed;
+        changed = true;
+      }
+      if (!state.expandedTypeGroups.has(gkey)) {
+        state.expandedTypeGroups.add(gkey);
+        changed = true;
+      }
+      if (state.collapsedTypeGroups.has(gkey)) {
+        state.collapsedTypeGroups.delete(gkey);
+        changed = true;
+      }
+    } else {
+      const needed = idx + 1;
+      if ((Number(state.editsVisibleLimit) || 50) < needed) {
+        state.editsVisibleLimit = needed;
+        changed = true;
+      }
+      const ch = target.chapter || (target.kind === "metadata" ? "Данные о книге" : "Без главы");
       if (state.collapsedChapters.has(ch)) {
         state.collapsedChapters.delete(ch);
-        if (grp) grp.classList.remove("is-collapsed");
-        btn.setAttribute("aria-expanded", "true");
-      } else {
-        state.collapsedChapters.add(ch);
-        if (grp) grp.classList.add("is-collapsed");
-        btn.setAttribute("aria-expanded", "false");
+        changed = true;
       }
-    });
-  });
-
-  feed.querySelectorAll("[data-decision][data-edit-id]").forEach((btn) => {
-    btn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      handleEditDecision(btn.dataset.editId, btn.dataset.decision);
-    });
-  });
-
-  feed.querySelectorAll("[data-group-decision][data-chapter]").forEach((btn) => {
-    btn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      handleGroupDecision(btn.dataset.chapter, btn.dataset.groupDecision);
-    });
-  });
-
-  feed.querySelectorAll(".edit-card[data-jump]").forEach((card) => {
-    card.addEventListener("click", (ev) => {
-      if (ev.target && ev.target.closest("button")) return;
-      const needle = card.dataset.jump || "";
-      if (!needle) return;
-      switchTab("reader");
-      jumpToTextInBook(needle);
-    });
-  });
-
-  const moreBtn = feed.querySelector(".js-more-edits");
-  if (moreBtn) {
-    moreBtn.addEventListener("click", () => {
-      const prevTop = feed.scrollTop;
-      state.editsVisibleLimit += 50;
-      renderEditsFeed();
-      feed.scrollTop = prevTop;
-    });
+    }
+    if (changed) renderEditsFeed();
+    card = findEditCardEl(feed, editId);
   }
-  const allBtn = feed.querySelector(".js-all-edits");
-  if (allBtn) {
-    allBtn.addEventListener("click", () => {
-      const prevTop = feed.scrollTop;
-      state.editsVisibleLimit = filtered.length + 1000;
-      renderEditsFeed();
-      feed.scrollTop = prevTop;
-    });
-  }
+  if (!card) return false;
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+  return true;
 }
 
 export function jumpToTextInBook(needle) {
@@ -854,13 +1076,17 @@ export function jumpToTextInBook(needle) {
   if (!clean) return;
   const container = state.bookMode === "compare" ? $("book-compare-grid") : $("book-reader-content");
   document.querySelectorAll("#panel-reader .live-hit").forEach((el) => el.classList.remove("live-hit"));
-  const selector = state.bookMode === "compare" ? ".cmp-right[data-search]" : "[data-search], p, h1, h2, h3, h4";
-  const nodes = Array.from(container.querySelectorAll(selector));
+  const selector = state.bookMode === "compare" ? ".cmp-right[data-search]" : "[data-search]";
+  const nodes = container.querySelectorAll(selector);
   const sub = clean.slice(0, 32);
-  const hit = nodes.find((el) => {
-    const ds = (el.dataset.search || el.textContent || "").toLowerCase();
-    return ds.includes(sub);
-  });
+  let hit = null;
+  for (const el of nodes) {
+    const ds = (el.dataset.search || "").toLowerCase();
+    if (ds.includes(sub)) {
+      hit = el;
+      break;
+    }
+  }
   if (hit) {
     hit.classList.add("live-hit");
     hit.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -894,18 +1120,23 @@ export function setBookScope(scope) {
     b.classList.toggle("is-active", b.dataset.bookScope === state.bookScope);
   });
   $("book-compare-grid").classList.toggle("only-changes", state.bookScope === "changes");
+  if (_activeChangeRow) _activeChangeRow.classList.remove("is-active-change");
+  invalidateChangeRowsCache();
   state.activeChangePos = -1;
 }
 
 export function navigateChange(delta) {
   if (state.bookMode !== "compare") setBookMode("compare");
   const grid = $("book-compare-grid");
-  const rows = Array.from(grid.querySelectorAll(".cmp-row.is-changed"));
+  if (!_changedRowsCache) {
+    _changedRowsCache = Array.from(grid.querySelectorAll(".cmp-row.is-changed"));
+  }
+  const rows = _changedRowsCache;
   if (!rows.length) {
     showToast("Изменений в этой книге пока нет", "info");
     return;
   }
-  grid.querySelectorAll(".is-active-change").forEach((r) => r.classList.remove("is-active-change"));
+  if (_activeChangeRow) _activeChangeRow.classList.remove("is-active-change");
   if (state.activeChangePos < 0) {
     state.activeChangePos = delta >= 0 ? 0 : rows.length - 1;
   } else {
@@ -913,6 +1144,7 @@ export function navigateChange(delta) {
   }
   const target = rows[state.activeChangePos];
   target.classList.add("is-active-change");
+  _activeChangeRow = target;
   target.scrollIntoView({ behavior: "smooth", block: "center" });
   $("book-change-counter").textContent = `${state.activeChangePos + 1} / ${rows.length}`;
 }
@@ -921,11 +1153,11 @@ export function updateMetaSummaryLine() {
   const t = ($("meta-title") ? $("meta-title").value : "").trim();
   const f = ($("meta-first") ? $("meta-first").value : "").trim();
   const l = ($("meta-last") ? $("meta-last").value : "").trim();
-  const author = [f, l].filter(Boolean).join(" ");
+  const author = normalizeAuthorParts(f, l);
   let line = "О книге";
-  if (t && author) line = `О книге · «${t}» — ${author}`;
-  else if (t) line = `О книге · «${t}»`;
-  else if (author) line = `О книге · ${author}`;
+  if (t && author !== "Без автора") line = `О книге · «${t}» — ${author}`;
+  else if (t) line = `О книге · «${t}» — Без автора`;
+  else line = `О книге · ${author}`;
   if ($("meta-summary-line")) $("meta-summary-line").textContent = line;
 }
 
@@ -950,6 +1182,7 @@ export function hydrateXmlTabFromPreview(pv, highlightText = "") {
 export function applyPreviewPayload(pv, highlightText = "") {
   if (!pv || !pv.ok) return;
   state.activePreview = pv;
+  if (!state.running) syncPreviewStepper(pv, pv.id);
   syncActiveQueueReviewCount(pv);
   updateWorkspaceVisibility();
   syncActiveBookHeader();
@@ -963,25 +1196,38 @@ export function applyPreviewPayload(pv, highlightText = "") {
   // Метаданные
   const m = pv.metadata || {};
   if (document.activeElement !== $("meta-title")) $("meta-title").value = m.title || "";
-  if (document.activeElement !== $("meta-first")) $("meta-first").value = m.first_name || "";
-  if (document.activeElement !== $("meta-last")) $("meta-last").value = m.last_name || "";
+  const firstVal = normalizeAuthorField(m.first_name);
+  const lastVal = normalizeAuthorField(m.last_name);
+  if (document.activeElement !== $("meta-first")) $("meta-first").value = firstVal;
+  if (document.activeElement !== $("meta-last")) $("meta-last").value = lastVal;
+  $("meta-first").placeholder = firstVal ? "" : "Без автора";
+  $("meta-last").placeholder = lastVal ? "" : "Без автора";
   updateMetaSummaryLine();
 
-  // Читалка + сравнение До / После (не перерисовываем прямо во время ручного ввода в абзаце)
-  const activeInCompare = $("book-compare-grid").contains(document.activeElement);
-  const activeInSingle = $("book-reader-content").contains(document.activeElement);
-  if (!activeInSingle || highlightText) {
-    $("book-reader-content").innerHTML = pv.reader_html || "";
-  }
-  if (!activeInCompare || highlightText) {
-    $("book-compare-grid").innerHTML = pv.compare_html || '<div class="empty-state cmp-empty-state"><h3>Нет содержимого</h3></div>';
-    $("book-compare-grid").classList.toggle("only-changes", state.bookScope === "changes");
-  }
+  // Читалка + сравнение До / После (ленивый рендер: только на активной вкладке «В тексте»)
   const chgCount = Number(pv.compare_changed || 0);
   $("tab-book-badge").textContent = String(chgCount);
   $("book-change-counter").textContent = `Правок: ${chgCount}`;
-  state.activeChangePos = -1;
-  updateBookEditableState();
+  if (state.activeTab === "reader" || highlightText) {
+    const activeInCompare = $("book-compare-grid").contains(document.activeElement);
+    const activeInSingle = $("book-reader-content").contains(document.activeElement);
+    let readerRendered = false;
+    if (!activeInSingle || highlightText) {
+      $("book-reader-content").innerHTML = pv.reader_html || "";
+      readerRendered = true;
+    }
+    if (!activeInCompare || highlightText) {
+      $("book-compare-grid").innerHTML = pv.compare_html || '<div class="empty-state cmp-empty-state"><h3>Нет содержимого</h3></div>';
+      $("book-compare-grid").classList.toggle("only-changes", state.bookScope === "changes");
+      readerRendered = true;
+    }
+    state.activeChangePos = -1;
+    state.readerDirty = false;
+    invalidateChangeRowsCache();
+    if (readerRendered) updateBookEditableState();
+  } else {
+    state.readerDirty = true;
+  }
 
   const xmlText = pv.editor_xml || "";
   const lineCount = xmlText ? xmlText.split("\n").length : 0;
@@ -1013,8 +1259,13 @@ export function applyPreviewPayload(pv, highlightText = "") {
     }
   }
 
-  // Правки Было -> Стало
-  renderEditsFeed();
+  // Правки Было -> Стало (ленивый рендер: только на активной вкладке «Список»)
+  if (state.activeTab === "edits") {
+    state.editsDirty = false;
+    renderEditsFeed();
+  } else {
+    state.editsDirty = true;
+  }
 
   // Журнал (ограничен MAX_LOG_ENTRIES и рендерится лениво при скрытой вкладке)
   if (Array.isArray(pv.log_entries)) {
@@ -1213,7 +1464,23 @@ export function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("is-active", p.id === `panel-${tabName}`);
   });
-  if (tabName === "xml") {
+  if (tabName === "reader") {
+    if (state.readerDirty && state.activePreview) {
+      const pv = state.activePreview;
+      $("book-reader-content").innerHTML = pv.reader_html || "";
+      $("book-compare-grid").innerHTML = pv.compare_html || '<div class="empty-state cmp-empty-state"><h3>Нет содержимого</h3></div>';
+      $("book-compare-grid").classList.toggle("only-changes", state.bookScope === "changes");
+      state.activeChangePos = -1;
+      state.readerDirty = false;
+      invalidateChangeRowsCache();
+      updateBookEditableState();
+    }
+  } else if (tabName === "edits") {
+    if (state.editsDirty) {
+      state.editsDirty = false;
+      renderEditsFeed();
+    }
+  } else if (tabName === "xml") {
     if (state.xmlDirty && state.activePreview) {
       hydrateXmlTabFromPreview(state.activePreview);
     }

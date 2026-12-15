@@ -117,6 +117,8 @@ export const state = {
   xmlDebounce: null,
   xmlDirty: false,
   xmlUserEdited: false,
+  readerDirty: false,
+  editsDirty: false,
   logDirty: false,
   rafProcTelemetry: 0,
   rafLivePreview: 0,

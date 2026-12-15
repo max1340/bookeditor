@@ -10,6 +10,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from ..library import normalize_author_display
+
 
 NS_FB2 = "http://www.gribuser.ru/xml/fictionbook/2.0"
 NS_XLINK = "http://www.w3.org/1999/xlink"
@@ -164,7 +166,13 @@ def _find_direct_local(parent: etree._Element, name: str) -> etree._Element | No
 
 def extract_metadata(root: etree._Element | None) -> dict[str, str]:
     """Извлекает название, имя/фамилию автора и аннотацию из <title-info>."""
-    meta = {"title": "", "first_name": "", "last_name": "", "annotation": ""}
+    meta = {
+        "title": "",
+        "first_name": "",
+        "last_name": "",
+        "annotation": "",
+        "author_display": "",
+    }
     ti = _find_first_local(root, "title-info")
     if ti is None:
         return meta
@@ -179,6 +187,11 @@ def extract_metadata(root: etree._Element | None) -> dict[str, str]:
         ln = _find_direct_local(au, "last-name")
         meta["first_name"] = "".join(fn.itertext()).strip() if fn is not None else ""
         meta["last_name"] = "".join(ln.itertext()).strip() if ln is not None else ""
+
+    author_full = " ".join(
+        p for p in (meta["first_name"], meta["last_name"]) if p
+    ).strip()
+    meta["author_display"] = normalize_author_display(author_full) if author_full else ""
 
     ann = _find_direct_local(ti, "annotation")
     if ann is not None:
@@ -329,7 +342,7 @@ def render_fb2_blocks(root: etree._Element | None) -> list[tuple[str, tuple[str,
         out.append((meta["title"] + "\n", ("book_title",)))
     author_full = " ".join(p for p in (meta["first_name"], meta["last_name"]) if p).strip()
     if author_full:
-        out.append((author_full + "\n", ("author",)))
+        out.append((normalize_author_display(author_full) + "\n", ("author",)))
     if meta["annotation"]:
         out.append(("Аннотация\n", ("meta_muted",)))
         out.append((meta["annotation"] + "\n", ("annotation",)))

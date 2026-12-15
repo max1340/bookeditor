@@ -4,10 +4,32 @@
 import { $, state } from "./state.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { api } from "./api.js";
-import { applyCompletedStages, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
+import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
+
+function debounce(fn, wait) {
+  let timer = null;
+  const wrapped = (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, wait);
+  };
+  wrapped.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return wrapped;
+}
+
+// Поиск по списку правок и библиотеке не перерисовывает DOM на каждый символ.
+const scheduleEditSearchRender = debounce(renderEditsFeed, 150);
+const scheduleLibSearchRender = debounce(renderLibraryShelf, 150);
 
 export function applyPreset(presetId, syncCheckboxes = true) {
   const clean = (presetId === "full" || presetId === "typo" || presetId === "custom") ? presetId : "fast";
@@ -481,6 +503,10 @@ export function updateWorkspaceVisibility() {
     heroBox.classList.toggle("has-queue", state.queue.length > 0);
     heroBox.classList.toggle("hidden", mode !== "empty");
   }
+  if (mode === "empty" && state.libraryDirty) {
+    state.libraryDirty = false;
+    renderLibraryShelf();
+  }
   $("workspace-processing").classList.toggle("hidden", mode !== "processing");
   $("workspace-result").classList.toggle("hidden", mode !== "result");
   $("workspace-active").classList.toggle("hidden", mode !== "review");
@@ -524,12 +550,17 @@ export function syncActiveBookHeader() {
   const canSave = Boolean(activeQ && (activeQ.status === "done" || hasChanges));
   const saveBtn = $("btn-save-book");
   const unsaved = Boolean(pv && pv.unsaved);
-  const pendingCount = pv && Array.isArray(pv.edits)
-    ? pv.edits.filter((c) => c && c.decision === "pending").length
-    : Number((pv && pv.pending_review_count) || 0);
-  const decidedCount = pv && Array.isArray(pv.edits)
-    ? pv.edits.filter((c) => c && c.decision !== "pending").length
-    : 0;
+  let pendingCount = 0;
+  let decidedCount = 0;
+  if (pv && Array.isArray(pv.edits)) {
+    for (const c of pv.edits) {
+      if (!c) continue;
+      if (c.decision === "pending") pendingCount += 1;
+      else decidedCount += 1;
+    }
+  } else if (pv) {
+    pendingCount = Number(pv.pending_review_count || 0);
+  }
   // У кнопки сохранения постоянное место в панели: состав панели не «прыгает».
   saveBtn.classList.remove("hidden");
   saveBtn.disabled = !canSave || !activeQ || state.running;
@@ -571,6 +602,12 @@ export function syncActiveBookHeader() {
   }
 
   if (activeQ && activeQ.status === "done") {
+    applyDoneBookStepper({
+      status: "done",
+      completed_stages: activeQ.completed_stages,
+      stage_states: activeQ.stage_states,
+      enabled_stages: activeQ.enabled_stages,
+    });
     const usedAi = Boolean(activeQ.stats && activeQ.stats.used_ai);
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = "tel-dot is-done";
@@ -877,7 +914,7 @@ export function bindEvents() {
   if ($("lib-search")) {
     $("lib-search").addEventListener("input", (e) => {
       state.libQuery = e.target.value || "";
-      renderLibraryShelf();
+      scheduleLibSearchRender();
     });
   }
   if ($("lib-grid")) {
@@ -1255,6 +1292,7 @@ export function bindEvents() {
         state.editQuery = "";
         state.editsVisibleLimit = 50;
         updateSearchUI();
+        scheduleEditSearchRender.cancel();
         renderEditsFeed();
         return;
       }
@@ -1352,13 +1390,14 @@ export function bindEvents() {
     state.editQuery = e.target.value || "";
     state.editsVisibleLimit = 50;
     updateSearchUI();
-    renderEditsFeed();
+    scheduleEditSearchRender();
   });
   $("btn-clear-search").addEventListener("click", () => {
     $("edit-search").value = "";
     state.editQuery = "";
     state.editsVisibleLimit = 50;
     updateSearchUI();
+    scheduleEditSearchRender.cancel();
     renderEditsFeed();
     $("edit-search").focus();
   });
