@@ -407,6 +407,22 @@ def _update_install_restart(service, p, body, q):
     return service.install_update_and_restart()
 
 
+@route("POST", r"/api/updates/install-on-exit")
+def _update_install_on_exit(service, p, body, q):
+    b = _body_dict(body)
+    return service.set_install_on_exit(bool(b.get("enabled", True)))
+
+
+@route("GET", r"/api/whats-new")
+def _whats_new(service, p, body, q):
+    return service.get_whats_new()
+
+
+@route("POST", r"/api/whats-new/ack")
+def _whats_new_ack(service, p, body, q):
+    return service.ack_whats_new()
+
+
 @route("POST", r"/api/updates/open-release")
 def _update_open_release(service, p, body, q):
     b = _body_dict(body)

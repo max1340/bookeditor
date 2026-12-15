@@ -413,6 +413,10 @@ def run_desktop() -> int:
         service._cancel_all_lib_sync_timers(flush=True)
         service.save_settings({})
         try:
+            service.run_install_on_exit()
+        except Exception:
+            pass
+        try:
             for handler in logging.getLogger(diag.LOGGER_NAME).handlers:
                 try:
                     handler.flush()

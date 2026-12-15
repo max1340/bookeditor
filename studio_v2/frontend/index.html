@@ -65,7 +65,7 @@
           </div>
         </div>
 
-        <button id="btn-update-badge" class="update-badge-btn hidden" type="button" title="Доступно обновление">Доступно обновление</button>
+        <button id="btn-update-badge" class="btn btn-ghost btn-sm topbar-btn update-badge-btn hidden" type="button" title="Доступно обновление"></button>
         <button id="btn-open-guide" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть справку и рекомендации" title="Гайд по режимам, настройкам и выбору моделей ИИ">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
@@ -1205,7 +1205,29 @@
       <div class="modal-foot update-foot">
         <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button">Позже</button>
         <button id="btn-update-cancel-download" class="btn btn-danger-ghost btn-sm hidden" type="button">Отменить загрузку</button>
+        <button id="btn-update-on-exit" class="btn btn-ghost btn-sm hidden" type="button" aria-pressed="false" title="Обновление установится само, когда вы закроете приложение — без перезапуска">Установить при закрытии</button>
         <button id="btn-update-primary" class="btn btn-primary" type="button">Обновить сейчас</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- «Что нового» после первого запуска новой версии -->
+  <div id="modal-whats-new" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="whats-new-title">
+    <div class="modal-card update-modal">
+      <div class="modal-head update-head">
+        <div class="update-head-text">
+          <span class="update-eyebrow label-caps">Приложение обновлено</span>
+          <h2 id="whats-new-title">Что нового</h2>
+          <div id="whats-new-sub" class="modal-sub"></div>
+        </div>
+      </div>
+      <div class="modal-body update-body">
+        <section class="update-notes-card">
+          <div id="whats-new-notes" class="update-notes" role="document"></div>
+        </section>
+      </div>
+      <div class="modal-foot update-foot">
+        <button id="btn-whats-new-close" class="btn btn-primary" type="button">Понятно</button>
       </div>
     </div>
   </div>

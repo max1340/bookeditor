@@ -13,6 +13,8 @@ let updateTrigger = null;
 let autoPromptedTag = "";
 let dismissedUpdateTag = "";
 let readyPromptedTag = "";
+let readyNotifiedTag = "";
+const WATCHDOG_STALL_MS = 30000;
 
 function currentTag(info = updateUi.info) {
   return String(info.latest_version || info.tag_name || "").trim();
@@ -29,6 +31,7 @@ function closeSettingsBeforeUpdate() {
 
 export function mergeUpdateInfo(src) {
   if (!src) return;
+  updateUi.lastEventAt = Date.now();
   Object.assign(updateUi.info, src);
   if (src.current_version) updateUi.version = src.current_version;
   renderUpdateBadge();
@@ -55,6 +58,7 @@ export function renderUpdateBadge() {
   b.style.setProperty("--update-pct", `${pct}%`);
   if (!show) {
     b.textContent = "";
+    b.classList.remove("is-indeterminate");
     b.removeAttribute("title");
     return;
   }
@@ -81,7 +85,15 @@ export function renderUpdateBadge() {
   } else {
     label = `Доступно обновление v${tag}`;
   }
-  b.textContent = label;
+  b.classList.toggle("is-indeterminate", busy && phase !== "downloading");
+  b.textContent = "";
+  const dot = document.createElement("span");
+  dot.className = "ub-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.className = "ub-label";
+  text.textContent = label;
+  b.append(dot, text);
   b.title = title;
   b.setAttribute("aria-label", title);
 }
@@ -173,6 +185,23 @@ export function closeUpdateModal(force = false) {
   updateTrigger = null;
 }
 
+// Окно свёрнуто или не в фокусе: не выскакиваем модалкой, а подсвечиваем бейдж и вкладку.
+// Модалка откроется сама, когда пользователь вернётся в окно (см. слушатель focus).
+function notifyReadyWhileAway(tag) {
+  const badge = $("btn-update-badge");
+  if (badge) badge.classList.add("is-attention");
+  if (!document.title.startsWith("● ")) document.title = `● ${document.title}`;
+  if (readyNotifiedTag === tag) return;
+  readyNotifiedTag = tag;
+  showToast(`Обновление v${tag} скачано и проверено — можно устанавливать`, "info");
+}
+
+function clearReadyAttention() {
+  const badge = $("btn-update-badge");
+  if (badge) badge.classList.remove("is-attention");
+  if (document.title.startsWith("● ")) document.title = document.title.slice(2);
+}
+
 function maybeAutoOpenUpdate() {
   const i = updateUi.info;
   const modal = $("modal-update");
@@ -182,6 +211,10 @@ function maybeAutoOpenUpdate() {
   const phase = updatePhase(i);
   if (phase === "ready" && i.ready_to_install) {
     if (readyPromptedTag !== tag) {
+      if (document.hidden || !document.hasFocus()) {
+        notifyReadyWhileAway(tag);
+        return;
+      }
       readyPromptedTag = tag;
       openUpdateModal(null, { auto: true });
     }
@@ -235,22 +268,8 @@ function appendInline(target, parts) {
   }
 }
 
-function renderReleaseNotes() {
-  const box = $("update-notes");
-  const card = $("update-notes-card");
-  const toggle = $("btn-update-notes-toggle");
-  if (!box) return;
-  box.textContent = "";
-  box.classList.remove("is-collapsed");
-
-  if (!notesView.blocks.length) {
-    if (card) card.classList.add("hidden");
-    if (toggle) toggle.classList.add("hidden");
-    return;
-  }
-  if (card) card.classList.remove("hidden");
-
-  for (const block of notesView.blocks) {
+function renderNoteBlocks(box, blocks) {
+  for (const block of blocks) {
     if (block.type === "heading") {
       const el = document.createElement("div");
       el.className = `update-note-heading update-note-h${Math.min(Number(block.level) || 2, 3)}`;
@@ -277,6 +296,24 @@ function renderReleaseNotes() {
       box.append(p);
     }
   }
+}
+
+function renderReleaseNotes() {
+  const box = $("update-notes");
+  const card = $("update-notes-card");
+  const toggle = $("btn-update-notes-toggle");
+  if (!box) return;
+  box.textContent = "";
+  box.classList.remove("is-collapsed");
+
+  if (!notesView.blocks.length) {
+    if (card) card.classList.add("hidden");
+    if (toggle) toggle.classList.add("hidden");
+    return;
+  }
+  if (card) card.classList.remove("hidden");
+
+  renderNoteBlocks(box, notesView.blocks);
 
   if (toggle) {
     const hasMore = notesHaveMore();
@@ -294,6 +331,24 @@ function formatBytes(bytes) {
     return `${mb.toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} МБ`;
   }
   return `${Math.max(1, Math.round(value / 1024))} КБ`;
+}
+
+function formatSpeed(bps) {
+  const v = Number(bps) || 0;
+  if (v < 1024) return "";
+  const mb = v / (1024 * 1024);
+  return mb >= 1
+    ? `${mb.toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} МБ/с`
+    : `${Math.round(v / 1024)} КБ/с`;
+}
+
+function formatEta(sec) {
+  const s = Math.round(Number(sec) || 0);
+  if (s <= 0) return "";
+  if (s < 60) return `~${s} с`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `~${m} мин ${String(s % 60).padStart(2, "0")} с`;
+  return `~${Math.floor(m / 60)} ч ${m % 60} мин`;
 }
 
 // Заголовки фазы ошибки по шагу, на котором она случилась (failed_step: download | verify | install).
@@ -406,6 +461,8 @@ export function renderUpdateModal() {
       text = i.message
         ? String(i.message)
         : [i.error || "Не удалось подготовить обновление", i.hint].filter((part) => part && String(part).trim()).join(" ");
+    } else if (phase === "ready" && i.install_on_exit) {
+      text = "Обновление установится, когда вы закроете приложение. Перезапуска не будет.";
     } else if (phase === "ready") {
       text = i.processing_active
         ? "Сейчас обрабатывается книга. Перед установкой обработка будет аккуратно приостановлена с сохранением прогресса."
@@ -416,8 +473,9 @@ export function renderUpdateModal() {
     msg.textContent = text;
     msg.classList.toggle("is-error", isError);
     msg.classList.toggle("is-verification", isError && isVerification);
-    msg.classList.toggle("is-ready", !isError && Boolean(text) && !(phase === "ready" && Boolean(i.processing_active)));
-    msg.classList.toggle("is-warn", phase === "ready" && Boolean(i.processing_active));
+    const warnProcessing = phase === "ready" && Boolean(i.processing_active) && !i.install_on_exit;
+    msg.classList.toggle("is-ready", !isError && Boolean(text) && !warnProcessing);
+    msg.classList.toggle("is-warn", warnProcessing);
   }
   const detailWrap = $("update-detail");
   if (detailWrap) {
@@ -431,14 +489,16 @@ export function renderUpdateModal() {
   const progressWrap = $("update-progress-wrap");
   const downloading = phase === "downloading" || phase === "cancelling";
   const pct = downloading ? Math.max(0, Math.min(100, Number(i.progress_pct || 0))) : 100;
-  const indeterminate = phase === "preparing" || phase === "stopping" || phase === "installing";
+  const indeterminate = (phase === "downloading" && Number(i.retry_attempt) > 0) || phase === "preparing" || phase === "stopping" || phase === "installing";
   const showProgress = phase === "downloading" || phase === "preparing" || phase === "stopping"
     || phase === "installing" || phase === "ready" || phase === "cancelling" || phase === "error";
   if (progressWrap) progressWrap.classList.toggle("hidden", !showProgress);
   if (showProgress) {
     setUpdateStep(phase, failedStep);
     const isError = phase === "error";
+    const retrying = phase === "downloading" && Number(i.retry_attempt) > 0;
     const stageLabel = isError ? (UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось")
+      : retrying ? "Связь прервалась — повторяем"
       : phase === "preparing" ? "Проверка SHA-256"
       : phase === "stopping" ? "Пауза обработки и сохранение прогресса"
       : phase === "installing" ? "Тихая установка и перезапуск"
@@ -455,8 +515,14 @@ export function renderUpdateModal() {
       ? "Пакет не готов к установке"
       : phase === "cancelling"
       ? "Останавливаем загрузку…"
+      : phase === "downloading" && Number(i.retry_attempt) > 0
+      ? `Попытка ${i.retry_attempt} из ${i.retry_max || 3}. Уже скачанное не пропадёт`
       : phase === "downloading"
-      ? (total ? `${downloaded || "0 МБ"} из ${total}` : (downloaded ? `Скачано ${downloaded}` : "Получаем размер файла…"))
+      ? [
+          total ? `${downloaded || "0 МБ"} из ${total}` : (downloaded ? `Скачано ${downloaded}` : "Получаем размер файла…"),
+          formatSpeed(i.speed_bps),
+          formatEta(i.eta_sec) ? `осталось ${formatEta(i.eta_sec)}` : "",
+        ].filter(Boolean).join(" · ")
       : phase === "preparing" ? "Сверяем контрольную сумму"
       : phase === "stopping" ? "Книга вернётся к месту остановки после перезапуска"
       : phase === "installing" ? "Приложение закроется и откроется заново"
@@ -502,6 +568,12 @@ export function renderUpdateModal() {
     laterBtn.classList.toggle("is-primary-action", canBackground);
     laterBtn.disabled = phase === "stopping" || phase === "installing";
   }
+  const onExitBtn = $("btn-update-on-exit");
+  if (onExitBtn) {
+    onExitBtn.classList.toggle("hidden", !readyToInstall);
+    onExitBtn.textContent = i.install_on_exit ? "Установка при закрытии: включена" : "Установить при закрытии";
+    onExitBtn.setAttribute("aria-pressed", i.install_on_exit ? "true" : "false");
+  }
   const cancelBtn = $("btn-update-cancel-download");
   if (cancelBtn) {
     cancelBtn.textContent = phase === "cancelling" ? "Отмена…" : "Отменить загрузку";
@@ -510,7 +582,22 @@ export function renderUpdateModal() {
   }
 }
 
+// update_progress коалесцируется и может прийти ПОСЛЕ update_status «ready_to_install».
+// Поэтому он обновляет только счётчики байтов, но никогда не меняет фазу и флаги готовности.
+const PROGRESS_ONLY_FIELDS = ["downloaded_bytes", "total_bytes", "progress_pct"];
+
 export function handleUpdateEvent(ev) {
+  updateUi.lastEventAt = Date.now();
+  if (ev && ev.type === "update_progress") {
+    const cur = updatePhase(updateUi.info);
+    if (cur === "downloading" || cur === "idle" || cur === "checking") {
+      const patch = {};
+      for (const key of PROGRESS_ONLY_FIELDS.concat(["speed_bps", "eta_sec"])) if (key in ev) patch[key] = ev[key];
+      if (cur !== "downloading") { patch.phase = "downloading"; patch.downloading = true; }
+      mergeUpdateInfo(patch);
+    }
+    return;
+  }
   mergeUpdateInfo(ev);
   if (ev.type === "update_status" && ev.phase === "cancelled") {
     showToast("Загрузка обновления отменена", "info");
@@ -649,6 +736,36 @@ export async function handleSettingsUpdateAction(trigger = null) {
   openUpdateModal(trigger, { manual: true });
 }
 
+// «Что нового» — один раз после первого запуска новой версии (заметки из CHANGELOG.md, без сети).
+async function maybeShowWhatsNew() {
+  const modal = $("modal-whats-new");
+  if (!modal || !api() || !api().get_whats_new) return;
+  try {
+    const res = await api().get_whats_new();
+    if (!res || !res.show || !res.notes) return;
+    const upd = $("modal-update");
+    if (upd && !upd.classList.contains("hidden")) return;
+    const parsed = parseReleaseNotes(res.notes);
+    const box = $("whats-new-notes");
+    if (!box || !parsed.blocks.length) { api().ack_whats_new?.(); return; }
+    box.textContent = "";
+    renderNoteBlocks(box, parsed.blocks);
+    const title = $("whats-new-title");
+    if (title) title.textContent = `Что нового в v${res.version}`;
+    const sub = $("whats-new-sub");
+    if (sub) sub.textContent = res.from_version ? `Обновление с v${res.from_version}` : "";
+    modal.classList.remove("hidden");
+    const ok = $("btn-whats-new-close");
+    if (ok) setTimeout(() => ok.focus(), 30);
+  } catch (_e) { /* заметки — не критичны */ }
+}
+
+function closeWhatsNew() {
+  const modal = $("modal-whats-new");
+  if (modal) modal.classList.add("hidden");
+  try { api()?.ack_whats_new?.(); } catch (_e) { /* ignore */ }
+}
+
 export function initUpdateUi() {
   const badge = $("btn-update-badge");
   const settingsAction = $("btn-settings-update-action");
@@ -677,6 +794,46 @@ export function initUpdateUi() {
   });
   const primary = $("btn-update-primary");
   if (primary) primary.addEventListener("click", handleUpdatePrimaryAction);
+  const onExitBtn = $("btn-update-on-exit");
+  if (onExitBtn) onExitBtn.addEventListener("click", async () => {
+    if (!api() || !api().set_install_on_exit) return;
+    const want = !updateUi.info.install_on_exit;
+    try {
+      const res = await api().set_install_on_exit(want);
+      if (res && res.ok === false) showToast(res.message || "Не удалось запланировать установку", "warn");
+      else if (res) mergeUpdateInfo({ install_on_exit: Boolean(res.install_on_exit) });
+    } catch (_e) {
+      showToast("Не удалось запланировать установку", "warn");
+    }
+  });
+
+  // Сторож: если долго нет событий в «занятой» фазе, перечитываем состояние с сервера.
+  setInterval(async () => {
+    const i = updateUi.info;
+    const phase = updatePhase(i);
+    const watched = phase === "downloading" || phase === "preparing" || phase === "stopping" || phase === "installing";
+    if (!watched || !api() || !api().get_update_state) return;
+    if (Date.now() - (updateUi.lastEventAt || 0) < WATCHDOG_STALL_MS) return;
+    try {
+      mergeUpdateInfo(await api().get_update_state());
+    } catch (_e) { /* сервер может быть закрыт на установке */ }
+  }, 5000);
+
+  window.addEventListener("focus", () => {
+    clearReadyAttention();
+    maybeAutoOpenUpdate();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      clearReadyAttention();
+      maybeAutoOpenUpdate();
+    }
+  });
+
+  const wnClose = $("btn-whats-new-close");
+  if (wnClose) wnClose.addEventListener("click", closeWhatsNew);
+  const wnModal = $("modal-whats-new");
+  if (wnModal) wnModal.addEventListener("click", (e) => { if (e.target === wnModal) closeWhatsNew(); });
 
   const notesToggle = $("btn-update-notes-toggle");
   if (notesToggle) {
@@ -715,4 +872,5 @@ export function initUpdateUi() {
       }
     } catch (_e) { /* офлайн: молча */ }
   }, 1500);
+  setTimeout(maybeShowWhatsNew, 2500);
 }

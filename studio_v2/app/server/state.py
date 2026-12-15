@@ -31,6 +31,7 @@ from pathlib import Path
 from lxml import etree
 from PIL import Image
 
+from app.core import changelog
 from app.core import config as app_meta
 from app.core import diagnostics as diag
 from app.core import messages as msg_catalog
@@ -297,6 +298,11 @@ class WebBridge:
             "progress_pct": 0,
             "downloaded_bytes": 0,
             "total_bytes": 0,
+            "speed_bps": 0,
+            "eta_sec": 0,
+            "retry_attempt": 0,
+            "retry_max": 0,
+            "install_on_exit": False,
             "current_version": app_meta.APP_VERSION,
             "latest_version": "",
             "tag_name": "",
@@ -610,7 +616,14 @@ class WebBridge:
             self._update_state.update(patch)
             return dict(self._update_state)
 
+    def _drop_pending_update_progress(self) -> None:
+        """Убирает ещё не отправленный update_progress: он устарел после смены фазы."""
+        with self._event_lock:
+            self._coalesced_events.pop(("update_progress", "ota"), None)
+
     def _push_update_status(self, manual: bool = False) -> dict:
+        if str(self._update_state.get("phase") or "") not in ("downloading", "preparing"):
+            self._drop_pending_update_progress()
         snap = self._update_snapshot()
         self._push_event({"type": "update_status", "manual": bool(manual), **snap})
         return snap
@@ -875,21 +888,38 @@ class WebBridge:
             self._update_state["progress_pct"] = 0
             self._update_state["downloaded_bytes"] = 0
             self._update_state["total_bytes"] = int(asset.get("size") or 0)
+            self._update_state.update(speed_bps=0, eta_sec=0, retry_attempt=0, retry_max=0, install_on_exit=False)
             self._update_state["error"] = ""
             self._update_state["message"] = "Загружаем обновление…"
             asset_copy = dict(asset)
+            resume_key = str(self._update_state.get("tag_name") or "")
         self._update_stop_event.clear()
         self._push_update_status(manual=False)
 
         def ota_worker():
             try:
-                tmp_dir = updater.make_temp_update_dir()
+                tmp_dir = updater.make_temp_update_dir(resume_key)
+                speed = {"t": 0.0, "b": -1, "ema": 0.0}
 
                 def on_prog(dl_b: int, tot_b: int, pct: int):
+                    now_t = time.monotonic()
+                    if speed["b"] < 0 or dl_b < speed["b"]:
+                        speed.update(t=now_t, b=int(dl_b), ema=0.0)
+                    elif now_t - speed["t"] >= 0.5:
+                        inst = (dl_b - speed["b"]) / max(now_t - speed["t"], 1e-6)
+                        speed["ema"] = inst if speed["ema"] <= 0 else 0.7 * speed["ema"] + 0.3 * inst
+                        speed.update(t=now_t, b=int(dl_b))
+                    bps = int(speed["ema"])
+                    eta = int((tot_b - dl_b) / speed["ema"]) if speed["ema"] > 0 and tot_b > dl_b else 0
                     with self._update_lock:
                         self._update_state["downloaded_bytes"] = int(dl_b)
                         self._update_state["total_bytes"] = int(tot_b)
                         self._update_state["progress_pct"] = int(pct)
+                        self._update_state["speed_bps"] = bps
+                        self._update_state["eta_sec"] = eta
+                        if self._update_state.get("retry_attempt"):
+                            self._update_state["retry_attempt"] = 0
+                            self._update_state["message"] = "Загружаем обновление…"
                         # Финальный on_progress(100) приходит уже после проверки SHA-256;
                         # он не должен откатывать фазу preparing обратно в downloading.
                         if self._update_state.get("phase") != "preparing":
@@ -902,12 +932,31 @@ class WebBridge:
                         "downloaded_bytes": int(dl_b),
                         "total_bytes": int(tot_b),
                         "progress_pct": int(pct),
+                        "speed_bps": bps,
+                        "eta_sec": eta,
                     })
 
                 prepare_started: float | None = None
 
                 def on_phase(phase_name: str):
                     nonlocal prepare_started
+                    if str(phase_name or "").startswith("retrying:"):
+                        try:
+                            _, n_s, m_s = str(phase_name).split(":")
+                            n_i, m_i = int(n_s), int(m_s)
+                        except ValueError:
+                            return
+                        speed.update(t=0.0, b=-1, ema=0.0)
+                        self._set_update_state(
+                            phase="downloading",
+                            retry_attempt=n_i,
+                            retry_max=m_i,
+                            speed_bps=0,
+                            eta_sec=0,
+                            message=f"Связь прервалась — повторяем загрузку ({n_i}/{m_i})…",
+                        )
+                        self._push_update_status(manual=False)
+                        return
                     if str(phase_name or "") != "preparing":
                         return
                     if self._update_stop_event.is_set():
@@ -953,6 +1002,9 @@ class WebBridge:
                     ready_to_install=True,
                     phase="ready_to_install",
                     downloaded_path=str(target_path),
+                    speed_bps=0,
+                    eta_sec=0,
+                    retry_attempt=0,
                     progress_pct=100,
                     error="",
                     message="Обновление скачано и проверено. Готово к установке.",
@@ -996,6 +1048,86 @@ class WebBridge:
         self._update_thread = threading.Thread(target=ota_worker, daemon=True)
         self._update_thread.start()
         return {"ok": True, "started": True}
+
+    def set_install_on_exit(self, enabled: bool = True) -> dict:
+        """Отложенная установка: пакет ставится при закрытии приложения, без перезапуска."""
+        with self._update_lock:
+            ready_path = str(self._update_state.get("downloaded_path") or "")
+            ready = bool(self._update_state.get("ready_to_install")) and bool(ready_path) and Path(ready_path).is_file()
+            if enabled and not ready:
+                return {"ok": False, "message": "Обновление ещё не скачано и не проверено"}
+            self._update_state["install_on_exit"] = bool(enabled and ready)
+            flag = bool(self._update_state["install_on_exit"])
+        self._push_update_status(manual=False)
+        return {"ok": True, "install_on_exit": flag}
+
+    def run_install_on_exit(self) -> dict:
+        """Вызывается при закрытии окна: запускает отложенную установку без перезапуска."""
+        with self._update_lock:
+            path_s = str(self._update_state.get("downloaded_path") or "")
+            armed = bool(
+                self._update_state.get("install_on_exit")
+                and self._update_state.get("ready_to_install")
+                and path_s
+            )
+        if not armed or not Path(path_s).is_file():
+            return {"ok": False, "skipped": True}
+        if self._running or self._has_unsaved_changes():
+            _log.info("OTA: установка при закрытии пропущена (идёт обработка или есть несохранённые правки)")
+            return {"ok": False, "skipped": True}
+        try:
+            res = updater.apply_windows_update(
+                Path(path_s),
+                current_exe=Path(sys.executable).resolve(),
+                pid=os.getpid(),
+                relaunch=False,
+            )
+        except Exception as exc:
+            _log.warning("OTA: установка при закрытии не удалась: %s", diag.mask_secrets(str(exc)))
+            return {"ok": False, "message": str(exc)}
+        _log.info("OTA: установка при закрытии запущена: ok=%s", bool(res.get("ok")))
+        return res
+
+    # -- «Что нового» после обновления ----------------------------------------
+
+    @staticmethod
+    def _whats_new_file() -> Path:
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) / "FB2RepairStudio" if appdata else Path.home() / ".fb2_repair_studio"
+        return base / "whats_new.json"
+
+    def _read_last_seen_version(self) -> str:
+        try:
+            data = json.loads(self._whats_new_file().read_text(encoding="utf-8"))
+            return str(data.get("last_seen_version") or "") if isinstance(data, dict) else ""
+        except (OSError, ValueError):
+            return ""
+
+    def _write_last_seen_version(self, version: str) -> None:
+        path = self._whats_new_file()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"last_seen_version": version}), encoding="utf-8")
+        except OSError:
+            pass
+
+    def get_whats_new(self) -> dict:
+        """Заметки из CHANGELOG.md для версий, вышедших с прошлого запуска."""
+        current = app_meta.APP_VERSION
+        last = self._read_last_seen_version()
+        if not last:
+            self._write_last_seen_version(current)
+            return {"ok": True, "show": False, "version": current}
+        if last == current:
+            return {"ok": True, "show": False, "version": current}
+        notes = changelog.notes_between(changelog.read_changelog(), last, current)
+        if not notes:
+            self._write_last_seen_version(current)
+        return {"ok": True, "show": bool(notes), "version": current, "from_version": last, "notes": notes}
+
+    def ack_whats_new(self) -> dict:
+        self._write_last_seen_version(app_meta.APP_VERSION)
+        return {"ok": True}
 
     def download_and_install_update(self) -> dict:
         """Совместимый алиас: скачивает пакет, но установку запускает только install_update_and_restart."""

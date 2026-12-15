@@ -65,24 +65,27 @@ assert.ok(css.includes(".update-badge-btn.is-ready"));
 // длинный текст обрезается корректным ellipsis внутри сжимаемой шапки.
 const badgeRule = cssRule(css, ".update-badge-btn");
 assert.ok(/overflow\s*:\s*hidden/.test(badgeRule), "update badge must clip progress bar");
-assert.ok(
-  /padding-bottom\s*:\s*(?:[5-9]|[1-9]\d)px/.test(badgeRule)
-    || /padding\s*:\s*\d+px\s+\d+px\s+(?:[5-9]|[1-9]\d)px/.test(badgeRule),
-  "update badge must reserve bottom padding above progress bar"
-);
 assert.ok(/white-space\s*:\s*nowrap/.test(badgeRule), "update badge label must stay single-line");
 assert.ok(/text-overflow\s*:\s*ellipsis/.test(badgeRule), "update badge must ellipsize long label");
 assert.ok(/min-width\s*:\s*0/.test(badgeRule), "update badge must be allowed to shrink");
 assert.ok(/flex\s*:\s*0\s+1\s+auto/.test(badgeRule), "update badge must shrink inside topbar");
 assert.ok(/max-width\s*:/.test(badgeRule), "update badge width must be bounded");
-assert.ok(
-  /border-radius\s*:\s*999px/.test(cssRule(css, ".update-badge-btn.is-progress::after"))
-    || /border-radius\s*:\s*999px/.test(badgeRule),
-  "progress bar corners must follow capsule rounding"
-);
+// Бейдж оформлен как соседние кнопки шапки и не использует «капсулу».
+assert.ok(html.includes('class="btn btn-ghost btn-sm topbar-btn update-badge-btn hidden"'), "badge shares topbar button classes");
+assert.ok(!/border-radius\s*:\s*999px/.test(badgeRule), "badge must not be a pill");
+// Устаревший update_progress не меняет фазу (иначе UI залипает на «проверке»).
+const evBlock = block(updater, "export function handleUpdateEvent", "export async function handleCheckUpdates");
+assert.ok(evBlock.includes('ev.type === "update_progress"'), "update_progress handled separately");
 const topbarActionsRule = cssRule(baseCss, ".topbar-actions");
 assert.ok(/min-width\s*:\s*0/.test(topbarActionsRule), "topbar actions must allow shrinking");
 assert.ok(/flex\s*:\s*0\s+1\s+auto/.test(topbarActionsRule), "topbar actions must shrink with viewport");
+
+// Скорость/ETA, сторож, установка при закрытии, «Что нового».
+assert.ok(updater.includes("formatSpeed(i.speed_bps)") && updater.includes("formatEta(i.eta_sec)"), "speed and ETA shown while downloading");
+assert.ok(updater.includes("WATCHDOG_STALL_MS") && updater.includes("get_update_state()"), "watchdog re-reads stalled state");
+assert.ok(updater.includes("notifyReadyWhileAway") && updater.includes("document.hasFocus()"), "ready while away does not pop the modal");
+assert.ok(html.includes('id="btn-update-on-exit"') && updater.includes("set_install_on_exit"), "install-on-exit control");
+assert.ok(html.includes('id="modal-whats-new"') && updater.includes("get_whats_new") && updater.includes("ack_whats_new"), "what's new modal");
 
 // Подпись KPI в статистике переносится на две строки, а не обрезается троеточием.
 const kpiSubRule = cssRule(css, ".bstat-kpi-sub");

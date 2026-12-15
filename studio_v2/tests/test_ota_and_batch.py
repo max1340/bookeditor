@@ -475,8 +475,9 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertIn("downloading", status_phases)
             self.assertIn("preparing", status_phases)
             self.assertEqual(status_phases[-1], "ready_to_install")
-            progress_phases = [e.get("phase") for e in events if e.get("type") == "update_progress"]
-            self.assertIn("preparing", progress_phases)
+            # Устаревший update_progress (фаза preparing) не должен прийти после ready_to_install:
+            # иначе UI «залипает» на проверке суммы.
+            self.assertEqual([e for e in events if e.get("type") == "update_progress"], [])
 
     def test_bridge_download_without_manifest_reaches_ready(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -86,6 +87,8 @@ UPDATE_TEMP_DIR_NAME = "fb2_repair_update"
 DOWNLOAD_CHUNK_SIZE = 65536
 HASH_CHUNK_SIZE = 131072
 CHECKSUM_FETCH_TIMEOUT_SEC = 3.0
+DOWNLOAD_MAX_ATTEMPTS = 3
+DOWNLOAD_RETRY_BACKOFF_SEC = 2.0
 
 
 def detect_install_mode(executable: Path | None = None) -> str:
@@ -118,11 +121,37 @@ def cleanup_update_temp_dir() -> None:
         pass
 
 
-def make_temp_update_dir() -> Path:
+def make_temp_update_dir(key: str = "") -> Path:
+    """Каталог загрузки. С ``key`` (тег релиза) он стабилен — недокачанный .part переживает повтор."""
     root = get_update_temp_root()
     root.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^0-9A-Za-z._-]+", "_", str(key or "")).strip("._")
+    if safe:
+        stable = root / f"resume-{safe}"
+        stable.mkdir(parents=True, exist_ok=True)
+        return stable
     return Path(tempfile.mkdtemp(prefix="download-", dir=root))
 
+
+def _hash_file_into(hasher: Any, path: Path, limit: int) -> None:
+    """Добавляет в хеш первые ``limit`` байт файла (для докачки .part)."""
+    left = int(limit)
+    with open(path, "rb") as fh:
+        while left > 0:
+            block = fh.read(min(HASH_CHUNK_SIZE, left))
+            if not block:
+                break
+            hasher.update(block)
+            left -= len(block)
+
+
+def _is_retryable_download_error(exc: BaseException) -> bool:
+    """Сетевые сбои и 5xx/429 стоит повторить; 4xx, отмена и ошибки проверки — нет."""
+    if isinstance(exc, (InterruptedError, ValueError)):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (408, 425, 429) or exc.code >= 500
+    return isinstance(exc, (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError))
 
 def normalize_version_str(ver: str) -> str:
     m = _SEMVER_RE.match(str(ver or ""))
@@ -458,6 +487,8 @@ def download_update_asset(
     on_phase: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
     timeout: float = 45.0,
+    max_attempts: int = DOWNLOAD_MAX_ATTEMPTS,
+    backoff_sec: float = DOWNLOAD_RETRY_BACKOFF_SEC,
 ) -> Path:
     """Скачивает обновление в ``.part``, обязательно проверяет размер и SHA-256, затем атомарно переименовывает.
 
@@ -478,28 +509,41 @@ def download_update_asset(
     part_path = dest_dir / (raw_name + ".part")
     target.unlink(missing_ok=True)
 
-    req = urllib.request.Request(
-        dl_url,
-        headers={"User-Agent": f"FB2RepairStudio/{APP_VERSION}"},
-        method="GET",
-    )
-    hasher = hashlib.sha256()
-    downloaded = 0
     expected_size = int(asset.get("size") or 0)
-    total_size = expected_size
-    last_emit = 0.0
     download_started = time.monotonic()
+    last_emit = [0.0]
 
-    try:
+    def _stop_check() -> None:
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Загрузка обновления отменена")
+
+    def _attempt() -> tuple[int, int, "hashlib._Hash", int]:
+        """Одна попытка скачивания; при наличии .part докачивает его через HTTP Range."""
+        exp = expected_size
+        offset = part_path.stat().st_size if part_path.is_file() else 0
+        if offset and exp > 0 and offset >= exp:
+            part_path.unlink(missing_ok=True)
+            offset = 0
+        headers = {"User-Agent": f"FB2RepairStudio/{APP_VERSION}"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        req = urllib.request.Request(dl_url, headers=headers, method="GET")
+        hasher = hashlib.sha256()
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if offset and getattr(resp, "status", 200) != 206:
+                # Сервер проигнорировал Range — качаем с нуля.
+                offset = 0
             hdr_len = int(resp.headers.get("Content-Length") or 0) if resp.headers else 0
+            total = exp
             if hdr_len > 0:
-                total_size = hdr_len
-                expected_size = hdr_len
-            with open(part_path, "wb") as out_f:
+                total = offset + hdr_len
+                exp = total
+            if offset:
+                _hash_file_into(hasher, part_path, offset)
+            downloaded = offset
+            with open(part_path, "ab" if offset else "wb") as out_f:
                 while True:
-                    if stop_event is not None and stop_event.is_set():
-                        raise InterruptedError("Загрузка обновления отменена")
+                    _stop_check()
                     chunk = resp.read(DOWNLOAD_CHUNK_SIZE)
                     if not chunk:
                         break
@@ -507,16 +551,50 @@ def download_update_asset(
                     hasher.update(chunk)
                     downloaded += len(chunk)
                     now = time.monotonic()
-                    if on_progress is not None and (now - last_emit) >= 0.15:
-                        last_emit = now
-                        pct = int(round((downloaded / max(total_size, 1)) * 100)) if total_size > 0 else 0
-                        on_progress(downloaded, total_size, min(99, pct))
+                    if on_progress is not None and (now - last_emit[0]) >= 0.15:
+                        last_emit[0] = now
+                        pct = int(round((downloaded / max(total, 1)) * 100)) if total > 0 else 0
+                        on_progress(downloaded, total, min(99, pct))
                 out_f.flush()
                 os.fsync(out_f.fileno())
-    except BaseException:
-        part_path.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
-        raise
+        return downloaded, total, hasher, exp
+
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            downloaded, total_size, hasher, expected_size = _attempt()
+            break
+        except InterruptedError:
+            part_path.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise
+        except BaseException as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 416:
+                # Диапазон не принят: .part устарел, следующая попытка начнёт с нуля.
+                part_path.unlink(missing_ok=True)
+                if attempt < max_attempts:
+                    continue
+            if _is_retryable_download_error(exc):
+                _log.warning("OTA: сбой загрузки (попытка %d/%d): %s", attempt, max_attempts, exc)
+                if attempt < max_attempts:
+                    if on_phase is not None:
+                        on_phase(f"retrying:{attempt + 1}:{max_attempts}")
+                    delay = backoff_sec * attempt
+                    if stop_event is not None:
+                        stop_event.wait(delay)
+                    else:
+                        time.sleep(delay)
+                    if stop_event is not None and stop_event.is_set():
+                        part_path.unlink(missing_ok=True)
+                        raise InterruptedError("Загрузка обновления отменена") from exc
+                    continue
+                # Попытки кончились: .part оставляем — ручное «Повторить» докачает файл.
+                target.unlink(missing_ok=True)
+                raise
+            part_path.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise
 
     _log.info(
         "OTA: загрузка %s завершена за %.2f с, байт: %d",
@@ -1014,7 +1092,7 @@ def _find_powershell() -> str:
     return found or "powershell.exe"
 
 
-def build_inno_setup_command(setup_path: Path, *, pid: int | None = None) -> list[str]:
+def build_inno_setup_command(setup_path: Path, *, pid: int | None = None, relaunch: bool = True) -> list[str]:
     """Команда полностью тихого per-user обновления с последующим автозапуском."""
     target_pid = int(pid) if pid is not None else os.getpid()
     if target_pid <= 0:
@@ -1026,7 +1104,7 @@ def build_inno_setup_command(setup_path: Path, *, pid: int | None = None) -> lis
         "/NORESTART",
         "/SP-",
         "/CLOSEAPPLICATIONS",
-        "/AUTOSTART=1",
+        *(["/AUTOSTART=1"] if relaunch else []),
         f"/WAITPID={target_pid}",
     ]
 
@@ -1037,6 +1115,7 @@ def apply_windows_update(
     current_exe: Path | None = None,
     pid: int | None = None,
     dry_run: bool = False,
+    relaunch: bool = True,
 ) -> dict[str, Any]:
     """Запускает Inno Setup для installed или безопасный ZIP-установщик для portable."""
     is_frozen = bool(getattr(sys, "frozen", False))
@@ -1068,7 +1147,7 @@ def apply_windows_update(
             validate_windows_pe(src)
         except ValueError as exc:
             return _verification_failure(exc)
-        command = build_inno_setup_command(src, pid=target_pid)
+        command = build_inno_setup_command(src, pid=target_pid, relaunch=relaunch)
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if dry_run:
             return {
@@ -1210,6 +1289,7 @@ def apply_windows_update(
                 "Hidden",
                 "-File",
                 str(script_path),
+                *([] if relaunch else ["-NoLaunch"]),
             ],
             cwd=str(stage_dir),
             creationflags=flags,

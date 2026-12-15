@@ -80,6 +80,8 @@ def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
         f"{assets_dir};frontend",
         "--add-data",
         f"{schemas_dir};schemas",
+        "--add-data",
+        f"{ROOT_DIR / 'CHANGELOG.md'};.",
         "--collect-all",
         "webview",
         "--collect-all",

@@ -222,12 +222,29 @@ jobs:
             ${{ steps.package.outputs.sums_path }}
           if-no-files-found: error
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          python studio_v2/app/core/changelog.py "${{ steps.version.outputs.version }}" $out
+          if ($LASTEXITCODE -eq 0 -and (Test-Path $out)) {
+            "path=$out" >> $env:GITHUB_OUTPUT
+            Get-Content $out
+          } else {
+            # Нет секции версии в CHANGELOG.md — релиз выйдет только с автогенерированными заметками.
+            "path=" >> $env:GITHUB_OUTPUT
+            Write-Host "::warning::В CHANGELOG.md нет секции для ${{ steps.version.outputs.version }}"
+          }
+          $global:LASTEXITCODE = 0
+
       - name: Publish GitHub Release
         if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: FB2 Repair Studio v${{ steps.version.outputs.version }}
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

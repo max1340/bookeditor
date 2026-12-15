@@ -406,6 +406,9 @@ const httpFacade = {
   download_and_install_update: () => post("/api/updates/download-install", {}),
   start_update_download: () => post("/api/updates/start-download", {}),
   install_update_and_restart: () => post("/api/updates/install-restart", {}),
+  set_install_on_exit: (enabled) => post("/api/updates/install-on-exit", { enabled: enabled !== false }),
+  get_whats_new: () => requestJson("/api/whats-new"),
+  ack_whats_new: () => post("/api/whats-new/ack", {}),
   open_release_page: (url) => post("/api/updates/open-release", { url: url || "" }),
 };
 
