@@ -13,6 +13,19 @@ STUDIO_DIR = Path(__file__).resolve().parent
 TESTS_DIR = STUDIO_DIR / "tests"
 
 
+def _pytest_style_modules() -> list[Path]:
+    """Файлы тестов, написанные под pytest (fixtures/raises), а не unittest."""
+    modules: list[Path] = []
+    for path in sorted(TESTS_DIR.glob("test_*.py")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "import pytest" in text or "from pytest" in text:
+            modules.append(path)
+    return modules
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -26,6 +39,24 @@ def main() -> int:
     res = runner.run(suite)
     if not res.wasSuccessful():
         return 1
+
+    pytest_modules = _pytest_style_modules()
+    if pytest_modules:
+        print("\n1b) Запуск pytest-тестов Studio v2...")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "--tb=short",
+                *[str(path) for path in pytest_modules],
+            ],
+            check=False,
+        )
+        if proc.returncode != 0:
+            print(f"pytest завершился с кодом {proc.returncode}")
+            return proc.returncode
 
     print("\n2) Проверка web_ui.py --self-test...")
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
