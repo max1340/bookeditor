@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { formatPctDisplay } from "../frontend/js/utils.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const read = (rel) => readFileSync(join(here, "..", "frontend", rel), "utf8");
+// CRLF → LF: на CI (Windows, autocrlf) файлы приходят с \r\n, а проверки ищут фрагменты с \n.
+const read = (rel) => readFileSync(join(here, "..", "frontend", rel), "utf8").replace(/\r\n/g, "\n");
 
 // A7: процент берётся из того же значения, что рисует полоса, а не из устаревшего lastPct.
 assert.equal(formatPctDisplay(8, 100), "8%");
