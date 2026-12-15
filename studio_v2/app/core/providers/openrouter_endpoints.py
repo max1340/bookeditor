@@ -19,6 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from ..messages import describe as _describe_message
 from .catalog import ProviderHTTPError, _http_get_json, extra_headers_for_provider
 
 # Базовый URL OpenRouter API (совпадает с PROVIDER_DEFS["openrouter"]["default_url"]).
@@ -43,11 +44,20 @@ _ENDPOINTS_CACHE: dict[str, dict] = {}
 
 
 class OpenRouterEndpointsError(Exception):
-    """Ошибка загрузки эндпоинтов модели OpenRouter с HTTP-статусом для маршрута."""
+    """Ошибка загрузки эндпоинтов модели OpenRouter с HTTP-статусом для маршрута.
 
-    def __init__(self, message: str, status_code: int = 502):
-        super().__init__(message)
-        self.message = str(message or "Ошибка OpenRouter")
+    ``code`` — код каталога сообщений (``app.core.messages``); ``message`` и
+    ``hint`` — человеческий текст из каталога; ``detail`` — технический текст
+    (исключение, HTTP-статус). Технический текст в ``message`` не попадает.
+    """
+
+    def __init__(self, detail: str = "", status_code: int = 502, *, code: str = "openrouter_endpoints_failed"):
+        described = _describe_message(code)
+        self.code = described["code"]
+        self.message = described["message"]
+        self.hint = described["hint"]
+        self.detail = str(detail or "")
+        super().__init__(self.detail or self.message)
         self.status_code = int(status_code)
 
 
@@ -90,8 +100,9 @@ def parse_openrouter_model_id(model_id: str) -> ParsedModelId:
     raw = str(model_id or "").strip().strip("/")
     if not raw or "/" not in raw:
         raise OpenRouterEndpointsError(
-            "Некорректный id модели: ожидается author/slug (например, deepseek/deepseek-chat)",
+            f"Некорректный id модели: {raw!r}, ожидается author/slug",
             status_code=400,
+            code="openrouter_bad_model_id",
         )
     author_raw, slug_part = raw.split("/", 1)
     author = author_raw.strip().lower()
@@ -100,6 +111,7 @@ def parse_openrouter_model_id(model_id: str) -> ParsedModelId:
         raise OpenRouterEndpointsError(
             "Некорректный id модели: пустой author или slug",
             status_code=400,
+            code="openrouter_bad_model_id",
         )
     base_slug = slug_full
     suffix = ""
@@ -304,17 +316,20 @@ def _cache_put(key: str, payload: dict) -> None:
 def _map_http_error(exc: ProviderHTTPError, parsed: ParsedModelId) -> OpenRouterEndpointsError:
     if exc.status_code == 404:
         return OpenRouterEndpointsError(
-            f"Модель «{parsed.normalized}» не найдена в OpenRouter (HTTP 404)",
+            f"Модель «{parsed.normalized}» не найдена (HTTP 404): {exc}",
             status_code=404,
+            code="openrouter_model_not_found",
         )
     if exc.status_code in (401, 403):
         return OpenRouterEndpointsError(
             f"OpenRouter отклонил запрос (HTTP {exc.status_code}): {exc}",
             status_code=502,
+            code="openrouter_auth",
         )
     return OpenRouterEndpointsError(
         f"Ошибка OpenRouter (HTTP {exc.status_code}): {exc}",
         status_code=502,
+        code="openrouter_endpoints_failed",
     )
 
 
@@ -402,31 +417,38 @@ def fetch_openrouter_endpoints(
                 continue
             last_error = _map_http_error(exc, parsed)
             break
-        except TimeoutError:
-            last_error = OpenRouterEndpointsError("Таймаут запроса к OpenRouter", status_code=504)
+        except TimeoutError as exc:
+            last_error = OpenRouterEndpointsError(
+                f"Таймаут запроса к OpenRouter: {exc}", status_code=504, code="openrouter_timeout",
+            )
             break
         except urllib.error.URLError as exc:
             reason = getattr(exc, "reason", exc)
             if isinstance(reason, TimeoutError):
-                last_error = OpenRouterEndpointsError("Таймаут запроса к OpenRouter", status_code=504)
+                last_error = OpenRouterEndpointsError(
+                    f"Таймаут запроса к OpenRouter: {reason}", status_code=504, code="openrouter_timeout",
+                )
             else:
                 last_error = OpenRouterEndpointsError(
                     f"Не удалось подключиться к OpenRouter: {reason}",
                     status_code=502,
+                    code="openrouter_unreachable",
                 )
             break
         except OSError as exc:
             last_error = OpenRouterEndpointsError(
                 f"Сетевая ошибка при запросе к OpenRouter: {exc}",
                 status_code=502,
+                code="openrouter_unreachable",
             )
             break
         except OpenRouterEndpointsError:
             raise
         except Exception as exc:
             last_error = OpenRouterEndpointsError(
-                f"Ошибка обработки ответа OpenRouter: {exc}",
+                f"Ошибка обработки ответа OpenRouter: {type(exc).__name__}: {exc}",
                 status_code=502,
+                code="openrouter_endpoints_failed",
             )
             break
 

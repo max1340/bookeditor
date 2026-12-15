@@ -3,9 +3,11 @@
 
 import { $, state } from "./state.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
-import { api, nativeApi } from "./api.js";
+import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
+import { TERMS, formatNumberRu } from "./messages.js";
+import { icon } from "./icons.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
-import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
+import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
 
@@ -83,7 +85,10 @@ export function updateRunButtonLabel() {
     || state.queue[0];
   if (activeQ && (activeQ.status === "stopped" || activeQ.has_checkpoint)) {
     const pct = Math.max(0, Math.min(99, Number(activeQ.checkpoint_pct || 0)));
-    $("btn-run-label").textContent = pct > 0 ? `Продолжить с ${pct}%` : "Продолжить обработку";
+    const failedItem = activeQ.status === "error";
+    $("btn-run-label").textContent = failedItem
+      ? (pct > 0 ? `Повторить с ${pct}%` : "Повторить обработку")
+      : (pct > 0 ? `Продолжить с ${pct}%` : "Продолжить обработку");
   } else {
     $("btn-run-label").textContent = "Запустить обработку";
   }
@@ -185,7 +190,7 @@ export function renderLibraryCardHtml(e) {
     if (pendingN > 0) {
       badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
     } else {
-      badges.push('<span class="lib-status-pill is-done">✓ Готово</span>');
+      badges.push(`<span class="lib-status-pill is-done">${icon("check", "xs")} Готово</span>`);
     }
   } else if (e.status === "error") {
     badges.push('<span class="lib-status-pill is-err">Ошибка</span>');
@@ -207,7 +212,7 @@ export function renderLibraryCardHtml(e) {
     badges.push(`<span class="lib-status-pill">Правок: ${acceptedN}</span>`);
   }
   if (e.backup_exists) {
-    badges.push('<span class="lib-status-pill" title="Исходный файл сохранён в папке backup">Бекап</span>');
+    badges.push('<span class="lib-status-pill" title="Исходный файл сохранён в резервной копии">Копия</span>');
   }
   const usage = e.ai_usage;
   if (usage && Number(usage.total_tokens || 0) > 0) {
@@ -259,9 +264,7 @@ export function renderLibraryCardHtml(e) {
           <div class="lib-card-badges">${badges.join("")}</div>
         </div>
         <button class="btn btn-ghost btn-xs lib-card-remove" type="button" data-lib-action="remove"${removeDisabled} aria-label="Убрать книгу с полки" title="${escapeHtml(removeTitle)}">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
+          ${icon("close", "md")}
         </button>
       </div>
       <div class="lib-card-actions${isPaused ? " is-paused" : ""}">
@@ -270,9 +273,7 @@ export function renderLibraryCardHtml(e) {
         <button class="btn btn-secondary btn-xs" type="button" data-lib-action="folder" title="Открыть папку конкретной книги" aria-label="Открыть папку книги">${escapeHtml(folderLabel)}</button>
         <button class="btn btn-ghost btn-xs" type="button" data-lib-action="file" title="Открыть файл книги" aria-label="Открыть файл книги">Файл</button>
         <button class="btn btn-ghost btn-xs lib-card-stats" type="button" data-lib-action="stats" aria-label="Статистика обработки книги" title="Статистика обработки книги">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
-          </svg>
+          ${icon("stats", "md")}
         </button>
       </div>
     </article>
@@ -370,7 +371,7 @@ export function renderLibraryShelf() {
       <div class="lib-author-group ${collapsed ? "is-collapsed" : ""}" data-lib-author="${escapeHtml(author)}">
         <button class="lib-author-head" type="button" data-lib-toggle-author="${escapeHtml(author)}" aria-expanded="${String(!collapsed)}">
           <span class="lib-author-name">
-            <svg class="lib-author-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            ${icon("chevron-down", "sm", "lib-author-chev")}
             <span>${escapeHtml(author)}</span>
           </span>
           <span class="lib-author-count">${groupItems.length}</span>
@@ -450,7 +451,7 @@ export function renderRunningReturnPill() {
   if (!show) return;
   const pct = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
   btn.textContent = `● В работе · ${pct}%`;
-  btn.title = "Вернуться к текущей обработке и лайв-превью";
+  btn.title = "Вернуться к текущей обработке и правкам по ходу";
 }
 
 export async function returnToProcessing() {
@@ -568,9 +569,9 @@ export function syncActiveBookHeader() {
   saveBtn.classList.toggle("btn-primary", canSave && (unsaved || !pv));
   saveBtn.classList.toggle("btn-secondary", !unsaved && Boolean(pv));
   saveBtn.classList.toggle("is-dirty", unsaved);
-  saveBtn.textContent = unsaved
+  saveBtn.innerHTML = unsaved
     ? "● Сохранить"
-    : (pv && canSave ? "Сохранено ✓" : "Сохранить");
+    : (pv && canSave ? `Сохранено ${icon("check", "xs")}` : "Сохранить");
   saveBtn.title = !canSave
     ? "Сначала запустите обработку книги"
     : (unsaved ? "Есть правки, которых ещё нет в файле" : "Все правки записаны в файл");
@@ -611,7 +612,7 @@ export function syncActiveBookHeader() {
     const usedAi = Boolean(activeQ.stats && activeQ.stats.used_ai);
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = "tel-dot is-done";
-    $("tel-title").textContent = usedAi ? "Готово (обработано с ИИ)" : "Готово (базовая очистка)";
+    $("tel-title").textContent = usedAi ? "Готово (обработано с ИИ)" : TERMS.scenarioTypoOnlyDone;
     $("btn-tel-stages").classList.remove("hidden");
     $("tel-pct").textContent = "100%";
     $("tel-progress-wrap").classList.add("hidden");
@@ -639,14 +640,27 @@ export function syncActiveBookHeader() {
   syncIdleStepper();
 }
 
+const TOAST_KINDS = new Set(["info", "ok", "warn", "error"]);
+const TOAST_LIFETIME_MS = { info: 4200, ok: 4200, warn: 6500, error: 0 };
+
 export function showToast(text, kind = "info", action = null) {
   const stack = $("toast-stack");
+  const k = TOAST_KINDS.has(kind) ? kind : "info";
+  // Пока виден баннер «Нет связи», тот же смысл тостом не дублируем.
+  if (isConnectionLost() && /^Нет связи с приложением/.test(String(text || ""))) return;
   const el = document.createElement("div");
-  el.className = `toast ${kind === "ok" ? "is-ok" : kind === "warn" ? "is-warn" : ""}`;
+  el.className = `toast is-${k}`;
+  el.setAttribute("role", k === "error" ? "alert" : "status");
   const msg = document.createElement("span");
   msg.className = "toast-msg";
   msg.textContent = text;
   el.appendChild(msg);
+  const dismiss = () => {
+    el.style.opacity = "0";
+    el.style.transform = "translateY(6px)";
+    el.style.transition = "all 180ms ease-out";
+    setTimeout(() => el.remove(), 200);
+  };
   if (action && action.label && typeof action.onClick === "function") {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -658,13 +672,19 @@ export function showToast(text, kind = "info", action = null) {
     });
     el.appendChild(btn);
   }
+  if (k === "error") {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "Закрыть");
+    close.innerHTML = icon("close", "sm");
+    close.addEventListener("click", dismiss);
+    el.appendChild(close);
+  }
   stack.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = "0";
-    el.style.transform = "translateY(6px)";
-    el.style.transition = "all 180ms ease-out";
-    setTimeout(() => el.remove(), 200);
-  }, action ? 6500 : 4200);
+  let life = TOAST_LIFETIME_MS[k];
+  if (life && action) life += 2300;
+  if (life) setTimeout(dismiss, life);
 }
 
 export function showAlert(text, showSettingsBtn = true) {
@@ -756,11 +776,128 @@ function buildImportSummary(result) {
   return { added, skipped, rejected, errors, warnings, issues };
 }
 
-function importSummaryLine(summary) {
-  return `Добавлено: ${summary.added} · Пропущено: ${summary.skipped} · Отклонено: ${summary.rejected} · Ошибок: ${summary.errors}`;
+// Единая формула импорта: «Добавлено N · не добавлено M» (M = уже есть + отклонено).
+function importNotAdded(summary) {
+  return Number(summary.skipped || 0) + Number(summary.rejected || 0);
 }
 
-// Компактный отчёт об импорте (светлая монохромная стилистика, токены дизайн-системы).
+function importSummaryLine(summary) {
+  const base = TERMS.importSummary(summary.added, importNotAdded(summary));
+  return summary.errors ? `${base} · ошибок: ${formatNumberRu(summary.errors)}` : base;
+}
+
+// Тост результата импорта: при M > 0 добавляется действие «Подробнее» (открывает отчёт).
+function showImportResultToast(res, added, summary, kind = "ok") {
+  const notAdded = importNotAdded(summary);
+  const text = TERMS.importSummary(added, notAdded);
+  if (notAdded > 0 && summary.issues.length) {
+    showToast(text, kind, { label: "Подробнее", onClick: () => renderImportReport(res) });
+  } else {
+    showToast(text, kind);
+  }
+}
+
+// Отчёт об импорте. Блок встраивается в сайдбар непосредственно над футером запуска,
+// поэтому не перекрывает кнопки результата (.res-actions в центре рабочей области) и
+// тосты (они по центру верхней панели). Позиция и оформление — в modals.css (.import-report*).
+// Тексты — человеческие: item.message / item.hint из каталога сервера; коды причин (reason)
+// в интерфейсе не выводятся. Технические данные (item.details.detail) — только в «Подробности».
+const IMPORT_GROUPS = [
+  ["rejected", "Не добавлено"],
+  ["skipped", "Уже есть"],
+  ["error", "Ошибка"],
+  ["warning", "Замечание"],
+];
+
+function importGroupKey(item) {
+  const kind = String((item && item.kind) || "error");
+  return IMPORT_GROUPS.some(([key]) => key === kind) ? kind : "error";
+}
+
+function importItemFallback(kind) {
+  if (kind === "skipped") return "Книга уже есть.";
+  if (kind === "rejected") return "Файл не добавлен.";
+  if (kind === "warning") return "Есть замечание по файлу.";
+  return "Не удалось обработать файл.";
+}
+
+// Открывает библиотеку и подсвечивает карточку книги, которая уже там есть.
+function openLibraryForImportItem(item, box) {
+  if (box) box.remove();
+  state.libraryOpen = true;
+  if (state.libQuery) {
+    state.libQuery = "";
+    if ($("lib-search")) $("lib-search").value = "";
+  }
+  updateWorkspaceVisibility();
+  renderLibraryShelf();
+  const norm = (value) => String(value || "").replace(/\\/g, "/").toLowerCase();
+  const itemPath = norm(item.path);
+  const itemName = norm(item.name || String(item.path || "").split(/[\\/]/).pop());
+  const entries = Array.isArray(state.library) ? state.library : [];
+  const hit = entries.find((e) => itemPath && norm(e.source_path) === itemPath)
+    || entries.find((e) => itemName && norm(e.source_path).split("/").pop() === itemName);
+  const card = hit ? document.querySelector(`.lib-card[data-lib-id="${CSS.escape(hit.id)}"]`) : null;
+  if (card) {
+    card.classList.add("is-flash");
+    setTimeout(() => card.classList.remove("is-flash"), 2400);
+  }
+  const target = card || $("library-shelf-section");
+  if (target && typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+function buildImportReportItem(item, box) {
+  const li = document.createElement("li");
+  li.className = "import-report__item";
+  li.dataset.kind = importGroupKey(item);
+
+  const name = document.createElement("span");
+  name.className = "import-report__name";
+  name.textContent = item.name || item.path || "Без названия";
+  li.appendChild(name);
+
+  const message = document.createElement("p");
+  message.className = "import-report__message";
+  message.textContent = item.message || importItemFallback(item.kind);
+  li.appendChild(message);
+
+  if (item.hint) {
+    const hint = document.createElement("p");
+    hint.className = "import-report__hint";
+    hint.textContent = item.hint;
+    li.appendChild(hint);
+  }
+
+  if (item.reason === "duplicate_in_library") {
+    const actions = document.createElement("div");
+    actions.className = "import-report__actions";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-secondary btn-xs import-report__action";
+    btn.textContent = "Открыть в библиотеке";
+    btn.addEventListener("click", () => openLibraryForImportItem(item, box));
+    actions.appendChild(btn);
+    li.appendChild(actions);
+  }
+
+  const technical = item.details && item.details.detail ? String(item.details.detail) : "";
+  if (technical) {
+    const details = document.createElement("details");
+    details.className = "import-report__tech";
+    const toggle = document.createElement("summary");
+    toggle.className = "import-report__tech-toggle";
+    toggle.textContent = "Подробности";
+    const text = document.createElement("div");
+    text.className = "import-report__tech-text";
+    text.textContent = technical;
+    details.append(toggle, text);
+    li.appendChild(details);
+  }
+  return li;
+}
+
 export function renderImportReport(result) {
   const summary = buildImportSummary(result);
   const issues = summary.issues;
@@ -772,115 +909,48 @@ export function renderImportReport(result) {
   box.id = "import-report";
   box.className = "import-report";
   box.setAttribute("role", "status");
-  Object.assign(box.style, {
-    position: "fixed",
-    right: "16px",
-    bottom: "16px",
-    zIndex: "55",
-    width: "min(420px, calc(100vw - 32px))",
-    maxHeight: "50vh",
-    overflow: "auto",
-    background: "var(--bg-surface, #FFFFFF)",
-    color: "var(--ink, #111214)",
-    border: "1px solid var(--border, #E5E7EB)",
-    borderRadius: "var(--radius-md, 10px)",
-    boxShadow: "var(--shadow-md, 0 8px 24px rgba(17, 18, 20, 0.08))",
-    fontFamily: "var(--font-ui, sans-serif)",
-    fontSize: "var(--text-xs, 12px)",
-    lineHeight: "1.45",
-    padding: "12px 14px",
-  });
 
   const head = document.createElement("div");
   head.className = "import-report__head";
-  Object.assign(head.style, {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-    marginBottom: "6px",
-  });
   const title = document.createElement("div");
   title.className = "import-report__title";
   title.textContent = "Отчёт об импорте";
-  title.style.fontWeight = "700";
   const close = document.createElement("button");
   close.type = "button";
   close.className = "import-report__close";
-  close.textContent = "×";
+  close.innerHTML = icon("close", "sm");
   close.setAttribute("aria-label", "Закрыть отчёт");
-  Object.assign(close.style, {
-    border: "1px solid var(--border, #E5E7EB)",
-    background: "var(--bg-subtle, #F3F4F6)",
-    color: "var(--ink-2, #525760)",
-    borderRadius: "var(--radius-sm, 6px)",
-    cursor: "pointer",
-    fontSize: "14px",
-    lineHeight: "1",
-    padding: "2px 7px",
-  });
   close.addEventListener("click", () => box.remove());
   head.append(title, close);
 
   const summaryEl = document.createElement("div");
   summaryEl.className = "import-report__summary";
   summaryEl.textContent = importSummaryLine(summary);
-  summaryEl.style.color = "var(--ink-2, #525760)";
-  summaryEl.style.marginBottom = "8px";
+  box.append(head, summaryEl);
 
-  const details = document.createElement("details");
-  details.className = "import-report__details";
-  const toggle = document.createElement("summary");
-  toggle.className = "import-report__toggle";
-  toggle.textContent = `Подробности (${issues.length})`;
-  toggle.style.cursor = "pointer";
-  toggle.style.color = "var(--ink-2, #525760)";
-  details.appendChild(toggle);
-
-  const list = document.createElement("ul");
-  list.className = "import-report__list";
-  Object.assign(list.style, {
-    listStyle: "none",
-    margin: "8px 0 0",
-    padding: "0",
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-  });
-  for (const item of issues) {
-    const li = document.createElement("li");
-    li.className = "import-report__item";
-    li.dataset.kind = String(item.kind || "error");
-    Object.assign(li.style, {
-      display: "flex",
-      flexWrap: "wrap",
-      gap: "6px",
-      padding: "6px 8px",
-      background: "var(--bg-subtle, #F3F4F6)",
-      border: "1px solid var(--border, #E5E7EB)",
-      borderRadius: "var(--radius-sm, 6px)",
-    });
-    const name = document.createElement("span");
-    name.className = "import-report__name";
-    name.textContent = item.name || item.path || "—";
-    name.style.fontWeight = "600";
-    name.style.wordBreak = "break-word";
-    const code = document.createElement("span");
-    code.className = "import-report__code";
-    code.textContent = item.reason || String(item.kind || "error");
-    code.style.fontFamily = "var(--font-mono, monospace)";
-    code.style.color = "var(--ink-3, #6B7280)";
-    const message = document.createElement("span");
-    message.className = "import-report__message";
-    message.textContent = item.message || "";
-    message.style.flexBasis = "100%";
-    message.style.color = "var(--ink-2, #525760)";
-    li.append(name, code, message);
-    list.appendChild(li);
+  for (const [key, label] of IMPORT_GROUPS) {
+    const group = issues.filter((item) => importGroupKey(item) === key);
+    if (!group.length) continue;
+    const section = document.createElement("section");
+    section.className = "import-report__group";
+    section.dataset.kind = key;
+    const caption = document.createElement("h3");
+    caption.className = "import-report__group-label label-caps";
+    caption.textContent = `${label} · ${formatNumberRu(group.length)}`;
+    const list = document.createElement("ul");
+    list.className = "import-report__list";
+    for (const item of group) list.appendChild(buildImportReportItem(item, box));
+    section.append(caption, list);
+    box.appendChild(section);
   }
-  details.appendChild(list);
-  box.append(head, summaryEl, details);
-  document.body.appendChild(box);
+
+  const footer = document.querySelector("#sidebar .sidebar-footer");
+  if (footer && footer.parentNode) {
+    footer.parentNode.insertBefore(box, footer);
+  } else {
+    box.classList.add("is-floating");
+    document.body.appendChild(box);
+  }
   return box;
 }
 
@@ -891,7 +961,7 @@ export function showImportReport(result) {
   return summary;
 }
 
-function applyImportSuccess(res, added, summary, okLabel) {
+function applyImportSuccess(res, added, summary) {
   state.libraryOpen = false;
   state.lastRunResult = null;
   state.workspaceForceReview = false;
@@ -902,15 +972,8 @@ function applyImportSuccess(res, added, summary, okLabel) {
     applyPreviewPayload(res.preview);
     syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
   } else clearPreview(false);
-  if (summary.issues.length) {
-    renderImportReport(res);
-    showToast(
-      `${okLabel}: ${added} · пропущено ${summary.skipped} · отклонено ${summary.rejected}`,
-      "ok"
-    );
-  } else {
-    showToast(`${okLabel}: ${added}`, "ok");
-  }
+  if (summary.issues.length) renderImportReport(res);
+  showImportResultToast(res, added, summary, "ok");
 }
 
 export async function triggerPickFiles() {
@@ -936,13 +999,10 @@ export async function triggerPickFiles() {
   const summary = buildImportSummary(res);
   const added = Number(res.added || 0) || 0;
   if (added > 0) {
-    applyImportSuccess(res, added, summary, "Добавлено книг");
+    applyImportSuccess(res, added, summary);
   } else if (summary.issues.length) {
     renderImportReport(res);
-    showToast(
-      `Книги не добавлены: ${summary.issues.length} ${pluralRu(summary.issues.length, "причина", "причины", "причин")}`,
-      "warn"
-    );
+    showImportResultToast(res, 0, summary, "warn");
   } else {
     showToast("Не удалось добавить книги", "warn");
   }
@@ -984,15 +1044,8 @@ export async function triggerPickFolder() {
     syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
   } else if (added > 0) clearPreview(false);
   if (added > 0) {
-    if (summary.issues.length) {
-      renderImportReport(res);
-      showToast(
-        `Добавлено из папки: ${added} · пропущено ${summary.skipped} · отклонено ${summary.rejected}`,
-        "ok"
-      );
-    } else {
-      showToast(`Добавлено из папки: ${added}`, "ok");
-    }
+    if (summary.issues.length) renderImportReport(res);
+    showImportResultToast(res, added, summary, "ok");
   } else if (summary.issues.length) {
     renderImportReport(res);
     showToast("Поддерживаемых книг не найдено", "info");
@@ -1014,11 +1067,13 @@ async function uploadDroppedFiles(files) {
     if (!res.ok) {
       if (data.ok === undefined) data.ok = false;
       if (!data.message) {
-        data.message = res.status >= 500 ? "Ошибка локального сервера" : `Ошибка запроса (${res.status})`;
+        data.message = res.status >= 500
+          ? "Приложение не смогло выполнить действие. Подробности записаны в журнал."
+          : "Файлы не удалось загрузить. Попробуйте ещё раз.";
       }
     }
   } catch (_e) {
-    showToast("Локальный сервер недоступен", "warn");
+    showToast("Нет связи с приложением. Попробуйте ещё раз.", "warn");
     return;
   }
   if (Array.isArray(data.upload_issues) && !Array.isArray(data.issues)) {
@@ -1034,13 +1089,10 @@ async function uploadDroppedFiles(files) {
   const summary = buildImportSummary(data);
   const added = Number(data.added || 0) || 0;
   if (added > 0) {
-    applyImportSuccess(data, added, summary, "Добавлено книг");
+    applyImportSuccess(data, added, summary);
   } else if (summary.issues.length) {
     renderImportReport(data);
-    showToast(
-      `Книги не добавлены: ${summary.issues.length} ${pluralRu(summary.issues.length, "причина", "причины", "причин")}`,
-      "warn"
-    );
+    showImportResultToast(data, 0, summary, "warn");
   } else {
     showToast("Не удалось добавить книги", "warn");
   }
@@ -1508,6 +1560,11 @@ export function bindEvents() {
     updateWorkspaceVisibility();
     switchTab("edits");
   });
+  $("btn-res-logs").addEventListener("click", async () => {
+    if (!api()) return;
+    const res = await api().open_logs_folder();
+    if (!res || !res.ok) showToast((res && res.message) || "Не удалось открыть папку с журналом", "warn");
+  });
   $("btn-res-folder").addEventListener("click", async () => {
     const id = state.activeId || (state.queue[0] && state.queue[0].id);
     if (api() && id) await api().open_item_folder(id);
@@ -1551,6 +1608,19 @@ export function bindEvents() {
   });
 
   // Pre-flight modal
+  setConnectionListener((lost) => {
+    const banner = $("conn-banner");
+    if (banner) banner.classList.toggle("hidden", !lost);
+    document.body.classList.toggle("has-conn-banner", lost);
+    if (!lost) {
+      showToast("Связь восстановлена", "ok");
+      retryFailedPreview();
+    }
+  });
+  $("btn-conn-retry").addEventListener("click", async () => {
+    const a = api();
+    if (a && a.get_initial_state) await a.get_initial_state();
+  });
   const closePf = () => $("modal-preflight").classList.add("hidden");
   $("btn-close-preflight").addEventListener("click", closePf);
   $("btn-pf-cancel").addEventListener("click", closePf);
@@ -1608,7 +1678,7 @@ export function bindEvents() {
     }
   });
 
-  // Навигация «Список / В тексте», статистика и меню «⋯»
+  // Навигация «Список / В тексте», статистика и меню инструментов
   if ($("btn-book-stats")) {
     $("btn-book-stats").addEventListener("click", () => openBookStatsModal());
   }
@@ -2094,6 +2164,17 @@ export async function bootstrap() {
       resetPhrase: true,
     });
     updateRunButtonLabel();
+  }
+  // Активная книга после перезагрузки окна: подгружаем превью, чтобы лента правок
+  // и «Список N» не оставались пустыми до первого клика по карточке.
+  if (state.activeId && api() && api().select_item) {
+    const bootId = state.activeId;
+    try {
+      const payload = await api().select_item(bootId);
+      if (state.activeId === bootId && payload && payload.ok) applyPreviewPayload(payload);
+    } catch (_e) {
+      // Книга останется без превью — как и раньше, пока её не выберут вручную.
+    }
   }
   setPollRate(750);
 

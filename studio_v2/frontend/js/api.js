@@ -21,12 +21,42 @@ const POLL_INTERVAL_MS = 300;
 const POLL_MAX_RUNTIME_MS = 5 * 60 * 1000;
 const SSE_RECONNECT_DELAY_MS = 5000;
 
+// Состояние связи с локальным сервером: «потеряна» после двух подряд сбоев запроса.
+let connFailStreak = 0;
+let connLost = false;
+let connListener = null;
+
+export function isConnectionLost() {
+  return connLost;
+}
+
+export function setConnectionListener(fn) {
+  connListener = typeof fn === "function" ? fn : null;
+}
+
+function noteConnection(ok) {
+  if (ok) {
+    connFailStreak = 0;
+    if (connLost) {
+      connLost = false;
+      if (connListener) connListener(false);
+    }
+    return;
+  }
+  connFailStreak += 1;
+  if (connFailStreak >= 2 && !connLost) {
+    connLost = true;
+    if (connListener) connListener(true);
+  }
+}
+
+// Пользователю — без голого HTTP-кода; сам код остаётся в поле status.
 function httpErrorMessage(status) {
-  if (status === 400) return "Некорректный запрос";
+  if (status === 400) return "Запрос не принят приложением. Попробуйте ещё раз.";
   if (status === 413) return "Файл слишком большой";
-  if (status === 404) return "Ресурс не найден";
-  if (status >= 500) return "Ошибка локального сервера";
-  return `Ошибка запроса (${status})`;
+  if (status === 404) return "Нужный раздел приложения не найден. Перезапустите приложение.";
+  if (status >= 500) return "Приложение не смогло выполнить действие. Подробности записаны в журнал.";
+  return "Приложение не смогло выполнить действие. Подробности записаны в журнал.";
 }
 
 async function requestJson(url, body, timeoutMs) {
@@ -47,6 +77,7 @@ async function requestJson(url, body, timeoutMs) {
       body: body === undefined ? undefined : JSON.stringify(body || {}),
       signal: controller ? controller.signal : undefined,
     });
+    noteConnection(true);
     let data = await res.json().catch(() => null);
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       data = {};
@@ -59,9 +90,10 @@ async function requestJson(url, body, timeoutMs) {
     return data;
   } catch (_e) {
     if (timedOut) {
-      return { ok: false, message: "Превышено время ожидания ответа сервера", timeout: true };
+      return { ok: false, message: "Время ожидания истекло: приложение не ответило. Попробуйте ещё раз.", timeout: true };
     }
-    return { ok: false, message: "Локальный сервер недоступен" };
+    noteConnection(false);
+    return { ok: false, message: "Нет связи с приложением. Попробуйте ещё раз." };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -257,9 +289,9 @@ function uploadViaInput(folder) {
         finish(data);
       } catch (_e) {
         if (timedOut) {
-          finish({ ok: false, message: "Превышено время ожидания загрузки файлов", timeout: true, source: "upload" });
+          finish({ ok: false, message: "Время ожидания истекло: файлы не загрузились. Попробуйте ещё раз.", timeout: true, source: "upload" });
         } else {
-          finish({ ok: false, message: "Локальный сервер недоступен", source: "upload" });
+          finish({ ok: false, message: "Нет связи с приложением. Попробуйте ещё раз.", source: "upload" });
         }
       } finally {
         if (cancelTimer) { clearTimeout(cancelTimer); cancelTimer = null; }

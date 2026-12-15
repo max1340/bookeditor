@@ -33,6 +33,7 @@ from PIL import Image
 
 from app.core import config as app_meta
 from app.core import diagnostics as diag
+from app.core import messages as msg_catalog
 from app.core import library as lib_store
 from app.core.formats import fb2 as core
 from app.core.formats import preview as pv
@@ -95,15 +96,34 @@ def make_import_issue(
     stage: str = "",
     details: dict | None = None,
 ) -> dict:
-    """Структурированная запись о результате импорта файла (skipped/rejected/error/warning)."""
+    """Структурированная запись о результате импорта файла (skipped/rejected/error/warning).
+
+    ``message`` и ``hint`` — человеческий текст из каталога app.core.messages;
+    исходная техническая строка (исключение, путь) сохраняется в ``detail``.
+    """
+    reason_s = str(reason or "")
+    raw = str(message or "")
+    det = dict(details or {})
+    if msg_catalog.known(reason_s):
+        info = msg_catalog.describe(reason_s)
+        human = info["message"]
+        hint = info["hint"]
+        if reason_s == "unsupported_extension":
+            ext = str(det.get("ext") or "").strip()
+            human = f"Формат {ext} не поддерживается." if ext else "Файл без расширения не поддерживается."
+        if raw and raw != human:
+            det.setdefault("detail", raw)
+    else:
+        human, hint = (raw, "")
     return {
         "kind": str(kind or "error"),
         "path": str(path or ""),
         "name": str(name or ""),
-        "reason": str(reason or ""),
-        "message": str(message or ""),
+        "reason": reason_s,
+        "message": human,
+        "hint": hint,
         "stage": str(stage or ""),
-        "details": dict(details or {}),
+        "details": det,
     }
 
 
@@ -173,6 +193,33 @@ ROOT_DIR = Path(__file__).resolve().parents[3]
 # на диск до чтения, не теряя отложенную запись.
 _PENDING_SESSION_FLUSH: dict[str, dict] = {}
 _PENDING_SESSION_LOCK = threading.Lock()
+
+
+class _UpdateStepError(RuntimeError):
+    """Ошибка шага OTA с ключом каталога; ``detail`` — техническая причина (журнал, «Подробности»)."""
+
+    def __init__(self, code: str, detail: str = "", *, failed_step: str = "install") -> None:
+        super().__init__(detail or code)
+        self.code = str(code or "update_installer_failed")
+        self.detail = str(detail or "")
+        self.failed_step = str(failed_step or "install")
+
+
+def _update_error_fields(exc: BaseException, *, default_code: str, default_step: str) -> dict:
+    """Поля ошибки OTA для состояния: текст для пользователя из каталога, деталь отдельно."""
+    code, step, detail = default_code, default_step, str(exc)
+    if isinstance(exc, (updater.UpdateVerificationError, _UpdateStepError)):
+        code = exc.code or default_code
+        step = exc.failed_step or default_step
+        detail = exc.detail or str(exc)
+    described = msg_catalog.describe(code)
+    return {
+        "error": described["message"],
+        "code": described["code"],
+        "detail": diag.mask_secrets(detail),
+        "failed_step": step,
+        "message": f"{described['message']} {described['hint']}".strip(),
+    }
 
 
 class WebBridge:
@@ -259,6 +306,9 @@ class WebBridge:
             "asset": None,
             "install_mode": updater.detect_install_mode(),
             "error": "",
+            "code": "",
+            "detail": "",
+            "failed_step": "",
             "message": "",
             "is_frozen": bool(getattr(sys, "frozen", False)),
             "repo": app_meta.GITHUB_REPO,
@@ -393,10 +443,17 @@ class WebBridge:
 
         NativeBridge().open_file(target)
 
-    def wait_for_events(self, timeout: float = 25.0) -> list[dict]:
-        """Блокирующе дождаться событий для SSE (поверх прежнего poll_events)."""
+    def wait_for_events(self, timeout: float = 25.0, is_current=None) -> list[dict]:
+        """Блокирующе дождаться событий для SSE (поверх прежнего poll_events).
+
+        ``is_current`` — проверка, что SSE-подключение ещё актуально. После
+        перезагрузки окна прежний поток живёт на сервере, пока не упадёт запись,
+        и без этой проверки забирал бы события у новой страницы (терялся run_start).
+        """
         deadline = time.monotonic() + max(0.0, float(timeout or 0.0))
         while True:
+            if is_current is not None and not is_current():
+                return []
             events = self.poll_events()
             if events:
                 return events
@@ -617,6 +674,9 @@ class WebBridge:
                     else:
                         self._update_state["phase"] = "idle" if res.get("ok") else "error"
                 self._update_state["error"] = str(res.get("error") or "")
+                self._update_state["code"] = str(res.get("code") or "")
+                self._update_state["detail"] = str(res.get("detail") or "")
+                self._update_state["failed_step"] = str(res.get("failed_step") or "")
                 self._update_state["message"] = str(res.get("message") or "")
                 snap = dict(self._update_state)
             self._push_event({"type": "update_status", "manual": bool(manual), **snap})
@@ -625,7 +685,10 @@ class WebBridge:
             with self._update_lock:
                 self._update_state["checking"] = False
                 self._update_state["phase"] = "error"
-                self._update_state["error"] = diag.mask_secrets(str(exc))
+                self._update_state["error"] = msg_catalog.describe("update_check_failed")["message"]
+                self._update_state["code"] = "update_check_failed"
+                self._update_state["detail"] = diag.mask_secrets(f"{type(exc).__name__}: {exc}")
+                self._update_state["failed_step"] = ""
                 self._update_state["message"] = "Не удалось проверить обновления"
                 snap = dict(self._update_state)
             if manual:
@@ -723,11 +786,15 @@ class WebBridge:
                     self._push_update_status(manual=False)
                     self._stop_event.set()
                     if not self._wait_for_processing_stop():
-                        raise TimeoutError(
-                            "Обработка книги не остановилась вовремя — установка отложена, прогресс сохранён"
+                        raise _UpdateStepError(
+                            "update_install_deferred",
+                            "Обработка книги не остановилась вовремя — установка отложена, прогресс сохранён",
                         )
                 if self._has_unsaved_changes():
-                    raise RuntimeError("Есть несохранённые правки книги — сохраните их и повторите установку")
+                    raise _UpdateStepError(
+                        "update_install_deferred",
+                        "Есть несохранённые правки книги — сохраните их и повторите установку",
+                    )
                 self._set_update_state(
                     downloading=False,
                     installing=True,
@@ -735,23 +802,29 @@ class WebBridge:
                     phase="installing",
                     progress_pct=100,
                     error="",
+                    code="",
+                    detail="",
+                    failed_step="",
                     message="Запускаем установку и перезапуск приложения…",
                 )
                 self._push_update_status(manual=False)
                 res = self._install_downloaded_path(Path(downloaded_path))
                 if not res.get("ok"):
-                    raise RuntimeError(str(res.get("message") or "Не удалось подготовить установку обновления"))
+                    raise _UpdateStepError(
+                        str(res.get("code") or "update_installer_failed"),
+                        str(res.get("detail") or res.get("message") or "Не удалось подготовить установку обновления"),
+                        failed_step=str(res.get("failed_step") or "install"),
+                    )
             except Exception as exc:
-                msg = diag.mask_secrets(str(exc))
-                phase = "verification_failed" if isinstance(exc, ValueError) else "error"
+                fields = _update_error_fields(exc, default_code="update_installer_failed", default_step="install")
+                phase = "verification_failed" if fields["failed_step"] == "verify" else "error"
                 self._set_update_state(
                     downloading=False,
                     installing=False,
                     ready_to_install=False,
                     phase=phase,
                     progress_pct=0,
-                    error=msg,
-                    message=f"Не удалось подготовить обновление: {msg}",
+                    **fields,
                 )
                 self._push_update_status(manual=True)
 
@@ -906,13 +979,9 @@ class WebBridge:
                 )
                 self._push_update_status(manual=True)
             except Exception as exc:
-                msg = diag.mask_secrets(str(exc))
-                low = msg.lower()
-                is_verification = isinstance(exc, ValueError) and any(
-                    token in low
-                    for token in ("sha-256", "sha256", "pe", "размер", "контрольн", "контрольную сумму")
-                )
-                phase = "verification_failed" if is_verification else "error"
+                _log.warning("OTA: ошибка подготовки обновления: %s", diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
+                fields = _update_error_fields(exc, default_code="update_download_failed", default_step="download")
+                phase = "verification_failed" if fields["failed_step"] == "verify" else "error"
                 self._set_update_state(
                     downloading=False,
                     installing=False,
@@ -920,8 +989,7 @@ class WebBridge:
                     ready_to_install=False,
                     downloaded_path="",
                     progress_pct=0,
-                    error=msg,
-                    message=f"Не удалось подготовить обновление: {msg}",
+                    **fields,
                 )
                 self._push_update_status(manual=True)
 
@@ -991,7 +1059,7 @@ class WebBridge:
             webbrowser.open(target)
             return {"ok": True, "url": target}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     def save_settings(self, patch: dict | None = None) -> dict:
         prev_active = self._current_provider_id()
@@ -1413,7 +1481,7 @@ class WebBridge:
             p_label = pid or "ИИ"
         else:
             pid = ""
-            p_label = "Без ИИ (базовая очистка)"
+            p_label = "Без ИИ (только типографика)"
 
         counts = WebBridge._get_decision_counts(item)
         accepted_cnt = counts["accepted"]
@@ -1546,6 +1614,9 @@ class WebBridge:
             or it.get("overall_pct") is not None
         )
         ai_usage = st.get("ai_usage") or it.get("ai_usage")
+        # used_ai задаётся по завершении книги (см. run_processing); до этого — None.
+        raw_used_ai = it.get("used_ai")
+        used_ai_val = bool(raw_used_ai) if isinstance(raw_used_ai, bool) else None
         return {
             "id": it["id"],
             "name": it["name"],
@@ -1576,6 +1647,7 @@ class WebBridge:
             "encoding": it["encoding"],
             "edits_total": edits_total,
             "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
+            "used_ai": used_ai_val,
             "run_stats": WebBridge._build_book_stats_summary(it),
             "stats": st if st else None,
         }
@@ -1817,6 +1889,14 @@ class WebBridge:
         self._ensure_item_loaded(item)
         full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
         ok, msg, root = pv.validate_fb2_xml(full_xml)
+        # Бейдж «XML валиден» не должен противоречить итогу проверки структуры FB2 (XSD).
+        _stats = item.get("stats") if isinstance(item.get("stats"), dict) else {}
+        if ok and (
+            (_stats.get("xsd_valid") is False and _stats.get("xsd_errors"))
+            or (item.get("status") == "error" and _stats.get("invalid_path"))
+        ):
+            ok = False
+            msg = "XML читается, но структура не прошла проверку FB2"
         meta = pv.extract_metadata(root)
         self._extract_light_meta_and_thumb(item, root)
         reader_html = bc.render_fb2_html(root)
@@ -1986,7 +2066,8 @@ class WebBridge:
                     continue
                 except OSError as exc:
                     rejected_items.append(make_import_issue(
-                        "rejected", resolved, name, "unreadable",
+                        "rejected", resolved, name,
+                        "not_found" if isinstance(exc, FileNotFoundError) else "unreadable",
                         f"Файл недоступен: {exc}", stage="validate",
                     ))
                     rejected_names.append(name)
@@ -2105,7 +2186,7 @@ class WebBridge:
                         "ext": ext_label,
                         "size_bytes": int(st.st_size),
                         "status": "pending",
-                        "status_label": "Ожидает",
+                        "status_label": msg_catalog.status_label("pending"),
                         "stage_detail": "",
                         "encoding": "—",
                         "original_full_xml": "",
@@ -2192,9 +2273,8 @@ class WebBridge:
                 preview = self._build_preview_payload(self._items_by_id[active_id])
             except Exception as exc:
                 preview = {
-                    "ok": False,
-                    "error": str(exc),
-                    "message": f"Не удалось построить предпросмотр: {exc}",
+                    **msg_catalog.user_error("preview_failed", detail=str(exc)),
+                    "error": msg_catalog.describe("preview_failed")["message"],
                 }
         skipped_items = list(skipped_items or [])
         rejected_items = list(rejected_items or [])
@@ -2295,7 +2375,9 @@ class WebBridge:
         except Exception as exc:
             return {
                 "ok": False,
-                "message": f"Некорректный путь папки: {exc}",
+                "message": msg_catalog.describe("invalid_path")["message"],
+                "hint": msg_catalog.describe("invalid_path")["hint"],
+                "detail": str(exc),
                 "error": "invalid_path",
                 "added": 0,
             }
@@ -2304,7 +2386,9 @@ class WebBridge:
         except OSError as exc:
             return {
                 "ok": False,
-                "message": f"Нет доступа к папке: {exc}",
+                "message": msg_catalog.describe("permission_denied")["message"],
+                "hint": msg_catalog.describe("permission_denied")["hint"],
+                "detail": str(exc),
                 "error": "permission_denied",
                 "added": 0,
                 "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
@@ -2375,9 +2459,8 @@ class WebBridge:
                 preview = self._build_preview_payload(self._items_by_id[active_id])
             except Exception as exc:
                 preview = {
-                    "ok": False,
-                    "error": str(exc),
-                    "message": f"Не удалось построить предпросмотр: {exc}",
+                    **msg_catalog.user_error("preview_failed", detail=str(exc)),
+                    "error": msg_catalog.describe("preview_failed")["message"],
                 }
         result = {
             "ok": True,
@@ -2406,12 +2489,12 @@ class WebBridge:
     def select_item(self, item_id: str) -> dict:
         item = self._items_by_id.get(item_id)
         if item is None:
-            return {"ok": False, "message": "Файл не найден в очереди"}
+            return {"ok": False, "message": "Эта книга уже не в очереди."}
         self._active_id = item_id
         try:
             return self._build_preview_payload(item)
         except Exception as exc:
-            return {"ok": False, "message": f"Не удалось открыть файл: {exc}"}
+            return msg_catalog.user_error("preview_failed", detail=str(exc))
 
     # -- живое редактирование XML, метаданных и сохранение ------------------
 
@@ -3210,8 +3293,11 @@ class WebBridge:
                 "type": "library_error",
                 "item_id": str(item.get("id") or ""),
                 "entry_id": entry_id,
-                "message": f"Не удалось сохранить книгу в библиотеку: {msg}",
-                "error": msg,
+                "code": "library_save_failed",
+                "message": msg_catalog.describe("library_save_failed")["message"],
+                "hint": msg_catalog.describe("library_save_failed")["hint"],
+                "detail": msg,
+                "error": msg_catalog.describe("library_save_failed")["message"],
             })
             return None
         if write_session:
@@ -3270,19 +3356,19 @@ class WebBridge:
             _, folder = self._open_path_in_explorer(root, select_file=False)
             return {"ok": True, "folder": folder}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     def open_library_book_folder(self, entry_id: str) -> dict:
         entry = self._library.get_entry(entry_id)
         if entry is None:
-            return {"ok": False, "message": "Книга не найдена в библиотеке"}
+            return {"ok": False, "message": "Книги нет в библиотеке — возможно, её удалили."}
         out_p = Path(entry["output_path"]) if entry.get("output_path") else None
         if out_p and out_p.is_file():
             try:
                 _, folder = self._open_path_in_explorer(out_p, select_file=True)
                 return {"ok": True, "folder": folder}
             except Exception as exc:
-                return {"ok": False, "message": str(exc)}
+                return msg_catalog.user_error("open_file_failed", detail=str(exc))
         for cand in (
             Path(entry["book_dir"]) if entry.get("book_dir") else None,
             Path(entry["backup_path"]).parent if entry.get("backup_path") else None,
@@ -3293,13 +3379,13 @@ class WebBridge:
                     _, folder = self._open_path_in_explorer(cand, select_file=False)
                     return {"ok": True, "folder": folder}
                 except Exception as exc:
-                    return {"ok": False, "message": str(exc)}
-        return {"ok": False, "message": "Папка книги не найдена на диске"}
+                    return msg_catalog.user_error("open_file_failed", detail=str(exc))
+        return {"ok": False, "message": "Папка книги не найдена на диске — возможно, её переместили."}
 
     def open_library_book_file(self, entry_id: str) -> dict:
         entry = self._library.get_entry(entry_id)
         if entry is None:
-            return {"ok": False, "message": "Книга не найдена в библиотеке"}
+            return {"ok": False, "message": "Книги нет в библиотеке — возможно, её удалили."}
         for cand in (
             Path(entry["output_path"]) if entry.get("output_path") else None,
             Path(entry["source_path"]) if entry.get("source_path") else None,
@@ -3311,15 +3397,15 @@ class WebBridge:
                         self._native_open_file(cand)
                     return {"ok": True, "path": str(cand)}
                 except Exception as exc:
-                    return {"ok": False, "message": str(exc)}
-        return {"ok": False, "message": "Файл книги не найден на диске"}
+                    return msg_catalog.user_error("open_file_failed", detail=str(exc))
+        return {"ok": False, "message": "Файл книги не найден на диске — возможно, его переместили."}
 
     def open_from_library(self, entry_id: str, review_only: bool = False) -> dict:
         if self._running and not review_only:
             return {"ok": False, "message": "Дождитесь завершения текущей обработки"}
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is None:
-            return {"ok": False, "message": "Книга не найдена в библиотеке"}
+            return {"ok": False, "message": "Книги нет в библиотеке — возможно, её удалили."}
 
         src_s = str(entry.get("source_path") or "")
         out_s = str(entry.get("output_path") or "")
@@ -3402,11 +3488,11 @@ class WebBridge:
         has_ckpt = bool(src_path_obj.is_file() and bc.has_proofread_checkpoint(src_path_obj))
         if has_ckpt or entry.get("status") == "stopped":
             st_code = "stopped"
-            st_label = "Остановлено"
+            st_label = msg_catalog.status_label("stopped")
             open_mode = "resume"
         else:
             st_code = "done"
-            st_label = "Готово"
+            st_label = msg_catalog.status_label("done")
             open_mode = "review"
 
         try:
@@ -3428,6 +3514,8 @@ class WebBridge:
                 "text_corrected",
             ):
                 sess_stats[k] = int(ent_totals.get(k, 0) or 0)
+        # used_ai известен, если записан в сессии или в записи библиотеки; иначе None.
+        used_ai_known = "used_ai" in sess_stats or "used_ai" in entry
         sess_stats.setdefault("used_ai", bool(entry.get("used_ai")))
         sess_stats.setdefault("ai_model_used", str(entry.get("model") or ""))
         sess_stats.setdefault("ai_provider_id", str(entry.get("provider_id") or ""))
@@ -3468,7 +3556,7 @@ class WebBridge:
             "book_title": str(entry.get("title") or ""),
             "book_author": str(entry.get("author") or ""),
             "cover_url": str(entry.get("cover_url") or ""),
-            "used_ai": bool(sess_stats.get("used_ai")),
+            "used_ai": bool(sess_stats.get("used_ai")) if used_ai_known else None,
             "model": str(sess_stats.get("ai_model_used") or entry.get("model") or ""),
             "ai_provider_id": str(sess_stats.get("ai_provider_id") or entry.get("provider_id") or ""),
             "proofread_mode": str(sess_stats.get("proofread_mode") or entry.get("proofread_mode") or ""),
@@ -3871,7 +3959,7 @@ class WebBridge:
             _, opened = self._open_path_in_explorer(folder, select_file=False)
             return {"ok": True, "folder": opened}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     def get_system_info(self) -> dict:
         pid = self._current_provider_id()
@@ -3890,12 +3978,12 @@ class WebBridge:
         if urllib.parse.urlsplit(raw).scheme != "https" or not any(
             host == h or host.endswith("." + h) for h in self._EXTERNAL_HOSTS
         ):
-            return {"ok": False, "message": "Ссылка не разрешена"}
+            return {"ok": False, "message": "Эта ссылка не может быть открыта из приложения."}
         try:
             webbrowser.open(raw)
             return {"ok": True}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     def open_item_folder(self, item_id: str) -> dict:
         item = self._items_by_id.get(item_id)
@@ -3906,7 +3994,7 @@ class WebBridge:
             _, folder = self._open_path_in_explorer(target, select_file=True)
             return {"ok": True, "folder": folder}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     def open_item_file(self, item_id: str) -> dict:
         """Открывает итоговую (или исходную) книгу системной программой по умолчанию."""
@@ -3917,13 +4005,13 @@ class WebBridge:
         if not target.is_file():
             target = Path(item["path"])
         if not target.is_file():
-            return {"ok": False, "message": "Файл ещё не сохранён на диск"}
+            return {"ok": False, "message": "Книга ещё не сохранена на диск."}
         try:
             if os.name == "nt":
                 self._native_open_file(target)
             return {"ok": True, "path": str(target)}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     # -- Pre-flight проверка и запуск обработки -----------------------------
 
@@ -3965,7 +4053,7 @@ class WebBridge:
                 "title": "Модель ИИ не выбрана",
                 "message": (
                     "Обработка с ИИ включена, но модель не выбрана. Откройте настройки ИИ "
-                    "и нажмите «Проверить подключение», или выполните базовую очистку без ИИ."
+                    "и нажмите «Проверить подключение», или запустите «Только типографика» без ИИ."
                 ),
             }
 
@@ -3985,7 +4073,7 @@ class WebBridge:
                     "title": title,
                     "message": (
                         f"{probe.get('message', 'Сервер недоступен')}. "
-                        "Откройте настройки ИИ, чтобы проверить адрес и ключ, либо запустите только базовую очистку."
+                        "Откройте настройки ИИ, чтобы проверить адрес и ключ, либо запустите «Только типографика»."
                     ),
                 }
         return {"ok": True, "ready": True, "mode": "ai", "model": self._settings.get("model", "")}
@@ -4072,7 +4160,7 @@ class WebBridge:
             )
             self._invalidate_checkpoint_cache(it)
             it["status"] = "pending"
-            it["status_label"] = "Ожидает"
+            it["status_label"] = msg_catalog.status_label("pending")
             it["stage_detail"] = ""
             it["resumed"] = False
             it["resume_info"] = None
@@ -4135,13 +4223,14 @@ class WebBridge:
             degraded_reason = None
             last_overall_frac = 0.0
             last_active_item = None
+            run_outcomes: list[dict] = []
 
             for idx, item in enumerate(pending):
                 if self._stop_event.is_set():
                     break
                 last_active_item = item
                 item["status"] = "running"
-                item["status_label"] = "В работе…"
+                item["status_label"] = msg_catalog.status_label("running")
                 item["stage_detail"] = "Подготовка…"
                 item["_pushed_edit_keys"] = set()
                 item.setdefault("_edit_keys", {})
@@ -4414,9 +4503,11 @@ class WebBridge:
                         **flags,
                     )
                 except Exception as exc:
+                    _log.warning("Ошибка обработки книги: %s", diag.mask_secrets(str(exc)))
                     stats = {
                         "status": "error",
-                        "error": str(exc),
+                        "error": msg_catalog.full_text("internal"),
+                        "error_detail": diag.mask_secrets(f"{type(exc).__name__}: {exc}"),
                         "paragraphs_fixed": 0,
                         "headings_found": 0,
                         "ocr_merged": 0,
@@ -4494,16 +4585,22 @@ class WebBridge:
                 st_val = stats.get("status")
                 item["_unsaved"] = False
                 item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
-                item["status_label"] = (
-                    "Готово" if item["status"] == "done" else ("Ошибка" if item["status"] == "error" else "Остановлено")
-                )
+                item["status_label"] = msg_catalog.status_label(item["status"])
                 item["stage_detail"] = (
                     f"Сохранено → {Path(stats['fixed_path']).name}"
                     if stats.get("fixed_path")
                     else (stats.get("error") or item["status_label"])
                 )
+                if stats.get("error_detail"):
+                    item["error_detail"] = diag.mask_secrets(str(stats.get("error_detail") or ""))
                 for k in totals:
                     totals[k] += int(stats.get(k, 0) or 0)
+                run_outcomes.append({
+                    "id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or Path(str(item.get("path") or "")).name),
+                    "status": item["status"],
+                    "message": str(item.get("stage_detail") or ""),
+                })
                 st_u = stats.get("ai_usage")
                 if isinstance(st_u, dict):
                     item["ai_usage"] = dict(st_u)
@@ -4541,8 +4638,11 @@ class WebBridge:
                             "type": "library_error",
                             "item_id": str(item.get("id") or ""),
                             "entry_id": str(item.get("library_id") or ""),
-                            "message": f"Не удалось сохранить книгу в библиотеку: {msg}",
-                            "error": msg,
+                            "code": "library_save_failed",
+                            "message": msg_catalog.describe("library_save_failed")["message"],
+                            "hint": msg_catalog.describe("library_save_failed")["hint"],
+                            "detail": msg,
+                            "error": msg_catalog.describe("library_save_failed")["message"],
                         })
 
                 self._invalidate_checkpoint_cache(item)
@@ -4587,6 +4687,10 @@ class WebBridge:
                 "totals": dict(totals),
                 "ai_usage": dict(run_usage),
                 "elapsed_sec": elapsed,
+                "books_total": len(run_outcomes),
+                "books_done": sum(1 for o in run_outcomes if o["status"] == "done"),
+                "books_failed": sum(1 for o in run_outcomes if o["status"] == "error"),
+                "failed_items": [o for o in run_outcomes if o["status"] == "error"][:20],
                 "library": self._list_library(),
             })
 

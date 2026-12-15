@@ -32,6 +32,7 @@ from PIL import Image
 
 from .. import diagnostics
 from .. import library as lib_store
+from .. import messages as msg_catalog
 from ..config import (
     DEFAULT_BASE_URL,
     DEFAULT_SETTINGS_V2,
@@ -4693,11 +4694,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     kind, msg = core.classify_api_error(e)
                     if kind == "auth":
                         self.auth_error = True
-                        self.error(f"{msg} — перехожу в режим lxml")
+                        self.error(f"{msg} Продолжаю без ИИ.")
                         self._emit_event({"type": "ai_degraded", "reason": "auth", "message": msg})
                     else:
-                        self.warn(f"Сервер недоступен — только режим lxml ({e})")
-                        self._emit_event({"type": "ai_degraded", "reason": "offline", "message": f"Сервер ИИ не ответил: {e}"})
+                        self.warn(f"Сервер ИИ не отвечает, продолжаю без ИИ. Причина: {e}")
+                        self._emit_event({"type": "ai_degraded", "reason": "offline", "message": msg})
 
             if ai_alive and client is not None:
                 try:
@@ -4818,7 +4819,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 except core.ServerUnavailable as e:
                     self.server_ok = False
                     self.warn(f"Связь с ИИ потеряна — завершаю в режиме lxml ({e})")
-                    self._emit_event({"type": "ai_degraded", "reason": "offline", "message": f"Связь с ИИ прервалась (проверьте таймаут): {e}"})
+                    self._emit_event({
+                        "type": "ai_degraded",
+                        "reason": "offline",
+                        "code": "ai_degraded_timeout",
+                        "message": msg_catalog.full_text("ai_degraded_timeout"),
+                        "detail": diagnostics.mask_secrets(str(e)),
+                    })
             else:
                 for sid in ("ocr", "headings", "metadata", "proofread"):
                     if sid == "headings" and ai_headings:
@@ -4953,8 +4960,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self.warn("Обработка остановлена по запросу пользователя")
         except Exception as e:
             stats["status"] = "error"
-            stats["error"] = f"{type(e).__name__}: {e}"
-            self.error(f"Ошибка при обработке {path.name}: {stats['error']}")
+            stats["error"] = msg_catalog.full_text("internal")
+            stats["error_detail"] = diagnostics.mask_secrets(f"{type(e).__name__}: {e}")
+            self.error(f"Ошибка при обработке {path.name}: {stats['error_detail']}")
         finally:
             self._collect_offline_edits = False
             self._checkpoint_runtime_active = False
@@ -5100,7 +5108,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "path": str(path),
                     "name": path.name,
                     "status": "error",
-                    "error": f"{type(e).__name__}: {e}",
+                    "error": msg_catalog.full_text("load_failed"),
+                    "error_detail": diagnostics.mask_secrets(f"{type(e).__name__}: {e}"),
                     "error_stage": "load",
                     "encoding_in": "",
                     "converted_from": None,
@@ -5151,7 +5160,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "path": str(path),
                     "name": path.name,
                     "status": "error",
-                    "error": f"{type(e).__name__}: {e}",
+                    "error": msg_catalog.full_text("load_failed"),
+                    "error_detail": diagnostics.mask_secrets(f"{type(e).__name__}: {e}"),
                     "error_stage": "convert",
                     "encoding_in": "",
                     "converted_from": suffix,

@@ -3,7 +3,7 @@
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(17, 18, 20, 0.28);
+  background: var(--overlay-scrim);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -95,7 +95,7 @@
 }
 .guide-card-head strong {
   font-size: var(--text-base);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   color: var(--ink);
 }
 .guide-badge {
@@ -106,18 +106,8 @@
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--ink-2);
-  font-size: 11px;
-  font-weight: 600;
-}
-.guide-badge.is-ok {
-  background: var(--ok-bg);
-  border-color: var(--ok-border);
-  color: var(--ok);
-}
-.guide-badge.is-warn {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-  color: var(--warn);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
 }
 .guide-list {
   margin: 2px 0 0;
@@ -132,7 +122,7 @@
 .guide-list code,
 .guide-card code {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   padding: 1px 5px;
@@ -162,7 +152,7 @@
 .modal-head h2 {
   margin: 0;
   font-size: var(--text-md);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
 }
 .modal-sub {
   margin: 3px 0 0;
@@ -201,11 +191,11 @@
 }
 .field-label {
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 .field-hint {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--ink-3);
   line-height: 1.4;
 }
@@ -244,7 +234,7 @@
   background: var(--bg-app);
   color: var(--ink-2);
   font-size: var(--text-xs);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 .conn-box.is-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
 .conn-box.is-err { background: var(--err-bg); border-color: var(--err-border); color: var(--err); }
@@ -256,6 +246,28 @@
   line-height: 1.6;
   color: var(--ink-2);
 }
+
+/* Плашка «Нет связи»: правый нижний угол — не перекрывает шапку, тосты (они сверху)
+   и кнопку запуска в сайдбаре. */
+.conn-banner {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 10px 12px 10px 14px;
+  background: var(--err-bg);
+  border: 1px solid var(--err-border);
+  border-left: 3px solid var(--err-dot);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  color: var(--err);
+  font-size: var(--text-sm);
+}
+.conn-banner.hidden { display: none; }
 
 /* Тосты по центру свободной верхней панели — не перекрывают ни текст книги, ни кнопки */
 .toast-stack {
@@ -276,32 +288,31 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  padding: 10px 14px;
+  background: var(--bg-surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ink-3);
+  padding: 10px 12px 10px 14px;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: 1.45;
   animation: fadeSlideUp var(--dur-base) var(--ease);
 }
-.toast.is-ok {
-  background: #143D27;
-}
-.toast.is-warn {
-  background: #42290A;
-}
+.toast.is-ok { border-left-color: var(--ok-dot); }
+.toast.is-warn { border-left-color: var(--warn-dot); }
+.toast.is-error { background: var(--err-bg); border-color: var(--err-border); border-left-color: var(--err-dot); }
 .toast-msg {
   flex: 1;
   min-width: 0;
 }
 .toast-action {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.14);
-  color: #FFFFFF;
+  border: 1px solid var(--border-hover);
+  background: var(--bg-surface);
+  color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--text-xs);
+  font-weight: var(--fw-bold);
   padding: 4px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -309,14 +320,38 @@
   transition: background var(--dur-fast) var(--ease);
 }
 .toast-action:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--bg-subtle);
 }
+.toast-close {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.toast-close:hover { color: var(--ink); }
 
-/* Компактный отчёт об импорте: светлая монохромная панель */
+/* Отчёт об импорте: блок в сайдбаре над футером запуска (разметка — renderImportReport в main.js).
+   Позиция задана здесь, а не inline в JS. Блок встроен в поток сайдбара, поэтому не перекрывает
+   кнопки результата (.res-actions по центру рабочей области) и тосты (верхняя панель по центру).
+   Если сайдбар не найден, JS добавляет .is-floating: тогда блок фиксируется в левом нижнем углу. */
 .import-report {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
+  gap: var(--sp-2);
+  margin: var(--sp-2) var(--sp-3) 0;
+  max-height: min(40vh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-3);
   background: var(--bg-surface);
   color: var(--ink);
   border: 1px solid var(--border);
@@ -325,20 +360,26 @@
   font-family: var(--font-ui);
   font-size: var(--text-xs);
   line-height: 1.45;
-  padding: var(--sp-3) 14px;
-  overscroll-behavior: contain;
   animation: fadeSlideUp var(--dur-base) var(--ease);
+}
+.import-report.is-floating {
+  position: fixed;
+  left: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 55;
+  width: min(380px, calc(100vw - 32px));
+  max-height: 50vh;
+  margin: 0;
 }
 .import-report__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  margin-bottom: 6px;
 }
 .import-report__title {
   font-size: var(--text-sm);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   color: var(--ink);
   letter-spacing: -0.01em;
 }
@@ -355,7 +396,7 @@
   background: var(--bg-subtle);
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--text-base);
   line-height: 1;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease),
@@ -373,49 +414,22 @@
 }
 .import-report__summary {
   color: var(--ink-2);
-  margin-bottom: var(--sp-2);
   font-variant-numeric: tabular-nums;
 }
-.import-report__details {
-  border-top: 1px solid var(--border);
-  padding-top: var(--sp-2);
-}
-.import-report__toggle {
-  cursor: pointer;
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
+.import-report__group {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
-  padding: 2px 0;
-  transition: color var(--dur-fast) var(--ease);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
 }
-.import-report__toggle::-webkit-details-marker {
-  display: none;
-}
-.import-report__toggle::before {
-  content: "▸";
-  display: inline-block;
-  font-size: 10px;
-  color: var(--ink-3);
-  transition: transform var(--dur-fast) var(--ease);
-}
-.import-report__details[open] > .import-report__toggle::before {
-  transform: rotate(90deg);
-}
-.import-report__toggle:hover {
-  color: var(--ink);
-}
-.import-report__toggle:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-  border-radius: var(--radius-sm);
+.import-report__group-label {
+  margin: 0;
+  font-weight: var(--fw-bold);
 }
 .import-report__list {
   list-style: none;
-  margin: var(--sp-2) 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -423,66 +437,72 @@
 }
 .import-report__item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
+  flex-direction: column;
+  gap: 2px;
   padding: 6px 8px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-left: 2px solid var(--border-hover);
   border-radius: var(--radius-sm);
-  transition: background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
 }
-.import-report__item:hover {
-  background: var(--bg-muted);
+.import-report__group[data-kind="error"] .import-report__item {
+  border-left-color: var(--err-dot);
 }
-.import-report__item[data-kind="warn"] {
-  border-left-color: var(--warn);
-}
-.import-report__item[data-kind="error"],
-.import-report__item[data-kind="rejected"] {
-  border-left-color: var(--err);
-}
-.import-report__item[data-kind="skipped"] {
-  border-left-color: var(--ink-3);
+.import-report__group[data-kind="warning"] .import-report__item {
+  border-left-color: var(--warn-dot);
 }
 .import-report__name {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--ink);
   word-break: break-word;
   min-width: 0;
 }
-.import-report__code {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-3);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0 5px;
-  white-space: nowrap;
-}
-.import-report__message {
-  flex-basis: 100%;
-  color: var(--ink-2);
-  line-height: 1.45;
+.import-report__message,
+.import-report__hint {
+  margin: 0;
   word-break: break-word;
 }
-.import-report__message:empty {
+.import-report__message {
+  color: var(--ink-2);
+}
+.import-report__hint {
+  color: var(--ink-3);
+}
+.import-report__actions {
+  display: flex;
+  margin-top: 4px;
+}
+.import-report__tech {
+  margin-top: 2px;
+}
+.import-report__tech-toggle {
+  display: inline-block;
+  list-style: none;
+  cursor: pointer;
+  color: var(--ink-3);
+  font-size: var(--text-2xs);
+  padding: 2px 0;
+}
+.import-report__tech-toggle::-webkit-details-marker {
   display: none;
+}
+.import-report__tech-toggle:hover {
+  color: var(--ink-2);
+}
+.import-report__tech-text {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 @media (max-width: 520px) {
-  .import-report {
-    right: var(--sp-2) !important;
-    bottom: var(--sp-2) !important;
-    width: calc(100vw - 16px) !important;
-    max-height: 60vh !important;
-    padding: var(--sp-2) var(--sp-3);
-  }
-  .import-report__item {
-    padding: 6px;
+  .import-report.is-floating {
+    left: var(--sp-2);
+    right: var(--sp-2);
+    bottom: var(--sp-2);
+    width: auto;
   }
 }
-

@@ -416,6 +416,9 @@ STATIC_TYPES = {
 
 def make_handler(service: StudioService, frontend_dir: Path):
     upload_store = _UploadStore()
+    # Номер последнего SSE-подключения (список — чтобы менять из вложенных функций).
+    _sse_generation = [0]
+    _sse_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "FB2RepairStudio/1.0"
@@ -469,10 +472,19 @@ def make_handler(service: StudioService, frontend_dir: Path):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
             self.end_headers()
+            # Новое подключение вытесняет прежние: устаревший поток (окно перезагрузили)
+            # больше не забирает события из общей очереди.
+            with _sse_lock:
+                _sse_generation[0] += 1
+                my_gen = _sse_generation[0]
+
+            def _is_current() -> bool:
+                return _sse_generation[0] == my_gen
+
             last_heartbeat = time.monotonic()
             try:
-                while True:
-                    events = service.wait_for_events(timeout=1.0)
+                while _is_current():
+                    events = service.wait_for_events(timeout=1.0, is_current=_is_current)
                     if events:
                         for ev in events:
                             line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"

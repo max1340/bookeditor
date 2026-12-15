@@ -4,6 +4,8 @@
 import { $, state } from "./state.js";
 import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
+import { TERMS } from "./messages.js";
+import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
 import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
 import { pickProviderTag } from "./provider_utils.js";
@@ -455,6 +457,9 @@ export function setSettingsTab(tabId) {
   const clean = valid.includes(tabId) ? tabId : "providers";
   state.settingsTab = clean;
   toggleSettingsModelDropdown(false);
+  // F8: при смене вкладки содержимое открывается с начала, а не с прежней прокруткой.
+  const settingsContent = document.querySelector("#modal-settings .settings-content");
+  if (settingsContent) settingsContent.scrollTop = 0;
   if ($("settings-tabs")) {
     $("settings-tabs").querySelectorAll("[data-settings-tab]").forEach((btn) => {
       const active = btn.dataset.settingsTab === clean;
@@ -731,7 +736,7 @@ export async function loadOpenRouterEndpoints(modelId, forceRefresh = false) {
   try {
     res = await api().fetchOpenRouterEndpoints(model, Boolean(forceRefresh));
   } catch (_e) {
-    res = { ok: false, message: "Локальный сервер недоступен" };
+    res = { ok: false, message: "Нет связи с приложением. Попробуйте ещё раз." };
   }
   if (state.openrouterEndpointsModel !== model) return;
 
@@ -892,7 +897,7 @@ export function renderCustomDictTags() {
   box.innerHTML = terms.map((w, idx) => `
     <span class="dict-tag">
       <span>${escapeHtml(w)}</span>
-      <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="Удалить слово ${escapeHtml(w)}" title="Удалить">×</button>
+      <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="Удалить слово ${escapeHtml(w)}" title="Удалить">${icon("close", "xs")}</button>
     </span>
   `).join("");
 }
@@ -947,7 +952,7 @@ export function renderAutoDictPills() {
   autoBox.innerHTML = filtered
     .map((n) => `<span class="dict-pill dict-pill-auto" title="Защищено автоматически по тексту книги">
       <span class="dict-pill-text">${escapeHtml(n)}</span>
-      <button class="dict-pill-rm" type="button" data-auto-rm="${escapeHtml(n)}" aria-label="Убрать термин ${escapeHtml(n)}" title="Убрать термин из автословаря">×</button>
+      <button class="dict-pill-rm" type="button" data-auto-rm="${escapeHtml(n)}" aria-label="Убрать термин ${escapeHtml(n)}" title="Убрать термин из автословаря">${icon("close", "xs")}</button>
     </span>`)
     .join("");
 }
@@ -1089,22 +1094,39 @@ export async function refreshSettingsDictionary() {
 export function renderModalConnStatus(c) {
   const box = $("settings-conn-status");
   const txt = $("settings-conn-text");
+  const reason = $("settings-conn-reason");
   if (!box || !txt) return;
   box.className = "conn-inline-status";
+  if (reason) {
+    reason.textContent = "";
+    reason.classList.add("hidden");
+  }
   if (!c) return;
   const latStr = c.latency_ms != null ? ` (${c.latency_ms} мс)` : "";
   box.title = (c.message || "") + latStr;
+  const showReason = () => {
+    if (reason && c.message) {
+      reason.textContent = c.message;
+      reason.classList.remove("hidden");
+    }
+  };
   if (c.connected) {
     box.classList.add("is-ok");
     txt.textContent = "Подключено";
   } else if (c.kind === "auth") {
     box.classList.add("is-err");
     txt.textContent = "Неверный API-ключ";
+    showReason();
   } else if (c.kind === "empty" || c.kind === "connection" || c.kind === "offline") {
     box.classList.add("is-warn");
     txt.textContent = "Не подключено";
-  } else {
+    showReason();
+  } else if (c.kind === "idle") {
     txt.textContent = c.message || "Нажмите «Проверить подключение»";
+  } else {
+    box.classList.add("is-err");
+    txt.textContent = "Не подключено";
+    showReason();
   }
 }
 
@@ -1151,7 +1173,7 @@ export function buildBookStatsFromLibraryEntry(e) {
   const pid = String(e.provider_id || (usedAi ? (e.ai_usage && e.ai_usage.provider_id) || "" : "")).toLowerCase();
   let provLabel = e.provider_label || "";
   if (!provLabel) {
-    if (!usedAi) provLabel = "Без ИИ (базовая очистка)";
+    if (!usedAi) provLabel = "Без ИИ (только типографика)";
     else if (pid) provLabel = getProviderDef(pid).title || pid;
     else provLabel = "ИИ";
   }
@@ -1205,7 +1227,7 @@ export function getActiveBookStats() {
       finished_at: 0,
       used_ai: Boolean(r.usedAi),
       provider_id: pid,
-      provider_label: r.usedAi ? (pid ? (getProviderDef(pid).title || pid) : "ИИ") : "Без ИИ (базовая очистка)",
+      provider_label: r.usedAi ? (pid ? (getProviderDef(pid).title || pid) : "ИИ") : "Без ИИ (только типографика)",
       model: r.model || (r.aiUsage && r.aiUsage.model) || "",
       proofread_mode: "",
       fast_no_think: true,
@@ -1233,7 +1255,6 @@ export function getActiveBookStats() {
 export function updateStatsButtonVisibility() {
   const hasStats = Boolean(!state.running && getActiveBookStats());
   if ($("btn-book-stats")) $("btn-book-stats").classList.toggle("hidden", !hasStats);
-  if ($("menu-book-stats")) $("menu-book-stats").classList.toggle("hidden", !hasStats);
 }
 
 export function renderBookStatsModal(s) {
@@ -1262,7 +1283,7 @@ export function renderBookStatsModal(s) {
   const tokSub = hasTokens && Number(u.requests || 0) > 0 ? `${u.requests} запр.` : (s.used_ai ? "0 запр." : "без ИИ");
   const edTotal = Number(s.edits_total || 0);
   const edSub = edTotal > 0
-    ? `${formatSpacedInt(s.accepted_count)} принт. · ${formatSpacedInt(s.rejected_count)} откл.${s.pending_count ? ` · ${formatSpacedInt(s.pending_count)} пров.` : ""}`
+    ? `${TERMS.decisionsSummary(Number(s.accepted_count) || 0, Number(s.rejected_count) || 0)}${s.pending_count ? ` · на проверке: ${formatSpacedInt(s.pending_count)}` : ""}`
     : "без правок";
 
   $("bstat-kpi-grid").innerHTML = [
@@ -1434,6 +1455,10 @@ export async function testSettingsConnection() {
     showToast(`Подключено (${getProviderDef(pid).label}): ${formatShortModelName(res.selected_model)}`, "ok");
   } else {
     renderModalConnStatus(res);
+    // A3/F5: ручная проверка, которая не удалась, сообщает об этом тостом с причиной.
+    // «warn», а не «error»: причина уже видна в модалке, а тост ошибки не закрывается сам
+    // и оставался висеть поверх всех следующих экранов.
+    showToast(res.message || "Не удалось подключиться к ИИ. Проверьте адрес сервера.", "warn");
   }
   renderHeaderAiStatus();
 }
@@ -1546,6 +1571,11 @@ export async function handleRunClick() {
   const pf = await api().preflight_check(opts);
   if (!pf.ok && pf.reason === "empty") {
     showToast(pf.message, "warn");
+    return;
+  }
+  if (!pf || typeof pf.ready === "undefined") {
+    // Нет нормального ответа preflight — это сбой связи с приложением, а не «ИИ не подключён».
+    showToast((pf && pf.message) || "Нет связи с приложением. Подождите несколько секунд и повторите.", "error");
     return;
   }
   if (!pf.ready) {

@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { formatPctDisplay } from "../frontend/js/utils.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const read = (rel) => readFileSync(join(here, "..", "frontend", rel), "utf8");
+
+// A7: процент берётся из того же значения, что рисует полоса, а не из устаревшего lastPct.
+assert.equal(formatPctDisplay(8, 100), "8%");
+assert.equal(formatPctDisplay(0, 0), "0%");
+assert.equal(formatPctDisplay(null, 42), "42%");
+
+// A1: экран результата различает ошибку; тост зависит от итога прогона.
+const progress = read("js/progress.js");
+assert.ok(progress.includes('activeQ.status === "error"'), "renderResultScreen должен учитывать status=error");
+assert.ok(progress.includes("Не удалось обработать книгу"));
+assert.ok(progress.includes("ev.books_failed"), "run_done должен читать books_failed");
+assert.ok(progress.includes('"error",\n          logsAction'), "полный провал показывается тостом error с действием");
+
+// A3: причина неудачного подключения видна, а не только в title.
+const settings = read("js/settings.js");
+assert.ok(settings.includes("settings-conn-reason"));
+// A5: сбой связи на preflight не маскируется под «ИИ не подключён».
+assert.ok(settings.includes('typeof pf.ready === "undefined"'));
+
+// A4: баннер потери связи подключён.
+assert.ok(read("index.html").includes('id="conn-banner"'));
+assert.ok(read("js/api.js").includes("setConnectionListener"));
+
+// Тосты: четыре типа, error без автозакрытия и с role=alert.
+const main = read("js/main.js");
+assert.ok(main.includes('new Set(["info", "ok", "warn", "error"])'));
+assert.ok(main.includes('k === "error" ? "alert" : "status"'));
+assert.ok(main.includes("error: 0"));
+
+// Тосты светлые: тёмные фоны убраны.
+const modalsCss = read("css/modals.css");
+assert.ok(!modalsCss.includes("#143D27") && !modalsCss.includes("#42290A"), "тёмные фоны тостов должны уйти");
+
+// ---------------------------------------------------------------------------
+// Аудит 2.2 / 3.3: единые термины, числа по-русски, без сырых кодов.
+// ---------------------------------------------------------------------------
+const messages = await import("../frontend/js/messages.js");
+assert.equal(messages.formatNumberRu(0.1, 1), "0,1");
+assert.equal(messages.formatDurationRu(0.4), "0,4 с");
+assert.equal(messages.formatBytesRu(2 * 1024 * 1024), "2,0 МБ");
+assert.equal(messages.formatBytesRu(0), "");
+assert.equal(messages.TERMS.scenarioTypoOnlyDone, "Готово (только типографика)");
+assert.equal(messages.TERMS.decisionsSummary(94, 0), "принято 94 · отклонено 0");
+assert.equal(messages.TERMS.importSummary(4, 2), "Добавлено 4 · не добавлено 2");
+const utils = await import("../frontend/js/utils.js");
+assert.equal(utils.formatFileSize(2 * 1024 * 1024), "2,0 МБ", "formatFileSize keeps export and uses ru numbers");
+assert.equal(utils.formatDurationHuman(0.4), "0,4 с", "formatDurationHuman keeps export and uses ru numbers");
+
+const indexHtml = read("index.html");
+const reviewJs = read("js/review.js");
+const updaterJs = read("js/updater.js");
+const apiJs = read("js/api.js");
+const progressJs = read("js/progress.js");
+const mainJs = read("js/main.js");
+const allJs = ["main.js", "progress.js", "review.js", "settings.js", "utils.js", "updater.js", "api.js"].map((f) => read(`js/${f}`)).join("\n");
+const visibleHtml = indexHtml.replace(/<!--[\s\S]*?-->/g, "");
+
+// Термины: старые названия не должны попадать в интерфейс.
+for (const banned of ["базовая очистка", "Базовая очистка", "Бекап", "Лайв-превью", "лайв-превью", "принт. ·", "откл.", "Пауза и чекпоинты"]) {
+  assert.ok(!visibleHtml.includes(banned) && !allJs.includes(banned), `термин «${banned}» должен уйти из интерфейса`);
+}
+assert.ok(!reviewJs.includes('"Внимание"'), "журнал: тег «Замечание», а не «Внимание»");
+assert.ok(reviewJs.includes('"Замечание"'));
+assert.ok(!indexHtml.includes('id="menu-book-stats"'), "F7: статистика не дублируется в меню «⋯»");
+assert.ok(!allJs.includes("Добавьте книгу через центр окна"), "пустая очередь: новая формулировка");
+assert.ok(!allJs.includes("Осталось: завершается"), "ETA: «Почти готово…» вместо «завершается»");
+assert.ok(progressJs.includes("TERMS.etaAlmostDone"), "ETA использует «Почти готово…»");
+assert.ok(!apiJs.includes("Ошибка запроса ("), "api.js: без голого HTTP-кода в тексте");
+
+// A2: подпись XML по XSD.
+assert.ok(reviewJs.includes('"XML корректен"'));
+assert.ok(reviewJs.includes('"Не соответствует FictionBook (XSD)"'));
+assert.ok(reviewJs.includes("xml-valid-badge\").title"), "XSD-причина уходит в title бейджа");
+
+// A6: пустая лента для готовой книги.
+assert.ok(reviewJs.includes("В этой книге нечего было исправлять"));
+assert.ok(reviewJs.includes("Правки загружаются"));
+
+// A8: причина ошибки первой строкой карточки; Resume вторичен при error.
+assert.ok(reviewJs.includes("q-error-reason"));
+assert.ok(reviewJs.includes('isError ? "is-secondary" : "is-primary"'));
+assert.ok(mainJs.includes("Продолжить с ${pct}%"), "Resume-подпись «Продолжить с N%» не изменена");
+
+// Импорт: одна формула.
+assert.ok(progressJs.includes("TERMS.importSummary(added, missed)"));
+assert.ok(mainJs.includes('label: "Подробнее"'), "тост импорта с действием «Подробнее»");
+
+// Модалка обновления (аудит 2.2): заголовок по failed_step, подробности под details.
+for (const title of ["Загрузка не удалась", "Проверка не пройдена", "Установка не удалась"]) {
+  assert.ok(updaterJs.includes(`"${title}"`), `заголовок ошибки «${title}»`);
+}
+assert.ok(updaterJs.includes("UPDATE_ERROR_TITLES[failedStep]"));
+assert.ok(updaterJs.includes("update-step-") && updaterJs.includes('"is-failed"'), "упавший шаг подсвечивается");
+assert.ok(indexHtml.includes('id="update-detail"') && indexHtml.includes("<summary>Подробности</summary>"));
+assert.ok(updaterJs.includes("update-detail-text"), "сырой detail выводится под «Подробности»");
+
+// F8/F9/A3.
+assert.ok(settings.includes('#modal-settings .settings-content'), "F8: вкладка сбрасывает прокрутку");
+// A3: причина видна в модалке; тост — «warn» (закрывается сам), иначе ошибка висела поверх всех экранов.
+assert.ok(settings.includes('showToast(res.message || "Не удалось подключиться к ИИ. Проверьте адрес сервера.", "warn")'), "A3: тост при ручной проверке");
+
+// A4: при неудачной загрузке превью лента не зависает в «Правки загружаются…».
+assert.ok(reviewJs.includes("Не удалось загрузить правки") && reviewJs.includes("data-retry-preview"), "A4: ошибка превью с «Повторить»");
+assert.ok(main.includes("retryFailedPreview()"), "A4: повтор после восстановления связи");
+// Баннер «Нет связи» не дублируется тостом и не перекрывает шапку.
+assert.ok(main.includes("isConnectionLost()") && /Нет связи с приложением/.test(main), "нет дубля тоста при баннере");
+assert.ok(/\.conn-banner\s*\{[^}]*bottom:\s*24px/.test(read("css/modals.css")), "баннер в нижнем углу");
+// Тонкая строка над библиотекой — без переноса.
+assert.ok(/\.workspace-hero\.has-library \.hero-dropzone\s*\{[^}]*flex-wrap:\s*nowrap/.test(read("css/library-settings.css")), "dropzone — одна строка");
+assert.ok(reviewJs.includes('scrollIntoView({ block: "nearest" })'), "F9: активная карточка в видимой области");
+
+// ---------------------------------------------------------------------------
+// Отчёт об импорте (аудит F4/F6, 2.4): inline-стили вынесены в CSS, коды причин не выводятся.
+// ---------------------------------------------------------------------------
+const reportStart = mainJs.indexOf("const IMPORT_GROUPS");
+const reportEnd = mainJs.indexOf("// Краткая сводка в тосте");
+assert.ok(reportStart > 0 && reportEnd > reportStart, "блок отчёта об импорте найден в main.js");
+const reportSrc = mainJs.slice(reportStart, reportEnd);
+assert.ok(!reportSrc.includes(".style."), "renderImportReport: нет element.style.*");
+assert.ok(!/style\s*=/.test(reportSrc), "renderImportReport: нет style= строк");
+assert.ok(!/Object\.assign\(\s*\w+\.style/.test(reportSrc), "renderImportReport: нет Object.assign(style)");
+assert.ok(!/(textContent|innerHTML)\s*=[^;]*\.reason\b/.test(reportSrc), "renderImportReport: reason не выводится пользователю");
+for (const label of ["Не добавлено", "Уже есть", "Ошибка", "Замечание"]) {
+  assert.ok(reportSrc.includes(`"${label}"`), `группа «${label}»`);
+}
+assert.ok(reportSrc.includes('"duplicate_in_library"') && reportSrc.includes("Открыть в библиотеке"), "F6: действие для дубликата");
+assert.ok(reportSrc.includes("details.detail") && reportSrc.includes("Подробности"), "technical detail только в «Подробности»");
+assert.ok(!reportSrc.includes("unsupported_extension") && !reportSrc.includes("empty_file"), "коды причин не зашиты в разметку");
+const modalsCssImport = modalsCss.slice(modalsCss.indexOf("/* Отчёт об импорте"));
+assert.ok(modalsCssImport.includes(".import-report.is-floating") && modalsCssImport.includes(".import-report__group-label"), "стили отчёта в modals.css");
+assert.ok(modalsCss.includes("перекрывает") || modalsCss.includes(".res-actions"), "позиция отчёта задокументирована комментарием");
+
+// Экран результата после перезагрузки: используем used_ai из элемента очереди.
+assert.ok(progressJs.includes("res.usedAi ?? (activeQ ? activeQ.used_ai : undefined)"), "subline: used_ai из очереди при перезагрузке");
+assert.ok(progressJs.includes("usedAiKnown === false"), "неизвестно (null) → нейтральный текст");
+
+// Одна кнопка «Всё принято»: та же стилистика btn-secondary, что и в группе.
+assert.ok(reviewJs.includes('btn.classList.toggle("btn-secondary", n === 0)'), "шапка: disabled-состояние = btn-secondary");
+assert.ok(indexHtml.includes('id="btn-accept-all" class="btn btn-secondary'), "шапка: исходный класс btn-secondary");
+assert.ok(!read("css/library-settings.css").includes(".btn-accept-all:disabled"), "нет отдельного opacity для шапки");
+
+// Подписи капсом через .label-caps.
+assert.ok(indexHtml.includes('class="section-head label-caps"'), "section-head использует .label-caps");
+assert.ok(indexHtml.includes("bstat-section-title label-caps") && indexHtml.includes("update-eyebrow label-caps"));
+assert.ok(read("css/layout.css").includes(".section-head {") && !/\.section-head \{[^}]*text-transform/.test(read("css/layout.css")), "дубль uppercase снят");
+
+// Библиотека: dropzone — однострочная полоса при непустой библиотеке.
+const libCss = read("css/library-settings.css");
+assert.ok(libCss.includes(".workspace-hero.has-library .hero-dropzone"));
+assert.ok(libCss.includes(".workspace-hero.has-library .hero-title"), "заголовок dropzone скрыт в полосе");
+assert.ok(!mainJs.includes("Бекап") && mainJs.includes(">Копия</span>"), "бейдж библиотеки «Копия»");
+
+// Пилюля ИИ: одна система, отличается только точка.
+const baseCss = read("css/base.css");
+assert.ok(!/\.ai-pill\.is-idle\s*\{[^}]*opacity/.test(baseCss), "is-idle не меняет весь компонент");
+
+// Сравнение в тексте: автор/подзаголовок тем же шрифтом книги.
+const reviewCss = read("css/review.css");
+assert.ok(!/\.cmp-k-sub\s*\{[^}]*font-family/.test(reviewCss), "cmp-k-sub наследует --font-book");
+
+console.log("ui_feedback: ok");

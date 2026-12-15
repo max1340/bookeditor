@@ -2,6 +2,7 @@
 "use strict";
 
 import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHECK_XS, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
+import { icon } from "./icons.js";
 import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
 import { api } from "./api.js";
 import { cancelScheduledRenders, renderCoverTileHtml, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
@@ -31,6 +32,52 @@ export function highlightXml(xml) {
     });
 }
 
+// A6: признак загрузки превью выбранной книги (для текста пустой ленты правок).
+let selectInFlight = false;
+// Последняя неудачная загрузка превью: {id, message}. Без неё лента навсегда
+// оставалась в «Правки загружаются…», если запрос не прошёл (например, нет связи).
+let selectError = null;
+
+// Связь восстановилась — повторяем неудавшуюся загрузку превью активной книги.
+export function retryFailedPreview() {
+  if (selectError && api() && state.activeId === selectError.id) loadItemPreview(selectError.id);
+}
+
+async function loadItemPreview(id) {
+  selectInFlight = true;
+  selectError = null;
+  renderEditsFeed();
+  let payload = null;
+  try {
+    payload = await api().select_item(id);
+  } catch (_e) {
+    payload = null;
+  } finally {
+    selectInFlight = false;
+  }
+  if (state.activeId !== id) return;
+  if (payload && payload.ok) {
+    applyPreviewPayload(payload);
+  } else {
+    selectError = { id, message: (payload && payload.message) || "Не удалось загрузить правки этой книги." };
+    renderEditsFeed();
+  }
+}
+// F9: во время обработки прокручиваем к активной карточке только при смене активной книги.
+let lastAutoScrolledQueueId = null;
+
+function scrollActiveQueueCardIntoView(list) {
+  if (!state.running || !state.activeId || state.activeId === lastAutoScrolledQueueId) return;
+  lastAutoScrolledQueueId = state.activeId;
+  const cards = list.querySelectorAll(".q-card");
+  for (const card of cards) {
+    if (card.dataset.id === state.activeId) {
+      if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "nearest" });
+      break;
+    }
+  }
+}
+
 export function renderQueue() {
   updateWorkspaceVisibility();
   updateRunButtonLabel();
@@ -45,7 +92,7 @@ export function renderQueue() {
   syncRunControls();
 
   if (!count) {
-    list.innerHTML = '<div class="queue-empty">Добавьте книгу через центр окна.</div>';
+    list.innerHTML = '<div class="queue-empty">Перетащите книгу в окно или нажмите «Добавить».</div>';
     return;
   }
 
@@ -87,14 +134,23 @@ export function renderQueue() {
     const ckptMeta = ckptTotal > 0
       ? `<span class="q-ckpt-meta">Порция ${Math.min(ckptDone, ckptTotal)} из ${ckptTotal}</span>`
       : "";
+    // A8: у книги с ошибкой причина — главное, а «Продолжить» — вторичная кнопка (логика Resume не меняется).
+    const isError = it.status === "error";
+    const resumeCls = isError ? "is-secondary" : "is-primary";
     const checkpointHtml = it.has_checkpoint && it.status !== "running" ? `
         <div class="q-ckpt-block">
           ${ckptMeta}
           <span class="q-ckpt-actions">
-            <button class="q-ckpt-btn is-primary" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
+            <button class="q-ckpt-btn ${resumeCls}" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
             <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">Начать заново</button>
           </span>
         </div>` : "";
+    const errorReason = isError
+      ? String(it.stage_detail || "Не удалось обработать книгу. Откройте журнал для деталей.").trim()
+      : "";
+    const errorLineHtml = isError
+      ? `<div class="q-error-reason" title="${escapeHtml(errorReason)}">${escapeHtml(errorReason)}</div>`
+      : "";
     return `
       <div class="q-card ${sel}" data-id="${escapeHtml(it.id)}">
         <div class="q-cover-slot" aria-hidden="true">${renderCoverTileHtml(it)}</div>
@@ -103,6 +159,7 @@ export function renderQueue() {
             <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
             <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="Удалить из очереди" aria-label="Удалить ${escapeHtml(displayTitle)} из очереди">${SVG_X_SM}</button>
           </div>
+          ${errorLineHtml}
           <div class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</div>
           <div class="q-meta-row">
             <span class="q-status ${stCls}">${statusIcon}<span>${escapeHtml(shortStatus)}</span></span>
@@ -112,6 +169,8 @@ export function renderQueue() {
       </div>
     `;
   }).join("");
+
+  scrollActiveQueueCardIntoView(list);
 
   list.querySelectorAll(".q-card").forEach((card) => {
     card.addEventListener("click", async (ev) => {
@@ -131,9 +190,7 @@ export function renderQueue() {
           clearPreview(true);
         }
         renderQueue();
-        const payload = await api().select_item(id);
-        if (state.activeId !== id) return;
-        if (payload && payload.ok) applyPreviewPayload(payload);
+        await loadItemPreview(id);
       }
     });
   });
@@ -486,6 +543,9 @@ export function updateAcceptAllButton(list, precomputedN) {
     : (list || []).filter((c) => c.decision !== "accepted" && c.revertible !== false).length;
   btn.textContent = n > 0 ? `Принять всё (${n})` : "Всё принято";
   btn.disabled = n === 0;
+  // Один стиль с кнопкой группы: активна — primary; «Всё принято» — disabled btn-secondary.
+  btn.classList.toggle("btn-primary", n > 0);
+  btn.classList.toggle("btn-secondary", n === 0);
 }
 
 export function applyLocalDecisions(ids, decision) {
@@ -832,7 +892,7 @@ export function renderEditsFeed() {
 
   if (hasError && !cards.length) {
     groupBar.classList.add("hidden");
-    const errMsg = (activeQ && activeQ.stage_detail) || "Не удалось завершить обработку файла. Откройте журнал в меню «⋯» для деталей.";
+    const errMsg = (activeQ && activeQ.stage_detail) || "Не удалось завершить обработку файла. Откройте журнал в меню инструментов для деталей.";
     feed.innerHTML = `
       <div class="edits-feed-inner">
         <div class="edits-error-box" role="alert">
@@ -853,12 +913,25 @@ export function renderEditsFeed() {
 
   if (!cards.length) {
     groupBar.classList.add("hidden");
-    feed.innerHTML = `
-      <div class="edits-feed-inner">
-        ${pv
-          ? `<div class="empty-state"><h3>Пока правок нет</h3><p>Нажмите «Запустить обработку», чтобы проанализировать и починить эту книгу.</p></div>`
-          : `<div class="empty-state"><h3>Правки появятся здесь в понятном виде «Было → Стало»</h3><p>Добавьте книгу слева и нажмите «Запустить обработку», чтобы увидеть исправления без кода.</p></div>`}
-      </div>`;
+    // A6: готовая книга без загруженных правок — не «запустите обработку», а честный текст.
+    const isDone = Boolean(activeQ && activeQ.status === "done");
+    let emptyHtml;
+    const failed = !selectInFlight && selectError && activeQ && selectError.id === activeQ.id;
+    if (failed) {
+      emptyHtml = `<div class="empty-state"><h3>Не удалось загрузить правки</h3><p>${escapeHtml(selectError.message)}</p>`
+        + `<button class="btn btn-secondary" type="button" data-retry-preview="${escapeHtml(activeQ.id)}">Повторить</button></div>`;
+    } else if (isDone && (selectInFlight || !pv)) {
+      emptyHtml = `<div class="empty-state"><h3>Правки загружаются…</h3></div>`;
+    } else if (isDone) {
+      emptyHtml = `<div class="empty-state"><h3>В этой книге нечего было исправлять</h3><p>Обработка завершена без правок.</p></div>`;
+    } else if (pv) {
+      emptyHtml = `<div class="empty-state"><h3>Пока правок нет</h3><p>Нажмите «Запустить обработку», чтобы проанализировать и починить эту книгу.</p></div>`;
+    } else {
+      emptyHtml = `<div class="empty-state"><h3>Правки появятся здесь в понятном виде «Было → Стало»</h3><p>Перетащите книгу в окно или нажмите «Добавить», затем «Запустить обработку», чтобы увидеть исправления без кода.</p></div>`;
+    }
+    feed.innerHTML = `<div class="edits-feed-inner">${emptyHtml}</div>`;
+    const retryBtn = feed.querySelector("[data-retry-preview]");
+    if (retryBtn) retryBtn.addEventListener("click", () => api() && loadItemPreview(retryBtn.dataset.retryPreview));
     return;
   }
 
@@ -1234,13 +1307,17 @@ export function applyPreviewPayload(pv, highlightText = "") {
   $("xml-cursor-info").textContent = `${lineCount} строк · ${xmlText.length} симв.`;
 
   // Валидация
-  const v = pv.validation || { ok: true, message: "XML валиден" };
+  // A2: различаем корректность XML и соответствие схеме FictionBook (XSD).
+  const v = pv.validation || { ok: true };
+  const xsdTitle = String(v.message || "Ошибка структуры XML");
+  const badgeText = v.ok ? "XML корректен" : "Не соответствует FictionBook (XSD)";
   $("xml-valid-badge").className = `xml-badge ${v.ok ? "is-ok" : "is-err"}`;
-  $("xml-valid-badge").textContent = v.message;
+  $("xml-valid-badge").textContent = badgeText;
+  $("xml-valid-badge").title = v.ok ? "" : xsdTitle;
   const dot = $("tab-xml-dot");
   dot.className = `xml-valid-dot ${v.ok ? "is-ok" : "is-err"}`;
-  dot.textContent = v.ok ? "✓" : "!";
-  dot.title = v.message || (v.ok ? "XML валиден" : "Ошибка структуры XML");
+  dot.innerHTML = v.ok ? icon("check", "xs") : icon("alert", "xs");
+  dot.title = v.ok ? "XML корректен" : `Не соответствует FictionBook (XSD): ${xsdTitle}`;
 
   // Ленивая гидрация вкладки XML / Diff (только если открыта, иначе при переключении)
   if (state.activeTab === "xml") {
@@ -1293,7 +1370,7 @@ export function applyPreviewPayload(pv, highlightText = "") {
 }
 
 export function renderDiffLines(lines, added, removed) {
-  $("xml-diff-counts").textContent = (added || removed) ? `+${added} / -${removed}` : "";
+  $("xml-diff-counts").textContent = (added || removed) ? `+${added} / −${removed}` : "";
   const wrapCls = $("chk-diff-wrap").checked ? "is-wrap" : "is-nowrap";
   const diffBox = $("xml-right-diff");
   diffBox.innerHTML = lines.map(([text, tag]) => {
@@ -1312,7 +1389,7 @@ export function getNormalizedLogEntries() {
       const lvl = rawLvl === "error" ? "error" : (rawLvl === "warning" || rawLvl === "warn") ? "warning" : "info";
       return {
         lvl,
-        tag: lvl === "error" ? "Ошибка" : lvl === "warning" ? "Внимание" : "Событие",
+        tag: lvl === "error" ? "Ошибка" : lvl === "warning" ? "Замечание" : "Событие",
         text: String(e.text || ""),
         detail: String(e.detail || ""),
       };
@@ -1322,7 +1399,7 @@ export function getNormalizedLogEntries() {
     const p = classifyLogLine(line);
     return {
       lvl: p.lvl,
-      tag: p.lvl === "error" ? "Ошибка" : p.lvl === "warning" ? "Внимание" : "Событие",
+      tag: p.lvl === "error" ? "Ошибка" : p.lvl === "warning" ? "Замечание" : "Событие",
       text: p.msg,
       detail: "",
     };

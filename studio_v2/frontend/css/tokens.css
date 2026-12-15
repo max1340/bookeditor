@@ -57,15 +57,15 @@
   --focus-ring: 0 0 0 1.5px #FFFFFF, 0 0 0 3px rgba(24, 24, 27, 0.36);
 
   /* Семантические цвета и мягкие фоны для статусов и diff */
-  --ok: #166534;
-  --ok-bg: #ECFDF3;
-  --ok-border: #BBF7D0;
-  --ok-dot: #16A34A;
+  --ok: #2F5D43;
+  --ok-bg: #EEF3EF;
+  --ok-border: #CFDDD3;
+  --ok-dot: #5E8F72;
 
-  --warn: #92400E;
-  --warn-bg: #FFFBEB;
-  --warn-border: #FDE68A;
-  --warn-dot: #D97706;
+  --warn: #7A5A22;
+  --warn-bg: #F7F2E7;
+  --warn-border: #E6DAC0;
+  --warn-dot: #A78443;
 
   /* Приглушённый тёплый статус «нужно проверить» (без яркого жёлтого) */
   --review: #5B5145;
@@ -73,14 +73,14 @@
   --review-border: #E3DACB;
   --review-dot: #8B7A63;
 
-  --err: #991B1B;
-  --err-bg: #FEF2F2;
-  --err-border: #FECACA;
-  --err-dot: #DC2626;
+  --err: #8A2F2F;
+  --err-bg: #F8EFEE;
+  --err-border: #E8CFCC;
+  --err-dot: #B25550;
 
-  --info: #1E40AF;
-  --info-bg: #EFF6FF;
-  --info-border: #BFDBFE;
+  --info: #3F4650;
+  --info-bg: #F1F2F4;
+  --info-border: #D8DBE0;
 
   --scroll-thumb: #D1D5DB;
   --scroll-thumb-hover: #9CA3AF;
@@ -90,12 +90,52 @@
   --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
   --font-book: "Georgia", "Times New Roman", serif;
 
+  --text-2xs: 11px;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;
   --text-md: 16px;
   --text-lg: 20px;
   --text-xl: 24px;
+
+  /* Веса шрифта и подписи капсом */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --label-caps-tracking: 0.06em;
+
+  /* Иконки: размеры и толщина штриха */
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --icon-xl: 48px;
+  --icon-stroke: 1.5;
+
+  /* Сравнение «Было / Стало»: приглушённые чернила и заливки */
+  --diff-del-ink: #8A2F2F;
+  --diff-del-bg: #F5E6E4;
+  --diff-add-ink: #2F5D43;
+  --diff-add-bg: #E4EEE7;
+
+  /* Нейтральные оттенки и наложения (вместо hex/rgba в компонентах) */
+  --graphite-2: #2E3138;
+  --graphite-3: #52525B;
+  --tint-1: rgba(107, 114, 128, 0.16);
+  --tint-2: rgba(107, 114, 128, 0.28);
+  --tint-3: rgba(107, 114, 128, 0.42);
+  --tint-4: rgba(107, 114, 128, 0.52);
+  --overlay-white-soft: rgba(255, 255, 255, 0.16);
+  --overlay-white-strong: rgba(255, 255, 255, 0.2);
+  --overlay-scrim: rgba(17, 18, 20, 0.28);
+  --overlay-fade: rgba(248, 248, 249, 0.86);
+  --overlay-ink-faint: rgba(17, 18, 20, 0.025);
+  --overlay-ink-mid: rgba(17, 18, 20, 0.16);
+  --line-dark-soft: rgba(24, 24, 27, 0.12);
+
+  /* Ширина колонки ревью (раньше задавалась в v23.css) */
+  --review-w: 1160px;
 
   /* Сетка отступов 4px */
   --sp-1: 4px;

@@ -7,7 +7,8 @@ import { api } from "./api.js";
 import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
 import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
-import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderImportReport, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { TERMS, formatNumberRu } from "./messages.js";
 
 export function tickRunClock() {
   if (!state.running) return;
@@ -24,7 +25,7 @@ export function tickRunClock() {
       if (rem >= 5) {
         $("proc-top-eta").textContent = `Осталось: ${formatEtaRu(rem)}`;
       } else if (rem >= -8) {
-        $("proc-top-eta").textContent = "Осталось: ~менее 5 сек";
+        $("proc-top-eta").textContent = TERMS.etaAlmostDone;
       } else {
         $("proc-top-eta").textContent = "Осталось: уточняю…";
       }
@@ -213,7 +214,7 @@ export function renderProcTelemetry() {
   } else if (t.phase === "prefill") {
     const base = t.phaseDetail || "Отправляю фрагмент в ИИ…";
     phaseLine = reqSec > 0 ? `${base} (${reqSec} с)` : base;
-    reqCellText = reqSec > 0 ? `Prefill / ожидание · ${reqSec} с` : "Prefill / ожидание первого токена";
+    reqCellText = reqSec > 0 ? `Ожидание первого токена · ${reqSec} с` : "Ожидание первого токена";
   } else if (t.phase === "verify") {
     const base = t.phaseDetail || "Перепроверяю спорные правки…";
     phaseLine = reqSec > 0 ? `${base} (${reqSec} с)` : base;
@@ -346,7 +347,7 @@ export function renderProcTelemetry() {
         lastBtn.innerHTML = `
           <div class="proc-last-edit-top">
             <span class="proc-last-meta" title="${escapeHtml(meta)}"><strong>Последняя находка</strong>${meta ? ` · ${escapeHtml(meta)}` : ""}</span>
-            <span class="proc-last-live-link">Лайв →</span>
+            <span class="proc-last-live-link">Правки по ходу →</span>
           </div>
           <div class="proc-last-edit-diff">
             <span class="proc-last-before" title="${escapeHtml(sb)}">${beforeBody}</span>
@@ -471,6 +472,27 @@ export function renderResultScreen() {
     : (cards.length || Number(res.editsTotal || 0) || Number(t.paragraphs_fixed || 0));
 
   $("res-book-name").textContent = bookName;
+  const failed = Boolean(activeQ && activeQ.status === "error");
+  const card = document.querySelector("#workspace-result .result-card");
+  if (card) card.classList.toggle("is-error", failed);
+  const logsBtn = $("btn-res-logs");
+  if (logsBtn) logsBtn.classList.toggle("hidden", !failed);
+  ["btn-res-open-book", "btn-res-review"].forEach((id) => {
+    const b = $(id);
+    if (b) b.classList.toggle("hidden", failed);
+  });
+  if (failed) {
+    $("res-headline").textContent = "Не удалось обработать книгу";
+    $("res-headline").title = "";
+    const reason = String((activeQ && (activeQ.stage_detail || activeQ.status_label)) || "").trim();
+    $("res-subline").textContent = reason && reason !== "Ошибка"
+      ? reason
+      : "Обработка остановилась из-за ошибки. Подробности записаны в журнал.";
+    $("res-tiles").classList.add("hidden");
+    const metaFail = $("res-meta-line");
+    if (metaFail) metaFail.classList.add("hidden");
+    return;
+  }
   const headEl = $("res-headline");
   headEl.textContent = totalEdits > 0
     ? `Готово, исправлено ${totalEdits} ${pluralRu(totalEdits, "место", "места", "мест")}`
@@ -481,9 +503,12 @@ export function renderResultScreen() {
   if (headingsN > 0) breakParts.push(`Глав: ${headingsN}`);
   headEl.title = breakParts.join(" · ");
 
+  // used_ai берём из последнего запуска, а после перезагрузки окна — из элемента очереди
+  // (сервер отдаёт used_ai: bool|null). Неизвестно (null/undefined) → нейтральный текст.
+  const usedAiKnown = res.usedAi ?? (activeQ ? activeQ.used_ai : undefined);
   $("res-subline").textContent = pendingReview > 0
     ? `Ещё ${pendingReview} ${pluralRu(pendingReview, "спорное место ждёт", "спорных места ждут", "спорных мест ждут")} вашего решения`
-    : (res.usedAi === false ? "Выполнена базовая очистка разметки и типографики" : "Все уверенные правки аккуратно применены к книге");
+    : (usedAiKnown === false ? `${TERMS.scenarioTypoOnly}: ${TERMS.scenarioTypoOnlyHint.toLowerCase()}` : "Все уверенные правки аккуратно применены к книге");
 
   const revBadge = $("res-review-cnt");
   revBadge.textContent = String(pendingReview);
@@ -1086,8 +1111,9 @@ export function restoreResumePayload(payload, options = {}) {
   if ($("tel-progress-bar")) $("tel-progress-bar").style.width = barW;
   const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct || 0);
   if ($("tel-pct")) $("tel-pct").textContent = pctStr;
-  if ($("btn-run-fill")) $("btn-run-fill").style.width = `${state.lastPct || 0}%`;
-  if ($("btn-run-label")) $("btn-run-label").textContent = `Обработка · ${state.lastPct || 0}%`;
+  const shownPct = Math.round(Math.min(100, Number(t.displayPctExact || 0)));
+  if ($("btn-run-fill")) $("btn-run-fill").style.width = `${shownPct}%`;
+  if ($("btn-run-label")) $("btn-run-label").textContent = `Обработка · ${shownPct}%`;
 
   const phraseEl = $("proc-human-phrase");
   if (phraseEl) {
@@ -1274,12 +1300,12 @@ export async function pollEvents() {
         if (issues.length) {
           const skippedTotal = (Number(summary.skipped) || 0) + (Number(summary.rejected) || 0);
           const missed = skippedTotal > 0 ? skippedTotal : issues.length;
-          showToast(`Добавлено: ${added}, пропущено: ${missed}`, "warn");
+          showToast(TERMS.importSummary(added, missed), "warn", { label: "Подробнее", onClick: () => renderImportReport(ev) });
         } else {
-          showToast(`Добавлено книг: ${added}`, "ok");
+          showToast(TERMS.importSummary(added, 0), "ok");
         }
       } else if (issues.length) {
-        showToast(`Книги не добавлены: ${issues.length} пропущено`, "warn");
+        showToast(TERMS.importSummary(0, issues.length), "warn", { label: "Подробнее", onClick: () => renderImportReport(ev) });
       } else {
         showToast("Поддерживаемых книг не найдено", "info");
       }
@@ -1315,7 +1341,7 @@ export async function pollEvents() {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
         if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
         t.phase = "idle";
-        t.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
+        t.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : TERMS.scenarioTypoOnly;
         t.tokens = 0;
         t.tokPerSec = 0;
         t.reqElapsedSec = 0;
@@ -1372,7 +1398,7 @@ export async function pollEvents() {
       } else {
         state.lastPct = 0;
         resetProcTelemetry(false);
-        state.procTelemetry.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
+        state.procTelemetry.phaseDetail = ev.use_ai ? "Подключаюсь к локальной нейросети" : TERMS.scenarioTypoOnly;
         setRunningUI(true);
         state.queue = ev.queue || state.queue;
         needQueueRender = true;
@@ -1386,7 +1412,7 @@ export async function pollEvents() {
         $("proc-top-eta").textContent = "Осталось: расчёт…";
         $("proc-progress-bar").style.width = "0%";
         $("proc-human-phrase").textContent = "Подготовка · 0%";
-        $("proc-sub-detail").textContent = ev.use_ai ? "Подключаюсь к локальной нейросети" : "Базовая очистка и типографика";
+        $("proc-sub-detail").textContent = ev.use_ai ? "Подключаюсь к локальной нейросети" : TERMS.scenarioTypoOnly;
         renderProcTelemetry();
         updateCounters({});
         resetStepper(ev.enabled_stages);
@@ -1813,7 +1839,7 @@ export async function pollEvents() {
       };
       scheduleProcTelemetryRender();
     } else if (ev.type === "ai_degraded") {
-      showAlert(`ИИ отключился: ${ev.message}. Обработка завершена базовым методом.`, true);
+      showAlert(`ИИ отключился: ${ev.message}. Обработка продолжена без ИИ: исправлены символы, разметка и типографика.`, true);
     } else if (ev.type === "file_done") {
       const it = ev.item;
       const idx = state.queue.findIndex((x) => x.id === it.id);
@@ -1909,9 +1935,23 @@ export async function pollEvents() {
       $("tel-dot").className = `tel-dot ${ev.stopped ? "is-stopped" : "is-done"}`;
       $("tel-progress-bar").style.width = ev.stopped ? `${pctNow}%` : "100%";
       $("tel-pct").textContent = ev.stopped ? `${pctNow}%` : "100%";
+      const booksFailed = Number(ev.books_failed || 0);
+      const booksDone = Number(ev.books_done || 0);
+      const booksTotal = Number(ev.books_total || 0);
+      const allFailed = !ev.stopped && booksFailed > 0 && booksDone === 0;
+      const someFailed = !ev.stopped && booksFailed > 0 && booksDone > 0;
+      if (allFailed) {
+        $("tel-dot").className = "tel-dot is-error";
+        $("tel-progress-bar").style.width = `${pctNow}%`;
+        $("tel-pct").textContent = `${pctNow}%`;
+      }
       $("tel-title").textContent = ev.stopped
         ? `Приостановлено на ${pctNow}%`
-        : (ev.used_ai ? "Готово (обработано с ИИ)" : "Готово (базовая очистка)");
+        : (allFailed
+          ? "Не удалось обработать книгу"
+          : (someFailed
+            ? `Готово ${booksDone} из ${booksTotal}, ${booksFailed} с ошибкой`
+            : (ev.used_ai ? "Готово (обработано с ИИ)" : "Готово (только типографика)")));
 
       const t = ev.totals || {};
       const totalN = (t.paragraphs_fixed || 0) + (t.headings_found || 0) + (t.ocr_merged || 0) + (t.broken_links_removed || 0);
@@ -1919,10 +1959,25 @@ export async function pollEvents() {
       const folderAction = openFolderItemId
         ? { label: "Открыть папку", onClick: () => api() && api().open_item_folder(openFolderItemId) }
         : null;
+      const logsAction = { label: "Открыть журнал", onClick: () => api() && api().open_logs_folder() };
       if (ev.stopped) {
         showToast(`Приостановлено на ${pctNow}%`, "warn");
+      } else if (allFailed) {
+        showToast(
+          booksFailed > 1
+            ? `Не удалось обработать ${booksFailed} ${pluralRu(booksFailed, "книгу", "книги", "книг")}`
+            : "Не удалось обработать книгу",
+          "error",
+          logsAction,
+        );
+      } else if (someFailed) {
+        showToast(
+          `Готово ${booksDone} из ${booksTotal}, ${booksFailed} не удалось обработать`,
+          "warn",
+          logsAction,
+        );
       } else if (ev.requested_ai && !ev.used_ai) {
-        showAlert(`Книга обработана без ИИ (только базовая очистка структуры).`, true);
+        showAlert(`Книга обработана без ИИ: исправлены только типографика и разметка.`, true);
         showToast(`Готово без ИИ · исправлено ${totalN}`, "warn", folderAction);
       } else {
         showToast(`Готово · исправлено ${totalN}`, "ok", folderAction);

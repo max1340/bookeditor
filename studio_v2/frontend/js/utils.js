@@ -2,6 +2,7 @@
 "use strict";
 
 import { createEmptyProcTelemetry, state } from "./state.js";
+import { TERMS, formatBytesRu, formatDurationRu } from "./messages.js";
 
 export const STAGE_ORDER = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"];
 
@@ -72,10 +73,10 @@ export function formatTokensCompact(n) {
   if (v < 1000) return String(v);
   if (v < 1000000) {
     const k = v / 1000;
-    const s = v >= 10000 ? k.toFixed(0) : k.toFixed(1).replace(/\.0$/, "");
+    const s = v >= 10000 ? k.toFixed(0) : k.toFixed(1).replace(/\.0$/, "").replace(".", ",");
     return `${s}k`;
   }
-  return `${(v / 1000000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  return `${(v / 1000000).toFixed(2).replace(/\.?0+$/, "").replace(".", ",")}M`;
 }
 
 export function formatCostUsdShort(costUsd, isLocal = false) {
@@ -142,15 +143,13 @@ export function formatPctDisplay(pctExact, pctInt) {
   if (t.batchTotal >= 8 && val > 0 && val < 99.95) {
     return `${val.toFixed(1)}%`;
   }
-  return `${Math.round(pctInt != null ? Number(pctInt) : val)}%`;
+  // Один источник правды: процент берём из того же значения, что рисует полоса.
+  // Целое lastPct держит максимум по всей очереди и мог остаться от прошлой книги.
+  return `${Math.round(pctExact != null ? val : Number(pctInt || 0))}%`;
 }
 
 export function formatFileSize(bytes) {
-  const b = Number(bytes || 0);
-  if (!b || b < 0) return "";
-  if (b < 1024) return `${b} Б`;
-  if (b < 1024 * 1024) return `${Math.round(b / 1024)} КБ`;
-  return `${(b / (1024 * 1024)).toFixed(1)} МБ`;
+  return formatBytesRu(bytes);
 }
 
 export function formatShortModelName(raw) {
@@ -303,17 +302,7 @@ export function classifyLogLine(rawLine) {
 }
 
 export function formatDurationHuman(secVal) {
-  const sNum = Number(secVal || 0);
-  if (!Number.isFinite(sNum) || sNum <= 0) return "—";
-  if (sNum < 10) return `${sNum.toFixed(1)} с`;
-  const total = Math.round(sNum);
-  if (total < 60) return `${total} с`;
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  if (mins < 60) return secs ? `${mins} мин ${secs} с` : `${mins} мин`;
-  const hrs = Math.floor(mins / 60);
-  const remM = mins % 60;
-  return remM ? `${hrs} ч ${remM} мин` : `${hrs} ч`;
+  return formatDurationRu(secVal);
 }
 
 export function formatSaveModeRu(mode) {
@@ -324,7 +313,7 @@ export function formatSaveModeRu(mode) {
 }
 
 export function formatProofreadModeRu(mode, usedAi) {
-  if (!usedAi) return "Базовая очистка (без ИИ)";
+  if (!usedAi) return TERMS.scenarioTypoOnlyNoAi;
   if (mode === "full") return "Полная (все абзацы + двойная проверка)";
   if (mode === "smart") return "Умная (предфильтр)";
   return "Только структура / метаданные с ИИ";

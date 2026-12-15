@@ -105,16 +105,16 @@ const addedZeroIssuesBranch = block(
   "} else {"
 );
 assert.ok(
-  addedZeroIssuesBranch.includes('showToast(`Книги не добавлены: ${issues.length} пропущено`, "warn")'),
-  "added=0 with issues must show warn toast"
+  addedZeroIssuesBranch.includes('showToast(TERMS.importSummary(0, issues.length), "warn"'),
+  "added=0 with issues must show warn toast with the unified import formula"
 );
 assert.ok(
   !addedZeroIssuesBranch.includes('"ok"'),
   "added=0 with issues must not show ok toast"
 );
 assert.ok(
-  queueDroppedBlock.includes('showToast(`Добавлено книг: ${added}`, "ok")'),
-  "added>0 without issues must show ok toast"
+  queueDroppedBlock.includes('showToast(TERMS.importSummary(added, 0), "ok")'),
+  "added>0 without issues must show ok toast with the unified import formula"
 );
 
 // ---------------------------------------------------------------------------
@@ -122,7 +122,7 @@ assert.ok(
 // ---------------------------------------------------------------------------
 const renderReportBlock = block(
   main,
-  "export function renderImportReport(result)",
+  "const IMPORT_GROUPS",
   "// Краткая сводка в тосте"
 );
 assert.ok(renderReportBlock.includes("const summary = buildImportSummary(result)"));
@@ -130,12 +130,16 @@ assert.ok(renderReportBlock.includes("if (!issues.length) return null"));
 assert.ok(renderReportBlock.includes('box.id = "import-report"'));
 assert.ok(renderReportBlock.includes('title.textContent = "Отчёт об импорте"'));
 assert.ok(renderReportBlock.includes("importSummaryLine(summary)"));
-assert.ok(renderReportBlock.includes("Подробности (${issues.length})"));
-assert.ok(renderReportBlock.includes("for (const item of issues)"));
-assert.ok(renderReportBlock.includes('li.dataset.kind = String(item.kind || "error")'));
+// Обновлено (аудит F4/3.3): группы по виду, человеческий текст, технический detail в «Подробности»,
+// без inline-стилей и без вывода кода причины (reason).
+assert.ok(renderReportBlock.includes("for (const item of group)"));
+assert.ok(renderReportBlock.includes('li.dataset.kind = importGroupKey(item)'));
 assert.ok(renderReportBlock.includes("item.name || item.path"));
-assert.ok(renderReportBlock.includes('item.reason || String(item.kind || "error")'));
-assert.ok(renderReportBlock.includes('item.message || ""'));
+assert.ok(renderReportBlock.includes("item.message || importItemFallback(item.kind)"));
+assert.ok(renderReportBlock.includes('"Подробности"'));
+assert.ok(!renderReportBlock.includes('item.reason || String(item.kind || "error")'), "reason не выводится");
+assert.ok(!renderReportBlock.includes(".style."), "нет inline-стилей");
+assert.ok(renderReportBlock.includes("insertBefore(box, footer)"), "отчёт встраивается над футером сайдбара");
 assert.ok(renderReportBlock.includes("document.body.appendChild(box)"));
 
 const showReportBlock = block(
@@ -292,18 +296,19 @@ globalThis.fetch = (url, opts) => fetchHandler(url, opts);
 fetchHandler = async () => ({ ok: false, status: 500, json: async () => ({}) });
 let res = await api().get_system_info();
 assert.equal(res.ok, false, "HTTP 500 must return ok:false");
-assert.equal(res.message, "Ошибка локального сервера");
+assert.equal(res.message, "Приложение не смогло выполнить действие. Подробности записаны в журнал.");
 assert.equal(res.status, 500);
 
 fetchHandler = async () => ({ ok: false, status: 404, json: async () => ({}) });
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Ресурс не найден");
+assert.equal(res.message, "Нужный раздел приложения не найден. Перезапустите приложение.");
 
 fetchHandler = async () => ({ ok: false, status: 400, json: async () => ({}) });
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Некорректный запрос");
+assert.equal(res.message, "Запрос не принят приложением. Попробуйте ещё раз.");
+assert.ok(!/\(\d{3}\)/.test(res.message), "user-facing messages must not carry bare HTTP codes");
 
 fetchHandler = async () => ({ ok: false, status: 413, json: async () => ({}) });
 res = await api().get_system_info();
@@ -316,7 +321,7 @@ fetchHandler = async () => {
 };
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Локальный сервер недоступен");
+assert.equal(res.message, "Нет связи с приложением. Попробуйте ещё раз.");
 
 // 6c. requestJson: таймаут -> ok:false + timeout:true.
 globalThis.setTimeout = (fn, delay, ...args) =>
@@ -329,7 +334,7 @@ fetchHandler = (_url, opts) =>
 res = await api().get_system_info();
 assert.equal(res.ok, false);
 assert.equal(res.timeout, true);
-assert.equal(res.message, "Превышено время ожидания ответа сервера");
+assert.equal(res.message, "Время ожидания истекло: приложение не ответило. Попробуйте ещё раз.");
 globalThis.setTimeout = realSetTimeout;
 
 // 6d. uploadViaInput: отмена диалога -> cancelled-результат.
@@ -371,7 +376,7 @@ fetchHandler = (url, opts) => {
 res = await api().pick_files();
 assert.equal(res.ok, false, "upload timeout must return ok:false");
 assert.equal(res.timeout, true, "upload timeout must set timeout:true");
-assert.equal(res.message, "Превышено время ожидания загрузки файлов");
+assert.equal(res.message, "Время ожидания истекло: файлы не загрузились. Попробуйте ещё раз.");
 assert.equal(res.source, "upload");
 globalThis.setTimeout = realSetTimeout;
 globalThis.clearTimeout = realClearTimeout;

@@ -296,16 +296,38 @@ function formatBytes(bytes) {
   return `${Math.max(1, Math.round(value / 1024))} КБ`;
 }
 
-function setUpdateStep(phase) {
-  const order = ["download", "verify", "install"];
-  const activeIndex = phase === "preparing" ? 1
+// Заголовки фазы ошибки по шагу, на котором она случилась (failed_step: download | verify | install).
+const UPDATE_ERROR_TITLES = {
+  download: "Загрузка не удалась",
+  verify: "Проверка не пройдена",
+  install: "Установка не удалась",
+};
+const UPDATE_STEP_ORDER = ["download", "verify", "install"];
+
+function failedStepOf(info) {
+  const step = String((info && info.failed_step) || "");
+  return UPDATE_STEP_ORDER.includes(step) ? step : "";
+}
+
+function setUpdateStep(phase, failedStep = "") {
+  const order = UPDATE_STEP_ORDER;
+  let activeIndex = phase === "preparing" ? 1
     : phase === "stopping" || phase === "installing" || phase === "ready" ? 2
     : 0;
+  if (phase === "error") {
+    // Подсвечиваем шаг, на котором упало обновление; неизвестный шаг — первый.
+    activeIndex = failedStep ? order.indexOf(failedStep) : 0;
+    if (activeIndex < 0) activeIndex = 0;
+  }
   order.forEach((step, index) => {
     const el = $(`update-step-${step}`);
     if (!el) return;
+    const failed = phase === "error" && index === activeIndex;
     el.classList.toggle("is-active", index === activeIndex);
     el.classList.toggle("is-done", index < activeIndex);
+    el.classList.toggle("is-failed", failed);
+    if (failed) el.setAttribute("aria-current", "step");
+    else el.removeAttribute("aria-current");
   });
 }
 
@@ -316,6 +338,7 @@ export function renderUpdateModal() {
   if (!ver || !modal) return;
 
   const phase = updatePhase(i);
+  const failedStep = failedStepOf(i);
   const busy = updateBusy(i);
   const frozen = Boolean(i.is_frozen !== undefined ? i.is_frozen : updateUi.frozen);
   const hasAsset = Boolean(i.asset && i.asset.browser_download_url);
@@ -329,7 +352,7 @@ export function renderUpdateModal() {
     installing: "Устанавливаем обновление",
     ready: "Обновление готово к установке",
     cancelling: "Отменяем загрузку",
-    error: "Не удалось подготовить обновление",
+    error: UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось",
   };
   $("update-title").textContent = titles[phase] || "Доступно обновление";
   if (currentVersion && latestVersion) {
@@ -378,7 +401,11 @@ export function renderUpdateModal() {
     const isVerification = String(i.phase || "") === "verification_failed";
     let text = "";
     if (isError) {
-      text = i.message || i.error || "Не удалось подготовить обновление";
+      // Главный текст — человеческое сообщение и подсказка; сырой текст — в «Подробностях».
+      // message уже содержит подсказку (message = человеческий текст + hint); hint добавляем, только если message пуст.
+      text = i.message
+        ? String(i.message)
+        : [i.error || "Не удалось подготовить обновление", i.hint].filter((part) => part && String(part).trim()).join(" ");
     } else if (phase === "ready") {
       text = i.processing_active
         ? "Сейчас обрабатывается книга. Перед установкой обработка будет аккуратно приостановлена с сохранением прогресса."
@@ -392,6 +419,14 @@ export function renderUpdateModal() {
     msg.classList.toggle("is-ready", !isError && Boolean(text) && !(phase === "ready" && Boolean(i.processing_active)));
     msg.classList.toggle("is-warn", phase === "ready" && Boolean(i.processing_active));
   }
+  const detailWrap = $("update-detail");
+  if (detailWrap) {
+    const rawDetail = phase === "error" ? String(i.detail || "").trim() : "";
+    detailWrap.classList.toggle("hidden", !rawDetail);
+    if (!rawDetail) detailWrap.open = false;
+    const detailText = $("update-detail-text");
+    if (detailText) detailText.textContent = rawDetail;
+  }
 
   const progressWrap = $("update-progress-wrap");
   const downloading = phase === "downloading" || phase === "cancelling";
@@ -401,9 +436,9 @@ export function renderUpdateModal() {
     || phase === "installing" || phase === "ready" || phase === "cancelling" || phase === "error";
   if (progressWrap) progressWrap.classList.toggle("hidden", !showProgress);
   if (showProgress) {
-    setUpdateStep(phase);
+    setUpdateStep(phase, failedStep);
     const isError = phase === "error";
-    const stageLabel = isError ? "Проверка не пройдена"
+    const stageLabel = isError ? (UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось")
       : phase === "preparing" ? "Проверка SHA-256"
       : phase === "stopping" ? "Пауза обработки и сохранение прогресса"
       : phase === "installing" ? "Тихая установка и перезапуск"

@@ -40,14 +40,14 @@
 
 .brand-title {
   font-size: var(--text-md);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: -0.02em;
   color: var(--ink);
 }
 
 .brand-tag {
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
   color: var(--ink-3);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
@@ -66,7 +66,9 @@
 .ai-pill {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 6px;
+  min-width: 0;
+  max-width: 260px;
   height: 32px;
   padding: 0 var(--sp-3);
   border-radius: var(--radius-sm);
@@ -75,7 +77,7 @@
   color: var(--ink-2);
   font-family: var(--font-ui);
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -84,31 +86,14 @@
   color: var(--ink);
   background: var(--bg-surface);
 }
-.ai-pill.is-idle {
-  opacity: 0.72;
-}
+/* Один компонент для всех состояний пилюли ИИ: отличается только цвет точки (.pill-dot). */
 .ai-pill.is-idle .pill-dot {
   background: var(--ink-3);
-}
-.ai-pill.is-ok {
-  background: var(--ok-bg);
-  border-color: var(--ok-border);
-  color: var(--ok);
 }
 .ai-pill.is-busy {
   background: var(--bg-surface);
   border-color: var(--border-strong);
   color: var(--ink);
-}
-.ai-pill.is-warn {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
-.ai-pill.is-err {
-  background: var(--err-bg);
-  border-color: var(--err-border);
-  color: var(--err);
 }
 
 .pill-dot {
@@ -202,7 +187,7 @@
 
 .switch-label {
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 
@@ -218,7 +203,7 @@
   border: 1px solid transparent;
   font-family: var(--font-ui);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform 120ms var(--ease);
@@ -236,9 +221,11 @@
   font-size: var(--text-xs);
 }
 .btn-xs {
-  height: 26px;
+  height: 28px;
   padding: 0 var(--sp-2);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn-primary {
   background: var(--accent);
@@ -268,34 +255,48 @@
 }
 .btn-danger-ghost {
   background: transparent;
-  color: var(--ink-3);
+  color: var(--err);
   border-color: transparent;
 }
 .btn-danger-ghost:hover:not(:disabled) {
-  background: var(--err-bg);
+  background: transparent;
   color: var(--err);
   border-color: var(--err-border);
 }
 .btn-danger {
-  background: var(--err);
+  background: var(--accent);
   color: var(--accent-ink);
 }
 .btn-danger:hover:not(:disabled) {
-  opacity: 0.92;
+  background: var(--accent-hover);
 }
 .btn-stop {
-  background: var(--bg-subtle);
+  background: var(--bg-surface);
   color: var(--ink-3);
   border-color: var(--border);
 }
 .btn-stop:not(:disabled) {
-  color: var(--err);
-  border-color: var(--err-border);
-  background: var(--err-bg);
+  color: var(--ink);
+  border-color: var(--border-hover);
+  background: var(--bg-surface);
 }
 .btn-stop:hover:not(:disabled) {
-  border-color: var(--err);
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
 }
+
+/* Иконки (icons.js и статический SVG): штрих 1.5 задан в атрибутах, размер — классом */
+.ic {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  overflow: visible;
+}
+.ic-xs { width: var(--icon-xs, 12px); height: var(--icon-xs, 12px); }
+.ic-sm { width: var(--icon-sm, 14px); height: var(--icon-sm, 14px); }
+.ic-md { width: var(--icon-md, 16px); height: var(--icon-md, 16px); }
+.ic-lg { width: var(--icon-lg, 20px); height: var(--icon-lg, 20px); }
+.ic-xl { width: var(--icon-xl, 48px); height: var(--icon-xl, 48px); }
 
 .btn-icon {
   width: 30px;
@@ -304,7 +305,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-2);
-  font-size: 14px;
+  font-size: var(--text-base);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -314,5 +315,14 @@
 .btn-icon:hover {
   background: var(--bg-muted);
   color: var(--ink);
+}
+
+/* Подписи капсом: единый класс для заголовков секций и подписей «Было / Стало» */
+.label-caps {
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--label-caps-tracking);
+  color: var(--ink-3);
+  text-transform: uppercase;
 }
 

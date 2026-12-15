@@ -1,23 +1,27 @@
 /* Модуль state.js — выделен из прежнего app.js без изменения поведения (no build step). */
 "use strict";
 
-export const SVG_BOOK_SM = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>';
+import { icon } from "./icons.js";
 
-export const SVG_X_SM = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+/* Иконки теперь собираются в icons.js; имена констант сохранены для совместимости импортов. */
+export const SVG_BOOK_SM = icon("book", "xs");
 
-export const SVG_X_XS = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+export const SVG_X_SM = icon("close", "sm");
 
-export const SVG_CHECK_XS = '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+export const SVG_X_XS = icon("close", "xs");
 
-export const SVG_CHECK_SM = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+export const SVG_CHECK_XS = icon("check", "xs");
 
-export const SVG_CHEVRON = '<svg class="chev-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+export const SVG_CHECK_SM = icon("check", "xs");
 
-export const SVG_ALERT = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
+export const SVG_CHEVRON = icon("chevron-down", "sm", "chev-icon");
 
-export const SVG_PLAY = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
+export const SVG_ALERT = icon("alert", "lg");
 
-export const SVG_SPINNER = '<svg class="spin-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+export const SVG_PLAY = icon("play", "sm");
+
+export const SVG_SPINNER = icon("spinner", "sm", "spin-svg");
+
 
 export const MAX_LOG_ENTRIES = 200;
 

@@ -530,7 +530,10 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertFalse(state["ready_to_install"])
             self.assertFalse(state["downloading"])
             self.assertFalse(state["installing"])
-            self.assertIn("network exploded", state["error"])
+            self.assertIn("network exploded", state["detail"])
+            self.assertNotIn("network exploded", state["error"])
+            self.assertEqual(state["code"], "update_download_failed")
+            self.assertEqual(state["failed_step"], "download")
             self.assertTrue(state["message"])
 
     def test_bridge_download_cancelled_during_preparing_not_ready(self):
@@ -652,8 +655,10 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertFalse(state["ready_to_install"])
             self.assertFalse(state["installing"])
             self.assertIn(state["phase"], ("error", "verification_failed"))
-            self.assertIn("installer failed", state["error"])
-            self.assertIn("Не удалось подготовить обновление", state["message"])
+            self.assertIn("installer failed", state["detail"])
+            self.assertEqual(state["code"], "update_installer_failed")
+            self.assertEqual(state["failed_step"], "install")
+            self.assertTrue(state["message"])
             self.assertEqual(state["downloaded_path"], str(downloaded))
 
     def test_inno_setup_accepts_pe32_setup(self):

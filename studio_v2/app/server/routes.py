@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from app.core import diagnostics as diag
+from app.core import messages as msg_catalog
 from app.core.providers import openrouter_endpoints
 
 Handler = Callable[..., dict]
@@ -84,7 +86,10 @@ def _openrouter_model_endpoints(service, p, body, q):
     query = q if isinstance(q, dict) else {}
     model = str(query.get("model") or "").strip()
     if not model:
-        return 400, {"ok": False, "message": "Не указана модель: используйте ?model=author/slug"}
+        payload = msg_catalog.user_error("openrouter_bad_model_id")
+        payload["message"] = "Не указана модель."
+        payload["detail"] = "Не указан параметр ?model=author/slug"
+        return 400, payload
     refresh_raw = str(query.get("refresh") or "").strip().lower()
     force_refresh = refresh_raw in ("1", "true", "yes", "on")
     try:
@@ -94,9 +99,13 @@ def _openrouter_model_endpoints(service, p, body, q):
             force_refresh=force_refresh,
         )
     except openrouter_endpoints.OpenRouterEndpointsError as exc:
-        return exc.status_code, {"ok": False, "message": exc.message}
+        payload = msg_catalog.user_error(exc.code)
+        payload["message"] = exc.message
+        payload["hint"] = exc.hint
+        payload["detail"] = diag.mask_secrets(exc.detail)
+        return exc.status_code, payload
     except Exception as exc:
-        return 502, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+        return 502, msg_catalog.user_error("request_failed", detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
     payload = {"ok": True}
     payload.update(result)
     return payload
@@ -415,7 +424,7 @@ def dispatch(service, method: str, path: str, body: Any = None, query: dict | No
             try:
                 result = fn(service, match.groupdict(), body, query or {})
             except Exception as exc:  # прежний RPC отдавал dict с ok=False
-                return 500, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+                return 500, msg_catalog.user_error("internal", detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
             if (
                 isinstance(result, tuple)
                 and len(result) == 2

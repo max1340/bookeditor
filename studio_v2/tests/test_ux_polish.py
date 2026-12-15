@@ -299,12 +299,12 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn('aria-label="Убрать книгу с полки"', main_js)
 
     def test_paused_checkpoint_actions_fill_row_without_left_gap(self):
-        v23_css = (STUDIO_DIR / "frontend" / "css" / "v23.css").read_text(encoding="utf-8")
+        v23_css = (STUDIO_DIR / "frontend" / "css" / "layout.css").read_text(encoding="utf-8")
         review_js = (STUDIO_DIR / "frontend" / "js" / "review.js").read_text(encoding="utf-8")
 
         def rule(selector: str) -> str:
             match = re.search(rf"(?:^|\n){re.escape(selector)}\s*\{{([^}}]*)\}}", v23_css)
-            self.assertIsNotNone(match, f"правило {selector} должно существовать в v23.css")
+            self.assertIsNotNone(match, f"правило {selector} должно существовать в layout.css")
             return match.group(1)
 
         block = rule(".q-ckpt-block")

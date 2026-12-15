@@ -272,7 +272,7 @@ class FrontendV25ContractTests(unittest.TestCase):
         for marker in (
             ".sidebar ::-webkit-scrollbar",
             "width: 6px",
-            "rgba(107, 114, 128, 0.16)",
+            "var(--tint-1)",
             "padding: 0 2px 4px 0;",
             "scrollbar-gutter: stable;",
             "padding: 10px 12px;",
@@ -285,7 +285,7 @@ class FrontendV25ContractTests(unittest.TestCase):
     def test_model_badge_width_and_suffix_contract(self):
         lib_css = self._read("frontend/css/library-settings.css")
         utils_js = self._read("frontend/js/utils.js")
-        self.assertIn("max-width: 260px", lib_css)
+        self.assertIn("max-width: 260px", self._read("frontend/css/base.css"))
         self.assertIn("const maxLen = 28;", utils_js)
         self.assertIn("suffixMatch", utils_js)
         self.assertIn("${cut}…${suffix}", utils_js)

@@ -23,9 +23,50 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.core import diagnostics as diag
+from app.core import messages as msg_catalog
 from app.core.config import APP_VERSION, GITHUB_REPO
 
 _log = logging.getLogger(diag.LOGGER_NAME)
+
+
+class UpdateVerificationError(ValueError):
+    """Ошибка проверки пакета обновления (размер, SHA-256, PE, ZIP).
+
+    Наследует ValueError, чтобы прежние ``except ValueError`` продолжали работать.
+    ``code`` — ключ каталога ``app.core.messages``; ``detail`` — техническая
+    причина (уходит в журнал OTA и поле ``detail``, не в текст для пользователя).
+    """
+
+    def __init__(self, code: str, detail: str, *, failed_step: str = "verify") -> None:
+        super().__init__(detail)
+        self.code = str(code)
+        self.detail = str(detail)
+        self.failed_step = str(failed_step)
+
+
+def update_failure(code: str, *, detail: str = "", failed_step: str = "", **extra: Any) -> dict[str, Any]:
+    """Результат-ошибка OTA: человеческий текст из каталога + техническая деталь отдельно."""
+    described = msg_catalog.describe(code)
+    out: dict[str, Any] = {
+        "ok": False,
+        "code": described["code"],
+        "message": described["message"],
+        "hint": described["hint"],
+        "failed_step": str(failed_step or ""),
+    }
+    if detail:
+        out["detail"] = diag.mask_secrets(str(detail))
+    out.update(extra)
+    return out
+
+
+def _verification_failure(exc: BaseException) -> dict[str, Any]:
+    """Превращает исключение проверки пакета в результат OTA (код, шаг, деталь для журнала)."""
+    code = str(getattr(exc, "code", "") or "update_package_corrupt")
+    step = str(getattr(exc, "failed_step", "") or "verify")
+    detail = str(getattr(exc, "detail", "") or exc)
+    _log.warning("OTA: пакет обновления не прошёл проверку (%s): %s", code, diag.mask_secrets(detail))
+    return update_failure(code, detail=detail, failed_step=step)
 
 _SEMVER_RE = re.compile(
     r"^\s*[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$"
@@ -287,17 +328,29 @@ def check_for_update(
             base_res["no_releases"] = True
             base_res["message"] = "Опубликованных релизов пока нет"
             return base_res
-        base_res["error"] = f"HTTP {exc.code}: {exc.reason}"
-        base_res["message"] = f"Не удалось проверить обновления (HTTP {exc.code})"
+        base_res.update(update_failure(
+            "update_check_failed",
+            detail=f"HTTP {exc.code}: {exc.reason}",
+            failed_step="",
+        ))
+        base_res["error"] = base_res["message"]
         return base_res
     except Exception as exc:
-        base_res["error"] = f"{type(exc).__name__}: {exc}"
-        base_res["message"] = "Не удалось связаться с GitHub для проверки обновлений"
+        base_res.update(update_failure(
+            "update_check_failed",
+            detail=f"{type(exc).__name__}: {exc}",
+            failed_step="",
+        ))
+        base_res["error"] = base_res["message"]
         return base_res
 
     if not isinstance(data, dict):
-        base_res["error"] = "Некорректный формат ответа GitHub API"
-        base_res["message"] = base_res["error"]
+        base_res.update(update_failure(
+            "update_check_failed",
+            detail="Некорректный формат ответа GitHub API",
+            failed_step="",
+        ))
+        base_res["error"] = base_res["message"]
         return base_res
 
     if data.get("draft"):
@@ -411,11 +464,13 @@ def download_update_asset(
     Без достоверной контрольной суммы обновление не считается готовым и выбрасывает ValueError.
     """
     if not isinstance(asset, dict):
-        raise ValueError("Не указан ассет релиза для загрузки")
+        raise UpdateVerificationError("update_no_asset", "Не указан ассет релиза для загрузки", failed_step="download")
     dl_url = str(asset.get("browser_download_url") or "").strip()
     raw_name = Path(str(asset.get("name") or "FB2RepairStudio_update.exe")).name
     if not dl_url:
-        raise ValueError("У выбранного релиза отсутствует ссылка для скачивания")
+        raise UpdateVerificationError(
+            "update_no_asset", "У выбранного релиза отсутствует ссылка для скачивания", failed_step="download",
+        )
 
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -479,8 +534,9 @@ def download_update_asset(
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
         if expected_size > 0 and downloaded != expected_size:
-            raise ValueError(
-                f"Размер скачанного файла не совпадает с релизом (ожидалось {expected_size}, получено {downloaded})"
+            raise UpdateVerificationError(
+                "update_package_corrupt",
+                f"Размер скачанного файла не совпадает с релизом (ожидалось {expected_size}, получено {downloaded})",
             )
 
         resolve_started = time.monotonic()
@@ -495,8 +551,9 @@ def download_update_asset(
         actual_sha = hasher.hexdigest().lower()
         if expected_sha:
             if actual_sha != expected_sha:
-                raise ValueError(
-                    f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)"
+                raise UpdateVerificationError(
+                    "update_checksum_mismatch",
+                    f"Контрольная сумма SHA-256 не совпадает (ожидалось {expected_sha[:12]}…, получено {actual_sha[:12]}…)",
                 )
             _log.info("OTA: SHA-256 совпадает (%s…)", actual_sha[:12])
         else:
@@ -532,28 +589,35 @@ def validate_windows_pe(path: Path) -> None:
     При любой невалидности выбрасывает ValueError.
     """
     file_path = Path(path)
+    corrupt = "update_package_corrupt"
     try:
         if file_path.stat().st_size == 0:
-            raise ValueError(f"Файл {file_path.name} пуст")
+            raise UpdateVerificationError(corrupt, f"Файл {file_path.name} пуст")
         with open(file_path, "rb") as fh:
             dos_header = fh.read(0x40)
             if len(dos_header) < 0x40:
-                raise ValueError(f"Файл {file_path.name} слишком короткий для PE-заголовка")
+                raise UpdateVerificationError(corrupt, f"Файл {file_path.name} слишком короткий для PE-заголовка")
             if dos_header[:2] != b"MZ":
-                raise ValueError(f"Файл {file_path.name} не является исполняемым файлом Windows (нет сигнатуры MZ)")
+                raise UpdateVerificationError(
+                    corrupt, f"Файл {file_path.name} не является исполняемым файлом Windows (нет сигнатуры MZ)",
+                )
             e_lfanew = struct.unpack_from("<I", dos_header, 0x3C)[0]
             if e_lfanew < 0x40:
-                raise ValueError(f"Файл {file_path.name} содержит некорректное смещение PE-заголовка: {e_lfanew}")
+                raise UpdateVerificationError(
+                    corrupt, f"Файл {file_path.name} содержит некорректное смещение PE-заголовка: {e_lfanew}",
+                )
             fh.seek(e_lfanew)
             pe_header = fh.read(6)
     except OSError as exc:
-        raise ValueError(f"Не удалось прочитать файл {file_path.name}: {exc}") from exc
+        raise UpdateVerificationError(corrupt, f"Не удалось прочитать файл {file_path.name}: {exc}") from exc
 
     if len(pe_header) < 6 or pe_header[:4] != b"PE\0\0":
-        raise ValueError(f"Файл {file_path.name} не содержит корректной сигнатуры PE-заголовка")
+        raise UpdateVerificationError(corrupt, f"Файл {file_path.name} не содержит корректной сигнатуры PE-заголовка")
     machine = struct.unpack_from("<H", pe_header, 4)[0]
     if machine not in (_PE_MACHINE_I386, _PE_MACHINE_AMD64):
-        raise ValueError(f"Файл {file_path.name} имеет неподдерживаемую архитектуру PE: 0x{machine:04x}")
+        raise UpdateVerificationError(
+            corrupt, f"Файл {file_path.name} имеет неподдерживаемую архитектуру PE: 0x{machine:04x}",
+        )
 
 
 # Обратная совместимость: прежнее имя проверки PE-файла.
@@ -601,7 +665,9 @@ def _extract_update_zip(src: Path, unpack_dir: Path) -> None:
     with zipfile.ZipFile(src, "r") as zf:
         bad_member = zf.testzip()
         if bad_member:
-            raise ValueError(f"ZIP-архив обновления повреждён (битый элемент: {bad_member})")
+            raise UpdateVerificationError(
+                "update_package_corrupt", f"ZIP-архив обновления повреждён (битый элемент: {bad_member})",
+            )
         total_size = 0
         for member in zf.infolist():
             raw_name = str(member.filename or "")
@@ -613,12 +679,18 @@ def _extract_update_zip(src: Path, unpack_dir: Path) -> None:
                 or ".." in parts
                 or ":" in parts[0] if parts else False
             ):
-                raise ValueError(f"ZIP-архив содержит недопустимый путь: {raw_name}")
+                raise UpdateVerificationError(
+                    "update_package_corrupt", f"ZIP-архив содержит недопустимый путь: {raw_name}",
+                )
             if stat.S_ISLNK((int(member.external_attr) >> 16) & 0xFFFF):
-                raise ValueError(f"ZIP-архив содержит символическую ссылку: {raw_name}")
+                raise UpdateVerificationError(
+                    "update_package_corrupt", f"ZIP-архив содержит символическую ссылку: {raw_name}",
+                )
             total_size += int(member.file_size or 0)
             if total_size > _MAX_UNPACKED_BYTES:
-                raise ValueError("ZIP-архив обновления слишком большой после распаковки")
+                raise UpdateVerificationError(
+                    "update_package_corrupt", "ZIP-архив обновления слишком большой после распаковки",
+                )
         # Повторный проход только для записи на диск уже проверенных имён.
         for member in zf.infolist():
             zf.extract(member, unpack_dir)
@@ -977,7 +1049,9 @@ def apply_windows_update(
 
     src = Path(downloaded_path)
     if not src.is_file():
-        return {"ok": False, "message": "Скачанный файл обновления не найден"}
+        return update_failure(
+            "update_download_failed", detail=f"Скачанный файл не найден: {src}", failed_step="download",
+        )
 
     target_exe = Path(current_exe) if current_exe is not None else Path(sys.executable).resolve()
     target_pid = int(pid) if pid is not None else os.getpid()
@@ -993,7 +1067,7 @@ def apply_windows_update(
         try:
             validate_windows_pe(src)
         except ValueError as exc:
-            return {"ok": False, "message": f"Установщик обновления не прошёл проверку: {exc}"}
+            return _verification_failure(exc)
         command = build_inno_setup_command(src, pid=target_pid)
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if dry_run:
@@ -1019,7 +1093,8 @@ def apply_windows_update(
                 stderr=subprocess.DEVNULL,
             )
         except OSError as exc:
-            return {"ok": False, "message": f"Не удалось запустить установщик Inno Setup: {exc}"}
+            _log.error("OTA: не удалось запустить установщик Inno Setup: %s", exc)
+            return update_failure("update_installer_failed", detail=str(exc), failed_step="install")
         return {
             "ok": True,
             "restarting": True,
@@ -1042,16 +1117,24 @@ def apply_windows_update(
             _extract_update_zip(src, unpack_dir)
             found_exe = _find_exe_in_extracted_dir(unpack_dir, target_exe.name)
             if found_exe is None:
-                return {"ok": False, "message": "Внутри ZIP-архива не найден исполняемый файл (.exe)"}
+                return update_failure(
+                    "update_package_corrupt",
+                    detail="Внутри ZIP-архива не найден исполняемый файл (.exe)",
+                    failed_step="verify",
+                )
             validate_windows_pe(found_exe)
             staged_exe = found_exe
         elif src.suffix.lower() == ".exe":
             validate_windows_pe(src)
             staged_exe = src
         else:
-            return {"ok": False, "message": f"Неподдерживаемый формат файла обновления: {src.suffix}"}
+            return update_failure(
+                "update_package_corrupt",
+                detail=f"Неподдерживаемый формат файла обновления: {src.suffix}",
+                failed_step="verify",
+            )
     except (ValueError, zipfile.BadZipFile, OSError) as exc:
-        return {"ok": False, "message": f"Пакет обновления не прошёл проверку: {exc}"}
+        return _verification_failure(exc)
 
     staged_app_dir = staged_exe.parent
     target_app_dir = target_exe.parent
@@ -1133,7 +1216,8 @@ def apply_windows_update(
             close_fds=True,
         )
     except OSError as exc:
-        return {"ok": False, "message": f"Не удалось запустить установщик обновления: {exc}"}
+        _log.error("OTA: не удалось запустить установщик обновления: %s", exc)
+        return update_failure("update_installer_failed", detail=str(exc), failed_step="install")
     return {
         "ok": True,
         "restarting": True,

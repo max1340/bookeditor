@@ -956,7 +956,10 @@ class ReleaseBuildTests(unittest.TestCase):
                 zip_path, current_exe=current_exe, pid=12345, dry_run=True
             )
             self.assertFalse(result["ok"], result)
-            self.assertIn("недопустимый путь", result["message"])
+            self.assertEqual(result["code"], "update_package_corrupt")
+            self.assertEqual(result["failed_step"], "verify")
+            self.assertIn("недопустимый путь", result["detail"])
+            self.assertNotIn("недопустимый путь", result["message"])
             self.assertFalse((root / "evil.exe").exists())
 
     def test_ota_corrupt_zip_is_rejected(self):
@@ -970,7 +973,9 @@ class ReleaseBuildTests(unittest.TestCase):
                 zip_path, current_exe=current_exe, pid=12345, dry_run=True
             )
             self.assertFalse(result["ok"], result)
-            self.assertIn("не прошёл проверку", result["message"])
+            self.assertEqual(result["code"], "update_package_corrupt")
+            self.assertEqual(result["failed_step"], "verify")
+            self.assertNotIn("BadZipFile", result["message"])
 
     def test_ota_installed_accepts_pe32_setup(self):
         with tempfile.TemporaryDirectory() as tmp:

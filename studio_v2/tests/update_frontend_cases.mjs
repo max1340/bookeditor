@@ -259,16 +259,16 @@ assert.ok(
 assert.ok(modalBlock.includes('const isError = phase === "error"'), "error phase handled");
 assert.ok(modalBlock.includes('let label = "Обновить сейчас"'), "primary allows retry after error");
 assert.ok(
-  modalBlock.includes('error: "Не удалось подготовить обновление"'),
-  "error modal title must be «Не удалось подготовить обновление»"
+  modalBlock.includes('error: UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось"'),
+  "error modal title must be chosen by failed_step with a neutral fallback"
 );
 assert.ok(
-  modalBlock.includes('i.message || i.error || "Не удалось подготовить обновление"'),
+  modalBlock.includes('i.error || "Не удалось подготовить обновление"'),
   "error reason text is shown"
 );
 assert.ok(
-  /isError\s*\?\s*"Проверка не пройдена"/.test(modalBlock),
-  "error stage label must not claim package verified"
+  /isError\s*\?\s*\(UPDATE_ERROR_TITLES\[failedStep\]/.test(modalBlock),
+  "error stage label must follow failed_step, not claim package verified"
 );
 assert.ok(
   /isError\s*\?\s*"Пакет не готов к установке"/.test(modalBlock),

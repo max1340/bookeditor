@@ -40,7 +40,7 @@
           <button id="header-ai-pill" class="ai-pill is-idle" type="button" aria-haspopup="dialog" aria-expanded="false" title="Быстрый выбор модели и провайдера">
             <span class="pill-dot" aria-hidden="true"></span>
             <span id="header-ai-text">ИИ не проверен</span>
-            <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="6 9 12 15 18 9"/>
             </svg>
           </button>
@@ -117,20 +117,20 @@
         </section>
 
         <section class="sidebar-queue">
-          <div class="section-head">
+          <div class="section-head label-caps">
             <span>Очередь книг</span>
             <span id="queue-count" class="muted-count tabular">0 файлов</span>
           </div>
           <div id="queue-list" class="queue-list">
             <div class="queue-empty">
-              Добавьте книгу через центр окна или кнопки выше.
+              Перетащите книгу в окно или нажмите «Добавить».
             </div>
           </div>
         </section>
 
         <section class="sidebar-tasks">
           <div class="tasks-scroll">
-            <div class="section-head">
+            <div class="section-head label-caps">
               <span>Сценарий обработки</span>
               <span id="preset-custom-badge" class="preset-custom-tag hidden">Свой набор</span>
             </div>
@@ -169,12 +169,12 @@
 
             <button id="btn-toggle-custom-tasks" class="custom-tasks-toggle" type="button" aria-expanded="false">
               <span>Настроить</span>
-              <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
 
             <div id="sidebar-custom-tasks" class="custom-tasks-drawer hidden">
               <div class="task-group">
-                <div class="section-head"><span>Базовое</span></div>
+                <div class="section-head label-caps"><span>Базовое</span></div>
                 <div class="task-list">
                   <label class="task-row">
                     <div class="task-text">
@@ -212,7 +212,7 @@
               </div>
 
               <div class="task-group" id="tasks-ai-group">
-                <div class="section-head"><span>С нейросетью</span></div>
+                <div class="section-head label-caps"><span>С нейросетью</span></div>
                 <div class="task-list">
                   <label class="task-row">
                     <div class="task-text">
@@ -281,7 +281,7 @@
             </span>
           </button>
           <button id="btn-stop" class="btn btn-stop" type="button" disabled title="Остановить обработку">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="2"/>
             </svg>
             <span>Остановить</span>
@@ -341,7 +341,7 @@
             <div class="lib-head">
               <div class="lib-head-left">
                 <h2 class="lib-title">Библиотека книг</h2>
-                <span class="lib-sub">Готовые книги, бекапы и сохранённые правки</span>
+                <span class="lib-sub">Готовые книги, резервные копии и сохранённые правки</span>
               </div>
               <div class="lib-head-actions">
                 <button id="btn-open-lib-root" class="btn btn-sm" type="button" title="Открыть общую папку библиотеки в Проводнике">
@@ -382,7 +382,7 @@
             <div class="seg-group" id="proc-view-switch" role="tablist" aria-label="Вид во время обработки">
               <button id="proc-tab-card" class="seg-btn is-active" data-proc-view="card" type="button">Ход работы</button>
               <button id="proc-tab-live" class="seg-btn" data-proc-view="live" type="button">
-                <span>Лайв-превью</span>
+                <span>Правки по ходу</span>
                 <span id="proc-live-badge" class="seg-badge tabular">0</span>
               </button>
             </div>
@@ -416,7 +416,7 @@
                 </div>
                 <button id="btn-proc-details" class="proc-details-btn" type="button" aria-expanded="false">
                   <span>Подробнее</span>
-                  <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                  <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
               </div>
 
@@ -436,7 +436,7 @@
                     <div id="proc-det-cost" class="proc-det-val tabular">—</div>
                   </div>
                 </div>
-                <button id="proc-last-edit" class="proc-last-edit hidden" type="button" title="Открыть лайв-превью правок"></button>
+                <button id="proc-last-edit" class="proc-last-edit hidden" type="button" title="Открыть правки по ходу"></button>
                 <div id="proc-stepper-list" class="proc-stepper-list"></div>
               </div>
             </div>
@@ -461,8 +461,9 @@
           <div class="result-card">
             <div class="res-check-ring" aria-hidden="true">
               <svg class="res-check-svg" viewBox="0 0 52 52" width="56" height="56" fill="none">
-                <circle class="res-check-circle" cx="26" cy="26" r="23" stroke="currentColor" stroke-width="2.2"/>
-                <path class="res-check-tick" d="M16 26.8 23.2 34 36.5 19.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle class="res-check-circle" cx="26" cy="26" r="23" stroke="currentColor" stroke-width="1.5"/>
+                <path class="res-check-tick" d="M16 26.8 23.2 34 36.5 19.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path class="res-fail-mark" d="M26 15v13M26 35.5v.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
               </svg>
             </div>
             <div id="res-book-name" class="res-book-name"></div>
@@ -485,6 +486,7 @@
                 <span id="res-review-cnt" class="seg-badge tabular hidden">0</span>
               </button>
               <button id="btn-res-folder" class="btn btn-ghost" type="button">Показать в папке</button>
+              <button id="btn-res-logs" class="btn btn-ghost hidden" type="button">Открыть журнал</button>
             </div>
           </div>
         </section>
@@ -499,7 +501,7 @@
                 <span id="tel-title" class="tel-title">Книга готова к просмотру</span>
                 <button id="btn-tel-stages" class="tel-stages-btn" type="button" aria-expanded="false" title="Показать детали по этапам">
                   <span id="tel-pct" class="tabular">0%</span>
-                  <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                  <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
               </div>
               <div class="telemetry-metrics">
@@ -556,11 +558,11 @@
             <span id="alert-text"></span>
             <div class="alert-actions">
               <button id="btn-alert-settings" class="btn btn-secondary btn-xs" type="button">Открыть настройки ИИ</button>
-              <button id="btn-alert-close" class="btn btn-ghost btn-xs" type="button" aria-label="Скрыть уведомление">✕</button>
+              <button id="btn-alert-close" class="btn btn-ghost btn-xs" type="button" aria-label="Скрыть уведомление"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
             </div>
           </div>
 
-          <!-- Упрощённая навигация просмотра: Список | В тексте + меню ⋯ -->
+          <!-- Упрощённая навигация просмотра: Список | В тексте + меню инструментов -->
           <div id="review-nav-bar" class="review-nav-bar">
             <div id="review-main-nav" class="review-nav-left">
               <div id="tabbar" class="seg-group" role="tablist" aria-label="Режим просмотра правок">
@@ -579,7 +581,7 @@
             </div>
 
             <div id="subview-back-bar" class="review-nav-left hidden">
-              <button id="btn-back-to-review" class="btn btn-ghost btn-sm" type="button">← Назад к правкам</button>
+              <button id="btn-back-to-review" class="btn btn-ghost btn-sm" type="button"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Назад к правкам</button>
               <span id="subview-title" class="subview-title">Код книги</span>
             </div>
 
@@ -590,11 +592,8 @@
                 </svg>
               </button>
               <div class="more-menu-wrap">
-                <button id="btn-more-menu" class="btn btn-ghost btn-sm more-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Дополнительные инструменты" title="XML, журнал и статистика">⋯</button>
+                <button id="btn-more-menu" class="btn btn-ghost btn-sm more-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Дополнительные инструменты" title="XML и журнал"><svg class="ic ic-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
                 <div id="more-menu-popover" class="more-popover hidden" role="menu">
-                  <button id="menu-book-stats" class="more-menu-item hidden" data-action="book-stats" type="button" role="menuitem">
-                    <span>Статистика обработки</span>
-                  </button>
                   <button class="more-menu-item" data-tab-menu="xml" type="button" role="menuitem">
                     <span>Код книги (XML)</span>
                     <span id="tab-xml-dot" class="xml-valid-dot" title="Состояние структуры XML">·</span>
@@ -630,7 +629,7 @@
                     <input id="edit-search" class="search-input" type="text" placeholder="Поиск правок…" aria-label="Поиск по правкам">
                     <kbd id="edit-search-kbd" class="search-kbd tabular">Ctrl+F</kbd>
                     <button id="btn-clear-search" class="search-clear hidden" type="button" title="Очистить поиск" aria-label="Очистить поиск">
-                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
                     </button>
                   </div>
                 </div>
@@ -648,7 +647,7 @@
                     <button class="seg-btn is-active" data-grouping="type" type="button">По типам</button>
                     <button class="seg-btn" data-grouping="chapter" type="button">По главам</button>
                   </div>
-                  <button id="btn-accept-all" class="btn btn-primary btn-xs btn-accept-all tabular" type="button" title="Принять все оставшиеся правки">Принять всё (0)</button>
+                  <button id="btn-accept-all" class="btn btn-secondary btn-xs btn-accept-all tabular" type="button" title="Принять все оставшиеся правки">Принять всё (0)</button>
                   <button id="btn-accept-confident" class="btn btn-secondary btn-xs hidden" type="button" title="Применить все надёжные правки типографики и правописания">Принять все уверенные</button>
                   <button id="btn-expand-all" class="btn btn-ghost btn-xs" type="button">Развернуть все</button>
                   <button id="btn-collapse-all" class="btn btn-ghost btn-xs" type="button">Свернуть все</button>
@@ -668,7 +667,7 @@
               <div class="meta-drawer-wrap">
                 <button id="btn-toggle-meta" class="meta-drawer-toggle" type="button" aria-expanded="false">
                   <span id="meta-summary-line">О книге</span>
-                  <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                  <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div id="meta-bar-collapse" class="meta-bar hidden">
                   <label class="meta-field">
@@ -700,8 +699,8 @@
                 </div>
                 <span id="book-change-counter" class="xml-badge tabular">Правок: 0</span>
                 <div class="book-nav-btns">
-                  <button id="btn-prev-change" class="btn btn-ghost btn-xs" type="button" title="Предыдущая правка" aria-label="Предыдущая правка">↑</button>
-                  <button id="btn-next-change" class="btn btn-ghost btn-xs" type="button" title="Следующая правка" aria-label="Следующая правка">↓</button>
+                  <button id="btn-prev-change" class="btn btn-ghost btn-xs" type="button" title="Предыдущая правка" aria-label="Предыдущая правка"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
+                  <button id="btn-next-change" class="btn btn-ghost btn-xs" type="button" title="Следующая правка" aria-label="Следующая правка"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg></button>
                 </div>
                 <label class="check-inline book-follow-chk" title="Автоматически прокручивать к выделенной правке">
                   <input id="chk-book-follow" type="checkbox" checked>
@@ -781,7 +780,7 @@
               </div>
             </section>
 
-            <!-- Журнал работы (доступен через меню «⋯») -->
+            <!-- Журнал работы (доступен через меню инструментов) -->
             <section id="panel-log" class="tab-panel">
               <div class="log-toolbar">
                 <div class="filter-pills" id="log-filters">
@@ -828,7 +827,7 @@
     <div class="modal-card modal-settings-card">
       <div class="modal-head settings-head">
         <h2 id="modal-settings-title">Настройки</h2>
-        <button id="btn-close-settings" class="btn-icon" type="button" aria-label="Закрыть настройки">✕</button>
+        <button id="btn-close-settings" class="btn-icon" type="button" aria-label="Закрыть настройки"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
 
       <div class="settings-shell">
@@ -900,7 +899,7 @@
                   <button id="set-model-trigger" class="model-combo-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">
                     <span id="set-model-trigger-name" class="model-combo-name">— выберите модель —</span>
                     <span id="set-model-trigger-rate" class="model-combo-rate tabular hidden"></span>
-                    <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="6 9 12 15 18 9"/>
                     </svg>
                   </button>
@@ -917,7 +916,7 @@
                   </div>
                 </div>
                 <button id="btn-refresh-models" class="btn btn-secondary model-refresh-icon-btn" type="button" title="Обновить список моделей" aria-label="Обновить список моделей">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
                   </svg>
                 </button>
@@ -929,7 +928,7 @@
               <div class="or-provider-head">
                 <span class="field-label">Провайдер модели (хост)</span>
                 <button id="btn-refresh-or-providers" class="btn btn-secondary model-refresh-icon-btn or-provider-refresh" type="button" title="Обновить список провайдеров" aria-label="Обновить список провайдеров">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
                   </svg>
                 </button>
@@ -951,6 +950,7 @@
                 <span id="settings-conn-text">Нажмите «Проверить подключение»</span>
               </div>
             </div>
+            <p id="settings-conn-reason" class="conn-inline-reason hidden" role="status"></p>
           </div>
 
           <!-- Раздел 2: Вычитка -->
@@ -1164,14 +1164,18 @@
     <div class="modal-card update-modal">
       <div class="modal-head update-head">
         <div class="update-head-text">
-          <span class="update-eyebrow">Обновление приложения</span>
+          <span class="update-eyebrow label-caps">Обновление приложения</span>
           <h2 id="update-title">Доступно обновление</h2>
           <div id="update-versions" class="update-versions tabular">—</div>
         </div>
-        <button id="btn-close-update" class="btn-icon" type="button" aria-label="Закрыть">✕</button>
+        <button id="btn-close-update" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body update-body">
         <div id="update-message" class="update-message" role="status"></div>
+        <details id="update-detail" class="update-detail hidden">
+          <summary>Подробности</summary>
+          <pre id="update-detail-text" class="update-detail-text"></pre>
+        </details>
         <div id="update-progress-wrap" class="update-progress hidden">
           <div class="update-progress-head">
             <span id="update-stage-label">Загрузка обновления</span>
@@ -1213,7 +1217,7 @@
           <h2 id="modal-guide-title">Справка и рекомендации</h2>
           <p class="modal-sub">Режимы вычитки, выбор облачных и локальных моделей, настройка сохранения и паузы</p>
         </div>
-        <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку">✕</button>
+        <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
 
       <div class="guide-tabs-bar">
@@ -1221,7 +1225,7 @@
           <button class="seg-btn is-active" data-guide-tab="modes" type="button" role="tab" aria-selected="true">Режимы</button>
           <button class="seg-btn" data-guide-tab="models" type="button" role="tab" aria-selected="false">Модели ИИ</button>
           <button class="seg-btn" data-guide-tab="settings" type="button" role="tab" aria-selected="false">Настройки</button>
-          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false">Пауза и чекпоинты</button>
+          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false">Пауза и сохранённый прогресс</button>
         </div>
       </div>
 
@@ -1360,14 +1364,14 @@
     <div class="modal-card modal-sm">
       <div class="modal-head">
         <h2 id="preflight-title">ИИ не подключён</h2>
-        <button id="btn-close-preflight" class="btn-icon" type="button" aria-label="Закрыть предупреждение">✕</button>
+        <button id="btn-close-preflight" class="btn-icon" type="button" aria-label="Закрыть предупреждение"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="preflight-msg" class="preflight-msg"></p>
       </div>
       <div class="modal-foot">
         <button id="btn-pf-cancel" class="btn btn-ghost" type="button">Отмена</button>
-        <button id="btn-pf-lxml" class="btn btn-secondary" type="button">Только базовая очистка (без ИИ)</button>
+        <button id="btn-pf-lxml" class="btn btn-secondary" type="button">Только типографика (без ИИ)</button>
         <button id="btn-pf-settings" class="btn btn-primary" type="button">Настроить ИИ</button>
       </div>
     </div>
@@ -1378,7 +1382,7 @@
     <div class="modal-card modal-sm">
       <div class="modal-head">
         <h2 id="confirm-clear-title">Очистить очередь?</h2>
-        <button id="btn-close-confirm-clear" class="btn-icon" type="button" aria-label="Закрыть">✕</button>
+        <button id="btn-close-confirm-clear" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="confirm-clear-msg" class="preflight-msg">Удалить все книги из очереди? Несохранённые правки в интерфейсе будут сброшены.</p>
@@ -1398,23 +1402,23 @@
           <h2 id="bstat-title">Статистика обработки</h2>
           <p id="bstat-subtitle" class="modal-sub"></p>
         </div>
-        <button id="btn-close-book-stats" class="btn-icon" type="button" aria-label="Закрыть статистику">✕</button>
+        <button id="btn-close-book-stats" class="btn-icon" type="button" aria-label="Закрыть статистику"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body bstat-body">
         <div id="bstat-kpi-grid" class="bstat-kpi-grid"></div>
 
         <div class="bstat-section">
-          <div class="bstat-section-title">Модель и режим</div>
+          <div class="bstat-section-title label-caps">Модель и режим</div>
           <div id="bstat-run-kv" class="bstat-kv-list"></div>
         </div>
 
         <div id="bstat-tokens-section" class="bstat-section hidden">
-          <div class="bstat-section-title">Токены и тариф</div>
+          <div class="bstat-section-title label-caps">Токены и тариф</div>
           <div id="bstat-tokens-kv" class="bstat-kv-list"></div>
         </div>
 
         <div id="bstat-edits-section" class="bstat-section hidden">
-          <div class="bstat-section-title">Категории правок</div>
+          <div class="bstat-section-title label-caps">Категории правок</div>
           <div id="bstat-edits-pills" class="bstat-pills"></div>
         </div>
       </div>
@@ -1426,6 +1430,10 @@
   </div>
 
   <!-- Контейнер тостов -->
+  <div id="conn-banner" class="conn-banner hidden" role="alert">
+    <span>Нет связи с приложением. Переподключаюсь…</span>
+    <button id="btn-conn-retry" class="btn btn-secondary btn-xs" type="button">Повторить</button>
+  </div>
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
   <script type="module" src="js/main.js"></script>

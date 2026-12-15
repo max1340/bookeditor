@@ -45,6 +45,8 @@ DEFAULT_BASE_URL = "http://127.0.0.1:1337/v1"
 
 from . import preview as pv
 from .base import BookDocument, ParagraphInfo, ValidationResult
+from .. import diagnostics as diag
+from .. import messages as msg_catalog
 from ..library import normalize_author_display
 
 
@@ -182,19 +184,19 @@ def classify_api_error(exc: Exception) -> tuple[str, str]:
         or status_code in (401, 403)
         or any(tok in msg_low for tok in ("401", "unauthorized", "invalid_api_key", "invalid api key"))
     ):
-        return "auth", "Ошибка авторизации (401/403): проверьте API-ключ"
+        return "auth", msg_catalog.full_text("ai_auth")
 
     if (
         isinstance(exc, (APIConnectionError, APITimeoutError))
         or any(tok in tname for tok in ("connection", "timeout"))
         or any(tok in msg_low for tok in ("connection", "timed out", "refused"))
     ):
-        return "connection", "Сервер недоступен — режим lxml"
+        return "connection", msg_catalog.full_text("ai_unreachable")
 
     if isinstance(exc, ValueError) and "модел" in msg_low:
         return "empty", str(exc)
 
-    return "other", f"Ошибка сервера: {exc}"
+    return "other", msg_catalog.full_text("ai_unknown")
 
 
 if sys.stderr is None:
@@ -1375,9 +1377,9 @@ class FB2RepairEngine:
                     kind, msg = classify_api_error(e)
                     if kind == "auth":
                         self.auth_error = True
-                        self.error(f"{msg} — перехожу в режим lxml")
+                        self.error(f"{msg} Продолжаю без ИИ.")
                     else:
-                        self.warn(f"Сервер недоступен — только режим lxml ({e})")
+                        self.warn(f"Сервер ИИ не отвечает, продолжаю без ИИ. Причина: {e}")
 
             if ai_alive and client is not None:
                 try:
@@ -1470,8 +1472,9 @@ class FB2RepairEngine:
             self.warn("Обработка остановлена по запросу пользователя")
         except Exception as e:
             stats["status"] = "error"
-            stats["error"] = f"{type(e).__name__}: {e}"
-            self.error(f"Ошибка при обработке {path.name}: {stats['error']}")
+            stats["error"] = msg_catalog.full_text("internal")
+            stats["error_detail"] = diag.mask_secrets(f"{type(e).__name__}: {e}")
+            self.error(f"Ошибка при обработке {path.name}: {stats['error_detail']}")
         finally:
             if getattr(self, "_bin_holders", None):
                 try:
@@ -1512,7 +1515,8 @@ class FB2RepairEngine:
                     "path": str(path),
                     "name": path.name,
                     "status": "error",
-                    "error": f"{type(e).__name__}: {e}",
+                    "error": msg_catalog.full_text("load_failed"),
+                    "error_detail": diag.mask_secrets(f"{type(e).__name__}: {e}"),
                     "encoding_in": "",
                     "paragraphs_fixed": 0,
                     "headings_found": 0,
