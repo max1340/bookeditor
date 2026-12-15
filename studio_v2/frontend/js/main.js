@@ -3,7 +3,7 @@
 
 import { $, state } from "./state.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
-import { api } from "./api.js";
+import { api, nativeApi } from "./api.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
@@ -711,42 +711,338 @@ export function computeEnabledStagesFromUI() {
   return enabled;
 }
 
+// Сбор причин импорта из ответа сервера (issues/errors/rejected_items/skipped_items/warnings).
+function collectImportIssues(result) {
+  if (!result || typeof result !== "object") return [];
+  const raw = [];
+  const pushList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (item && typeof item === "object") raw.push(item);
+    }
+  };
+  pushList(result.issues);
+  pushList(result.errors);
+  pushList(result.rejected_items);
+  pushList(result.skipped_items);
+  pushList(result.warnings);
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const key = [item.kind, item.name, item.path, item.reason, item.message].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function buildImportSummary(result) {
+  const s = (result && result.summary && typeof result.summary === "object") ? result.summary : {};
+  const issues = collectImportIssues(result);
+  const countKind = (kind) => issues.filter((it) => String(it.kind || "") === kind).length;
+  const num = (value, fallback) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const added = num(result && result.added, num(s.added, 0));
+  const skipped = num(s.skipped, countKind("skipped"));
+  const rejected = num(
+    s.rejected,
+    Array.isArray(result && result.rejected) ? result.rejected.length : countKind("rejected")
+  );
+  const errors = num(s.errors, countKind("error"));
+  const warnings = num(s.warnings, countKind("warning"));
+  return { added, skipped, rejected, errors, warnings, issues };
+}
+
+function importSummaryLine(summary) {
+  return `Добавлено: ${summary.added} · Пропущено: ${summary.skipped} · Отклонено: ${summary.rejected} · Ошибок: ${summary.errors}`;
+}
+
+// Компактный отчёт об импорте (светлая монохромная стилистика, токены дизайн-системы).
+export function renderImportReport(result) {
+  const summary = buildImportSummary(result);
+  const issues = summary.issues;
+  if (!issues.length) return null;
+  const prev = document.getElementById("import-report");
+  if (prev) prev.remove();
+
+  const box = document.createElement("div");
+  box.id = "import-report";
+  box.className = "import-report";
+  box.setAttribute("role", "status");
+  Object.assign(box.style, {
+    position: "fixed",
+    right: "16px",
+    bottom: "16px",
+    zIndex: "55",
+    width: "min(420px, calc(100vw - 32px))",
+    maxHeight: "50vh",
+    overflow: "auto",
+    background: "var(--bg-surface, #FFFFFF)",
+    color: "var(--ink, #111214)",
+    border: "1px solid var(--border, #E5E7EB)",
+    borderRadius: "var(--radius-md, 10px)",
+    boxShadow: "var(--shadow-md, 0 8px 24px rgba(17, 18, 20, 0.08))",
+    fontFamily: "var(--font-ui, sans-serif)",
+    fontSize: "var(--text-xs, 12px)",
+    lineHeight: "1.45",
+    padding: "12px 14px",
+  });
+
+  const head = document.createElement("div");
+  head.className = "import-report__head";
+  Object.assign(head.style, {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
+    marginBottom: "6px",
+  });
+  const title = document.createElement("div");
+  title.className = "import-report__title";
+  title.textContent = "Отчёт об импорте";
+  title.style.fontWeight = "700";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "import-report__close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "Закрыть отчёт");
+  Object.assign(close.style, {
+    border: "1px solid var(--border, #E5E7EB)",
+    background: "var(--bg-subtle, #F3F4F6)",
+    color: "var(--ink-2, #525760)",
+    borderRadius: "var(--radius-sm, 6px)",
+    cursor: "pointer",
+    fontSize: "14px",
+    lineHeight: "1",
+    padding: "2px 7px",
+  });
+  close.addEventListener("click", () => box.remove());
+  head.append(title, close);
+
+  const summaryEl = document.createElement("div");
+  summaryEl.className = "import-report__summary";
+  summaryEl.textContent = importSummaryLine(summary);
+  summaryEl.style.color = "var(--ink-2, #525760)";
+  summaryEl.style.marginBottom = "8px";
+
+  const details = document.createElement("details");
+  details.className = "import-report__details";
+  const toggle = document.createElement("summary");
+  toggle.className = "import-report__toggle";
+  toggle.textContent = `Подробности (${issues.length})`;
+  toggle.style.cursor = "pointer";
+  toggle.style.color = "var(--ink-2, #525760)";
+  details.appendChild(toggle);
+
+  const list = document.createElement("ul");
+  list.className = "import-report__list";
+  Object.assign(list.style, {
+    listStyle: "none",
+    margin: "8px 0 0",
+    padding: "0",
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  });
+  for (const item of issues) {
+    const li = document.createElement("li");
+    li.className = "import-report__item";
+    li.dataset.kind = String(item.kind || "error");
+    Object.assign(li.style, {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "6px",
+      padding: "6px 8px",
+      background: "var(--bg-subtle, #F3F4F6)",
+      border: "1px solid var(--border, #E5E7EB)",
+      borderRadius: "var(--radius-sm, 6px)",
+    });
+    const name = document.createElement("span");
+    name.className = "import-report__name";
+    name.textContent = item.name || item.path || "—";
+    name.style.fontWeight = "600";
+    name.style.wordBreak = "break-word";
+    const code = document.createElement("span");
+    code.className = "import-report__code";
+    code.textContent = item.reason || String(item.kind || "error");
+    code.style.fontFamily = "var(--font-mono, monospace)";
+    code.style.color = "var(--ink-3, #6B7280)";
+    const message = document.createElement("span");
+    message.className = "import-report__message";
+    message.textContent = item.message || "";
+    message.style.flexBasis = "100%";
+    message.style.color = "var(--ink-2, #525760)";
+    li.append(name, code, message);
+    list.appendChild(li);
+  }
+  details.appendChild(list);
+  box.append(head, summaryEl, details);
+  document.body.appendChild(box);
+  return box;
+}
+
+// Краткая сводка в тосте + подробный отчёт при наличии причин.
+export function showImportReport(result) {
+  const summary = buildImportSummary(result);
+  if (summary.issues.length) renderImportReport(result);
+  return summary;
+}
+
+function applyImportSuccess(res, added, summary, okLabel) {
+  state.libraryOpen = false;
+  state.lastRunResult = null;
+  state.workspaceForceReview = false;
+  state.queue = res.queue || [];
+  state.activeId = res.active_id;
+  renderQueue();
+  if (res.preview && res.preview.ok) {
+    applyPreviewPayload(res.preview);
+    syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
+  } else clearPreview(false);
+  if (summary.issues.length) {
+    renderImportReport(res);
+    showToast(
+      `${okLabel}: ${added} · пропущено ${summary.skipped} · отклонено ${summary.rejected}`,
+      "ok"
+    );
+  } else {
+    showToast(`${okLabel}: ${added}`, "ok");
+  }
+}
+
 export async function triggerPickFiles() {
   if (!api()) return;
-  const res = await api().pick_files();
-  if (res && !res.cancelled && res.added > 0) {
-    state.libraryOpen = false;
-    state.lastRunResult = null;
-    state.workspaceForceReview = false;
-    state.queue = res.queue || [];
-    state.activeId = res.active_id;
-    renderQueue();
-    if (res.preview && res.preview.ok) {
-      applyPreviewPayload(res.preview);
-      syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
-    } else clearPreview(false);
-    showToast(`Добавлено книг: ${res.added}`, "ok");
+  let res = null;
+  try {
+    res = await api().pick_files();
+  } catch (_e) {
+    showToast("Не удалось добавить книги", "warn");
+    return;
+  }
+  if (!res) {
+    showToast("Не удалось добавить книги", "warn");
+    return;
+  }
+  if (res.cancelled) return;
+  if (res.ok === false) {
+    const issues = collectImportIssues(res);
+    if (issues.length) renderImportReport(res);
+    showToast(res.message || "Не удалось добавить книги", "warn");
+    return;
+  }
+  const summary = buildImportSummary(res);
+  const added = Number(res.added || 0) || 0;
+  if (added > 0) {
+    applyImportSuccess(res, added, summary, "Добавлено книг");
+  } else if (summary.issues.length) {
+    renderImportReport(res);
+    showToast(
+      `Книги не добавлены: ${summary.issues.length} ${pluralRu(summary.issues.length, "причина", "причины", "причин")}`,
+      "warn"
+    );
+  } else {
+    showToast("Не удалось добавить книги", "warn");
   }
 }
 
 export async function triggerPickFolder() {
   if (!api()) return;
-  const res = await api().pick_folder();
-  if (res && !res.cancelled) {
-    if (res.added > 0) {
-      state.libraryOpen = false;
-      state.lastRunResult = null;
-      state.workspaceForceReview = false;
+  let res = null;
+  try {
+    res = await api().pick_folder();
+  } catch (_e) {
+    showToast("Не удалось добавить книги из папки", "warn");
+    return;
+  }
+  if (!res) {
+    showToast("Не удалось добавить книги из папки", "warn");
+    return;
+  }
+  if (res.cancelled) return;
+  if (res.ok === false) {
+    // Ошибка сервера: не очищаем текущую очередь и не показываем ложное «не найдено».
+    const issues = collectImportIssues(res);
+    if (issues.length) renderImportReport(res);
+    showToast(res.message || "Не удалось прочитать папку", "warn");
+    return;
+  }
+  const summary = buildImportSummary(res);
+  const added = Number(res.added || 0) || 0;
+  if (added > 0) {
+    state.libraryOpen = false;
+    state.lastRunResult = null;
+    state.workspaceForceReview = false;
+  }
+  state.queue = res.queue || [];
+  state.activeId = res.active_id;
+  renderQueue();
+  if (res.preview && res.preview.ok) {
+    applyPreviewPayload(res.preview);
+    syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
+  } else if (added > 0) clearPreview(false);
+  if (added > 0) {
+    if (summary.issues.length) {
+      renderImportReport(res);
+      showToast(
+        `Добавлено из папки: ${added} · пропущено ${summary.skipped} · отклонено ${summary.rejected}`,
+        "ok"
+      );
+    } else {
+      showToast(`Добавлено из папки: ${added}`, "ok");
     }
-    state.queue = res.queue || [];
-    state.activeId = res.active_id;
-    renderQueue();
-    if (res.preview && res.preview.ok) {
-      applyPreviewPayload(res.preview);
-      syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
-    } else if (res.added > 0) clearPreview(false);
-    if (res.added > 0) showToast(`Добавлено из папки: ${res.added}`, "ok");
-    else showToast("Поддерживаемых книг в папке не найдено", "warn");
+  } else if (summary.issues.length) {
+    renderImportReport(res);
+    showToast("Поддерживаемых книг не найдено", "info");
+  } else {
+    showToast("Поддерживаемых книг не найдено", "info");
+  }
+}
+
+// Браузерный drag-and-drop: загружаем файлы через multipart-эндпоинт (как uploadViaInput).
+async function uploadDroppedFiles(files) {
+  if (!files || !files.length) return;
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  let data = null;
+  try {
+    const res = await fetch("/api/books/upload", { method: "POST", body: form });
+    data = await res.json().catch(() => null);
+    if (!data || typeof data !== "object" || Array.isArray(data)) data = {};
+    if (!res.ok) {
+      if (data.ok === undefined) data.ok = false;
+      if (!data.message) {
+        data.message = res.status >= 500 ? "Ошибка локального сервера" : `Ошибка запроса (${res.status})`;
+      }
+    }
+  } catch (_e) {
+    showToast("Локальный сервер недоступен", "warn");
+    return;
+  }
+  if (Array.isArray(data.upload_issues) && !Array.isArray(data.issues)) {
+    data.issues = data.upload_issues;
+  }
+  if (data.cancelled) return;
+  if (data.ok === false) {
+    const issues = collectImportIssues(data);
+    if (issues.length) renderImportReport(data);
+    showToast(data.message || "Не удалось добавить книги", "warn");
+    return;
+  }
+  const summary = buildImportSummary(data);
+  const added = Number(data.added || 0) || 0;
+  if (added > 0) {
+    applyImportSuccess(data, added, summary, "Добавлено книг");
+  } else if (summary.issues.length) {
+    renderImportReport(data);
+    showToast(
+      `Книги не добавлены: ${summary.issues.length} ${pluralRu(summary.issues.length, "причина", "причины", "причин")}`,
+      "warn"
+    );
+  } else {
+    showToast("Не удалось добавить книги", "warn");
   }
 }
 
@@ -1689,6 +1985,13 @@ export function bindEvents() {
     e.preventDefault();
     dragDepth = 0;
     setDragActive(false);
+    // В desktop-режиме пути приходят через launcher (событие queue_dropped).
+    if (nativeApi()) return;
+    const files = e.dataTransfer && e.dataTransfer.files
+      ? Array.from(e.dataTransfer.files)
+      : [];
+    if (!files.length) return;
+    uploadDroppedFiles(files);
   });
 
   initSplitter();

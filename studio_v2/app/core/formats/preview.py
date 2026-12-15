@@ -164,16 +164,48 @@ def _find_direct_local(parent: etree._Element, name: str) -> etree._Element | No
     return None
 
 
-def extract_metadata(root: etree._Element | None) -> dict[str, str]:
-    """Извлекает название, имя/фамилию автора и аннотацию из <title-info>."""
-    meta = {
+def _find_title_info(root: etree._Element | None) -> etree._Element | None:
+    """Ищет <title-info> внутри <description>, fallback — <src-title-info>."""
+    if root is None:
+        return None
+    desc = _find_first_local(root, "description")
+    if desc is not None:
+        ti = _find_direct_local(desc, "title-info")
+        if ti is not None:
+            return ti
+    return _find_first_local(root, "src-title-info")
+
+
+def _extract_author(au: etree._Element) -> dict[str, str]:
+    """Извлекает поля одного <author> и его отображаемое имя."""
+    fn = _find_direct_local(au, "first-name")
+    mn = _find_direct_local(au, "middle-name")
+    ln = _find_direct_local(au, "last-name")
+    first_name = "".join(fn.itertext()).strip() if fn is not None else ""
+    middle_name = "".join(mn.itertext()).strip() if mn is not None else ""
+    last_name = "".join(ln.itertext()).strip() if ln is not None else ""
+    full = " ".join(p for p in (first_name, middle_name, last_name) if p).strip()
+    return {
+        "first_name": first_name,
+        "middle_name": middle_name,
+        "last_name": last_name,
+        "display": normalize_author_display(full) if full else "",
+    }
+
+
+def extract_metadata(root: etree._Element | None) -> dict[str, object]:
+    """Извлекает название, авторов и аннотацию из <title-info>."""
+    meta: dict[str, object] = {
         "title": "",
         "first_name": "",
+        "middle_name": "",
         "last_name": "",
         "annotation": "",
         "author_display": "",
+        "authors": [],
+        "authors_display": [],
     }
-    ti = _find_first_local(root, "title-info")
+    ti = _find_title_info(root)
     if ti is None:
         return meta
 
@@ -181,17 +213,19 @@ def extract_metadata(root: etree._Element | None) -> dict[str, str]:
     if bt is not None:
         meta["title"] = "".join(bt.itertext()).strip()
 
-    au = _find_direct_local(ti, "author")
-    if au is not None:
-        fn = _find_direct_local(au, "first-name")
-        ln = _find_direct_local(au, "last-name")
-        meta["first_name"] = "".join(fn.itertext()).strip() if fn is not None else ""
-        meta["last_name"] = "".join(ln.itertext()).strip() if ln is not None else ""
+    authors: list[dict[str, str]] = []
+    for ch in ti:
+        if _lname(ch.tag) == "author":
+            authors.append(_extract_author(ch))
+    meta["authors"] = authors
+    meta["authors_display"] = [a["display"] for a in authors if a["display"]]
 
-    author_full = " ".join(
-        p for p in (meta["first_name"], meta["last_name"]) if p
-    ).strip()
-    meta["author_display"] = normalize_author_display(author_full) if author_full else ""
+    if authors:
+        first = authors[0]
+        meta["first_name"] = first["first_name"]
+        meta["middle_name"] = first["middle_name"]
+        meta["last_name"] = first["last_name"]
+        meta["author_display"] = first["display"]
 
     ann = _find_direct_local(ti, "annotation")
     if ann is not None:

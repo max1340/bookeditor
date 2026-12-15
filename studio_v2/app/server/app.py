@@ -8,8 +8,12 @@
 
 from __future__ import annotations
 
+import atexit
+import hashlib
 import json
 import mimetypes
+import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -19,7 +23,373 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import routes as _routes
-from .state import StudioService
+from .state import StudioService, make_import_issue
+
+try:  # app/server может импортировать app/core
+    from ..core.library import sanitize_fs_name as _core_sanitize_fs_name
+except Exception:  # pragma: no cover - защитный фолбэк
+    _core_sanitize_fs_name = None
+
+_WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WHITESPACE_RE = re.compile(r"\s+")
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def _sanitize_fs_name(raw: str, fallback: str = "book", max_len: int = 80) -> str:
+    """Санитизация имени файла: core-реализация или локальный безопасный аналог."""
+    if _core_sanitize_fs_name is not None:
+        try:
+            return _core_sanitize_fs_name(raw, fallback=fallback, max_len=max_len)
+        except Exception:
+            pass
+    s = _WIN_FORBIDDEN_RE.sub(" ", str(raw or ""))
+    s = _WHITESPACE_RE.sub(" ", s).strip(" .")
+    if max_len > 0 and len(s) > max_len:
+        s = s[:max_len].strip(" .")
+    if not s:
+        return fallback
+    stem = s.split(".")[0].strip().upper()
+    if s.upper() in _WIN_RESERVED_NAMES or stem in _WIN_RESERVED_NAMES:
+        s = f"_{s}"
+    return s
+
+
+MAX_UPLOAD_FILE_BYTES = 200 * 1024 * 1024
+MAX_UPLOAD_REQUEST_BYTES = 1024 * 1024 * 1024
+UPLOAD_TTL_SECONDS = 24 * 3600
+_UPLOAD_DIR_PREFIX = "fb2-repair-upload-"
+
+
+class _BodyTooLarge(Exception):
+    """Тело запроса превышает допустимый лимит."""
+
+
+class _BodyReadError(Exception):
+    """Не удалось корректно прочитать тело запроса."""
+
+
+class _UploadTooLarge(Exception):
+    """Файл превышает допустимый лимит размера."""
+
+
+class _MultipartPart:
+    """Часть multipart/form-data с полями name/filename/content_type/data/error."""
+
+    __slots__ = ("name", "filename", "content_type", "data", "error")
+
+    def __init__(
+        self,
+        name: str = "",
+        filename: str = "",
+        content_type: str = "",
+        data: bytes = b"",
+        error: str = "",
+    ) -> None:
+        self.name = name
+        self.filename = filename
+        self.content_type = content_type
+        self.data = data
+        self.error = error
+
+    def __getitem__(self, key: str):
+        return getattr(self, key)
+
+    def get(self, key: str, default=None):
+        return getattr(self, key, default)
+
+    def keys(self) -> tuple[str, ...]:
+        return ("name", "filename", "content_type", "data", "error")
+
+    def items(self):
+        return [(k, getattr(self, k)) for k in self.keys()]
+
+    def to_dict(self) -> dict:
+        return {k: getattr(self, k) for k in self.keys()}
+
+
+def _split_header_params(value: str) -> list[str]:
+    """Делит заголовок по ';' с учётом кавычек и экранирования."""
+    items: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    escape = False
+    for ch in value:
+        if escape:
+            buf.append(ch)
+            escape = False
+            continue
+        if ch == "\\" and in_quote:
+            escape = True
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            buf.append(ch)
+            continue
+        if ch == ";" and not in_quote:
+            items.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    items.append("".join(buf))
+    return items
+
+
+def _unquote_header_value(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        inner = value[1:-1]
+        out: list[str] = []
+        escape = False
+        for ch in inner:
+            if escape:
+                out.append(ch)
+                escape = False
+            elif ch == "\\":
+                escape = True
+            else:
+                out.append(ch)
+        if escape:
+            out.append("\\")
+        return "".join(out)
+    return value
+
+
+def _parse_header_params(value: str) -> tuple[str, dict[str, str]]:
+    """Возвращает (основное значение, {параметр: значение}) для заголовка."""
+    items = _split_header_params(value or "")
+    main = items[0].strip() if items else ""
+    params: dict[str, str] = {}
+    for item in items[1:]:
+        if "=" not in item:
+            continue
+        key, val = item.split("=", 1)
+        key = key.strip().lower()
+        if not key:
+            continue
+        params[key] = _unquote_header_value(val)
+    return main, params
+
+
+def _decode_rfc5987(value: str) -> str:
+    """Декодирует значение filename* по RFC 5987 (charset'lang'percent-encoded)."""
+    parts = value.split("'", 2)
+    if len(parts) == 3:
+        charset, _lang, encoded = parts
+    else:
+        charset, encoded = "utf-8", value
+    charset = (charset or "utf-8").strip() or "utf-8"
+    try:
+        raw = urllib.parse.unquote_to_bytes(encoded)
+    except Exception:
+        raw = encoded.encode("utf-8", "replace")
+    try:
+        return raw.decode(charset, "replace")
+    except LookupError:
+        return raw.decode("utf-8", "replace")
+
+
+def _basename_any(filename: str) -> str:
+    """Оставляет только имя файла, отбрасывая пути Windows/POSIX."""
+    name = (filename or "").replace("\\", "/").split("/")[-1]
+    return name.replace("\x00", "").strip()
+
+
+def _decode_header_bytes(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1", "replace")
+
+
+def _extract_boundary(content_type: str) -> str:
+    _main, params = _parse_header_params(content_type or "")
+    boundary = params.get("boundary", "").strip()
+    return boundary
+
+
+def _parse_multipart(body: bytes, content_type: str) -> list[_MultipartPart]:
+    """Разбор multipart/form-data с поддержкой filename* (RFC 5987) и UTF-8."""
+    boundary = _extract_boundary(content_type)
+    if not boundary:
+        return []
+    delimiter = b"--" + boundary.encode("utf-8", "ignore")
+    out: list[_MultipartPart] = []
+    for chunk in body.split(delimiter)[1:]:
+        if chunk.startswith(b"--"):
+            break  # закрывающий boundary
+        if chunk.startswith(b"\r\n"):
+            chunk = chunk[2:]
+        elif chunk.startswith(b"\n"):
+            chunk = chunk[1:]
+        if not chunk:
+            continue
+        if b"\r\n\r\n" in chunk:
+            head, data = chunk.split(b"\r\n\r\n", 1)
+        elif b"\n\n" in chunk:
+            head, data = chunk.split(b"\n\n", 1)
+        else:
+            out.append(_MultipartPart(error="malformed_part"))
+            continue
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        elif data.endswith(b"\n"):
+            data = data[:-1]
+        head_text = _decode_header_bytes(head)
+        headers: dict[str, str] = {}
+        for line in head_text.replace("\r\n", "\n").split("\n"):
+            if not line.strip():
+                continue
+            if ":" not in line:
+                continue
+            hname, hval = line.split(":", 1)
+            headers[hname.strip().lower()] = hval.strip()
+        disposition = headers.get("content-disposition", "")
+        if not disposition:
+            out.append(_MultipartPart(error="missing_content_disposition", data=data))
+            continue
+        _disp_type, disp_params = _parse_header_params(disposition)
+        name = disp_params.get("name", "")
+        filename = ""
+        if "filename*" in disp_params:
+            filename = _decode_rfc5987(disp_params["filename*"])
+        elif "filename" in disp_params:
+            filename = disp_params["filename"]
+        filename = _basename_any(filename)
+        out.append(_MultipartPart(
+            name=name,
+            filename=filename,
+            content_type=headers.get("content-type", ""),
+            data=data,
+        ))
+    return out
+
+
+def _read_request_body(handler, max_bytes: int) -> bytes:
+    """Читает тело запроса потоково с поддержкой chunked и лимитом размера."""
+    transfer_encoding = (handler.headers.get("Transfer-Encoding") or "").lower()
+    if "chunked" in transfer_encoding:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            line = handler.rfile.readline(65537)
+            if not line:
+                raise _BodyReadError("Неожиданный конец chunked-потока")
+            size_token = line.split(b";", 1)[0].strip()
+            try:
+                size = int(size_token, 16)
+            except ValueError:
+                raise _BodyReadError("Некорректный размер chunk")
+            if size == 0:
+                while True:
+                    trailer = handler.rfile.readline(65537)
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                break
+            total += size
+            if total > max_bytes:
+                raise _BodyTooLarge("Размер запроса превышает допустимый лимит")
+            data = handler.rfile.read(size)
+            if len(data) < size:
+                raise _BodyReadError("Неполный chunk")
+            chunks.append(data)
+            handler.rfile.read(2)  # CRLF после chunk
+        return b"".join(chunks)
+    raw_length = handler.headers.get("Content-Length")
+    if raw_length is None:
+        return b""
+    try:
+        length = int(raw_length)
+    except (TypeError, ValueError):
+        raise _BodyReadError("Некорректный Content-Length")
+    if length <= 0:
+        return b""
+    if length > max_bytes:
+        raise _BodyTooLarge("Размер запроса превышает допустимый лимит")
+    chunks = []
+    remaining = length
+    while remaining > 0:
+        chunk = handler.rfile.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise _BodyReadError("Соединение закрыто до чтения тела запроса")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _sanitize_upload_name(filename: str) -> str:
+    """Безопасное имя файла для временного хранилища загрузок."""
+    raw = _basename_any(filename)
+    if not raw:
+        return "book.fb2"
+    p = Path(raw)
+    suffix = p.suffix
+    stem = p.stem if suffix else p.name
+    if suffix and len(suffix) > 12:
+        suffix = ""
+    safe_stem = _sanitize_fs_name(stem, fallback="book", max_len=80)
+    safe_suffix = "".join(ch for ch in suffix if ch.isalnum() or ch == ".")[:12]
+    if safe_suffix and not safe_suffix.startswith("."):
+        safe_suffix = "." + safe_suffix
+    return (safe_stem + safe_suffix) or "book.fb2"
+
+
+class _UploadStore:
+    def __init__(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix=_UPLOAD_DIR_PREFIX))
+        self._counter = 0
+        self._lock = threading.Lock()
+        atexit.register(self.cleanup)
+        self._sweep_stale()
+
+    def _sweep_stale(self) -> None:
+        """Удаляет старые временные каталоги загрузок (TTL)."""
+        try:
+            root = Path(tempfile.gettempdir())
+            now = time.time()
+            for entry in root.iterdir():
+                if not entry.is_dir():
+                    continue
+                if not entry.name.lower().startswith(_UPLOAD_DIR_PREFIX):
+                    continue
+                if entry.resolve() == self.dir.resolve():
+                    continue
+                try:
+                    if now - entry.stat().st_mtime > UPLOAD_TTL_SECONDS:
+                        shutil.rmtree(entry, ignore_errors=True)
+                except OSError:
+                    continue
+        except Exception:
+            pass
+
+    def cleanup(self) -> None:
+        try:
+            shutil.rmtree(self.dir, ignore_errors=True)
+        except Exception:
+            pass
+
+    def save(self, filename: str, data: bytes) -> Path:
+        if len(data) > MAX_UPLOAD_FILE_BYTES:
+            limit_mb = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
+            raise _UploadTooLarge(f"Файл больше {limit_mb} МБ")
+        safe = _sanitize_upload_name(filename)
+        with self._lock:
+            self._counter += 1
+            target = self.dir / f"{self._counter:03d}_{safe}"
+        try:
+            with open(target, "wb") as fh:
+                for offset in range(0, len(data), 1024 * 1024):
+                    fh.write(data[offset:offset + 1024 * 1024])
+        except Exception:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            raise
+        return target
 
 
 def get_frontend_dir() -> Path:
@@ -33,52 +403,6 @@ def get_frontend_dir() -> Path:
         if (cand / "index.html").is_file():
             return cand
     return candidates[-1]
-
-
-def _parse_multipart(body: bytes, content_type: str) -> list[tuple[str, bytes]]:
-    """Минимальный multipart/form-data парсер для браузерного fallback-загрузки."""
-    match = None
-    for part in (content_type or "").split(";"):
-        part = part.strip()
-        if part.startswith("boundary="):
-            match = part[len("boundary="):].strip().strip('"')
-            break
-    if not match:
-        return []
-    boundary = b"--" + match.encode("utf-8", "ignore")
-    out: list[tuple[str, bytes]] = []
-    for chunk in body.split(boundary):
-        if b"\r\n\r\n" not in chunk:
-            continue
-        head, data = chunk.split(b"\r\n\r\n", 1)
-        head_text = head.decode("utf-8", "ignore")
-        filename = ""
-        for token in head_text.replace('"', " ").split(";"):
-            token = token.strip()
-            if token.startswith("filename="):
-                filename = token.split("=", 1)[1].strip()
-        if not filename:
-            continue
-        payload = data
-        if payload.endswith(b"\r\n"):
-            payload = payload[:-2]
-        out.append((Path(filename).name, payload))
-    return out
-
-
-class _UploadStore:
-    def __init__(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="fb2-repair-upload-"))
-        self._counter = 0
-        self._lock = threading.Lock()
-
-    def save(self, filename: str, data: bytes) -> Path:
-        safe = Path(filename or "book.fb2").name or "book.fb2"
-        with self._lock:
-            self._counter += 1
-            target = self.dir / f"{self._counter:03d}_{safe}"
-        target.write_bytes(data)
-        return target
 
 
 STATIC_TYPES = {
@@ -185,19 +509,98 @@ def make_handler(service: StudioService, frontend_dir: Path):
                 return
             self._serve_static(path.lstrip("/") or "index.html")
 
+        def _handle_upload(self) -> None:
+            issues: list[dict] = []
+            try:
+                raw = _read_request_body(self, MAX_UPLOAD_REQUEST_BYTES)
+            except _BodyTooLarge as exc:
+                self.close_connection = True
+                issues.append(make_import_issue(
+                    "rejected", "", "", "too_large", str(exc), stage="upload",
+                ))
+                self._send_json(413, {
+                    "ok": False,
+                    "message": "Размер загрузки превышает допустимый лимит",
+                    "issues": issues,
+                })
+                return
+            except _BodyReadError as exc:
+                self.close_connection = True
+                issues.append(make_import_issue(
+                    "error", "", "", "read_failed", str(exc), stage="upload",
+                ))
+                self._send_json(400, {
+                    "ok": False,
+                    "message": "Не удалось прочитать тело запроса",
+                    "issues": issues,
+                })
+                return
+            content_type = self.headers.get("Content-Type", "")
+            parts = _parse_multipart(raw, content_type)
+            if not parts and raw:
+                issues.append(make_import_issue(
+                    "rejected", "", "", "missing_boundary",
+                    "Некорректный multipart-запрос: не найден boundary", stage="upload",
+                ))
+            paths: list[str] = []
+            uploaded: list[dict] = []
+            for part in parts:
+                if part.error:
+                    issues.append(make_import_issue(
+                        "rejected", "", part.filename or part.name, part.error,
+                        "Не удалось разобрать часть multipart-запроса", stage="upload",
+                    ))
+                    continue
+                if not part.filename:
+                    continue
+                if not part.data:
+                    issues.append(make_import_issue(
+                        "rejected", "", part.filename, "empty_file",
+                        "Файл пуст", stage="upload",
+                    ))
+                    continue
+                try:
+                    target = upload_store.save(part.filename, part.data)
+                except _UploadTooLarge as exc:
+                    issues.append(make_import_issue(
+                        "rejected", "", part.filename, "too_large", str(exc), stage="upload",
+                    ))
+                    continue
+                except OSError as exc:
+                    issues.append(make_import_issue(
+                        "error", "", part.filename, "save_failed",
+                        f"Не удалось сохранить файл: {exc}", stage="upload",
+                    ))
+                    continue
+                paths.append(str(target))
+                uploaded.append({
+                    "name": part.filename,
+                    "size": len(part.data),
+                    "sha256": hashlib.sha256(part.data).hexdigest(),
+                })
+            if not paths:
+                if not issues:
+                    issues.append(make_import_issue(
+                        "rejected", "", "", "no_files", "Файлы не получены", stage="upload",
+                    ))
+                self._send_json(400, {
+                    "ok": False,
+                    "message": "Файлы не получены",
+                    "issues": issues,
+                })
+                return
+            code, payload = _routes.dispatch(service, "POST", "/api/books/add-paths", {"paths": paths})
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload["uploaded"] = uploaded
+                payload["upload_issues"] = issues
+            self._send_json(code, payload)
+
         def do_POST(self):  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
             if path == "/api/books/upload":
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length) if length > 0 else b""
-                files = _parse_multipart(raw, self.headers.get("Content-Type", ""))
-                paths = [str(upload_store.save(name, data)) for name, data in files if data]
-                if not paths:
-                    self._send_json(400, {"ok": False, "message": "Файлы не получены"})
-                    return
-                code, payload = _routes.dispatch(service, "POST", "/api/books/add-paths", {"paths": paths})
-                self._send_json(code, payload)
+                self._handle_upload()
                 return
             body = self._read_json()
             code, payload = _routes.dispatch(service, "POST", path, body)

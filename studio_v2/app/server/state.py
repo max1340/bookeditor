@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import logging
 import os
 import queue
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+import zipfile
 from pathlib import Path
 
 from lxml import etree
@@ -69,6 +72,98 @@ def canonical_stage_order(stages) -> list[str]:
     known = [sid for sid in CANONICAL_STAGE_ORDER if sid in seen]
     unknown = [sid for sid in seen if sid not in CANONICAL_STAGE_ORDER]
     return known + unknown
+
+
+_log = logging.getLogger(__name__)
+
+# Ограничения импорта и сканирования папок (защита от гигантских каталогов/файлов).
+MAX_IMPORT_FILE_BYTES = 512 * 1024 * 1024
+MAX_FOLDER_SCAN_FILES = 5000
+MAX_FOLDER_SCAN_DEPTH = 12
+_PRELOAD_ALL_LIMIT = 200
+_PRELOAD_HEAD_LIMIT = 20
+_CKPT_CACHE_TTL_SEC = 0.5
+
+
+def make_import_issue(
+    kind: str,
+    path: str = "",
+    name: str = "",
+    reason: str = "",
+    message: str = "",
+    *,
+    stage: str = "",
+    details: dict | None = None,
+) -> dict:
+    """Структурированная запись о результате импорта файла (skipped/rejected/error/warning)."""
+    return {
+        "kind": str(kind or "error"),
+        "path": str(path or ""),
+        "name": str(name or ""),
+        "reason": str(reason or ""),
+        "message": str(message or ""),
+        "stage": str(stage or ""),
+        "details": dict(details or {}),
+    }
+
+
+def _classify_import_path(p: Path) -> tuple[str, str]:
+    """Возвращает (ext_label, kind): fb2_zip | fb2 | zip | epub | docx | import | unsupported."""
+    name_l = p.name.lower()
+    if name_l.endswith(".fb2.zip"):
+        return "FB2.ZIP", "fb2_zip"
+    suffix = p.suffix.lower()
+    if suffix in bc.ALL_EXTS:
+        if suffix in bc.FB2_EXTS:
+            return "FB2", "fb2"
+        if suffix == ".zip":
+            return "ZIP", "zip"
+        if suffix == ".epub":
+            return "EPUB", "epub"
+        if suffix == ".docx":
+            return "DOCX", "docx"
+        return (suffix.lstrip(".") or "FILE").upper()[:5], "import"
+    return (suffix.lstrip(".") or "FILE").upper()[:5], "unsupported"
+
+
+def _is_browser_upload_path(p: Path) -> bool:
+    try:
+        return any(part.lower().startswith("fb2-repair-upload-") for part in p.parts)
+    except Exception:
+        return False
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _classify_load_error(exc: Exception) -> str:
+    if isinstance(exc, PermissionError):
+        return "locked"
+    if isinstance(exc, zipfile.BadZipFile):
+        return "bad_zip"
+    if isinstance(exc, etree.XMLSyntaxError):
+        return "bad_xml"
+    if isinstance(exc, OSError):
+        return "unreadable"
+    msg = str(exc).lower()
+    if "zip" in msg and ("поврежд" in msg or "bad" in msg or "архив" in msg):
+        return "bad_zip"
+    if "drm" in msg or "защищ" in msg:
+        return "drm_protected"
+    if "opf" in msg:
+        return "opf_parse_failed"
+    if "xml" in msg or "разбор" in msg:
+        return "bad_xml"
+    if "неподдерживаем" in msg:
+        return "unsupported_extension"
+    if "пуст" in msg:
+        return "empty_content"
+    return "load_failed"
 
 STUDIO_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -139,6 +234,7 @@ class WebBridge:
         self._coalesced_events: dict[tuple[str, str], dict] = {}
         self._last_stream_emit_ts: float = 0.0
         self._edits_lock = threading.Lock()
+        self._queue_lock = threading.RLock()
         self._lib_sync_timers: dict[str, threading.Timer] = {}
         self._update_lock = threading.Lock()
         self._update_stop_event = threading.Event()
@@ -1358,17 +1454,46 @@ class WebBridge:
         return max(0, min(100, int(round(num))))
 
     @staticmethod
+    def _checkpoint_info_cached(it: dict) -> dict | None:
+        """Кэширует get_proofread_checkpoint_info по пути/статусу/времени (TTL)."""
+        raw_path = str((it or {}).get("path") or "")
+        if not raw_path:
+            return None
+        try:
+            st = os.stat(raw_path)
+            file_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            file_sig = (0, 0)
+        sig = (
+            raw_path,
+            file_sig,
+            str(it.get("status") or ""),
+            it.get("overall_pct"),
+            it.get("last_pct"),
+            it.get("resume_pct"),
+            int(time.monotonic() / _CKPT_CACHE_TTL_SEC),
+        )
+        cached = it.get("_ckpt_cache")
+        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == sig:
+            return cached[1]
+        try:
+            info = bc.get_proofread_checkpoint_info(Path(raw_path))
+        except Exception:
+            info = None
+        it["_ckpt_cache"] = (sig, info)
+        return info
+
+    @staticmethod
+    def _invalidate_checkpoint_cache(it: dict | None) -> None:
+        if isinstance(it, dict):
+            it.pop("_ckpt_cache", None)
+
+    @staticmethod
     def _unified_item_pct(it: dict, ckpt_info: dict | None = None) -> int:
         """Единый процент книги: сохранённый в чекпоинте overall_pct/pct,
         иначе overall_pct/last_pct самого элемента (без пересчёта по порциям)."""
         if not isinstance(ckpt_info, dict):
-            ckpt_info = None
-            raw_path = str((it or {}).get("path") or "")
-            if raw_path:
-                try:
-                    ckpt_info = bc.get_proofread_checkpoint_info(Path(raw_path))
-                except Exception:
-                    ckpt_info = None
+            ckpt_info = WebBridge._checkpoint_info_cached(it if isinstance(it, dict) else {})
         if isinstance(ckpt_info, dict):
             for key in ("pct", "overall_pct"):
                 pct = WebBridge._normalize_pct_value(ckpt_info.get(key))
@@ -1395,7 +1520,7 @@ class WebBridge:
             + st.get("typography_fixed", 0)
         )
         pending_rev = WebBridge._get_decision_counts(it)["pending"]
-        ckpt_info = bc.get_proofread_checkpoint_info(Path(it["path"]))
+        ckpt_info = WebBridge._checkpoint_info_cached(it)
         ckpt_pct = WebBridge._normalize_pct_value(ckpt_info.get("pct")) if ckpt_info else None
         item_pct = WebBridge._unified_item_pct(it, ckpt_info)
         has_pct_source = (
@@ -1739,84 +1864,401 @@ class WebBridge:
             "log_entries": list(item.get("log_entries", [])[-MAX_LOG_ENTRIES:]),
         }
 
-    def add_paths(self, paths: list[str]) -> dict:
+    def add_paths(self, paths: list[str], *, source: str = "") -> dict:
         added_ids: list[str] = []
-        skipped = 0
-        rejected: list[str] = []
-        for raw_p in paths or []:
-            p = Path(str(raw_p))
-            if not p.is_file() or p.suffix.lower() not in bc.ALL_EXTS:
-                rejected.append(p.name)
-                continue
-            resolved = str(p.resolve())
-            if any(it["path"] == resolved for it in self._queue):
-                skipped += 1
-                continue
-            item_id = f"item_{self._next_id}"
-            self._next_id += 1
-            stem = p.stem[:-4] if p.name.lower().endswith(".fb2.zip") else p.stem
-            default_target = str(p if p.suffix.lower() in bc.FB2_EXTS else p.with_name(f"{stem}_fixed.fb2"))
-            try:
-                size_bytes = int(p.stat().st_size)
-            except OSError:
-                size_bytes = 0
-            item = {
-                "id": item_id,
-                "path": resolved,
-                "name": p.name,
-                "ext": (p.suffix.lstrip(".") or "FILE").upper()[:5],
-                "size_bytes": size_bytes,
-                "status": "pending",
-                "status_label": "Ожидает",
-                "stage_detail": "",
-                "encoding": "—",
-                "original_full_xml": "",
-                "current_full_xml": "",
-                "baseline_editor_xml": "",
-                "editor_xml": "",
-                "bin_map": {},
-                "save_target": default_target,
-                "edits": [],
-                "_applied_decisions": {},
-                "_xml_dirty_decisions": False,
-                "logs": [],
-                "log_entries": [],
-                "stats": None,
-                "excluded_auto_terms": [],
-            }
-            self._queue.append(item)
-            self._items_by_id[item_id] = item
-            added_ids.append(item_id)
+        skipped_items: list[dict] = []
+        rejected_items: list[dict] = []
+        errors: list[dict] = []
+        warnings: list[dict] = []
+        rejected_names: list[str] = []
+        skipped_count = 0
 
-        for idx_add, aid in enumerate(added_ids[:8]):
-            it_obj = self._items_by_id.get(aid)
-            if it_obj is not None:
+        # Снимок библиотеки для дедупликации по source_path/хэшу.
+        lib_paths: set[str] = set()
+        lib_hashes: set[str] = set()
+        try:
+            for entry in self._library.list_entries():
+                sp = str(entry.get("source_path") or "")
+                if sp:
+                    try:
+                        lib_paths.add(os.path.normcase(str(Path(sp).resolve())))
+                    except OSError:
+                        lib_paths.add(os.path.normcase(sp))
+                sh = str(entry.get("source_sha256") or "").strip().lower()
+                if sh:
+                    lib_hashes.add(sh)
+        except Exception as exc:
+            warnings.append(make_import_issue(
+                "warning", "", "", "library_index_unavailable",
+                f"Не удалось прочитать индекс библиотеки: {exc}", stage="dedup",
+            ))
+
+        # Каталоги разворачиваем только для drop/folder; иначе это rejected is_directory.
+        work_paths: list[str] = []
+        for raw_p in paths or []:
+            raw_s = str(raw_p)
+            try:
+                p = Path(raw_s)
+                is_dir = p.is_dir()
+            except Exception:
+                is_dir = False
+            if is_dir and source in ("drop", "folder"):
+                sub_found, sub_issues = self._scan_folder_paths(p)
+                work_paths.extend(sub_found)
+                for iss in sub_issues:
+                    if iss.get("kind") == "warning":
+                        warnings.append(iss)
+                    else:
+                        errors.append(iss)
+                continue
+            work_paths.append(raw_s)
+
+        queue_norm_paths: set[str] = set()
+        queue_hashes: set[str] = set()
+        with self._queue_lock:
+            for it in self._queue:
+                qp = str(it.get("path") or "")
+                if qp:
+                    queue_norm_paths.add(os.path.normcase(qp))
+                qh = str(it.get("source_sha256") or "").strip().lower()
+                if qh:
+                    queue_hashes.add(qh)
+
+        for raw_s in work_paths:
+            name = ""
+            try:
+                p = Path(raw_s)
+                name = p.name or raw_s
                 try:
-                    self._ensure_item_loaded(it_obj)
-                except Exception:
-                    pass
+                    resolved_path = p.resolve()
+                except OSError as exc:
+                    rejected_items.append(make_import_issue(
+                        "rejected", raw_s, name, "unreadable",
+                        f"Не удалось определить путь: {exc}", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                resolved = str(resolved_path)
+                try:
+                    is_dir = resolved_path.is_dir()
+                except OSError:
+                    is_dir = False
+                if is_dir:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "is_directory",
+                        "Указан каталог вместо файла", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                ext_label, ext_kind = _classify_import_path(resolved_path)
+                if ext_kind == "unsupported":
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "unsupported_extension",
+                        f"Неподдерживаемый формат: {resolved_path.suffix or 'без расширения'}",
+                        stage="validate", details={"ext": resolved_path.suffix.lower()},
+                    ))
+                    rejected_names.append(name)
+                    continue
+                try:
+                    st = resolved_path.stat()
+                except PermissionError as exc:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "locked",
+                        f"Нет доступа к файлу: {exc}", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                except OSError as exc:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "unreadable",
+                        f"Файл недоступен: {exc}", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "unreadable",
+                        "Путь не является обычным файлом", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                if st.st_size <= 0:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "empty_file",
+                        "Файл пуст", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                if st.st_size > MAX_IMPORT_FILE_BYTES:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "too_large",
+                        f"Файл слишком большой ({st.st_size} байт)",
+                        stage="validate",
+                        details={"size_bytes": int(st.st_size), "limit_bytes": MAX_IMPORT_FILE_BYTES},
+                    ))
+                    rejected_names.append(name)
+                    continue
+                try:
+                    with open(resolved_path, "rb") as fh:
+                        fh.read(1)
+                except PermissionError as exc:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "locked",
+                        f"Файл заблокирован или нет доступа: {exc}", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                except OSError as exc:
+                    rejected_items.append(make_import_issue(
+                        "rejected", resolved, name, "unreadable",
+                        f"Не удалось прочитать файл: {exc}", stage="validate",
+                    ))
+                    rejected_names.append(name)
+                    continue
+                if ext_kind in ("fb2_zip", "zip", "epub", "docx"):
+                    try:
+                        is_zip = zipfile.is_zipfile(resolved_path)
+                    except OSError:
+                        is_zip = False
+                    if not is_zip:
+                        rejected_items.append(make_import_issue(
+                            "rejected", resolved, name, "bad_zip",
+                            "Повреждённый ZIP-архив", stage="validate",
+                        ))
+                        rejected_names.append(name)
+                        continue
+                source_sha256 = ""
+                if _is_browser_upload_path(resolved_path):
+                    try:
+                        source_sha256 = _sha256_file(resolved_path)
+                    except OSError as exc:
+                        rejected_items.append(make_import_issue(
+                            "rejected", resolved, name, "unreadable",
+                            f"Не удалось вычислить хэш файла: {exc}", stage="validate",
+                        ))
+                        rejected_names.append(name)
+                        continue
+                norm = os.path.normcase(resolved)
+                with self._queue_lock:
+                    if norm in queue_norm_paths:
+                        skipped_items.append(make_import_issue(
+                            "skipped", resolved, name, "duplicate_in_queue",
+                            "Файл уже в очереди", stage="dedup",
+                        ))
+                        skipped_count += 1
+                        continue
+                    if source_sha256 and source_sha256 in queue_hashes:
+                        skipped_items.append(make_import_issue(
+                            "skipped", resolved, name, "duplicate_in_queue",
+                            "Файл с таким содержимым уже в очереди", stage="dedup",
+                            details={"source_sha256": source_sha256},
+                        ))
+                        skipped_count += 1
+                        continue
+                    if norm in lib_paths:
+                        skipped_items.append(make_import_issue(
+                            "skipped", resolved, name, "duplicate_in_library",
+                            "Книга уже есть в библиотеке", stage="dedup",
+                        ))
+                        skipped_count += 1
+                        continue
+                    if source_sha256 and source_sha256 in lib_hashes:
+                        skipped_items.append(make_import_issue(
+                            "skipped", resolved, name, "duplicate_in_library",
+                            "Книга с таким содержимым уже есть в библиотеке", stage="dedup",
+                            details={"source_sha256": source_sha256},
+                        ))
+                        skipped_count += 1
+                        continue
+                    item_id = f"item_{self._next_id}"
+                    self._next_id += 1
+                    stem = (
+                        resolved_path.stem[:-4]
+                        if resolved_path.name.lower().endswith(".fb2.zip")
+                        else resolved_path.stem
+                    )
+                    default_target = str(
+                        resolved_path
+                        if resolved_path.suffix.lower() in bc.FB2_EXTS
+                        else resolved_path.with_name(f"{stem}_fixed.fb2")
+                    )
+                    item = {
+                        "id": item_id,
+                        "path": resolved,
+                        "name": name,
+                        "ext": ext_label,
+                        "size_bytes": int(st.st_size),
+                        "status": "pending",
+                        "status_label": "Ожидает",
+                        "stage_detail": "",
+                        "encoding": "—",
+                        "original_full_xml": "",
+                        "current_full_xml": "",
+                        "baseline_editor_xml": "",
+                        "editor_xml": "",
+                        "bin_map": {},
+                        "save_target": default_target,
+                        "edits": [],
+                        "_applied_decisions": {},
+                        "_xml_dirty_decisions": False,
+                        "logs": [],
+                        "log_entries": [],
+                        "stats": None,
+                        "excluded_auto_terms": [],
+                    }
+                    if source_sha256:
+                        item["source_sha256"] = source_sha256
+                    self._queue.append(item)
+                    self._items_by_id[item_id] = item
+                    queue_norm_paths.add(norm)
+                    if source_sha256:
+                        queue_hashes.add(source_sha256)
+                    added_ids.append(item_id)
+            except Exception as exc:
+                errors.append(make_import_issue(
+                    "error", raw_s, name or raw_s, "unexpected_error",
+                    str(exc), stage="validate",
+                ))
+                rejected_names.append(name or raw_s)
+
+        preload_ids = (
+            added_ids
+            if len(added_ids) <= _PRELOAD_ALL_LIMIT
+            else added_ids[:_PRELOAD_HEAD_LIMIT]
+        )
+        for aid in preload_ids:
+            it_obj = self._items_by_id.get(aid)
+            if it_obj is None:
+                continue
+            try:
+                self._ensure_item_loaded(it_obj)
+            except Exception as exc:
+                warnings.append(make_import_issue(
+                    "warning", str(it_obj.get("path") or ""), str(it_obj.get("name") or ""),
+                    _classify_load_error(exc),
+                    f"Не удалось предзагрузить книгу: {exc}", stage="load",
+                    details={"item_id": aid},
+                ))
 
         if added_ids:
-            self._active_id = added_ids[0]
-        return self._finalize_add_paths(added_ids, skipped, rejected)
+            with self._queue_lock:
+                self._active_id = added_ids[0]
+        result = self._finalize_add_paths(
+            added_ids,
+            skipped_count,
+            rejected_names,
+            skipped_items=skipped_items,
+            rejected_items=rejected_items,
+            errors=errors,
+            warnings=warnings,
+        )
+        if added_ids:
+            self._push_event({"type": "queue_dropped", **result})
+        return result
 
-    def _finalize_add_paths(self, added_ids: list[str], skipped: int, rejected: list[str]) -> dict:
+    def _finalize_add_paths(
+        self,
+        added_ids: list[str],
+        skipped: int,
+        rejected: list[str],
+        *,
+        skipped_items: list[dict] | None = None,
+        rejected_items: list[dict] | None = None,
+        errors: list[dict] | None = None,
+        warnings: list[dict] | None = None,
+    ) -> dict:
         preview = None
-        if self._active_id and self._active_id in self._items_by_id:
+        with self._queue_lock:
+            active_id = self._active_id
+            queue_snapshot = list(self._queue)
+        if active_id and active_id in self._items_by_id:
             try:
-                preview = self._build_preview_payload(self._items_by_id[self._active_id])
+                preview = self._build_preview_payload(self._items_by_id[active_id])
             except Exception as exc:
-                preview = {"ok": False, "error": str(exc)}
-
+                preview = {
+                    "ok": False,
+                    "error": str(exc),
+                    "message": f"Не удалось построить предпросмотр: {exc}",
+                }
+        skipped_items = list(skipped_items or [])
+        rejected_items = list(rejected_items or [])
+        errors = list(errors or [])
+        warnings = list(warnings or [])
         return {
             "ok": True,
             "added": len(added_ids),
             "skipped": skipped,
-            "rejected": rejected,
-            "queue": [self._serialize_queue_item(it) for it in self._queue],
-            "active_id": self._active_id,
+            "rejected": list(rejected),
+            "added_ids": list(added_ids),
+            "skipped_items": skipped_items,
+            "rejected_items": rejected_items,
+            "errors": errors,
+            "warnings": warnings,
+            "summary": {
+                "added": len(added_ids),
+                "skipped": skipped,
+                "rejected": len(rejected),
+                "errors": len(errors),
+                "warnings": len(warnings),
+            },
+            "queue": [self._serialize_queue_item(it) for it in queue_snapshot],
+            "active_id": active_id,
             "preview": preview,
         }
+
+    def _scan_folder_paths(self, folder: Path) -> tuple[list[str], list[dict]]:
+        """Безопасный обход папки с лимитами по количеству файлов и глубине."""
+        found: list[str] = []
+        issues: list[dict] = []
+        truncated = False
+        stack: list[tuple[Path, int]] = [(folder, 0)]
+        while stack and not truncated:
+            cur, depth = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    entries = list(it)
+            except PermissionError as exc:
+                issues.append(make_import_issue(
+                    "error", str(cur), cur.name, "permission_denied",
+                    f"Нет доступа к папке: {exc}", stage="scan",
+                ))
+                continue
+            except OSError as exc:
+                issues.append(make_import_issue(
+                    "error", str(cur), cur.name, "unreadable",
+                    f"Не удалось прочитать папку: {exc}", stage="scan",
+                ))
+                continue
+            entries.sort(key=lambda e: e.name.lower())
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth + 1 <= MAX_FOLDER_SCAN_DEPTH:
+                            stack.append((Path(entry.path), depth + 1))
+                        else:
+                            issues.append(make_import_issue(
+                                "warning", entry.path, entry.name, "scan_depth_limit",
+                                "Превышена максимальная глубина сканирования", stage="scan",
+                            ))
+                        continue
+                    if entry.is_file(follow_symlinks=False):
+                        if len(found) >= MAX_FOLDER_SCAN_FILES:
+                            truncated = True
+                            break
+                        found.append(entry.path)
+                except OSError as exc:
+                    issues.append(make_import_issue(
+                        "error", entry.path, entry.name, "unreadable",
+                        str(exc), stage="scan",
+                    ))
+        if truncated:
+            issues.append(make_import_issue(
+                "warning", str(folder), folder.name, "scan_limit_reached",
+                f"Найдено больше {MAX_FOLDER_SCAN_FILES} файлов — список усечён",
+                stage="scan", details={"limit": MAX_FOLDER_SCAN_FILES},
+            ))
+        found.sort(key=lambda s: s.lower())
+        return found, issues
 
     def pick_files(self) -> dict:
         if self._native_bridge is None:
@@ -1832,42 +2274,117 @@ class WebBridge:
         res = self._native_bridge.pick_folder()
         if not res:
             return {"ok": True, "cancelled": True, "added": 0}
-        folder = Path(res[0])
-        found = sorted(
-            str(p) for p in folder.rglob("*")
-            if p.is_file() and p.suffix.lower() in bc.ALL_EXTS
-        )
-        return self.add_paths(found)
+        try:
+            folder = Path(res[0])
+        except Exception as exc:
+            return {
+                "ok": False,
+                "message": f"Некорректный путь папки: {exc}",
+                "error": "invalid_path",
+                "added": 0,
+            }
+        try:
+            is_dir = folder.is_dir()
+        except OSError as exc:
+            return {
+                "ok": False,
+                "message": f"Нет доступа к папке: {exc}",
+                "error": "permission_denied",
+                "added": 0,
+                "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
+                "active_id": self._active_id,
+                "preview": None,
+            }
+        if not is_dir:
+            return {
+                "ok": False,
+                "message": "Папка не найдена или недоступна",
+                "error": "not_directory",
+                "added": 0,
+                "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
+                "active_id": self._active_id,
+                "preview": None,
+            }
+        found, scan_issues = self._scan_folder_paths(folder)
+        if not found and scan_issues and all(iss.get("kind") == "error" for iss in scan_issues):
+            first = scan_issues[0]
+            return {
+                "ok": False,
+                "message": first.get("message") or "Не удалось прочитать папку",
+                "error": first.get("reason") or "unreadable",
+                "added": 0,
+                "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
+                "active_id": self._active_id,
+                "preview": None,
+                "added_ids": [],
+                "skipped": 0,
+                "rejected": [],
+                "skipped_items": [],
+                "rejected_items": [],
+                "errors": list(scan_issues),
+                "warnings": [],
+                "summary": {
+                    "added": 0,
+                    "skipped": 0,
+                    "rejected": 0,
+                    "errors": len(scan_issues),
+                    "warnings": 0,
+                },
+            }
+        result = self.add_paths(found, source="folder")
+        for iss in scan_issues:
+            if iss.get("kind") == "warning":
+                result["warnings"].append(iss)
+            else:
+                result["errors"].append(iss)
+        result["summary"]["errors"] = len(result["errors"])
+        result["summary"]["warnings"] = len(result["warnings"])
+        return result
 
     def remove_item(self, item_id: str) -> dict:
         if self._running:
             return {"ok": False, "message": "Нельзя удалять книги во время обработки"}
-        self._cancel_lib_sync_timer(item_id)
-        item = self._items_by_id.pop(item_id, None)
-        if item and item in self._queue:
-            self._queue.remove(item)
-        if self._active_id == item_id:
-            self._active_id = self._queue[0]["id"] if self._queue else None
+        self._cancel_lib_sync_timer(item_id, flush=True)
+        with self._queue_lock:
+            item = self._items_by_id.pop(item_id, None)
+            if item and item in self._queue:
+                self._queue.remove(item)
+            if self._active_id == item_id:
+                self._active_id = self._queue[0]["id"] if self._queue else None
+            queue_snapshot = list(self._queue)
+            active_id = self._active_id
         preview = None
-        if self._active_id and self._active_id in self._items_by_id:
+        if active_id and active_id in self._items_by_id:
             try:
-                preview = self._build_preview_payload(self._items_by_id[self._active_id])
-            except Exception:
-                pass
-        return {
+                preview = self._build_preview_payload(self._items_by_id[active_id])
+            except Exception as exc:
+                preview = {
+                    "ok": False,
+                    "error": str(exc),
+                    "message": f"Не удалось построить предпросмотр: {exc}",
+                }
+        result = {
             "ok": True,
-            "queue": [self._serialize_queue_item(it) for it in self._queue],
-            "active_id": self._active_id,
+            "queue": [self._serialize_queue_item(it) for it in queue_snapshot],
+            "active_id": active_id,
             "preview": preview,
         }
+        self._push_event({
+            "type": "queue_updated",
+            "queue": result["queue"],
+            "active_id": active_id,
+        })
+        return result
 
     def clear_queue(self) -> dict:
         if self._running:
             return {"ok": False, "message": "Нельзя очистить очередь во время обработки"}
-        self._cancel_all_lib_sync_timers(flush=False)
-        self._queue.clear()
-        self._items_by_id.clear()
-        self._active_id = None
+        self._cancel_all_lib_sync_timers(flush=True)
+        with self._queue_lock:
+            self._queue.clear()
+            self._items_by_id.clear()
+            self._active_id = None
+        self._push_event({"type": "queue_updated", "queue": [], "active_id": None})
         return {"ok": True, "queue": [], "active_id": None, "preview": None}
 
     def select_item(self, item_id: str) -> dict:
@@ -2070,13 +2587,21 @@ class WebBridge:
         item["bin_map"] = bin_map
         item["current_full_xml"] = updated_full
 
-    def _cancel_lib_sync_timer(self, item_id: str) -> None:
+    def _cancel_lib_sync_timer(self, item_id: str, *, flush: bool = False) -> None:
         t = self._lib_sync_timers.pop(item_id, None)
         if t is not None:
             try:
                 t.cancel()
             except Exception:
                 pass
+        if flush:
+            item = self._items_by_id.get(item_id)
+            if item is not None and item.get("_xml_dirty_decisions"):
+                try:
+                    self._materialize_pending_xml_decisions(item)
+                    self._sync_library_if_tracked(item)
+                except Exception:
+                    pass
 
     def _cancel_all_lib_sync_timers(self, *, flush: bool = False) -> None:
         ids = list(self._lib_sync_timers.keys())
@@ -2660,7 +3185,19 @@ class WebBridge:
                 "enabled_stages": list(item.get("enabled_stages") or []),
                 "log_entries": list(item.get("log_entries") or [])[-200:],
             }
-        result = self._library.upsert_entry(entry, session_payload=session_payload)
+        try:
+            result = self._library.upsert_entry(entry, session_payload=session_payload)
+        except Exception as exc:
+            msg = diag.mask_secrets(str(exc))
+            _log.warning("Не удалось сохранить книгу в библиотеку (%s): %s", entry_id, msg)
+            self._push_event({
+                "type": "library_error",
+                "item_id": str(item.get("id") or ""),
+                "entry_id": entry_id,
+                "message": f"Не удалось сохранить книгу в библиотеку: {msg}",
+                "error": msg,
+            })
+            return None
         if write_session:
             with _PENDING_SESSION_LOCK:
                 _PENDING_SESSION_FLUSH.pop(entry_id, None)
@@ -3057,6 +3594,7 @@ class WebBridge:
         saved_target = save_result.path or target
         saved_xml = save_result.xml_text or full_xml
         bc.clear_proofread_checkpoint(src)
+        self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
         item["current_full_xml"] = saved_xml
         stripped_saved, saved_bin_map = pv.strip_binaries_for_editor(saved_xml)
@@ -3092,6 +3630,7 @@ class WebBridge:
         if blocked:
             return blocked
         bc.clear_proofread_checkpoint(Path(item["path"]))
+        self._invalidate_checkpoint_cache(item)
         return {
             "ok": True,
             "queue": [self._serialize_queue_item(it) for it in self._queue],
@@ -3497,6 +4036,7 @@ class WebBridge:
         if checkpoint_action == "restart":
             for it in pending:
                 bc.clear_proofread_checkpoint(Path(it["path"]))
+                self._invalidate_checkpoint_cache(it)
         self._running = True
         self._stop_event.clear()
         self._run_started_at = time.monotonic()
@@ -3514,6 +4054,7 @@ class WebBridge:
                     or bc.has_proofread_checkpoint(Path(it["path"]))
                 )
             )
+            self._invalidate_checkpoint_cache(it)
             it["status"] = "pending"
             it["status_label"] = "Ожидает"
             it["stage_detail"] = ""
@@ -3977,9 +4518,18 @@ class WebBridge:
                             model=str(stats.get("ai_model_used") or model or ""),
                             save_mode=save_mode,
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        msg = diag.mask_secrets(str(exc))
+                        _log.warning("Ошибка сохранения книги в библиотеку: %s", msg)
+                        self._push_event({
+                            "type": "library_error",
+                            "item_id": str(item.get("id") or ""),
+                            "entry_id": str(item.get("library_id") or ""),
+                            "message": f"Не удалось сохранить книгу в библиотеку: {msg}",
+                            "error": msg,
+                        })
 
+                self._invalidate_checkpoint_cache(item)
                 serialized_item = self._serialize_queue_item(item)
                 self._push_event({
                     "type": "file_done",

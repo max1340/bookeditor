@@ -112,6 +112,33 @@ def local_name(tag) -> str:
     return str(tag).split("}")[-1]
 
 
+def _parse_fb2_root(raw: bytes, *, log=None) -> tuple[etree._ElementTree, str]:
+    """Единый загрузчик FB2: декодирует, чистит и проверяет корень FictionBook.
+
+    Всегда удаляет запрещённые управляющие символы и нормализует XML-декларацию
+    в UTF-8 (текст уже перекодирован в UTF-8, поэтому старая декларация
+    недопустима). Возвращает дерево lxml и определённую кодировку источника.
+    """
+    enc = FB2RepairEngine.detect_encoding(raw)
+    text = raw.decode(enc if enc != "utf-8" else "utf-8-sig", errors="replace")
+    text = XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', text, count=1)
+    if not text.lstrip().startswith("<?xml"):
+        text = '<?xml version="1.0" encoding="utf-8"?>\n' + text
+    removed = len(CTRL_RE.findall(text))
+    if removed:
+        if log is not None:
+            log(f"Удалено запрещённых управляющих символов: {removed}")
+        text = CTRL_RE.sub("", text)
+    parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
+    root = etree.parse(io.BytesIO(text.encode("utf-8")), parser).getroot()
+    if root is None:
+        raise ValueError("Документ не распознан как XML (recover не помог)")
+    root_name = local_name(root.tag)
+    if root_name != "FictionBook":
+        raise ValueError(f"Файл не является книгой FB2 (корневой элемент {root_name})")
+    return root.getroottree(), enc
+
+
 KEEP_LOCAL = {local_name(t) for t in KEEP_TAGS} | {"p"}
 
 
@@ -263,9 +290,21 @@ class FB2RepairEngine:
 
     @staticmethod
     def detect_encoding(raw: bytes) -> str:
-        """Определяет кодировку: декларация XML, BOM, charset-normalizer, скоринг."""
+        """Определяет кодировку: BOM UTF-16, UTF-8, декларация XML, charset-normalizer, скоринг."""
         if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
             return "utf-16"
+        if raw.startswith(b"\xef\xbb\xbf"):
+            return "utf-8"
+        # UTF-8 проверяем раньше XML-декларации: ошибочная декларация windows-1251
+        # на UTF-8-файле не должна приводить к mojibake. NUL-байты исключают
+        # ложное срабатывание на UTF-16 без BOM.
+        if b"\x00" not in raw:
+            try:
+                raw.decode("utf-8")
+                # Чистый ASCII/UTF-8 не отдаём эвристикам однобайтовых кодировок.
+                return "utf-8"
+            except UnicodeDecodeError:
+                pass
         head = raw[:4096]
         decl = re.search(br"encoding\s*=\s*[\"']([^\"']+)[\"']", head, re.IGNORECASE)
         if decl:
@@ -289,14 +328,6 @@ class FB2RepairEngine:
                 return enc
             except Exception:
                 pass
-        if raw.startswith(b"\xef\xbb\xbf"):
-            return "utf-8"
-        try:
-            raw.decode("utf-8")
-            # Чистый ASCII/UTF-8 не отдаём эвристикам однобайтовых кодировок.
-            return "utf-8"
-        except UnicodeDecodeError:
-            pass
         try:
             best = charset_normalizer.from_bytes(raw).best()
             if best and best.encoding:
@@ -365,25 +396,14 @@ class FB2RepairEngine:
         return results[0][1] if results[0][0] > 0 else None
 
     def load_and_clean(self, path: Path, fix_encoding: bool = True) -> tuple[etree._ElementTree, str]:
-        """Читает файл, чинит декларацию и управляющие символы, парсит lxml."""
+        """Читает файл, чинит декларацию и управляющие символы, парсит lxml.
+
+        ``fix_encoding`` сохранён для обратной совместимости сигнатуры: декларация
+        и управляющие символы нормализуются всегда, так как текст перекодируется
+        в UTF-8.
+        """
         raw = Path(path).read_bytes()
-        enc = self.detect_encoding(raw)
-        text = raw.decode(enc if enc != "utf-8" else "utf-8-sig", errors="replace")
-
-        if fix_encoding:
-            text = XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', text, count=1)
-            if not text.lstrip().startswith("<?xml"):
-                text = '<?xml version="1.0" encoding="utf-8"?>\n' + text
-            removed = len(CTRL_RE.findall(text))
-            if removed:
-                self.info(f"Удалено запрещённых управляющих символов: {removed}")
-                text = CTRL_RE.sub("", text)
-
-        parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
-        root = etree.parse(io.BytesIO(text.encode("utf-8")), parser).getroot()
-        if root is None:
-            raise ValueError("Документ не распознан как XML (recover не помог)")
-        return root.getroottree(), enc
+        return _parse_fb2_root(raw, log=self.info)
 
     def extract_binaries(self, root):
         """Выносит все <binary> (Base64-обложки/иллюстрации) до обработки body."""
@@ -1552,6 +1572,9 @@ def _make_section(title: str | None = None) -> etree._Element:
 
 def _txt_to_body(text: str) -> list[etree._Element]:
     """TXT → список <section>: заголовки — короткие строки без терминальной пунктуации."""
+    text = CTRL_RE.sub("", text)
+    if not text.strip():
+        raise ValueError("Файл не содержит текста")
     paras = [p.strip() for p in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n")) if p.strip()]
     sections: list[etree._Element] = []
 
@@ -1572,7 +1595,7 @@ def _txt_to_body(text: str) -> list[etree._Element]:
     if not sections:
         sec = _make_section()
         p_el = etree.SubElement(sec, f"{F}p")
-        p_el.text = text.strip() or "(пустой документ)"
+        p_el.text = text.strip()
         sections.append(sec)
     return sections
 
@@ -1601,7 +1624,7 @@ def _blocks_from_element(el, out: list):
         if text:
             _add_para(out, text)
         return
-    if tag == "h2":
+    if tag in ("h2", "h3", "h4", "h5", "h6"):
         if text:
             _add_para(out, text)
         return
@@ -1618,6 +1641,8 @@ def _blocks_from_element(el, out: list):
 
 def _html_to_sections(html_text: str) -> tuple[list[etree._Element], str | None]:
     """HTML → (секции, заголовок из <title>). Скрипты/стили отбрасываются."""
+    html_text = XML_DECL_RE.sub("", html_text, count=1)
+    html_text = re.sub(r"<br\s*/?>", " ", html_text, flags=re.IGNORECASE)
     try:
         root = lxml_html.fromstring(html_text)
     except Exception:
@@ -1713,16 +1738,42 @@ def _epub_to_fb2(raw: bytes) -> tuple[str | None, str | None, list[etree._Elemen
 
 def _docx_to_fb2(raw: bytes) -> tuple[str | None, str | None, list[etree._Element]]:
     """DOCX → секции по абзацам; заголовки — стили Heading* или короткие строки."""
-    zf = zipfile.ZipFile(io.BytesIO(raw))
-    doc_name = "word/document.xml" if "word/document.xml" in zf.namelist() else None
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Повреждённый DOCX-файл: {exc}") from exc
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f"Не удалось открыть DOCX-файл: {exc}") from exc
+    names = zf.namelist()
+    doc_name = "word/document.xml" if "word/document.xml" in names else None
     if not doc_name:
-        cands = [n for n in zf.namelist() if n.lower().endswith("document.xml")]
+        cands = [n for n in names if n.lower().endswith("document.xml")]
         doc_name = cands[0] if cands else None
     W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     sections: list[etree._Element] = []
     title = creator = None
+    if "docProps/core.xml" in names:
+        try:
+            core = etree.fromstring(zf.read("docProps/core.xml"))
+            for el in core.iter():
+                ln = local_name(el.tag)
+                if ln == "title" and title is None:
+                    t = (el.text or "").strip()
+                    if t:
+                        title = t
+                elif ln == "creator" and creator is None:
+                    c = (el.text or "").strip()
+                    if c:
+                        creator = c
+        except Exception:
+            pass
     if doc_name:
-        root = etree.fromstring(zf.read(doc_name))
+        try:
+            root = etree.fromstring(zf.read(doc_name))
+        except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+            raise ValueError(f"Не удалось прочитать DOCX-файл: {exc}") from exc
+        except etree.XMLSyntaxError as exc:
+            raise ValueError(f"Повреждённый XML внутри DOCX: {exc}") from exc
         for p_el in [e for e in root.iter() if local_name(e.tag) == "p"]:
             style = ""
             for ps in p_el.iter():
@@ -1778,22 +1829,16 @@ def _rtf_to_text(raw: bytes) -> str:
     t = t.replace("\\{", "{").replace("\\}", "}")
     t = re.sub(r"[{}]", "", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
-    return t.strip()
+    t = CTRL_RE.sub("", t).strip()
+    if not t:
+        raise ValueError("Файл не содержит текста")
+    return t
 
 
 def _normalize_fb2_raw(raw: bytes) -> str:
     """Декодирует сырые байты FB2 в нормализованный UTF-8 XML без декларации кодировки."""
-    enc = FB2RepairEngine.detect_encoding(raw)
-    text = raw.decode(enc if enc != "utf-8" else "utf-8-sig", errors="replace")
-    text = XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', text, count=1)
-    if not text.lstrip().startswith("<?xml"):
-        text = '<?xml version="1.0" encoding="utf-8"?>\n' + text
-    text = CTRL_RE.sub("", text)
-    parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
-    root = etree.parse(io.BytesIO(text.encode("utf-8")), parser).getroot()
-    if root is None:
-        raise ValueError("Файл не распознан как FB2 XML")
-    return etree.tostring(root.getroottree(), encoding="unicode", pretty_print=True)
+    tree, _enc = _parse_fb2_root(raw)
+    return etree.tostring(tree, encoding="unicode", pretty_print=True)
 
 
 def _fb2_zip_to_fb2(raw: bytes) -> str:
@@ -1802,18 +1847,35 @@ def _fb2_zip_to_fb2(raw: bytes) -> str:
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Повреждённый ZIP-архив: {exc}") from exc
-    infos = [
-        info for info in zf.infolist()
-        if not info.is_dir()
-        and info.filename.lower().endswith(".fb2")
-        and "__MACOSX" not in Path(info.filename).parts
-        and not Path(info.filename).name.startswith("._")
-    ]
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f"Не удалось открыть ZIP-архив: {exc}") from exc
+
+    def _norm(name: str) -> str:
+        return name.replace("\\", "/")
+
+    infos = []
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        norm = _norm(info.filename)
+        parts = [p for p in norm.split("/") if p]
+        if not norm.lower().endswith(".fb2"):
+            continue
+        if "__MACOSX" in parts:
+            continue
+        if parts and parts[-1].startswith("._"):
+            continue
+        infos.append((info, norm, parts))
     if not infos:
         raise ValueError("ZIP-архив не содержит .fb2-файла")
     # Предпочитаем файл в корне, затем самый неглубокий; порядок детерминирован.
-    infos.sort(key=lambda info: (len(Path(info.filename).parts), -info.file_size, info.filename.lower()))
-    return _normalize_fb2_raw(zf.read(infos[0].filename))
+    infos.sort(key=lambda item: (len(item[2]), -item[0].file_size, item[1].lower()))
+    target = infos[0][0]
+    try:
+        data = zf.read(target.filename)
+    except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+        raise ValueError(f"Не удалось прочитать .fb2 из ZIP-архива: {exc}") from exc
+    return _normalize_fb2_raw(data)
 
 
 def convert_to_fb2(raw: bytes, filename: str) -> str:
@@ -1839,12 +1901,16 @@ def convert_to_fb2(raw: bytes, filename: str) -> str:
     elif ext == ".docx":
         title, creator, sections = _docx_to_fb2(raw)
     elif ext == ".rtf":
-        text = _rtf_to_text(raw)
-        sections = _txt_to_body(text) if text else [_make_section()]
+        sections = _txt_to_body(_rtf_to_text(raw))
     elif ext == ".opf":
         try:
             root = etree.fromstring(raw)
             body = root.find(f".//{F}body")
+            if body is None:
+                body = next(
+                    (e for e in root.iter() if isinstance(e.tag, str) and local_name(e.tag) == "body"),
+                    None,
+                )
             if body is not None and local_name(root.tag) == "FictionBook":
                 return etree.tostring(root.getroottree(), encoding="unicode", pretty_print=True)
         except Exception:
@@ -1916,6 +1982,19 @@ _STRUCTURAL_HEADING_RE = re.compile(
 )
 
 
+_PATRONYMIC_RE = re.compile(r"(?:ович|евич|ич|овна|евна|ична)$", re.IGNORECASE)
+_AUTHOR_PLACEHOLDERS = {
+    "unknown", "unknown author", "неизвестный", "неизвестно",
+    "неизвестный автор", "автор неизвестен", "n/a", "none",
+}
+
+
+def _is_placeholder_author(name: str) -> bool:
+    """True для пустых и шаблонных имён автора (Unknown, Неизвестный и т.п.)."""
+    norm = " ".join(str(name or "").split()).strip().lower()
+    return not norm or norm in _AUTHOR_PLACEHOLDERS
+
+
 def parse_author_name(creator: str) -> tuple[str, str, str]:
     """Разбирает строку автора в кортеж (first_name, middle_name, last_name)."""
     raw = " ".join(str(creator or "").split()).strip()
@@ -1923,6 +2002,7 @@ def parse_author_name(creator: str) -> tuple[str, str, str]:
         return "", "", ""
     if "," in raw:
         last_part, rest = [x.strip() for x in raw.split(",", 1)]
+        rest = rest.replace(",", " ")
         words = rest.split()
         if not words:
             return "", "", last_part
@@ -1934,6 +2014,10 @@ def parse_author_name(creator: str) -> tuple[str, str, str]:
         return "", "", words[0]
     if len(words) == 2:
         return words[0], "", words[1]
+    if _PATRONYMIC_RE.search(words[1]):
+        return words[0], " ".join(words[1:-1]), words[-1]
+    if _PATRONYMIC_RE.search(words[-1]):
+        return words[1], " ".join(words[2:]), words[0]
     return words[0], " ".join(words[1:-1]), words[-1]
 
 
@@ -1943,16 +2027,21 @@ def _local_name(tag) -> str:
 
 def _resolve_zip_member(base_dir: str, href: str, exact_names: set[str], lower_map: dict[str, str]) -> str | None:
     """Нормализует относительный путь внутри ZIP EPUB и находит реальное имя файла."""
-    clean = unquote((href or "").split("#", 1)[0]).strip().replace("\\", "/")
+    raw_href = (href or "").split("#", 1)[0].split("?", 1)[0]
+    clean = unquote(raw_href).strip().replace("\\", "/")
     if not clean:
         return None
     if clean.startswith("/"):
-        joined = clean.lstrip("/")
+        joined = posixpath.normpath(clean.lstrip("/"))
     elif base_dir and base_dir != ".":
         joined = posixpath.normpath(posixpath.join(base_dir, clean))
     else:
         joined = posixpath.normpath(clean)
-    joined = joined.lstrip("./")
+    if joined == ".." or joined.startswith("../"):
+        return None
+    joined = joined.lstrip("/")
+    if not joined:
+        return None
     if joined in exact_names:
         return joined
     return lower_map.get(joined.lower())
@@ -2186,22 +2275,35 @@ def normalize_fb2_sections(root: etree._Element | None) -> int:
 
 
 def _clean_description_text(el: etree._Element) -> str:
-    raw_txt = "".join(el.itertext()).strip()
+    raw_txt = CTRL_RE.sub("", "".join(el.itertext()).strip())
     if "<" in raw_txt and ">" in raw_txt:
         try:
             doc = lxml_html.fromstring(raw_txt)
             raw_txt = " ".join("".join(doc.itertext()).split())
         except Exception:
             pass
+    raw_txt = CTRL_RE.sub("", raw_txt)
     return re.sub(r"\s+", " ", raw_txt).strip()
 
 
-def _detect_image_mime_and_ext(img_bytes: bytes, fallback_href: str = "") -> tuple[str, str] | None:
+def _detect_image_mime_and_ext(
+    img_bytes: bytes,
+    fallback_href: str = "",
+    warnings: list[str] | None = None,
+) -> tuple[str, str] | None:
+    href_l = (fallback_href or "").lower()
+    head = img_bytes[:512].lstrip()
+    if href_l.endswith(".svg") or b"<svg" in head[:300].lower():
+        return "image/svg+xml", "svg"
     try:
         im = Image.open(io.BytesIO(img_bytes))
         fmt = (im.format or "").upper()
         im.verify()
     except Exception:
+        if warnings is not None:
+            warnings.append(
+                f"Обложка отброшена: не удалось распознать изображение ({fallback_href or 'без имени'})"
+            )
         return None
     mapping = {
         "JPEG": ("image/jpeg", "jpg"),
@@ -2217,33 +2319,54 @@ def _detect_image_mime_and_ext(img_bytes: bytes, fallback_href: str = "") -> tup
     return "image/jpeg", "jpg"
 
 
-def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
+def _epub_to_fb2_v2(
+    raw: bytes,
+    fallback_title: str = "Книга",
+    warnings: list[str] | None = None,
+    report: list[str] | None = None,
+) -> str:
     """Улучшенный конвертер EPUB -> FB2 2.0 с обложкой, аннотацией, языком, ФИО и toc.ncx."""
-    zf = zipfile.ZipFile(io.BytesIO(raw))
+    warn_sink: list[str] | None = warnings if warnings is not None else report
+
+    def _warn(msg: str) -> None:
+        if warnings is not None and msg not in warnings:
+            warnings.append(msg)
+        if report is not None and report is not warnings and msg not in report:
+            report.append(msg)
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError(f"Повреждённый архив EPUB: {exc}") from exc
     names = zf.namelist()
     exact_names = set(names)
     lower_map = {n.lower(): n for n in names}
+
+    if "meta-inf/encryption.xml" in lower_map:
+        raise ValueError("EPUB защищён DRM (META-INF/encryption.xml)")
 
     def read_zip(name: str) -> bytes:
         return zf.read(name)
 
     opf_name = None
-    if "META-INF/container.xml" in exact_names:
+    container_member = lower_map.get("meta-inf/container.xml")
+    if container_member:
         try:
-            cont = etree.fromstring(read_zip("META-INF/container.xml"))
+            cont = etree.fromstring(read_zip(container_member))
             for rf in cont.iter():
                 v = rf.get("full-path")
                 if v and v.lower().endswith(".opf"):
                     opf_name = _resolve_zip_member("", v, exact_names, lower_map)
                     if opf_name:
                         break
-        except Exception:
-            pass
+        except Exception as exc:
+            _warn(f"Не удалось разобрать META-INF/container.xml: {exc}")
     if not opf_name:
         opf_cands = [n for n in names if n.lower().endswith(".opf")]
         opf_name = opf_cands[0] if opf_cands else None
 
-    title = creator = description = lang = None
+    title = description = lang = None
+    creators: list[str] = []
     cover_bytes: bytes | None = None
     cover_href = ""
     chapters: list[str] = []
@@ -2262,10 +2385,15 @@ def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
                     t = " ".join("".join(el.itertext()).split()).strip()
                     if t:
                         title = t
-                elif ln == "creator" and creator is None:
+                elif ln == "creator":
                     c = " ".join("".join(el.itertext()).split()).strip()
                     if c:
-                        creator = c
+                        file_as = ""
+                        for attr_name, attr_val in el.attrib.items():
+                            if _local_name(attr_name) == "file-as" and attr_val:
+                                file_as = " ".join(str(attr_val).split()).strip()
+                                break
+                        creators.append(file_as or c)
                 elif ln == "description" and description is None:
                     d = _clean_description_text(el)
                     if d:
@@ -2296,11 +2424,17 @@ def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
                 for ir in spine_el:
                     if _local_name(ir.tag) != "itemref":
                         continue
-                    it = items_by_id.get(ir.get("idref") or "")
+                    idref = (ir.get("idref") or "").strip()
+                    it = items_by_id.get(idref)
                     if it and it["href"]:
                         resolved = _resolve_zip_member(opf_dir, it["href"], exact_names, lower_map)
-                        if resolved and resolved not in chapters:
-                            chapters.append(resolved)
+                        if resolved:
+                            if resolved not in chapters:
+                                chapters.append(resolved)
+                        else:
+                            _warn(
+                                f"Глава не найдена в архиве EPUB: {it['href']} (idref={idref or 'без id'})"
+                            )
 
             if not ncx_path:
                 for it in items_by_id.values():
@@ -2330,8 +2464,8 @@ def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
                 if cov_member:
                     cover_bytes = read_zip(cov_member)
                     cover_href = cov_member
-        except Exception:
-            pass
+        except Exception as exc:
+            _warn(f"Не удалось разобрать OPF-манифест {opf_name}: {exc}")
 
     # Fallback для обложки: единственная картинка в архиве
     if cover_bytes is None:
@@ -2347,9 +2481,10 @@ def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
 
     cover_info: tuple[str, str] | None = None
     if cover_bytes:
-        cover_info = _detect_image_mime_and_ext(cover_bytes, cover_href)
+        cover_info = _detect_image_mime_and_ext(cover_bytes, cover_href, warn_sink)
         if cover_info is None:
             cover_bytes = None
+            _warn(f"Обложка отброшена: не удалось распознать изображение ({cover_href or 'без имени'})")
 
     if not chapters:
         chapters = sorted(n for n in names if n.lower().endswith((".xhtml", ".html", ".htm")))
@@ -2385,8 +2520,11 @@ def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
         try:
             data = read_zip(ch_name)
         except KeyError:
+            _warn(f"Глава не найдена в архиве EPUB: {ch_name}")
             continue
-        secs, _pt = _html_to_sections(data.decode("utf-8", "replace"))
+        enc = FB2RepairEngine.detect_encoding(data)
+        ch_text = data.decode(enc if enc != "utf-8" else "utf-8-sig", errors="replace")
+        secs, _pt = _html_to_sections(ch_text)
         secs = [s for s in secs if not _is_section_truly_empty(s)]
         if not secs:
             continue
@@ -2433,27 +2571,31 @@ def _epub_to_fb2_v2(raw: bytes, fallback_title: str = "Книга") -> str:
         sections.extend(list(tmp_wrap))
 
     if not sections:
-        sections = [_make_section()]
+        raise ValueError("EPUB не содержит текстового содержимого (пустая книга)")
 
     # Сборка <FictionBook> в порядке строгой схемы FB2 2.0
     fb2 = etree.Element("FictionBook", nsmap={None: NS_FB2, "l": NS_XLINK})
     desc = etree.SubElement(fb2, f"{F}description")
     ti = etree.SubElement(desc, f"{F}title-info")
 
-    au = etree.SubElement(ti, f"{F}author")
-    first_n, middle_n, last_n = parse_author_name(creator or "")
-    if first_n:
-        etree.SubElement(au, f"{F}first-name").text = first_n
-    if middle_n:
-        etree.SubElement(au, f"{F}middle-name").text = middle_n
-    if last_n or not (first_n or middle_n):
-        etree.SubElement(au, f"{F}last-name").text = last_n
+    valid_creators = [c for c in creators if not _is_placeholder_author(c)]
+    if not valid_creators:
+        valid_creators = [""]
+    for cr in valid_creators:
+        au = etree.SubElement(ti, f"{F}author")
+        first_n, middle_n, last_n = parse_author_name(cr)
+        if first_n:
+            etree.SubElement(au, f"{F}first-name").text = first_n
+        if middle_n:
+            etree.SubElement(au, f"{F}middle-name").text = middle_n
+        if last_n or not (first_n or middle_n):
+            etree.SubElement(au, f"{F}last-name").text = last_n
 
     etree.SubElement(ti, f"{F}book-title").text = title or fallback_title
 
     if description:
         ann = etree.SubElement(ti, f"{F}annotation")
-        etree.SubElement(ann, f"{F}p").text = description[:2000]
+        etree.SubElement(ann, f"{F}p").text = CTRL_RE.sub("", description)
 
     cover_id = ""
     if cover_bytes and cover_info:
@@ -3095,6 +3237,11 @@ class FB2Document(BookDocument):
         xml_text, enc = load_file_as_fb2_xml_v2(Path(path))
         parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
         root = etree.parse(io.BytesIO(str(xml_text).encode("utf-8")), parser).getroot()
+        if root is None:
+            raise ValueError("Документ не распознан как XML (recover не помог)")
+        root_name = local_name(root.tag)
+        if root_name != "FictionBook":
+            raise ValueError(f"Файл не является книгой FB2 (корневой элемент {root_name})")
         return cls(Path(path), str(xml_text), root, enc)
 
     @property

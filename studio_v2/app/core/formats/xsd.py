@@ -152,6 +152,7 @@ class Fb2SaveResult:
     xml_text: str = ""
     message: str = ""
     actions: list[str] = field(default_factory=list)
+    empty_content: bool = False
 
 
 def get_schema_dir() -> Path:
@@ -312,7 +313,15 @@ def _detect_lang(root) -> str:
         sample = ""
     cyr = sum(1 for ch in sample if "\u0400" <= ch <= "\u04ff")
     lat = sum(1 for ch in sample if ch.isascii() and ch.isalpha())
-    return "ru" if cyr >= lat else "en"
+    if cyr < lat:
+        return "en"
+    # Белорусский маркер «ў» однозначен; украинские «ї», «є», «ґ» и «і»
+    # отличают украинский от русского. Чистый русский остаётся «ru».
+    if "ў" in sample or "Ў" in sample:
+        return "be"
+    if any(ch in sample for ch in "іїєґІЇЄҐ"):
+        return "uk"
+    return "ru"
 
 
 def _make_author(first: str = "Unknown", last: str = "Unknown"):
@@ -539,17 +548,14 @@ def _fix_body_strays(body, actions: list[str]) -> None:
             idx += 2
 
 
-def _fix_bodies(root, fallback_title: str, actions: list[str]) -> None:
+def _fix_bodies(root, fallback_title: str, actions: list[str], errors: list[str] | None = None) -> None:
     bodies = _children(root, "body")
     if not bodies:
-        body = etree.Element(_q("body"))
-        sec = etree.SubElement(body, _q("section"))
-        p = etree.SubElement(sec, _q("p"))
-        p.text = fallback_title or "Книга"
-        pos = len(_children(root, "stylesheet")) + (1 if _first(root, "description") is not None else 0)
-        root.insert(pos, body)
-        bodies = [body]
-        actions.append("Добавлен обязательный body")
+        # Не подменяем отсутствующий контент фиктивным текстом: помечаем ошибку.
+        if errors is not None:
+            errors.append("empty_content")
+        actions.append("Отсутствует body: контент книги пуст (empty_content)")
+        return
     if len(bodies) > 2:
         main_notes = bodies[1]
         for extra in bodies[2:]:
@@ -576,6 +582,22 @@ def _fix_bodies(root, fallback_title: str, actions: list[str]) -> None:
             body.append(child)
         for child in rest:
             body.append(child)
+    has_content = False
+    for body in bodies:
+        if _text_of(body):
+            has_content = True
+            break
+        if any(
+            _local_name(el.tag) in {"image", "table"}
+            for el in body.iter()
+            if isinstance(el.tag, str)
+        ):
+            has_content = True
+            break
+    if not has_content:
+        if errors is not None:
+            errors.append("empty_content")
+        actions.append("Пустой body: контент книги отсутствует (empty_content)")
 
 
 def _fix_binaries(root, actions: list[str]) -> None:
@@ -1069,7 +1091,7 @@ def _remove_empty_sections(root, actions: list[str]) -> None:
             actions.append("Удалена пустая секция")
 
 
-def autofix_tree(root, fallback_title: str = "") -> list[str]:
+def autofix_tree(root, fallback_title: str = "", errors: list[str] | None = None) -> list[str]:
     """Детерминированно исправляет только безопасные структурные проблемы."""
     actions: list[str] = []
     if root is None or _local_name(root.tag) != "fictionbook":
@@ -1094,7 +1116,7 @@ def autofix_tree(root, fallback_title: str = "") -> list[str]:
 
     _fix_binaries(root, actions)
     _fix_metadata(root, fallback_title, actions)
-    _fix_bodies(root, fallback_title, actions)
+    _fix_bodies(root, fallback_title, actions, errors)
     _fix_attributes(root, actions)
     _fix_nested_paragraphs(root, actions)
     _fix_special_blocks(root, actions)
@@ -1164,10 +1186,16 @@ def validate_or_fix_xml(xml_data, *, fallback_title: str = "") -> tuple[bool, st
     before_errors = _schema_errors(root) if _local_name(root.tag) == "fictionbook" else ["Корневой элемент не является FictionBook"]
     if not before_errors:
         return True, _serialize_root(root), (), False, actions
-    actions = autofix_tree(root, fallback_title=fallback_title)
+    fix_errors: list[str] = []
+    actions = autofix_tree(root, fallback_title=fallback_title, errors=fix_errors)
     fixed_text = _serialize_root(root)
     after_errors = _schema_errors(root)
-    return not after_errors, fixed_text, tuple(after_errors), True, actions
+    combined_errors = list(fix_errors)
+    for err in after_errors:
+        if err not in combined_errors:
+            combined_errors.append(err)
+    valid = not after_errors and "empty_content" not in fix_errors
+    return valid, fixed_text, tuple(combined_errors), True, actions
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -1213,6 +1241,7 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
             xml_text=xml_text, message="Не удалось проверить структуру книги по XSD.",
         )
 
+    empty_content = "empty_content" in errors
     if valid:
         try:
             _atomic_write_bytes(target, xml_text.encode("utf-8"))
@@ -1220,11 +1249,13 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
             return Fb2SaveResult(
                 ok=False, valid=True, path=None, target_path=target, errors=(str(exc),),
                 fixed=fixed, xml_text=xml_text, actions=actions,
+                empty_content=empty_content,
                 message="Не удалось записать файл книги.",
             )
         return Fb2SaveResult(
             ok=True, valid=True, path=target, target_path=target, fixed=fixed,
-            xml_text=xml_text, actions=actions, message=f"Сохранено в {target.name}",
+            xml_text=xml_text, actions=actions, empty_content=empty_content,
+            message=f"Сохранено в {target.name}",
         )
 
     invalid_path = _unique_invalid_path(target)
@@ -1246,12 +1277,13 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
     except OSError as exc:
         return Fb2SaveResult(
             ok=False, valid=False, path=None, target_path=target, errors=errors + (str(exc),),
-            fixed=fixed, xml_text=xml_text, actions=actions,
+            fixed=fixed, xml_text=xml_text, actions=actions, empty_content=empty_content,
             message="Документ не прошёл проверку структуры, а черновик не удалось сохранить.",
         )
     return Fb2SaveResult(
         ok=False, valid=False, path=invalid_path, target_path=target, report_path=report_path,
         errors=errors, fixed=fixed, xml_text=xml_text, actions=actions,
+        empty_content=empty_content,
         message=(
             "Автоматически исправить структуру книги не удалось. Исходный файл не перезаписан; "
             f"черновик и подробный отчёт сохранены рядом: {invalid_path.name}."

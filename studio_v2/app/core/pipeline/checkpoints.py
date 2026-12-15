@@ -24,13 +24,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import diagnostics
 from ..config import get_checkpoints_dir
+
+_log = logging.getLogger(diagnostics.LOGGER_NAME)
 
 
 CHECKPOINT_VERSION = 5
@@ -671,7 +675,8 @@ def _iter_checkpoint_payloads(checkpoint_dir: Path | None = None):
     for cp in files:
         try:
             data = json.loads(cp.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            _log.warning("Повреждённый JSON чекпоинта %s пропущен: %s", cp, exc)
             continue
         if isinstance(data, dict):
             yield cp, data
@@ -792,7 +797,8 @@ def load_resume_checkpoint(
         ):
             return None
         return data
-    except Exception:
+    except Exception as exc:
+        _log.warning("Не удалось загрузить чекпоинт для %s: %s", path, exc)
         return None
 
 
@@ -832,7 +838,16 @@ def get_proofread_checkpoint_info(
         else:
             done = 0
         has_batch_progress = done > 0 and total > 0
-        if not has_batch_progress and not completed_stages:
+        offline_edits = _normalize_edit_list(data.get("offline_edits"))
+        auto_dictionary = _normalize_string_list(
+            data.get("auto_dictionary") or data.get("book_proper_nouns")
+        )
+        snapshot_path = str(data.get("snapshot_path") or "")
+        has_edits = bool(offline_edits)
+        has_auto_dictionary = bool(auto_dictionary)
+        has_snapshot = bool(snapshot_path)
+        has_progress = has_batch_progress or bool(completed_stages)
+        if not has_progress and not has_edits and not has_auto_dictionary and not has_snapshot:
             return None
         updated_at = float(data.get("updated_at") or 0.0)
         if updated_at and time.time() - updated_at > DEFAULT_CHECKPOINT_TTL_DAYS * 24 * 3600:
@@ -865,8 +880,17 @@ def get_proofread_checkpoint_info(
         if has_batch_progress:
             text = f"Найден сохранённый прогресс ({done} из {total} порций)"
             total_out = total
-        else:
+        elif completed_stages:
             text = f"Найден сохранённый прогресс (этапов: {len(completed_stages)})"
+            total_out = 0
+        elif has_edits:
+            text = f"Найден сохранённый прогресс (правок: {len(offline_edits)})"
+            total_out = 0
+        elif has_auto_dictionary:
+            text = f"Найден сохранённый прогресс (автословарь: {len(auto_dictionary)})"
+            total_out = 0
+        else:
+            text = "Найден сохранённый прогресс (снимок документа)"
             total_out = 0
 
         return {
@@ -886,11 +910,17 @@ def get_proofread_checkpoint_info(
             "preprocess_fingerprint": str(
                 data.get("preprocess_fingerprint") or data.get("settings_fingerprint") or ""
             ),
-            "snapshot_path": str(data.get("snapshot_path") or ""),
-            "offline_edits_count": len(_normalize_edit_list(data.get("offline_edits"))),
+            "snapshot_path": snapshot_path,
+            "offline_edits_count": len(offline_edits),
+            "auto_dictionary_count": len(auto_dictionary),
+            "has_progress": has_progress,
+            "has_offline_edits": has_edits,
+            "has_auto_dictionary": has_auto_dictionary,
+            "has_snapshot": has_snapshot,
             "text": text,
         }
-    except Exception:
+    except Exception as exc:
+        _log.warning("Не удалось получить информацию о чекпоинте для %s: %s", path, exc)
         return None
 
 
@@ -950,8 +980,8 @@ def save_proofread_checkpoint(
         cp = get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir, preset_sig=eff_preset or None)
         _attach_snapshot_metadata_if_missing(cp, data)
         _write_checkpoint_payload(cp, data)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("Не удалось сохранить чекпоинт для %s: %s", path, exc)
 
 
 def update_checkpoint_progress(
@@ -1105,7 +1135,8 @@ def update_checkpoint_progress(
         _attach_snapshot_metadata_if_missing(cp, data)
         _write_checkpoint_payload(cp, data)
         return data
-    except Exception:
+    except Exception as exc:
+        _log.warning("Не удалось обновить чекпоинт для %s: %s", path, exc)
         return None
 
 
@@ -1272,7 +1303,8 @@ def save_checkpoint_snapshot(
         if update_metadata and cp.is_file():
             try:
                 payload = json.loads(cp.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                _log.warning("Повреждённый JSON чекпоинта %s при сохранении снапшота: %s", cp, exc)
                 payload = None
             if isinstance(payload, dict):
                 payload["snapshot_path"] = snap.name
@@ -1287,7 +1319,8 @@ def save_checkpoint_snapshot(
                     payload.setdefault("completed_stages", [])
                 _write_checkpoint_payload(cp, payload)
         return snap
-    except Exception:
+    except Exception as exc:
+        _log.warning("Не удалось сохранить снапшот чекпоинта для %s: %s", path, exc)
         return None
 
 
@@ -1311,7 +1344,8 @@ def load_checkpoint_snapshot(
             if cp.is_file():
                 try:
                     payload = json.loads(cp.read_text(encoding="utf-8"))
-                except Exception:
+                except Exception as exc:
+                    _log.warning("Повреждённый JSON чекпоинта %s при чтении снапшота: %s", cp, exc)
                     payload = None
                 if isinstance(payload, dict) and payload.get("snapshot_path"):
                     candidate = cp.parent / Path(str(payload["snapshot_path"])).name
@@ -1337,7 +1371,8 @@ def load_checkpoint_snapshot(
             except UnicodeDecodeError:
                 return raw.decode("utf-8", errors="replace")
         return raw
-    except Exception:
+    except Exception as exc:
+        _log.warning("Не удалось прочитать снапшот чекпоинта для %s: %s", path, exc)
         return None
 
 
@@ -1372,11 +1407,11 @@ def clear_proofread_checkpoint(
                 tmp = cp.with_name(cp.name + ".tmp")
                 if tmp.is_file():
                     tmp.unlink()
-            except OSError:
-                pass
+            except OSError as exc:
+                _log.warning("Не удалось удалить файл чекпоинта %s: %s", cp, exc)
             _remove_checkpoint_sidecars(cp)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("Не удалось очистить чекпоинт для %s: %s", path, exc)
 
 
 def cleanup_stale_checkpoints(
@@ -1398,8 +1433,8 @@ def cleanup_stale_checkpoints(
                 data = json.loads(cp.read_text(encoding="utf-8"))
                 if isinstance(data, dict) and data.get("updated_at"):
                     stamp = float(data["updated_at"])
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.warning("Повреждённый JSON чекпоинта %s при очистке: %s", cp, exc)
             if stamp < cutoff:
                 cp.unlink()
                 removed += 1

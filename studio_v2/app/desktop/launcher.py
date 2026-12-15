@@ -273,6 +273,84 @@ def _run_self_test(report_path: str | None = None) -> int:
             except Exception:
                 pass
 
+def _iter_drop_file_entries(event) -> list:
+    """Достаёт список элементов files из события drag-and-drop любого формата."""
+    if event is None:
+        return []
+    if isinstance(event, dict):
+        data_transfer = event.get("dataTransfer") or event.get("data_transfer")
+    else:
+        data_transfer = getattr(event, "dataTransfer", None) or getattr(event, "data_transfer", None)
+    files = None
+    if isinstance(data_transfer, dict):
+        files = data_transfer.get("files")
+    elif data_transfer is not None:
+        files = getattr(data_transfer, "files", None)
+    if files is None:
+        if isinstance(event, dict):
+            files = event.get("files") or event.get("paths")
+        else:
+            files = getattr(event, "files", None) or getattr(event, "paths", None)
+    if files is None:
+        return []
+    if isinstance(files, (str, bytes, os.PathLike)):
+        return [files]
+    try:
+        return list(files)
+    except TypeError:
+        return []
+
+
+def _extract_drop_paths(event) -> list[str]:
+    """Устойчиво извлекает пути файлов/папок из события drop.
+
+    Поддерживает pywebviewFullPath, path, fullPath, строки и объекты с
+    атрибутами; дубликаты отбрасываются с сохранением порядка.
+    """
+    paths: list[str] = []
+    seen: set[str] = set()
+    for entry in _iter_drop_file_entries(event):
+        raw = None
+        if isinstance(entry, (str, os.PathLike)):
+            raw = os.fspath(entry)
+        elif isinstance(entry, dict):
+            for key in ("pywebviewFullPath", "path", "fullPath", "full_path", "filePath"):
+                val = entry.get(key)
+                if isinstance(val, (str, os.PathLike)) and str(val).strip():
+                    raw = os.fspath(val)
+                    break
+        else:
+            for attr in ("pywebviewFullPath", "path", "fullPath", "full_path", "filePath"):
+                val = getattr(entry, attr, None)
+                if isinstance(val, (str, os.PathLike)) and str(val).strip():
+                    raw = os.fspath(val)
+                    break
+        if not raw:
+            continue
+        cleaned = str(raw).strip()
+        if not cleaned:
+            continue
+        key = os.path.normcase(cleaned)
+        if key in seen:
+            continue
+        seen.add(key)
+        paths.append(cleaned)
+    return paths
+
+
+def _collect_drop_issues(result: dict) -> list[dict]:
+    """Собирает issues из результата add_paths для события queue_dropped."""
+    issues: list[dict] = []
+    existing = result.get("issues")
+    if isinstance(existing, list):
+        issues.extend(it for it in existing if isinstance(it, dict))
+    for key in ("errors", "rejected_items", "skipped_items", "warnings"):
+        items = result.get(key)
+        if isinstance(items, list):
+            issues.extend(it for it in items if isinstance(it, dict))
+    return issues
+
+
 def _make_service_and_server(port: int = 0):
     """Собрать StudioService и локальный HTTP-сервер на свободном порту."""
     settings_path = get_user_settings_path(legacy_dir=ROOT_DIR)
@@ -334,6 +412,14 @@ def run_desktop() -> int:
         service._update_stop_event.set()
         service._cancel_all_lib_sync_timers(flush=True)
         service.save_settings({})
+        try:
+            for handler in logging.getLogger(diag.LOGGER_NAME).handlers:
+                try:
+                    handler.flush()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def on_closed():
         t = threading.Timer(1.2, lambda: os._exit(0))
@@ -352,28 +438,54 @@ def run_desktop() -> int:
         ota_timer.daemon = True
         ota_timer.start()
 
+        logger = logging.getLogger(diag.LOGGER_NAME)
+
         def handle_dragover(_e):
-            return
+            try:
+                return None
+            except Exception as exc:
+                logger.debug("dragover: неожиданное событие: %s", exc)
+                return None
 
         def handle_drop(event):
             try:
-                files = (event or {}).get("dataTransfer", {}).get("files", [])
-                paths = [
-                    f.get("pywebviewFullPath")
-                    for f in files
-                    if isinstance(f, dict) and f.get("pywebviewFullPath")
-                ]
-                if paths:
-                    res = service.add_paths(paths)
-                    service._push_event({"type": "queue_dropped", **res})
-            except Exception:
-                pass
+                paths = _extract_drop_paths(event)
+            except Exception as exc:
+                logger.warning("Drag-and-drop: не удалось разобрать событие: %s", exc)
+                return
+            if not paths:
+                logger.warning("Drag-and-drop: в событии не найдено путей файлов")
+                return
+            try:
+                res = service.add_paths(paths, source="drop")
+            except Exception as exc:
+                logger.exception("Drag-and-drop: ошибка импорта путей: %s", exc)
+                return
+            if not isinstance(res, dict):
+                logger.warning("Drag-and-drop: add_paths вернул неожиданный результат: %r", type(res))
+                return
+            added = int(res.get("added") or 0)
+            if not res.get("ok"):
+                logger.warning(
+                    "Drag-and-drop: импорт завершился с ошибкой: %s",
+                    res.get("message") or res.get("error") or res.get("summary"),
+                )
+            if added > 0:
+                # state.add_paths уже опубликовал queue_dropped — не дублируем.
+                return
+            payload = dict(res)
+            payload["type"] = "queue_dropped"
+            payload["issues"] = _collect_drop_issues(res)
+            try:
+                service._push_event(payload)
+            except Exception as exc:
+                logger.warning("Drag-and-drop: не удалось опубликовать queue_dropped: %s", exc)
 
         try:
             win.dom.document.events.dragover += DOMEventHandler(handle_dragover, True, False)
             win.dom.document.events.drop += DOMEventHandler(handle_drop, True, True)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Drag-and-drop: не удалось подключить обработчики: %s", exc)
 
     def on_shown():
         apply_light_window_style(window)

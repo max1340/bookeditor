@@ -14,18 +14,29 @@ function httpMode() {
   return window.location.protocol === "http:" || window.location.protocol === "https:";
 }
 
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 30000;
+const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const POLL_REQUEST_TIMEOUT_MS = 5000;
 const POLL_INTERVAL_MS = 300;
 const POLL_MAX_RUNTIME_MS = 5 * 60 * 1000;
 const SSE_RECONNECT_DELAY_MS = 5000;
 
+function httpErrorMessage(status) {
+  if (status === 400) return "Некорректный запрос";
+  if (status === 413) return "Файл слишком большой";
+  if (status === 404) return "Ресурс не найден";
+  if (status >= 500) return "Ошибка локального сервера";
+  return `Ошибка запроса (${status})`;
+}
+
 async function requestJson(url, body, timeoutMs) {
   const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REQUEST_TIMEOUT_MS;
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   let timer = null;
+  let timedOut = false;
   if (controller) {
     timer = setTimeout(() => {
+      timedOut = true;
       try { controller.abort(); } catch (_e) { /* уже прервано */ }
     }, timeout);
   }
@@ -36,10 +47,20 @@ async function requestJson(url, body, timeoutMs) {
       body: body === undefined ? undefined : JSON.stringify(body || {}),
       signal: controller ? controller.signal : undefined,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok && data.ok === undefined) data.ok = false;
+    let data = await res.json().catch(() => null);
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      data = {};
+    }
+    if (!res.ok) {
+      if (data.ok === undefined) data.ok = false;
+      if (!data.message) data.message = httpErrorMessage(res.status);
+      if (data.status === undefined) data.status = res.status;
+    }
     return data;
   } catch (_e) {
+    if (timedOut) {
+      return { ok: false, message: "Превышено время ожидания ответа сервера", timeout: true };
+    }
     return { ok: false, message: "Локальный сервер недоступен" };
   } finally {
     if (timer) clearTimeout(timer);
@@ -178,28 +199,84 @@ function uploadViaInput(folder) {
     }
     document.body.appendChild(input);
     let settled = false;
+    let focusTimer = null;
+    let focusHandler = null;
+    let cancelTimer = null;
+    const cleanup = () => {
+      if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
+      if (cancelTimer) { clearTimeout(cancelTimer); cancelTimer = null; }
+      if (focusHandler) {
+        window.removeEventListener("focus", focusHandler);
+        focusHandler = null;
+      }
+      input.remove();
+    };
     const finish = (value) => {
       if (settled) return;
       settled = true;
-      input.remove();
+      cleanup();
       resolve(value);
     };
-    input.addEventListener("cancel", () => finish({ ok: true, cancelled: true, added: 0 }));
+    const cancelledResult = () => ({ ok: true, cancelled: true, added: 0, source: "upload" });
+    input.addEventListener("cancel", () => finish(cancelledResult()));
     input.addEventListener("change", async () => {
       const files = Array.from(input.files || []);
       if (!files.length) {
-        finish({ ok: true, cancelled: true, added: 0 });
+        finish(cancelledResult());
         return;
       }
       const form = new FormData();
       for (const file of files) form.append("files", file);
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      let timedOut = false;
+      if (controller) {
+        cancelTimer = setTimeout(() => {
+          timedOut = true;
+          try { controller.abort(); } catch (_e) { /* уже прервано */ }
+        }, UPLOAD_TIMEOUT_MS);
+      }
       try {
-        const res = await fetch("/api/books/upload", { method: "POST", body: form });
-        finish(await res.json().catch(() => ({ ok: false, message: "Ошибка загрузки файла" })));
+        const res = await fetch("/api/books/upload", {
+          method: "POST",
+          body: form,
+          signal: controller ? controller.signal : undefined,
+        });
+        let data = await res.json().catch(() => null);
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          data = {};
+        }
+        if (!res.ok) {
+          if (data.ok === undefined) data.ok = false;
+          if (!data.message) data.message = httpErrorMessage(res.status);
+          if (data.status === undefined) data.status = res.status;
+        }
+        if (Array.isArray(data.upload_issues) && !Array.isArray(data.issues)) {
+          data.issues = data.upload_issues;
+        }
+        if (data.source === undefined) data.source = "upload";
+        finish(data);
       } catch (_e) {
-        finish({ ok: false, message: "Локальный сервер недоступен" });
+        if (timedOut) {
+          finish({ ok: false, message: "Превышено время ожидания загрузки файлов", timeout: true, source: "upload" });
+        } else {
+          finish({ ok: false, message: "Локальный сервер недоступен", source: "upload" });
+        }
+      } finally {
+        if (cancelTimer) { clearTimeout(cancelTimer); cancelTimer = null; }
       }
     });
+    // Fallback для старых браузеров без события cancel: после возврата фокуса
+    // в окно, если change так и не пришёл, считаем диалог отменённым.
+    focusHandler = () => {
+      if (settled) return;
+      if (focusTimer) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        if (settled) return;
+        const files = input.files ? Array.from(input.files) : [];
+        if (!files.length) finish(cancelledResult());
+      }, 500);
+    };
+    window.addEventListener("focus", focusHandler);
     input.click();
   });
 }
@@ -229,14 +306,14 @@ const httpFacade = {
   preflight_check: (options) => post("/api/processing/preflight", { options: options || {} }),
   start_processing: (options, force_lxml) => post("/api/processing/start", { options: options || {}, force_lxml: Boolean(force_lxml) }),
   stop_processing: () => post("/api/processing/stop", {}),
-  add_paths: (paths) => post("/api/books/add-paths", { paths: paths || [] }),
+  add_paths: (paths, source) => post("/api/books/add-paths", { paths: paths || [], source: source || "drop" }),
   pick_files: async () => {
-    const res = await post("/api/books/pick-files", {});
+    const res = await post("/api/books/pick-files", { source: "picker" });
     if (res && res.ok === false && res.cancelled && !nativeApi()) return uploadViaInput(false);
     return res;
   },
   pick_folder: async () => {
-    const res = await post("/api/books/pick-folder", {});
+    const res = await post("/api/books/pick-folder", { source: "folder" });
     if (res && res.ok === false && res.cancelled && !nativeApi()) return uploadViaInput(true);
     return res;
   },

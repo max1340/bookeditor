@@ -6,6 +6,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -15,6 +16,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+from .diagnostics import LOGGER_NAME
 
 _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -177,6 +180,63 @@ def make_entry_id(path: Path) -> str:
     return "lib_" + hashlib.sha1(key_src.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
+def _source_hash(source_path: Path | str) -> str:
+    """Короткий стабильный хэш канонического пути источника для разрешения коллизий."""
+    try:
+        key = str(Path(source_path).resolve()).lower()
+    except OSError:
+        key = str(source_path).lower()
+    return hashlib.sha1(key.encode("utf-8", errors="ignore")).hexdigest()[:8]
+
+
+def _split_source_name(name: str) -> tuple[str, str]:
+    """Делит имя исходника на (stem, ext), корректно обрабатывая .fb2.zip."""
+    if name.lower().endswith(".fb2.zip"):
+        return name[:-8], name[-8:]
+    p = Path(name)
+    return p.stem, p.suffix
+
+
+def _files_equal(a: Path, b: Path) -> bool:
+    """Сравнивает содержимое двух файлов без загрузки целиком в память."""
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        with a.open("rb") as fa, b.open("rb") as fb:
+            while True:
+                ca = fa.read(65536)
+                cb = fb.read(65536)
+                if ca != cb:
+                    return False
+                if not ca:
+                    return True
+    except OSError:
+        return False
+
+
+def _book_dir_matches_source(book_dir: Path, src: Path) -> bool:
+    """Проверяет, что существующая папка книги уже принадлежит этому источнику.
+
+    Если в backup/ есть файл с тем же именем, что и исходник, считаем папку
+    «своей» (повторный прогон той же книги). Если backup/ нет, но папка книги
+    не пуста — тоже считаем «своей» (повторный прогон без бэкапа). Пустая
+    папка или backup/ с другим именем означают коллизию с другой книгой.
+    """
+    backup_dir = book_dir / "backup"
+    if backup_dir.is_dir():
+        try:
+            for child in backup_dir.iterdir():
+                if child.is_file() and child.name == src.name:
+                    return True
+        except OSError:
+            pass
+        return False
+    try:
+        return any(book_dir.iterdir())
+    except OSError:
+        return False
+
+
 def resolve_library_book_paths(
     library_root: Path | str,
     *,
@@ -184,20 +244,33 @@ def resolve_library_book_paths(
     title: str,
     source_path: Path | str,
 ) -> tuple[Path, Path, Path]:
-    """Строит пути (book_dir, output_path, backup_path) в общей библиотеке с разбиением по авторам."""
+    """Строит пути (book_dir, output_path, backup_path) в общей библиотеке с разбиением по авторам.
+
+    Если базовая папка ``<автор>/<название>`` уже занята другой книгой, к имени
+    папки добавляется короткий хэш пути источника, чтобы книги не перезаписывали
+    друг друга. Пути существующих книг при этом не меняются.
+    """
     root = Path(library_root)
     src = Path(source_path)
     raw_stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
     author_dir = sanitize_fs_name(author, fallback="Без автора")
     title_dir = sanitize_fs_name(title, fallback=sanitize_fs_name(raw_stem, fallback="Без названия"))
     book_dir = root / author_dir / title_dir
+    if book_dir.exists() and not _book_dir_matches_source(book_dir, src):
+        title_dir = f"{title_dir}_{_source_hash(src)}"
+        book_dir = root / author_dir / title_dir
     output_path = book_dir / f"{title_dir}_fixed.fb2"
     backup_path = book_dir / "backup" / src.name
     return book_dir, output_path, backup_path
 
 
 def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Path | None:
-    """Однократно копирует исходный файл в backup/, не перезаписывая уже существующий эталон."""
+    """Однократно копирует исходный файл в backup/, не перезаписывая уже существующий эталон.
+
+    Если в ``backup/`` уже лежит файл с тем же именем, но другим содержимым
+    (одинаковые имена исходников из разных папок), создаётся отдельная копия
+    с суффиксом хэша пути источника.
+    """
     src = Path(source_path)
     bak = Path(backup_path)
     if not src.is_file():
@@ -208,8 +281,27 @@ def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Pa
     except OSError:
         pass
     bak.parent.mkdir(parents=True, exist_ok=True)
-    if not bak.exists():
-        shutil.copy2(src, bak)
+    if bak.exists():
+        if _files_equal(src, bak):
+            return bak
+        stem, ext = _split_source_name(bak.name)
+        src_hash = _source_hash(src)
+        alt = bak.with_name(f"{stem}_{src_hash}{ext}")
+        if alt.exists():
+            if _files_equal(src, alt):
+                return alt
+            counter = 2
+            while True:
+                candidate = bak.with_name(f"{stem}_{src_hash}_{counter}{ext}")
+                if not candidate.exists():
+                    alt = candidate
+                    break
+                if _files_equal(src, candidate):
+                    return candidate
+                counter += 1
+        shutil.copy2(src, alt)
+        return alt if alt.is_file() else None
+    shutil.copy2(src, bak)
     return bak if bak.is_file() else None
 
 
@@ -222,25 +314,45 @@ class LibraryStore:
         self.sessions_dir = self.data_dir / "sessions"
         self._lock = threading.RLock()
 
+    def _quarantine_corrupt_index(self, exc: Exception) -> None:
+        """Сохраняет копию повреждённого library.json и пишет предупреждение в журнал."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        target = self.index_path.with_name(f"library.corrupt-{stamp}.json")
+        try:
+            shutil.copy2(self.index_path, target)
+        except Exception:
+            target = None
+        try:
+            logging.getLogger(LOGGER_NAME).warning(
+                "Повреждён индекс библиотеки %s: %s. Копия: %s",
+                self.index_path,
+                exc,
+                target.name if target is not None else "(не сохранена)",
+            )
+        except Exception:
+            pass
+
     def _read_index_unlocked(self) -> list[dict]:
         if not self.index_path.is_file():
             return []
         try:
             raw = json.loads(self.index_path.read_text(encoding="utf-8"))
-            if isinstance(raw, list):
-                return [
-                    _normalize_entry_timestamps(x)
-                    for x in raw
-                    if isinstance(x, dict) and x.get("id")
-                ]
-            if isinstance(raw, dict) and isinstance(raw.get("entries"), list):
-                return [
-                    _normalize_entry_timestamps(x)
-                    for x in raw["entries"]
-                    if isinstance(x, dict) and x.get("id")
-                ]
-        except Exception:
-            pass
+        except Exception as exc:
+            self._quarantine_corrupt_index(exc)
+            return []
+        if isinstance(raw, list):
+            return [
+                _normalize_entry_timestamps(x)
+                for x in raw
+                if isinstance(x, dict) and x.get("id")
+            ]
+        if isinstance(raw, dict) and isinstance(raw.get("entries"), list):
+            return [
+                _normalize_entry_timestamps(x)
+                for x in raw["entries"]
+                if isinstance(x, dict) and x.get("id")
+            ]
+        self._quarantine_corrupt_index(ValueError("неожиданная структура library.json"))
         return []
 
     def _write_index_unlocked(self, entries: list[dict]) -> None:

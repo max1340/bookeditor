@@ -8,11 +8,33 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+def _normalize_dialog_result(res) -> list[str] | None:
+    """Приводит ответ create_file_dialog к list[str] | None.
+
+    pywebview может вернуть строку, кортеж/список путей или None.
+    Строку нельзя итерировать посимвольно, поэтому оборачиваем в список.
+    Пустые элементы отбрасываются; пустой результат трактуется как отмена.
+    """
+    if res is None:
+        return None
+    if isinstance(res, str):
+        items = [res]
+    elif isinstance(res, (list, tuple)):
+        items = list(res)
+    else:
+        items = [res]
+    paths = [str(item) for item in items if item is not None and str(item).strip()]
+    return paths or None
 
 
 class NativeBridge:
@@ -22,40 +44,62 @@ class NativeBridge:
         self.window = window
 
     # -- диалоги ------------------------------------------------------------
+    def _create_file_dialog(self, *args, **kwargs) -> list[str] | None:
+        """Безопасный вызов create_file_dialog с нормализацией результата."""
+        if self.window is None:
+            return None
+        try:
+            import webview
+
+            res = self.window.create_file_dialog(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - диалог ОС может упасть по-разному
+            logger.warning("Нативный диалог выбора не выполнен: %s", exc)
+            return None
+        return _normalize_dialog_result(res)
+
     def pick_files(self) -> list[str] | None:
         if self.window is None:
             return None
-        import webview
+        try:
+            import webview
 
-        from app.core.formats.fb2 import ALL_EXTS
+            from app.core.formats.fb2 import ALL_EXTS
 
-        exts = ";".join(f"*{e}" for e in sorted(ALL_EXTS))
-        res = self.window.create_file_dialog(
-            webview.FileDialog.OPEN,
-            allow_multiple=True,
-            file_types=(
-                f"Все книги ({exts})",
-                "FictionBook (*.fb2;*.zip)",
-                "Все файлы (*.*)",
-            ),
-        )
-        return list(res) if res else None
+            exts = ";".join(f"*{e}" for e in sorted(ALL_EXTS))
+            return self._create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=True,
+                file_types=(
+                    f"Все книги ({exts})",
+                    "FictionBook (*.fb2;*.zip)",
+                    "Все файлы (*.*)",
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Не удалось подготовить диалог выбора файлов: %s", exc)
+            return None
 
     def pick_folder(self) -> list[str] | None:
         if self.window is None:
             return None
-        import webview
+        try:
+            import webview
 
-        res = self.window.create_file_dialog(webview.FileDialog.FOLDER)
-        return list(res) if res else None
+            return self._create_file_dialog(webview.FileDialog.FOLDER)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Не удалось подготовить диалог выбора папки: %s", exc)
+            return None
 
     def pick_library_dir(self) -> list[str] | None:
         if self.window is None:
             return None
-        import webview
+        try:
+            import webview
 
-        res = self.window.create_file_dialog(webview.FileDialog.FOLDER)
-        return list(res) if res else None
+            return self._create_file_dialog(webview.FileDialog.FOLDER)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Не удалось подготовить диалог выбора папки библиотеки: %s", exc)
+            return None
 
     # -- буфер обмена ---------------------------------------------------------
     def read_clipboard_text(self) -> dict:

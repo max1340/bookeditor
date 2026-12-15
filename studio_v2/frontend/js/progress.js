@@ -7,7 +7,7 @@ import { api } from "./api.js";
 import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
 import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
-import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderLibraryShelf, renderRunningReturnPill, showAlert, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
 export function tickRunClock() {
   if (!state.running) return;
@@ -1249,17 +1249,40 @@ export async function pollEvents() {
       continue;
     }
     if (ev.type === "queue_dropped") {
+      const summary = showImportReport(ev) || { added: 0, skipped: 0, rejected: 0, errors: 0, warnings: 0, issues: [] };
+      const added = Number(ev.added != null ? ev.added : summary.added) || 0;
+      const issues = Array.isArray(summary.issues) ? summary.issues : [];
+      if (ev.ok === false) {
+        showToast(ev.message || "Не удалось добавить книги", "warn");
+        continue;
+      }
       state.libraryOpen = false;
       state.lastRunResult = null;
       state.workspaceForceReview = false;
-      state.queue = ev.queue || state.queue;
+      if (Array.isArray(ev.queue) && ev.queue.length) {
+        state.queue = ev.queue;
+      } else if (!Array.isArray(state.queue)) {
+        state.queue = [];
+      }
       state.activeId = ev.active_id || state.activeId;
       needQueueRender = true;
       if (ev.preview && ev.preview.ok) {
         applyPreviewPayload(ev.preview);
         syncResumePreviewDisplay(ev.preview, ev.active_id || ev.preview.id);
       } else clearPreview(false);
-      showToast(`Добавлено книг: ${ev.added}`, "ok");
+      if (added > 0) {
+        if (issues.length) {
+          const skippedTotal = (Number(summary.skipped) || 0) + (Number(summary.rejected) || 0);
+          const missed = skippedTotal > 0 ? skippedTotal : issues.length;
+          showToast(`Добавлено: ${added}, пропущено: ${missed}`, "warn");
+        } else {
+          showToast(`Добавлено книг: ${added}`, "ok");
+        }
+      } else if (issues.length) {
+        showToast(`Книги не добавлены: ${issues.length} пропущено`, "warn");
+      } else {
+        showToast("Поддерживаемых книг не найдено", "info");
+      }
     } else if (ev.type === "run_start") {
       cancelScheduledRenders();
       const runQueue = Array.isArray(ev.queue) ? ev.queue : state.queue;

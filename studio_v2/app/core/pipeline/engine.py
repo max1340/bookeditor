@@ -60,6 +60,7 @@ from ..formats.fb2 import (
     _STRUCTURAL_HEADING_RE,
     _TOKEN_RE,
     _TYPOGRAPHY_SKIP_ANCESTORS,
+    _epub_to_fb2_v2,
     _is_protected_paragraph,
     _local_name,
     build_book_compare_html,
@@ -4423,6 +4424,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "name": path.name,
             "status": "running",
             "error": None,
+            "error_stage": None,
             "encoding_in": source_enc,
             "paragraphs_fixed": 0,
             "headings_found": 0,
@@ -4436,6 +4438,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "invalid_path": None,
             "xsd_report_path": None,
             "xsd_errors": [],
+            "xsd_actions": [],
+            "import_warnings": [],
             "xsd_valid": False,
             "xsd_fixed": False,
             "book_dir": None,
@@ -4910,11 +4914,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stats["xsd_valid"] = bool(save_result.valid)
             stats["xsd_fixed"] = bool(save_result.fixed)
             stats["xsd_errors"] = list(save_result.errors)
+            stats["xsd_actions"] = list(getattr(save_result, "actions", []) or [])
             if save_result.ok:
                 stats["fixed_path"] = str(save_result.path or out_path)
                 stats["invalid_path"] = None
                 stats["xsd_report_path"] = None
-                clear_proofread_checkpoint(path, checkpoint_dir=checkpoint_dir)
+                clear_proofread_checkpoint(
+                    path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
+                )
                 self._emit_event({"type": "stage", "stage_id": "save", "state": "done"})
                 self._progress(1.0)
                 stats["status"] = "done"
@@ -5055,14 +5062,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 )
             except Exception:
                 resume_ckpt = None
-            if resume_ckpt is None:
-                try:
-                    if has_proofread_checkpoint(path, checkpoint_dir):
-                        clear_proofread_checkpoint(path, checkpoint_dir)
-                except Exception:
-                    pass
-                self._purge_source_checkpoints(path, checkpoint_dir)
-            else:
+            if resume_ckpt is not None:
                 try:
                     ckpt_stages = [
                         str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)
@@ -5087,6 +5087,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     restored_tree = None
                     restored_enc = ""
 
+        import_warnings: list[str] = []
         if restored_tree is not None:
             tree, source_enc = restored_tree, restored_enc
         elif suffix in FB2_EXTS:
@@ -5100,7 +5101,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "name": path.name,
                     "status": "error",
                     "error": f"{type(e).__name__}: {e}",
+                    "error_stage": "load",
                     "encoding_in": "",
+                    "converted_from": None,
                     "paragraphs_fixed": 0,
                     "headings_found": 0,
                     "ocr_merged": 0,
@@ -5111,22 +5114,71 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "text_corrected": 0,
                     "fixed_path": None,
                     "backup_path": None,
-                    "converted_from": None,
+                    "invalid_path": None,
+                    "xsd_report_path": None,
                     "tree": [],
                     "preview_lines": [],
                     "original_xml": "",
                     "result_xml": "",
                     "used_ai": False,
                     "ai_model_used": "",
+                    "import_warnings": [],
+                    "xsd_valid": False,
+                    "xsd_fixed": False,
+                    "xsd_errors": [],
+                    "xsd_actions": [],
                 }
         else:
-            raw = path.read_bytes()
-            fb2_text = convert_to_fb2_v2(raw, path.name)
-            parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
-            root = etree.parse(core.io.BytesIO(fb2_text.encode("utf-8")), parser).getroot()
-            if root is None:
-                raise ValueError(f"Не удалось сконвертировать {path.name} в FB2")
-            tree, source_enc = root.getroottree(), "(импорт)"
+            try:
+                raw = path.read_bytes()
+                if suffix == ".epub":
+                    fb2_text = _epub_to_fb2_v2(
+                        raw,
+                        fallback_title=path.stem,
+                        warnings=import_warnings,
+                    )
+                else:
+                    fb2_text = convert_to_fb2_v2(raw, path.name)
+                parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
+                root = etree.parse(core.io.BytesIO(fb2_text.encode("utf-8")), parser).getroot()
+                if root is None:
+                    raise ValueError(f"Не удалось сконвертировать {path.name} в FB2")
+                tree, source_enc = root.getroottree(), "(импорт)"
+            except core.StopRequested:
+                raise
+            except Exception as e:
+                return {
+                    "path": str(path),
+                    "name": path.name,
+                    "status": "error",
+                    "error": f"{type(e).__name__}: {e}",
+                    "error_stage": "convert",
+                    "encoding_in": "",
+                    "converted_from": suffix,
+                    "paragraphs_fixed": 0,
+                    "headings_found": 0,
+                    "ocr_merged": 0,
+                    "broken_links_removed": 0,
+                    "empty_removed": 0,
+                    "metadata_restored": 0,
+                    "typography_fixed": 0,
+                    "text_corrected": 0,
+                    "fixed_path": None,
+                    "backup_path": None,
+                    "invalid_path": None,
+                    "xsd_report_path": None,
+                    "tree": [],
+                    "preview_lines": [],
+                    "original_xml": "",
+                    "result_xml": "",
+                    "used_ai": False,
+                    "ai_model_used": "",
+                    "import_warnings": list(import_warnings),
+                    "xsd_valid": False,
+                    "xsd_fixed": False,
+                    "xsd_errors": [],
+                    "xsd_actions": [],
+                }
 
         resume_skip_stages = (
             [str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)]
@@ -5179,4 +5231,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         )
         if suffix not in FB2_EXTS:
             stats["converted_from"] = suffix
+            stats["import_warnings"] = list(import_warnings)
+        else:
+            stats.setdefault("converted_from", None)
+            stats.setdefault("import_warnings", [])
         return stats
