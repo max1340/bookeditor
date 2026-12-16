@@ -351,6 +351,86 @@ def _collect_drop_issues(result: dict) -> list[dict]:
     return issues
 
 
+def _make_drop_handler(service, logger=None):
+    """Создаёт обработчик события drop для WebView2 DOM."""
+    log = logger or logging.getLogger(diag.LOGGER_NAME)
+
+    def handle_drop(event):
+        try:
+            paths = _extract_drop_paths(event)
+        except Exception as exc:
+            log.warning("Drag-and-drop: не удалось разобрать событие: %s", exc)
+            return
+        if not paths:
+            log.warning("Drag-and-drop: в событии не найдено путей файлов")
+            return
+        try:
+            res = service.add_paths(paths, source="drop")
+        except Exception as exc:
+            log.exception("Drag-and-drop: ошибка импорта путей: %s", exc)
+            return
+        if not isinstance(res, dict):
+            log.warning("Drag-and-drop: add_paths вернул неожиданный результат: %r", type(res))
+            return
+        added = int(res.get("added") or 0)
+        if not res.get("ok"):
+            log.warning(
+                "Drag-and-drop: импорт завершился с ошибкой: %s",
+                res.get("message") or res.get("error") or res.get("summary"),
+            )
+        if added > 0:
+            # state.add_paths уже опубликовал queue_dropped — не дублируем.
+            return
+        payload = dict(res)
+        payload["type"] = "queue_dropped"
+        payload["issues"] = _collect_drop_issues(res)
+        try:
+            service._push_event(payload)
+        except Exception as exc:
+            log.warning("Drag-and-drop: не удалось опубликовать queue_dropped: %s", exc)
+
+    return handle_drop
+
+
+def _bind_document_drop(win, service, logger=None) -> bool:
+    """Подключает обработчик drop к текущему document после DOM.__on_loaded."""
+    log = logger or logging.getLogger(diag.LOGGER_NAME)
+    try:
+        from webview.dom import DOMEventHandler
+
+        doc = win.dom.document
+        if getattr(doc, "_fb2_drop_bound", False):
+            return True
+        handle_drop = _make_drop_handler(service, logger=log)
+        doc.events.drop += DOMEventHandler(handle_drop, True, True)
+        doc._fb2_drop_bound = True
+        return True
+    except Exception as exc:
+        log.warning("Drag-and-drop: не удалось подключить обработчики: %s", exc)
+        return False
+
+
+def _register_loaded_drop_handler(win, service, logger=None) -> None:
+    """Регистрирует привязку drop на win.events.loaded после DOM.__on_loaded.
+
+    Важно: DOM.__init__ подписывается на win.events.loaded и при загрузке
+    страницы очищает win.dom._elements = {}. Если привязывать drop до loaded
+    (в потоке webview.start), DOM.__on_loaded сотрёт 'document' из _elements,
+    и pywebviewEventHandler молча проигнорирует событие drop.
+    """
+    log = logger or logging.getLogger(diag.LOGGER_NAME)
+
+    def _on_dom_loaded():
+        _bind_document_drop(win, service, logger=log)
+
+    win.events.loaded += _on_dom_loaded
+    try:
+        if win.events.loaded.is_set():
+            _bind_document_drop(win, service, logger=log)
+    except Exception:
+        pass
+
+
 def _make_service_and_server(port: int = 0):
     """Собрать StudioService и локальный HTTP-сервер на свободном порту."""
     settings_path = get_user_settings_path(legacy_dir=ROOT_DIR)
@@ -382,7 +462,6 @@ def _attach_update_shutdown(service, server) -> None:
 def run_desktop() -> int:
     """Главное окно Studio v2: локальный HTTP-сервер + окно WebView2."""
     import webview
-    from webview.dom import DOMEventHandler
 
     try:
         diag.setup_file_logging()
@@ -402,10 +481,12 @@ def run_desktop() -> int:
         width=1360,
         height=860,
         min_size=(1040, 680),
+        maximized=True,
         background_color="#F8F8F9",
         text_select=True,
     )
     service.attach_native_bridge(NativeBridge(window))
+    _register_loaded_drop_handler(window, service, logger=logging.getLogger(diag.LOGGER_NAME))
 
     def on_closing():
         service._stop_event.set()
@@ -441,55 +522,6 @@ def run_desktop() -> int:
         ota_timer = threading.Timer(4.0, _bg_ota_check)
         ota_timer.daemon = True
         ota_timer.start()
-
-        logger = logging.getLogger(diag.LOGGER_NAME)
-
-        def handle_dragover(_e):
-            try:
-                return None
-            except Exception as exc:
-                logger.debug("dragover: неожиданное событие: %s", exc)
-                return None
-
-        def handle_drop(event):
-            try:
-                paths = _extract_drop_paths(event)
-            except Exception as exc:
-                logger.warning("Drag-and-drop: не удалось разобрать событие: %s", exc)
-                return
-            if not paths:
-                logger.warning("Drag-and-drop: в событии не найдено путей файлов")
-                return
-            try:
-                res = service.add_paths(paths, source="drop")
-            except Exception as exc:
-                logger.exception("Drag-and-drop: ошибка импорта путей: %s", exc)
-                return
-            if not isinstance(res, dict):
-                logger.warning("Drag-and-drop: add_paths вернул неожиданный результат: %r", type(res))
-                return
-            added = int(res.get("added") or 0)
-            if not res.get("ok"):
-                logger.warning(
-                    "Drag-and-drop: импорт завершился с ошибкой: %s",
-                    res.get("message") or res.get("error") or res.get("summary"),
-                )
-            if added > 0:
-                # state.add_paths уже опубликовал queue_dropped — не дублируем.
-                return
-            payload = dict(res)
-            payload["type"] = "queue_dropped"
-            payload["issues"] = _collect_drop_issues(res)
-            try:
-                service._push_event(payload)
-            except Exception as exc:
-                logger.warning("Drag-and-drop: не удалось опубликовать queue_dropped: %s", exc)
-
-        try:
-            win.dom.document.events.dragover += DOMEventHandler(handle_dragover, True, False)
-            win.dom.document.events.drop += DOMEventHandler(handle_drop, True, True)
-        except Exception as exc:
-            logger.warning("Drag-and-drop: не удалось подключить обработчики: %s", exc)
 
     def on_shown():
         apply_light_window_style(window)
