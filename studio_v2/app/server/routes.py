@@ -401,6 +401,33 @@ def _lib_remove(service, p, body, q):
     return service.remove_library_entry(p["entry_id"])
 
 
+@route("POST", r"/api/library/authors/overview")
+def _authors_overview(service, p, body, q):
+    return service.get_author_overview()
+
+
+@route("POST", r"/api/library/authors/merge")
+def _authors_merge(service, p, body, q):
+    b = _body_dict(body)
+    return service.merge_authors(b.get("sources"), b.get("into", ""))
+
+
+@route("POST", r"/api/library/authors/unmerge")
+def _authors_unmerge(service, p, body, q):
+    return service.unmerge_author(_body_dict(body).get("name", ""))
+
+
+@route("POST", r"/api/library/authors/dismiss")
+def _authors_dismiss(service, p, body, q):
+    b = _body_dict(body)
+    return service.dismiss_author_suggestion(b.get("a", ""), b.get("b", ""))
+
+
+@route("POST", r"/api/library/authors/ai-check")
+def _authors_ai_check(service, p, body, q):
+    return service.start_author_ai_check()
+
+
 @route("POST", r"/api/processing/cost-estimate")
 def _cost_estimate(service, p, body, q):
     b = _body_dict(body)

@@ -25,6 +25,7 @@ studio_v2/
 │   │   ├── config.py          # APP_VERSION, SettingsStoreV2, пути %APPDATA%
 │   │   ├── diagnostics.py     # Лог с ротацией, маскирование секретов
 │   │   ├── library.py         # LibraryStore, папки библиотеки, бэкапы, patch_entry
+│   │   ├── author_merge.py    # Один автор под разными именами: ключи, подсказки, author_aliases.json (только показ на полке), разбор и проверка ответа ИИ о дублях
 │   │   ├── usage_ledger.py    # Журнал расходов на ИИ (usage_ledger.jsonl), агрегация для «Расходов»
 │   │   ├── metadata_fix.py    # Очистка названий, проверка ответов ИИ, предложения, запись об исправлении
 │   │   ├── formats/
@@ -57,7 +58,8 @@ studio_v2/
 │   ├── js/              # main.js, api.js (HTTP/SSE+fallback), state.js,
 │   │                    # utils.js, progress.js, review.js, settings.js, updater.js,
 │   │                    # usage.js (окно «Расходы»), metafix.js («Исправить названия»),
-│   │                    # metareview.js (окно «Данные книги» только по кнопке «Сохранить»)
+│   │                    # metareview.js (окно «Данные книги» только по кнопке «Сохранить»),
+│   │                    # authors.js (окно «Авторы»: объединение имён одного автора)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
 ├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)

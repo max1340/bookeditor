@@ -13,6 +13,7 @@ import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal
 import { initUpdateUi } from "./updater.js";
 import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, revertMetaFix } from "./metafix.js";
+import { closeAuthorsModal, initAuthorsUi, syncAuthorsButton } from "./authors.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview } from "./metareview.js";
 
 function debounce(fn, wait) {
@@ -37,12 +38,23 @@ function debounce(fn, wait) {
 const scheduleEditSearchRender = debounce(renderEditsFeed, 150);
 const scheduleLibSearchRender = debounce(renderLibraryShelf, 150);
 
+// Одна строка под переключателем сценария: меняется вместе с выбором.
+const PRESET_DESCRIPTIONS = {
+  fast: "Символы, тире, кавычки и спорные места с ИИ",
+  full: "Вся книга целиком, главы, OCR и двойная проверка",
+  typo: "Только типографика: офлайн, без ключа и нейросети",
+  custom: "Свой набор задач — настроен в «Параметрах»",
+};
+
 export function applyPreset(presetId, syncCheckboxes = true) {
   const clean = (presetId === "full" || presetId === "typo" || presetId === "custom") ? presetId : "fast";
   state.preset = clean;
   document.querySelectorAll("[data-preset]").forEach((btn) => {
-    btn.classList.toggle("is-active", btn.dataset.preset === clean);
+    const active = btn.dataset.preset === clean;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
   });
+  if ($("preset-desc")) $("preset-desc").textContent = PRESET_DESCRIPTIONS[clean];
   if ($("preset-custom-badge")) {
     $("preset-custom-badge").classList.toggle("hidden", clean !== "custom");
   }
@@ -72,6 +84,7 @@ export function applyPreset(presetId, syncCheckboxes = true) {
     $("chk-ai-proofread").checked = true;
     setProofreadMode("smart", false);
   }
+  syncTaskControlsUI();
   renderHeaderAiStatus();
   syncIdleStepper();
   if (api()) {
@@ -144,6 +157,7 @@ export async function refreshLibraryQuiet() {
     const res = await api().get_library();
     if (res && res.ok && Array.isArray(res.library)) {
       state.library = res.library;
+      state.authorSuggestions = Number(res.author_suggestions || 0);
       if (res.library_dir && state.settings) {
         state.settings.library_dir = res.library_dir;
         updateLibraryDirLabels();
@@ -590,6 +604,7 @@ export function renderLibraryShelf() {
   if ($("header-lib-count")) {
     $("header-lib-count").textContent = String(items.length);
   }
+  syncAuthorsButton(items);
   const suspectN = countSuspectBooks(items);
   if ($("btn-lib-fix-meta")) {
     $("btn-lib-fix-meta").classList.toggle("hidden", suspectN === 0);
@@ -652,7 +667,7 @@ export function renderLibraryShelf() {
     if (state.libFilter === "stopped" && e.status === "done") return false;
     if (state.libFilter === "review" && Number(e.pending_review_count || 0) <= 0) return false;
     if (q) {
-      const hay = `${e.title || ""} ${e.author || ""} ${e.author_display || ""} ${e.source_path || ""}`.toLowerCase();
+      const hay = `${e.title || ""} ${e.author || ""} ${e.author_display || ""} ${e.author_group || ""} ${e.source_path || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -680,6 +695,7 @@ export function renderLibraryShelf() {
     return;
   }
 
+  grid.classList.toggle("is-shelf", state.libView === "grid" && state.libGrouping !== "recent");
   const cardOpts = { view: state.libView, showAuthor: state.libGrouping === "recent" };
   const gridClass = state.libView === "grid" ? "lib-cards-grid is-covers" : "lib-cards-grid";
   if (state.libGrouping === "recent") {
@@ -694,13 +710,14 @@ export function renderLibraryShelf() {
   // Книги серии без автора переезжают к автору, если тот известен по другой книге этой же серии
   const authorBySeries = new Map();
   for (const item of items) {
-    const a = normalizeAuthorDisplay(item.author_display || item.author);
+    const a = normalizeAuthorDisplay(item.author_group || item.author_display || item.author);
     const s = String(item.series || "").trim().toLowerCase();
     if (s && a !== "Без автора" && !authorBySeries.has(s)) authorBySeries.set(s, a);
   }
   const groups = new Map();
   for (const item of filtered) {
-    let author = normalizeAuthorDisplay(item.author_display || item.author);
+    // author_group — имя автора на полке с учётом слияний («Грошев Н.Г.» → «Николай Грошев»)
+    let author = normalizeAuthorDisplay(item.author_group || item.author_display || item.author);
     if (author === "Без автора") {
       const s = String(item.series || "").trim().toLowerCase();
       if (s && authorBySeries.has(s)) author = authorBySeries.get(s);
@@ -1079,7 +1096,11 @@ export function syncTaskControlsUI() {
   const useAi = Boolean(state.settings.use_ai);
   $("tasks-ai-group").classList.toggle("is-ai-off", !useAi);
   const prEnabled = useAi && $("chk-ai-proofread").checked;
-  $("proofread-mode-row").classList.toggle("is-dimmed", !prEnabled);
+  const prRow = $("proofread-mode-row");
+  // «Вычитка» относится только к режимам с ИИ. В «Без ИИ» строка невидима, но место за ней
+  // сохраняется — иначе панель меняет высоту, появляется скроллбар и всё прыгает.
+  prRow.classList.toggle("is-ghost", !useAi);
+  prRow.classList.toggle("is-dimmed", !prEnabled);
 }
 
 export function setProofreadMode(mode, saveToBackend = false) {
@@ -1918,6 +1939,10 @@ export function bindEvents() {
 
   $("btn-add-files").addEventListener("click", triggerPickFiles);
   $("btn-add-folder").addEventListener("click", triggerPickFolder);
+  // Пустая очередь — это зона добавления: клик по ней открывает выбор файлов.
+  $("queue-list").addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest("#queue-empty-add")) triggerPickFiles();
+  });
   $("btn-hero-files").addEventListener("click", triggerPickFiles);
   $("btn-hero-folder").addEventListener("click", triggerPickFolder);
 
@@ -2075,6 +2100,7 @@ export function bindEvents() {
       closeBookStatsModal();
       closeUsageModal();
       closeMetaFixModal();
+      closeAuthorsModal();
       closeMetaReview();
       closePf();
       closeConfirmClear();
@@ -2085,6 +2111,14 @@ export function bindEvents() {
     toast: (text, kind) => showToast(text, kind),
     onSettings: (s) => {
       if (s && typeof s === "object") state.settings = { ...state.settings, ...s };
+    },
+  });
+  initAuthorsUi({
+    toast: (text, kind) => showToast(text, kind),
+    onLibrary: (lib) => {
+      state.library = Array.isArray(lib) ? lib : state.library;
+      state.libForceFlip = true;
+      renderLibraryShelf();
     },
   });
   initMetaFixUi({

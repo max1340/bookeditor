@@ -1347,6 +1347,11 @@ export async function pollEvents() {
         t.tokPerSec = 0;
         t.reqElapsedSec = 0;
         t.phaseStartedAtMs = Date.now();
+        // Процент от прошлого прогона (100%) не должен «залипать» при продолжении
+        state.lastPct = 0;
+        t.basePctExact = 0;
+        t.displayPctExact = 0;
+        t.nextBatchPctExact = 0;
         setRunningUI(true);
         state.queue = ev.queue || state.queue;
         needQueueRender = true;
@@ -1469,6 +1474,11 @@ export async function pollEvents() {
         t.phaseStartedAtMs = Date.now();
         t.stageId = "";
         t.stageLabel = "";
+        // Новая книга: процент считается заново, а не от предыдущей
+        state.lastPct = 0;
+        t.basePctExact = 0;
+        t.displayPctExact = 0;
+        t.nextBatchPctExact = 0;
         const phraseEl = $("proc-human-phrase");
         if (phraseEl) phraseEl.dataset.phrase = "";
         const rp = it.resume_pct != null
@@ -1503,6 +1513,7 @@ export async function pollEvents() {
         }
         renderProcTelemetry();
       } else {
+        state.lastPct = 0;
         resetProcTelemetry(Number(ev.index || 0) > 0);
         resetStepper(ev.enabled_stages);
         $("proc-human-phrase").textContent = "Подготовка · 0%";

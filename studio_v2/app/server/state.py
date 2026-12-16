@@ -34,6 +34,7 @@ from pathlib import Path
 from lxml import etree
 from PIL import Image
 
+from app.core import author_merge
 from app.core import changelog
 from app.core import config as app_meta
 from app.core import diagnostics as diag
@@ -274,6 +275,10 @@ class WebBridge:
         self._meta_seq = 0
         self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "ai_used": False,
                                  "model": "", "error": "", "seq": 0}
+        # Проверка авторов через ИИ: найденные группы живут в памяти до перезапуска, на полку не влияют
+        self._author_ai_lock = threading.Lock()
+        self._author_ai: dict = {"running": False, "done": 0, "total": 0, "groups": [], "error": "",
+                                 "model": "", "checked": False, "seq": 0}
 
         self._queue: list[dict] = []
         self._items_by_id: dict[str, dict] = {}
@@ -1268,7 +1273,7 @@ class WebBridge:
         }
 
     def reset_model_prefs(self, provider_id: str | None = None) -> dict:
-        """Сброс закреплённых/скрытых моделей к рекомендованным каталогом.
+        """Сброс закреплённых моделей (и прежних скрытых) к полному списку каталога.
 
         provider_id задан — сбрасывается только этот провайдер, пусто — все.
         """
@@ -1767,6 +1772,13 @@ class WebBridge:
     def _unified_item_pct(it: dict, ckpt_info: dict | None = None) -> int:
         """Единый процент книги: сохранённый в чекпоинте overall_pct/pct,
         иначе overall_pct/last_pct самого элемента (без пересчёта по порциям)."""
+        # Книга в работе: живой процент важнее чекпоинта. Чекпоинт может остаться от
+        # прошлого прогона (например, 100%) и не обновиться до первой порции.
+        if isinstance(it, dict) and it.get("status") == "running":
+            for key in ("overall_pct", "last_pct"):
+                live = WebBridge._normalize_pct_value(it.get(key))
+                if live is not None:
+                    return live
         if not isinstance(ckpt_info, dict):
             ckpt_info = WebBridge._checkpoint_info_cached(it if isinstance(it, dict) else {})
         if isinstance(ckpt_info, dict):
@@ -2633,8 +2645,15 @@ class WebBridge:
         return result
 
     def remove_item(self, item_id: str) -> dict:
-        if self._running:
-            return {"ok": False, "message": "Нельзя удалять книги во время обработки"}
+        # Во время обработки нельзя удалить только книгу, которая в работе или ждёт своей очереди
+        # в текущем запуске. Готовые, остановленные и книги вне запуска удалять можно.
+        existing = self._items_by_id.get(item_id)
+        if (
+            existing is not None
+            and self._is_item_in_current_run(item_id)
+            and existing.get("status") in ("running", "pending")
+        ):
+            return {"ok": False, "message": "Эту книгу нельзя удалить, пока она обрабатывается"}
         self._cancel_lib_sync_timer(item_id, flush=True)
         with self._queue_lock:
             item = self._items_by_id.pop(item_id, None)
@@ -3545,7 +3564,137 @@ class WebBridge:
             pass
 
     def get_library(self) -> dict:
-        return {"ok": True, "library": self._list_library(), "library_dir": self._settings.get("library_dir", "")}
+        entries = self._list_library()
+        return {
+            "ok": True,
+            "library": entries,
+            "library_dir": self._settings.get("library_dir", ""),
+            "author_suggestions": len(self._library.author_overview(entries)["suggestions"]),
+        }
+
+    # -- Слияние авторов ------------------------------------------------------------
+
+    def _authors_reply(self, **extra) -> dict:
+        entries = self._list_library()
+        overview = self._library.author_overview(entries)
+        return {
+            "ok": True,
+            "library": entries,
+            "authors": overview,
+            "author_suggestions": len(overview["suggestions"]),
+            "author_ai": self._author_ai_snapshot(overview),
+            **extra,
+        }
+
+    def _author_ai_snapshot(self, overview: dict) -> dict:
+        """Состояние проверки ИИ + подсказки, актуальные после уже сделанных слияний."""
+        with self._author_ai_lock:
+            st = dict(self._author_ai)
+            groups = list(st.pop("groups"))
+        counts = {a["name"]: a["count"] for a in overview["authors"]}
+        st.pop("seq", None)
+        st["suggestions"] = author_merge.ai_suggestions(
+            groups, counts, self._library.author_aliases.aliases(), self._library.author_aliases.dismissed()
+        )
+        return st
+
+    def start_author_ai_check(self) -> dict:
+        """Запускает проверку имён авторов моделью; ответ — состояние, дальше опрос ``get_author_overview``."""
+        with self._author_ai_lock:
+            if self._author_ai.get("running"):
+                return self._authors_reply()
+        ai = self._meta_ai_settings()
+        if not ai:
+            return {"ok": False, "message": "Для проверки нужна настроенная модель: выберите её и введите ключ в «Настройках ИИ»"}
+        entries = self._list_library()
+        by_name: dict[str, dict] = {}
+        for e in entries:
+            name = str(e.get("author_group") or "")
+            if not name or name == author_merge.NO_AUTHOR:
+                continue
+            rec = by_name.setdefault(name, {"count": 0, "titles": []})
+            rec["count"] += 1
+            title = str(e.get("title") or "").strip()
+            if title and len(rec["titles"]) < 2:
+                rec["titles"].append(title)
+        chunks = author_merge.ai_chunks(by_name)
+        if not chunks:
+            return {"ok": False, "message": "Для проверки нужно хотя бы два автора"}
+        with self._author_ai_lock:
+            self._author_ai["seq"] += 1
+            seq = self._author_ai["seq"]
+            self._author_ai.update({"running": True, "done": 0, "total": len(chunks), "groups": [],
+                                    "error": "", "model": ai["model"], "checked": False})
+        threading.Thread(target=self._author_ai_worker, args=(seq, chunks, by_name, ai), daemon=True).start()
+        return self._authors_reply()
+
+    def _author_ai_worker(self, seq: int, chunks: list, by_name: dict, ai: dict) -> None:
+        error = ""
+        engine = None
+        found: list[dict] = []
+        try:
+            engine = bc.FB2RepairEngineV2()
+            engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
+            engine._usage_sink = self._make_ledger_sink({"book_title": "Проверка авторов через ИИ"})
+            client = engine.make_client(
+                ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"], provider_id=ai["provider_id"]
+            )
+            for names in chunks:
+                with self._author_ai_lock:
+                    if self._author_ai.get("seq") != seq:
+                        return
+                id_to_name = {i: n for i, n in enumerate(names, 1)}
+                items = [{"id": i, "name": n, "count": by_name[n]["count"], "titles": by_name[n]["titles"]}
+                         for i, n in id_to_name.items()]
+                raw = engine.compare_authors(client, ai["model"], items=items, fast_no_think=ai["fast_no_think"])
+                found.extend(author_merge.parse_ai_groups(raw, id_to_name))
+                with self._author_ai_lock:
+                    if self._author_ai.get("seq") == seq:
+                        self._author_ai["done"] += 1
+                        self._author_ai["groups"] = list(found)
+        except Exception as exc:
+            error = diag.mask_secrets(str(exc))[:200] or "Запрос к модели не удался"
+            _log.warning("Проверка авторов через ИИ не удалась: %s", error)
+        finally:
+            try:
+                if engine is not None:
+                    engine._close_active_http_client()
+            except Exception:
+                pass
+            with self._author_ai_lock:
+                if self._author_ai.get("seq") == seq:
+                    self._author_ai.update({"running": False, "error": error, "checked": not error,
+                                            "groups": list(found)})
+
+    def get_author_overview(self) -> dict:
+        """Окно «Авторы»: подсказки дублей, список авторов, уже сделанные слияния."""
+        return self._authors_reply()
+
+    def merge_authors(self, sources: list | None, into: str) -> dict:
+        """Объединяет авторов на полке; файлы книг не меняются."""
+        names = [str(s or "").strip() for s in (sources or []) if str(s or "").strip()]
+        target = str(into or "").strip()
+        if not names or not target:
+            return {"ok": False, "message": "Выберите, кого с кем объединить"}
+        if target == "Без автора" or "Без автора" in names:
+            return {"ok": False, "message": "«Без автора» объединять нельзя"}
+        changed = self._library.author_aliases.merge(names, target)
+        if not changed:
+            return {"ok": False, "message": "Эти авторы уже объединены"}
+        return self._authors_reply(merged=changed)
+
+    def unmerge_author(self, name: str) -> dict:
+        removed = self._library.author_aliases.unmerge(str(name or ""))
+        if not removed:
+            return {"ok": False, "message": "Для этого автора нет объединений"}
+        return self._authors_reply(removed=removed)
+
+    def dismiss_author_suggestion(self, a: str, b: str) -> dict:
+        """«Это разные люди»: пару больше не предлагаем."""
+        if not str(a or "").strip() or not str(b or "").strip():
+            return {"ok": False, "message": "Не указана пара авторов"}
+        self._library.author_aliases.dismiss(str(a), str(b))
+        return self._authors_reply()
 
     # -- Журнал расходов ------------------------------------------------------------
 

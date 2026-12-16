@@ -312,8 +312,8 @@ class FrontendV25ContractTests(unittest.TestCase):
             "scrollbar-gutter: stable;",
             "padding: 10px 12px;",
             "gap: 6px;",
-            "padding: 7px 9px;",
-            "padding: 2px 6px;",
+            "padding: 6px 4px;",  # сегменты сценария
+            "padding: 6px 6px 6px 10px;",  # плоская строка очереди
         ):
             self.assertIn(marker, layout_css)
 

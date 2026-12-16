@@ -9,7 +9,7 @@ import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
 import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
 import { pickProviderTag } from "./provider_utils.js";
-import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithHidden, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
+import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
 
 export const FALLBACK_PROVIDER_DEFS = [
   {
@@ -345,16 +345,11 @@ export async function copyPlainText(txt) {
   }
 }
 
-// Действия над строкой модели: закрепить/открепить, скрыть/вернуть в рекомендуемые.
+// Действие над строкой модели: закрепить/открепить.
 function buildModelRowActionsHtml(m) {
   const id = escapeHtml(m.id);
   const pinned = Boolean(m.pinned);
   const parts = [];
-  if (m.rec_key && !pinned) {
-    parts.push(m.rec_hidden
-      ? `<button class="qm-act" type="button" data-model-act="unhide" data-model-id="${id}" title="Вернуть в рекомендуемые" aria-label="Вернуть в рекомендуемые">${icon("eye", "sm")}</button>`
-      : `<button class="qm-act" type="button" data-model-act="hide" data-model-id="${id}" title="Скрыть из рекомендуемых" aria-label="Скрыть из рекомендуемых">${icon("eye-off", "sm")}</button>`);
-  }
   const pinLabel = pinned ? "Открепить" : "Закрепить";
   parts.push(`<button class="qm-act qm-act-pin ${pinned ? "is-on" : ""}" type="button" data-model-act="${pinned ? "unpin" : "pin"}" data-model-id="${id}" aria-pressed="${String(pinned)}" title="${pinLabel}" aria-label="${pinLabel}">${icon("star", "sm")}</button>`);
   return `<span class="qm-row-actions">${parts.join("")}</span>`;
@@ -368,16 +363,14 @@ export function buildModelRowsHtml(list, pdef, selectedId, attrName, opts = {}) 
     // Метаданные одной строкой обычного текста: «Универсальная · 1,05M контекст»
     const subParts = [];
     if (m.custom) subParts.push("Своя");
-    if (m.rec_label) subParts.push(m.rec_label);
-    if (!m.rec_key && m.name && m.name !== m.id) subParts.push(m.name);
+    if (m.name && m.name !== m.id) subParts.push(m.name);
     if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
     const priceCols = !price.free && price.text.includes(" / ") ? price.text.split(" / ") : null;
     const priceHtml = !price.text ? ""
       : priceCols
         ? `<span class="qm-price"><span class="qm-price-in" title="Вход, за 1M токенов">${escapeHtml(priceCols[0])}</span><span class="qm-price-out" title="Выход, за 1M токенов">${escapeHtml(priceCols[1])}</span></span>`
         : `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>`;
-    const recShown = Boolean(m.rec_key) && !m.rec_hidden;
-    const itemHtml = `<button class="qm-item ${selected ? "is-selected" : ""} ${recShown ? "is-recommended" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
+    const itemHtml = `<button class="qm-item ${selected ? "is-selected" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
       <span class="qm-item-main">
         <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
         ${subParts.length ? `<span class="qm-item-sub">${escapeHtml(subParts.join(" · "))}</span>` : ""}
@@ -399,7 +392,7 @@ const modelAddForm = {
 function buildModelToolsHtml(listKind, hasPrefs) {
   const form = modelAddForm[listKind] || { open: false, value: "" };
   const resetHtml = hasPrefs
-    ? `<button class="qm-tool-btn" type="button" data-model-act="reset" title="Убрать закреплённые и вернуть скрытые модели">Сбросить к рекомендованным</button>`
+    ? `<button class="qm-tool-btn" type="button" data-model-act="reset" title="Открепить все закреплённые модели">Сбросить закреплённые</button>`
     : "";
   if (!form.open) {
     return `<div class="qm-tools"><button class="qm-tool-btn" type="button" data-model-act="add-open">${icon("plus", "xs")}<span>Добавить модель…</span></button>${resetHtml}</div>`;
@@ -419,7 +412,7 @@ function buildModelSectionHtml(title, rowsHtml) {
 }
 
 /**
- * Список моделей с группами «Закреплённые» / «Рекомендуемые» / «Все модели».
+ * Список моделей с группами «Закреплённые» / «Все модели».
  * list — каталог провайдера (без фильтрации), prefs — { pinned, hidden } этого провайдера.
  * opts.listKind ("quick" | "settings") включает действия на строках и строку инструментов.
  */
@@ -437,9 +430,6 @@ export function buildModelListHtml(list, pdef, selectedId, attrName, query, cap,
   if (groups.pinned.length) {
     sections.push(buildModelSectionHtml("Закреплённые", buildModelRowsHtml(groups.pinned, pdef, selectedId, attrName, rowOpts)));
   }
-  if (groups.recommended.length) {
-    sections.push(buildModelSectionHtml("Рекомендуемые", buildModelRowsHtml(groups.recommended, pdef, selectedId, attrName, rowOpts)));
-  }
   const restHtml = buildModelRowsHtml(groups.all.slice(0, cap), pdef, selectedId, attrName, rowOpts);
   if (!sections.length) {
     return toolsHtml + restHtml;
@@ -451,7 +441,7 @@ export function buildModelListHtml(list, pdef, selectedId, attrName, query, cap,
 /** Есть ли что показать: каталог или закреплённые «свои» модели. */
 function modelListHasRows(items, prefs, query, isLocal) {
   const g = applyModelPrefs(items, prefs, query, isLocal);
-  return g.pinned.length + g.recommended.length + g.all.length > 0;
+  return g.pinned.length + g.all.length > 0;
 }
 
 function modelListContext(listKind) {
@@ -515,7 +505,7 @@ async function resetModelPrefs(pid) {
     : await api().save_settings({ model_prefs: { [pid]: null } });
   if (res && res.ok && res.settings) {
     state.settings.model_prefs = res.settings.model_prefs || {};
-    showToast("Список моделей сброшен к рекомендованным", "ok");
+    showToast("Закреплённые модели сброшены", "ok");
   } else {
     state.settings.model_prefs = prev;
     showToast((res && res.message) || "Не удалось сбросить список моделей", "warn");
@@ -578,10 +568,6 @@ function handleModelPrefsAction(listEl, listKind, btn) {
     persistModelPrefs(ctx.pid, prefsWithPinned(prefs, mid, true));
   } else if (act === "unpin") {
     persistModelPrefs(ctx.pid, prefsWithPinned(prefs, mid, false));
-  } else if (act === "hide") {
-    persistModelPrefs(ctx.pid, prefsWithHidden(prefs, mid, true));
-  } else if (act === "unhide") {
-    persistModelPrefs(ctx.pid, prefsWithHidden(prefs, mid, false));
   } else if (act === "reset") {
     resetModelPrefs(ctx.pid);
   } else if (act === "add-open" || act === "add-query") {
@@ -1088,13 +1074,19 @@ export function positionSettingsModelDropdown() {
   const spaceBelow = window.innerHeight - rect.bottom - 14;
   const ddH = Math.min(260, dd.scrollHeight || 240);
   const openUp = spaceBelow < 170 && rect.top > spaceBelow;
-  dd.style.width = `${Math.max(240, rect.width)}px`;
-  dd.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`;
-  if (openUp) {
-    dd.style.top = `${Math.max(8, rect.top - ddH - 4)}px`;
-  } else {
-    dd.style.top = `${Math.min(window.innerHeight - ddH - 8, rect.bottom + 4)}px`;
-  }
+  const width = Math.min(Math.max(240, rect.width), window.innerWidth - 16);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const top = openUp
+    ? Math.max(8, rect.top - ddH - 4)
+    : Math.min(window.innerHeight - ddH - 8, rect.bottom + 4);
+  // У окна настроек есть transform (анимация появления): position:fixed тогда считается
+  // от окна, а не от экрана, и список уезжал вправо. Узнаём реальное начало координат.
+  dd.style.width = `${width}px`;
+  dd.style.left = "0px";
+  dd.style.top = "0px";
+  const origin = dd.getBoundingClientRect();
+  dd.style.left = `${left - origin.left}px`;
+  dd.style.top = `${top - origin.top}px`;
 }
 
 export function toggleSettingsModelDropdown(forceOpen = null) {

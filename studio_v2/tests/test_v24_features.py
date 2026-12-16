@@ -1139,9 +1139,10 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn(".ring-arc", base_css)
         self.assertNotIn(".q-status", layout_css)
         self.assertNotIn("lib-status-pill", lib_css)
-        self.assertIn("border: 1.5px solid var(--accent)", layout_css)
+        # Плоская очередь: выбранная строка отмечена полоской слева, а не рамкой.
         self.assertIn(".q-card.is-selected::before", layout_css)
-        self.assertIn("content: none", layout_css)
+        self.assertNotIn("border: 1.5px solid var(--accent)", layout_css)
+        self.assertIn("background: var(--accent)", layout_css)
         self.assertIn(".workspace-hero.has-queue .hero-dropzone", lib_css)
         self.assertNotIn("hero-compact-line", self._read("frontend/index.html"))
         self.assertIn("lib-card-more svg", lib_css)
@@ -1165,7 +1166,9 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertNotIn("● В работе", main_js)
         self.assertNotIn("q-status-dot", review_js)
         self.assertNotIn("is-fixed", main_js)
-        self.assertIn("renderCoverTileHtml(it, { ext: false })", review_js)
+        # Плоская очередь: вместо монограмм — метка формата (queueThumbHtml), обложка только настоящая.
+        self.assertIn("queueThumbHtml(it)", review_js)
+        self.assertIn('class="q-ext"', review_js)
         # дуга меняется плавно, при «уменьшении движения» — без перехода
         self.assertIn("transition: stroke-dashoffset var(--dur-2)", base_css)
         self.assertIn("prefers-reduced-motion: reduce", base_css)
@@ -1292,7 +1295,7 @@ class FrontendV24ContractTests(unittest.TestCase):
         main_js = self._read("frontend/js/main.js")
         lib_css = self._read("frontend/css/library-settings.css")
         self.assertIn(" / $${formatRateNumber(item.output_per_1m)}", js)
-        self.assertIn("if (!m.rec_key && m.name && m.name !== m.id)", js)
+        self.assertIn("if (m.name && m.name !== m.id)", js)
         self.assertIn("summary.classList.add(\"hidden\")", js)
         self.assertIn("refreshBtn.classList.toggle(\"is-spin\", loading)", js)
         self.assertIn('class="btn btn-secondary model-refresh-icon-btn or-provider-refresh"', html)

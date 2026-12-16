@@ -18,10 +18,10 @@
     max-height: 240px;
   }
   .q-card {
-    padding: 6px 8px;
+    padding: 4px 6px 4px 10px;
   }
   .preset-opt {
-    padding: 6px 9px;
+    padding: 5px 4px;
   }
   .tasks-scroll {
     gap: 6px;
@@ -470,10 +470,47 @@
 }
 .lib-cards-grid.is-covers {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  /* Обложки фиксированного небольшого размера: не растягиваются на всю ширину */
+  grid-template-columns: repeat(auto-fill, 108px);
+  justify-content: start;
   align-items: start;
-  gap: 20px 16px;
-  padding: 6px 0 10px;
+  gap: 14px 14px;
+  padding: 6px 0 8px;
+}
+/* «Полка»: группы авторов идут в строку и переносятся, поэтому автор с одной книгой
+   не занимает отдельную строку на всю ширину */
+.lib-grid.is-shelf {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 22px;
+}
+.lib-grid.is-shelf .lib-author-group {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 140px;
+}
+.lib-grid.is-shelf .lib-author-name {
+  min-width: 0;
+}
+.lib-grid.is-shelf .lib-author-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lib-grid.is-shelf .lib-author-head {
+  gap: 10px;
+}
+.lib-grid.is-shelf .lib-tile .lib-cover {
+  padding: 6px;
+}
+.lib-grid.is-shelf .lib-tile .lib-cover-mono,
+.lib-cards-grid.is-covers .lib-tile .lib-cover-mono {
+  font-size: var(--text-lg);
+}
+.lib-cards-grid.is-covers .lib-tile-title {
+  font-size: var(--text-xs);
 }
 /* Элемент, на который перешли из отчёта импорта («Открыть в библиотеке») */
 .lib-card.is-flash {
@@ -2910,4 +2947,122 @@
   flex: 1 1 auto;
   font-size: var(--text-xs);
   color: var(--ink-3);
+}
+
+/* --- Объединение авторов --- */
+.modal-authors-card {
+  width: min(720px, 92vw);
+  height: min(600px, 86vh);
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+}
+.authors-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-3) 20px var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.authors-h {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-2);
+}
+.authors-empty {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+.authors-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.authors-pair {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.authors-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.authors-name small {
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-regular);
+  color: var(--ink-3);
+}
+.authors-arrow {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.authors-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.authors-manual {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-3);
+}
+.authors-manual .authors-arrow {
+  padding-bottom: 8px;
+}
+.authors-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 0;
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+}
+.authors-field .input {
+  width: 100%;
+  min-width: 0;
+}
+.authors-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.authors-why {
+  margin: 4px 0 0;
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+.authors-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding-bottom: var(--sp-2);
+}
+.authors-ai-head .authors-empty {
+  flex: 1 1 auto;
+}
+.authors-ai-head .btn {
+  flex-shrink: 0;
+}
+.authors-error {
+  color: var(--err);
 }

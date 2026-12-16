@@ -385,58 +385,30 @@ class MaskingTests(unittest.TestCase):
 
 
 class RecommendedModelsTests(unittest.TestCase):
-    def _catalog(self, *ids: str) -> list[dict]:
-        return [{"id": mid, "name": mid} for mid in ids]
+    """Рекомендуемых моделей больше нет: каталог только очищается от старых меток rec_*."""
 
-    def _rec(self, items: list[dict]) -> dict[str, str]:
-        return {it["id"]: it["rec_key"] for it in items if it.get("rec_key")}
-
-    def test_exact_ids_are_marked_in_order(self):
-        items = aip.annotate_recommended(
-            self._catalog("anthropic/claude-haiku-5.5", "qwen/qwen4-35b-a3b", "meta/muse-ember-1.1", "x/other"),
+    def test_strip_recommended_removes_old_marks(self):
+        items = aip.strip_recommended(
+            [
+                {"id": "qwen/qwen4-35b-a3b", "name": "q", "rec_key": "economy", "rec_label": "x", "rec_order": 0},
+                {"id": "x/other", "name": "x/other"},
+            ],
             "openrouter",
         )
-        rec = self._rec(items)
-        self.assertEqual(rec["qwen/qwen4-35b-a3b"], "economy")
-        self.assertEqual(rec["anthropic/claude-haiku-5.5"], "style")
-        self.assertEqual(rec["meta/muse-ember-1.1"], "quality")
-        self.assertNotIn("x/other", rec)
-        qwen = next(it for it in items if it["id"] == "qwen/qwen4-35b-a3b")
-        self.assertEqual(qwen["rec_label"], "Экономная · ~$0.01/книга")
+        self.assertEqual([it["id"] for it in items], ["qwen/qwen4-35b-a3b", "x/other"])
+        for it in items:
+            for key in ("rec_key", "rec_label", "rec_order"):
+                self.assertNotIn(key, it)
 
-    def test_missing_models_are_skipped_without_errors(self):
-        items = aip.annotate_recommended(self._catalog("anthropic/claude-haiku-5.5"), "openrouter")
-        self.assertEqual(self._rec(items), {"anthropic/claude-haiku-5.5": "style"})
+    def test_strip_does_not_mutate_input_and_skips_junk(self):
+        src = [{"id": "a", "rec_key": "k"}, None, "str", {"id": ""}]
+        out = aip.strip_recommended(src, "openrouter")
+        self.assertEqual([it["id"] for it in out], ["a"])
+        self.assertIn("rec_key", src[0])
 
-    def test_snapshot_prefix_fallback_for_deepseek(self):
-        items = aip.annotate_recommended(self._catalog("deepseek/deepseek-v4.1-flash-1120"), "openrouter")
-        self.assertEqual(self._rec(items), {"deepseek/deepseek-v4.1-flash-1120": "universal"})
-
-    def test_exact_deepseek_beats_fallback_and_is_not_duplicated(self):
-        items = aip.annotate_recommended(
-            self._catalog("deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"),
-            "openrouter",
-        )
-        rec = self._rec(items)
-        self.assertEqual(rec, {"deepseek/deepseek-v4.1-flash-1017": "universal"})
-
-    def test_free_variant_is_not_preferred_over_paid(self):
-        items = aip.annotate_recommended(
-            self._catalog("qwen/qwen4-35b-a3b:free", "qwen/qwen4-35b-a3b-paid:latest"),
-            "openrouter",
-        )
-        rec = self._rec(items)
-        self.assertNotIn("qwen/qwen4-35b-a3b:free", rec)
-
-    def test_other_providers_get_no_recommendations(self):
-        items = aip.annotate_recommended(self._catalog("anthropic/claude-haiku-5.5"), "google")
-        self.assertEqual(self._rec(items), {})
-
-    def test_annotation_is_idempotent(self):
-        once = aip.annotate_recommended(self._catalog("meta/muse-ember-1.1"), "openrouter")
-        twice = aip.annotate_recommended(once, "openrouter")
-        self.assertEqual(self._rec(once), self._rec(twice))
-
+    def test_no_recommendation_catalog_left(self):
+        self.assertFalse(hasattr(aip, "RECOMMENDED_OPENROUTER"))
+        self.assertFalse(hasattr(aip, "annotate_recommended"))
     def test_descriptions_match_spec(self):
         defs = {d["id"]: d["description"] for d in aip.list_provider_defs()}
         self.assertEqual(defs["local"], "LM Studio, Ollama, Atomic Chat на вашем ПК")

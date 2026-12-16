@@ -80,6 +80,7 @@ export const state = {
   library: [],
   libraryOpen: false,
   libGrouping: "author",
+  authorSuggestions: 0, // сколько пар «похоже на одного автора» нашёл сервер
   libView: "list",
   libWasProcessing: new Set(),
   libJustDone: new Map(),
@@ -169,13 +170,11 @@ export function createEmptyProcTelemetry() {
   };
 }
 
-export function resetProcTelemetry(keepOverallPct = false) {
-  const prevBase = keepOverallPct && state.procTelemetry ? state.procTelemetry.basePctExact : 0;
-  const prevDisp = keepOverallPct && state.procTelemetry ? state.procTelemetry.displayPctExact : 0;
-  const prevUsage = keepOverallPct && state.procTelemetry ? state.procTelemetry.usage : null;
+// Процент всегда считается по текущей книге и начинается с нуля; между книгами
+// очереди переносится только расход (usage).
+export function resetProcTelemetry(keepUsage = false) {
+  const prevUsage = keepUsage && state.procTelemetry ? state.procTelemetry.usage : null;
   const fresh = createEmptyProcTelemetry();
-  fresh.basePctExact = prevBase;
-  fresh.displayPctExact = prevDisp;
   fresh.usage = prevUsage;
   state.procTelemetry = fresh;
 }

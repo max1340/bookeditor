@@ -1,0 +1,241 @@
+/* Модуль authors.js — окно «Авторы»: один автор под разными именами («Николай Грошев» / «Грошев Н.Г.»).
+   Сервер находит похожие имена и хранит подтверждённые слияния; здесь только показ и кнопки.
+   Файлы книг не меняются: объединяется показ на полке. */
+"use strict";
+
+import { $, state } from "./state.js";
+import { api } from "./api.js";
+import { escapeHtml, pluralRu } from "./utils.js";
+
+const view = {
+  data: null,
+  ai: null,
+  poll: null,
+  busy: false,
+  hooks: { toast: () => {}, onLibrary: () => {} },
+};
+
+function booksText(n) {
+  return `${n} ${pluralRu(n, "книга", "книги", "книг")}`;
+}
+
+function suggestionRow(s) {
+  const why = s.reason ? `<p class="authors-why">${escapeHtml(s.reason)}</p>` : "";
+  return `<div class="authors-row" data-source="${escapeHtml(s.source)}" data-into="${escapeHtml(s.into)}">
+    <div class="authors-main">
+      <div class="authors-pair">
+        <span class="authors-name">${escapeHtml(s.source)}<small>${escapeHtml(booksText(s.source_count))}</small></span>
+        <span class="authors-arrow" aria-hidden="true">→</span>
+        <span class="authors-name">${escapeHtml(s.into)}<small>${escapeHtml(booksText(s.into_count))}</small></span>
+      </div>${why}
+    </div>
+    <div class="authors-actions">
+      <button class="btn btn-primary btn-sm" type="button" data-authors-act="merge">Объединить</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-authors-act="dismiss" title="Больше не предлагать эту пару">Это разные</button>
+    </div>
+  </div>`;
+}
+
+function mergedRow(m) {
+  return `<div class="authors-row" data-name="${escapeHtml(m.from)}">
+    <div class="authors-pair">
+      <span class="authors-name">${escapeHtml(m.from)}</span>
+      <span class="authors-arrow" aria-hidden="true">→</span>
+      <span class="authors-name">${escapeHtml(m.to)}</span>
+    </div>
+    <div class="authors-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-authors-act="unmerge" title="Снова показывать отдельно">Разъединить</button>
+    </div>
+  </div>`;
+}
+
+function optionsHtml(authors) {
+  return authors.map((a) => `<option value="${escapeHtml(a.name)}">${escapeHtml(a.name)} · ${escapeHtml(booksText(a.count))}</option>`).join("");
+}
+
+function aiSection(d) {
+  const ai = view.ai || {};
+  const found = Array.isArray(ai.suggestions) ? ai.suggestions : [];
+  const model = ai.model || (state.settings && state.settings.model) || "";
+  const canRun = d.authors.length >= 2;
+  let head;
+  if (ai.running) {
+    head = `<p class="authors-empty">Модель сравнивает имена… ${ai.done || 0} из ${ai.total || 1}</p>`;
+  } else {
+    const note = `В модель${model ? ` «${escapeHtml(model)}»` : ""} уйдут имена авторов и по два названия книг каждого. Расход попадёт в «Расходы». ИИ только предлагает, решаете вы.`;
+    head = `<div class="authors-ai-head">
+      <p class="authors-empty">${note}</p>
+      <button id="btn-authors-ai" class="btn btn-secondary btn-sm" type="button"${canRun ? "" : " disabled"}>${ai.checked ? "Проверить ещё раз" : "Проверить через ИИ"}</button>
+    </div>`;
+  }
+  let result = "";
+  if (ai.error) {
+    result = `<p class="authors-empty authors-error">${escapeHtml(ai.error)}</p>`;
+  } else if (found.length) {
+    result = found.map(suggestionRow).join("");
+  } else if (ai.checked && !ai.running) {
+    result = '<p class="authors-empty">ИИ не нашёл имён одного человека, которых ещё нет в списке.</p>';
+  }
+  return `<section class="authors-sec"><h3 class="authors-h">Проверка через ИИ</h3>${head}${result}</section>`;
+}
+
+function render() {
+  const body = $("authors-body");
+  if (!body) return;
+  const d = view.data || { authors: [], suggestions: [], merged: [] };
+  const n = d.suggestions.length + ((view.ai && view.ai.suggestions) || []).length;
+  $("authors-subtitle").textContent = n
+    ? `Похоже на одного автора: ${n}`
+    : `${d.authors.length} ${pluralRu(d.authors.length, "автор", "автора", "авторов")} на полке`;
+
+  const parts = [];
+  if (n) {
+    parts.push(`<section class="authors-sec"><h3 class="authors-h">Похоже на одного автора</h3>${d.suggestions.map(suggestionRow).join("")}</section>`);
+  } else {
+    parts.push('<section class="authors-sec"><p class="authors-empty">Похожих имён не найдено. Одинаковые имена в другом порядке («Николай Грошев» и «Грошев Николай») объединяются сами.</p></section>');
+  }
+  parts.push(aiSection(d));
+  if (d.authors.length >= 2) {
+    parts.push(`<section class="authors-sec"><h3 class="authors-h">Объединить вручную</h3>
+      <div class="authors-manual">
+        <label class="authors-field"><span>Кого</span><select data-authors-src class="input">${optionsHtml(d.authors)}</select></label>
+        <span class="authors-arrow" aria-hidden="true">→</span>
+        <label class="authors-field"><span>С кем</span><select data-authors-dst class="input">${optionsHtml(d.authors)}</select></label>
+        <button id="btn-authors-manual" class="btn btn-secondary btn-sm" type="button">Объединить</button>
+      </div></section>`);
+  }
+  if (d.merged.length) {
+    parts.push(`<section class="authors-sec"><h3 class="authors-h">Уже объединены</h3>${d.merged.map(mergedRow).join("")}</section>`);
+  }
+  body.innerHTML = parts.join("");
+  const dst = body.querySelector("[data-authors-dst]");
+  if (dst && dst.options.length > 1) dst.selectedIndex = 1;
+}
+
+function stopPoll() {
+  if (view.poll) clearTimeout(view.poll);
+  view.poll = null;
+}
+
+// Пока модель думает, раз в пару секунд спрашиваем сервер о ходе проверки.
+function schedulePoll() {
+  stopPoll();
+  if (!(view.ai && view.ai.running) || !isAuthorsOpen()) return;
+  view.poll = setTimeout(async () => {
+    view.poll = null;
+    const res = await api().get_author_overview();
+    applyReply(res);
+  }, 1500);
+}
+
+function applyReply(res) {
+  if (!res || !res.ok) return false;
+  if (res.authors) view.data = res.authors;
+  const wasRunning = Boolean(view.ai && view.ai.running);
+  view.ai = res.author_ai || null;
+  if (wasRunning && view.ai && !view.ai.running) {
+    const n = (view.ai.suggestions || []).length;
+    if (view.ai.error) view.hooks.toast("Проверка через ИИ не удалась", "warn");
+    else view.hooks.toast(n ? `ИИ нашёл пар: ${n}` : "ИИ ничего не нашёл", "ok");
+  }
+  state.authorSuggestions = Number(res.author_suggestions || 0);
+  if (Array.isArray(res.library)) view.hooks.onLibrary(res.library);
+  render();
+  schedulePoll();
+  return true;
+}
+
+export function isAuthorsOpen() {
+  const m = $("modal-authors");
+  return Boolean(m && !m.classList.contains("hidden"));
+}
+
+export async function openAuthorsModal() {
+  if (!api() || !api().get_author_overview) return;
+  $("modal-authors").classList.remove("hidden");
+  view.data = null;
+  render();
+  const res = await api().get_author_overview();
+  if (!applyReply(res)) view.hooks.toast("Не удалось получить список авторов", "warn");
+}
+
+export function closeAuthorsModal() {
+  const m = $("modal-authors");
+  if (m) m.classList.add("hidden");
+  stopPoll();
+}
+
+async function run(call, okText) {
+  if (view.busy) return;
+  view.busy = true;
+  try {
+    const res = await call();
+    if (applyReply(res)) {
+      if (okText) view.hooks.toast(okText, "ok");
+    } else {
+      view.hooks.toast((res && res.message) || "Не удалось выполнить действие", "warn");
+    }
+  } finally {
+    view.busy = false;
+  }
+}
+
+export function initAuthorsUi(hooks) {
+  view.hooks = { ...view.hooks, ...(hooks || {}) };
+  const open = $("btn-lib-authors");
+  if (open) open.addEventListener("click", () => openAuthorsModal());
+  const close = $("btn-close-authors");
+  if (close) close.addEventListener("click", closeAuthorsModal);
+  const modal = $("modal-authors");
+  if (!modal) return;
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeAuthorsModal();
+      return;
+    }
+    const manual = e.target.closest("#btn-authors-manual");
+    if (manual) {
+      const src = modal.querySelector("[data-authors-src]").value;
+      const dst = modal.querySelector("[data-authors-dst]").value;
+      if (src === dst) {
+        view.hooks.toast("Выберите двух разных авторов", "warn");
+        return;
+      }
+      run(() => api().merge_authors([src], dst), "Авторы объединены");
+      return;
+    }
+    if (e.target.closest("#btn-authors-ai")) {
+      run(() => api().start_author_ai_check());
+      return;
+    }
+    const btn = e.target.closest("[data-authors-act]");
+    if (!btn) return;
+    const row = btn.closest(".authors-row");
+    const act = btn.dataset.authorsAct;
+    if (act === "merge") {
+      run(() => api().merge_authors([row.dataset.source], row.dataset.into), "Авторы объединены");
+    } else if (act === "dismiss") {
+      run(() => api().dismiss_author_suggestion(row.dataset.source, row.dataset.into), "Больше не предлагаем эту пару");
+    } else if (act === "unmerge") {
+      run(() => api().unmerge_author(row.dataset.name), "Объединение отменено");
+    }
+  });
+}
+
+// Кнопка «Авторы» в шапке библиотеки: видна, когда есть из чего выбирать; счётчик — число подсказок.
+export function syncAuthorsButton(items) {
+  const btn = $("btn-lib-authors");
+  if (!btn) return;
+  const names = new Set();
+  for (const e of items || []) {
+    const g = String((e && (e.author_group || e.author_display)) || "");
+    if (g && g !== "Без автора") names.add(g);
+  }
+  btn.classList.toggle("hidden", names.size < 2);
+  const n = Number(state.authorSuggestions || 0);
+  const badge = $("lib-authors-count");
+  if (badge) {
+    badge.textContent = String(n);
+    badge.classList.toggle("hidden", n === 0);
+  }
+}

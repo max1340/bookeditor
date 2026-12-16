@@ -124,50 +124,33 @@
         </section>
 
         <section class="sidebar-queue">
-          <div class="section-head label-caps">
-            <span>Очередь книг</span>
+          <div class="section-head sidebar-title">
+            <span>Очередь</span>
             <span id="queue-count" class="muted-count tabular">0 файлов</span>
           </div>
           <div id="queue-list" class="queue-list">
-            <div class="queue-empty">
-              Перетащите книгу в окно или нажмите «Добавить».
-            </div>
+            <button id="queue-empty-add" class="queue-empty" type="button">
+              Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл
+            </button>
           </div>
         </section>
 
         <section class="sidebar-tasks">
           <div class="tasks-scroll">
-            <div class="section-head label-caps">
-              <span>Сценарий обработки</span>
+            <div class="section-head sidebar-title">
+              <span>Что сделать с книгами</span>
               <span id="preset-custom-badge" class="preset-custom-tag hidden">Свой набор</span>
             </div>
 
-            <div id="sidebar-presets" class="preset-list" role="radiogroup" aria-label="Пресеты обработки">
-              <button class="preset-opt is-active" data-preset="fast" type="button">
-                <span class="preset-opt-main">
-                  <span class="preset-opt-title">Быстрая починка</span>
-                  <span class="preset-opt-desc">Символы, тире, кавычки и спорные места с ИИ</span>
-                </span>
-                <span class="preset-opt-dot" aria-hidden="true"></span>
-              </button>
-              <button class="preset-opt" data-preset="full" type="button">
-                <span class="preset-opt-main">
-                  <span class="preset-opt-title">Полная с ИИ</span>
-                  <span class="preset-opt-desc">Вся книга целиком, главы, OCR и двойная проверка</span>
-                </span>
-                <span class="preset-opt-dot" aria-hidden="true"></span>
-              </button>
-              <button class="preset-opt" data-preset="typo" type="button">
-                <span class="preset-opt-title-row">
-                  <span class="preset-opt-title">Только типографика</span>
-                  <span class="preset-opt-desc">Работает сразу офлайн, без ключа и нейросети</span>
-                </span>
-                <span class="preset-opt-dot" aria-hidden="true"></span>
-              </button>
+            <div id="sidebar-presets" class="preset-list preset-seg" role="radiogroup" aria-label="Сценарий обработки">
+              <button class="preset-opt is-active" data-preset="fast" type="button" role="radio" aria-checked="true" title="Быстрая починка">Быстрая</button>
+              <button class="preset-opt" data-preset="full" type="button" role="radio" aria-checked="false" title="Полная с ИИ">Полная с ИИ</button>
+              <button class="preset-opt" data-preset="typo" type="button" role="radio" aria-checked="false" title="Только типографика">Без ИИ</button>
             </div>
+            <p id="preset-desc" class="preset-desc" aria-live="polite">Символы, тире, кавычки и спорные места с ИИ</p>
 
             <div id="proofread-mode-row" class="pr-mode-row">
-              <span class="pr-mode-lbl">Вычитка:</span>
+              <span class="pr-mode-lbl">Вычитка</span>
               <div class="pr-seg">
                 <button id="pr-mode-smart" class="pr-seg-btn is-active" type="button" data-pr-mode="smart" title="Проверяет абзацы с опечатками и пропусками знаков (в 3–5× быстрее)">Умная</button>
                 <button id="pr-mode-full" class="pr-seg-btn" type="button" data-pr-mode="full" title="Проверить все абзацы книги с повторной перепроверкой спорных правок">Полная</button>
@@ -175,8 +158,8 @@
             </div>
 
             <button id="btn-toggle-custom-tasks" class="custom-tasks-toggle" type="button" aria-expanded="false">
-              <span>Настроить</span>
-              <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              <span>Параметры…</span>
+              <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
 
             <div id="sidebar-custom-tasks" class="custom-tasks-drawer hidden">
@@ -354,6 +337,11 @@
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
                   <span>Исправить названия</span>
                   <span id="lib-fix-meta-count" class="metafix-count">0</span>
+                </button>
+                <button id="btn-lib-authors" class="btn btn-secondary btn-sm hidden" type="button" title="Один автор под разными именами: объединить на полке">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  <span>Авторы</span>
+                  <span id="lib-authors-count" class="metafix-count hidden">0</span>
                 </button>
                 <button id="btn-lib-add" class="btn btn-secondary btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" title="Добавить книги в очередь (можно перетащить файлы в окно)">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -1483,6 +1471,21 @@
         <span id="metafix-foot-info" class="metafix-foot-info"></span>
         <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" disabled>Применить</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: объединение авторов, записанных по-разному -->
+  <div id="modal-authors" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authors-title">
+    <div class="modal-card modal-authors-card">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="authors-title">Авторы</h2>
+          <p id="authors-subtitle" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-authors" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="metafix-note"><p>Меняется только показ на полке. Файлы книг и их метаданные не изменяются, объединение можно отменить.</p></div>
+      <div id="authors-body" class="authors-body"></div>
     </div>
   </div>
 

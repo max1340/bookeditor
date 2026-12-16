@@ -2880,6 +2880,51 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             max_tokens=1024 if fast_no_think else 3072,
         )
 
+    def compare_authors(
+        self,
+        client,
+        model: str,
+        *,
+        items: list[dict],
+        fast_no_think: bool = True,
+    ) -> dict | None:
+        """Просит модель найти в списке имена одного и того же человека.
+
+        ``items`` — ``[{"id": 1, "name": "...", "count": 3, "titles": ["..."]}]``. Модель отвечает
+        номерами, а не именами: выдуманное имя в ответ попасть не может. Проверка ответа —
+        ``author_merge.parse_ai_groups``.
+        """
+        system = (
+            "Ты наводишь порядок в библиотеке электронных книг. Тебе дают пронумерованный список имён "
+            "авторов так, как они записаны в метаданных, с числом книг и примерами названий. "
+            "Найди имена, которые почти наверняка обозначают ОДНОГО человека: другой порядок слов, "
+            "инициалы вместо имени («Грошев Н.Г.» и «Николай Грошев»), краткая или уменьшительная форма "
+            "имени, транслитерация («Stephen King» и «Стивен Кинг»), опечатка в имени или фамилии. "
+            "НЕ объединяй однофамильцев с разными именами, родственников, соавторов, псевдонимы и "
+            "настоящие имена, разных людей с похожими именами. Не опирайся на догадки о писателях: "
+            "нужно основание в самих данных (фамилия плюс совпадающее имя или инициал, правдоподобные "
+            "названия книг). Сомневаешься — не объединяй. Ответь СТРОГО JSON-объектом вида "
+            '{"groups": [{"ids": [1, 5], "confidence": 0.9, "reason": "коротко, почему"}]}, '
+            "где ids — номера из списка (минимум два), confidence от 0 до 1. "
+            'Если таких имён нет, верни {"groups": []}. Без другого текста.'
+        )
+        lines = []
+        for it in items:
+            titles = "; ".join(str(t)[:60] for t in (it.get("titles") or [])[:2])
+            tail = f" — {titles}" if titles else ""
+            lines.append(f"{int(it['id'])}. {it['name']} ({int(it.get('count') or 0)} кн.){tail}")
+        user = "Авторы:\n" + "\n".join(lines)
+        return self._ask_llm(
+            client,
+            model,
+            system,
+            user,
+            stage_label="Метаданные",
+            no_think=fast_no_think,
+            stage_effort=_STAGE_REASONING_EFFORT["metadata"],
+            max_tokens=2048 if fast_no_think else 4096,
+        )
+
     def restore_metadata(self, root, client, model, *, fast_no_think: bool = True) -> int:
         ti = root.find(f".//{F}title-info")
         if ti is None:

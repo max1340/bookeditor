@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   applyModelPrefs,
-  prefsWithHidden,
   prefsWithPinned,
   sanitizeProviderPrefs,
   validateCustomModelId,
@@ -15,11 +14,9 @@ function project(groups) {
     id: r.id,
     pinned: Boolean(r.pinned),
     custom: Boolean(r.custom),
-    rec_hidden: Boolean(r.rec_hidden),
   });
   return {
     pinned: groups.pinned.map(row),
-    recommended: groups.recommended.map(row),
     all: groups.all.map(row),
   };
 }
@@ -40,8 +37,6 @@ for (const [idx, c] of data.apply.entries()) {
 const base = { pinned: ["a"], hidden: ["b"] };
 assert.deepEqual(prefsWithPinned(base, "b", true), { pinned: ["a", "b"], hidden: [] }, "закрепление снимает скрытие");
 assert.deepEqual(prefsWithPinned(base, "a", false), { pinned: [], hidden: ["b"] });
-assert.deepEqual(prefsWithHidden(base, "a", true), { pinned: [], hidden: ["b", "a"] }, "скрытие снимает закрепление");
-assert.deepEqual(prefsWithHidden(base, "b", false), { pinned: ["a"], hidden: [] });
 assert.deepEqual(base, { pinned: ["a"], hidden: ["b"] }, "исходные prefs не мутируются");
 
 // Проверка id для «Добавить модель…»

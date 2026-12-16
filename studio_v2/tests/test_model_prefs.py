@@ -38,7 +38,7 @@ def _read(rel: str) -> str:
 
 
 def _openrouter_catalog() -> list[dict]:
-    """Каталог OpenRouter с рекомендованными моделями (как после annotate_recommended)."""
+    """Каталог OpenRouter (как после strip_recommended)."""
     raw = [
         {"id": "anthropic/claude-haiku-5.5", "input_per_1m": 1.0, "output_per_1m": 5.0},
         {"id": "aaa/first-plain", "input_per_1m": 0.1, "output_per_1m": 0.2},
@@ -47,7 +47,7 @@ def _openrouter_catalog() -> list[dict]:
         {"id": "zzz/last-plain:free", "input_per_1m": 0.0, "output_per_1m": 0.0},
         {"id": "meta/muse-ember-1.1", "input_per_1m": 2.0, "output_per_1m": 8.0},
     ]
-    return aip.annotate_recommended(aip.sanitize_models_cache(raw), "openrouter")
+    return aip.strip_recommended(aip.sanitize_models_cache(raw), "openrouter")
 
 
 def _ids(rows: list[dict]) -> list[str]:
@@ -188,27 +188,29 @@ class ModelPrefsStoreTests(unittest.TestCase):
 
 
 class ModelPrefsOverlayTests(unittest.TestCase):
-    def test_empty_prefs_identical_to_previous_layout(self):
+    def test_empty_prefs_all_models_in_catalog_order(self):
         items = _openrouter_catalog()
         groups = mp.apply_model_prefs(items, {})
-        rec_old = sorted([m for m in items if m.get("rec_key")], key=lambda m: m.get("rec_order") or 0)
-        rest_old = [m for m in items if not m.get("rec_key")]
+        self.assertEqual(set(groups), {"pinned", "all"}, "группы «Рекомендуемые» больше нет")
         self.assertEqual(groups["pinned"], [])
-        self.assertEqual(_ids(groups["recommended"]), _ids(rec_old))
-        self.assertEqual(_ids(groups["all"]), _ids(rest_old))
-        self.assertEqual(groups["recommended"], rec_old, "строки не получают лишних полей")
-        self.assertEqual(groups["all"], rest_old)
-        # Другие провайдеры без рекомендаций: всё в «Все модели» в исходном порядке
+        self.assertEqual(_ids(groups["all"]), _ids(items))
+        self.assertEqual(groups["all"], items, "строки не получают лишних полей")
         plain = aip.sanitize_models_cache(["m1", "m2"], is_local=True)
         g2 = mp.apply_model_prefs(plain, None, is_local=True)
-        self.assertEqual((g2["pinned"], g2["recommended"], _ids(g2["all"])), ([], [], ["m1", "m2"]))
+        self.assertEqual((g2["pinned"], _ids(g2["all"])), ([], ["m1", "m2"]))
 
-    def test_pinned_hidden_and_custom(self):
+    def test_old_recommended_marks_are_ignored(self):
         items = _openrouter_catalog()
-        prefs = {
-            "pinned": ["vendor/my-model", "aaa/first-plain", "meta/muse-ember-1.1"],
-            "hidden": ["qwen/qwen4-35b-a3b"],
-        }
+        items[0]["rec_key"] = "style"
+        items[0]["rec_label"] = "Бережная к стилю"
+        g = mp.apply_model_prefs(items, {"hidden": [items[0]["id"]]})
+        row = g["all"][0]
+        for key in ("rec_key", "rec_label", "rec_order", "rec_hidden"):
+            self.assertNotIn(key, row)
+
+    def test_pinned_and_custom(self):
+        items = _openrouter_catalog()
+        prefs = {"pinned": ["vendor/my-model", "aaa/first-plain", "meta/muse-ember-1.1"]}
         g = mp.apply_model_prefs(items, prefs)
         self.assertEqual(_ids(g["pinned"]), prefs["pinned"], "порядок закрепления")
         custom = g["pinned"][0]
@@ -216,17 +218,10 @@ class ModelPrefsOverlayTests(unittest.TestCase):
         self.assertTrue(custom["pinned"])
         self.assertIsNone(custom["input_per_1m"])
         self.assertFalse(g["pinned"][1].get("custom"))
-        self.assertEqual(g["pinned"][2]["rec_key"], "quality", "закреплённая рекомендованная сохраняет метку")
-        self.assertEqual(_ids(g["recommended"]), ["deepseek/deepseek-v4.1-flash", "anthropic/claude-haiku-5.5"])
-        self.assertIn("qwen/qwen4-35b-a3b", _ids(g["all"]), "скрытая остаётся в «Все модели»")
-        hidden_row = next(r for r in g["all"] if r["id"] == "qwen/qwen4-35b-a3b")
-        self.assertTrue(hidden_row["rec_hidden"])
-        # Каждая модель ровно в одной группе
-        flat = _ids(g["pinned"]) + _ids(g["recommended"]) + _ids(g["all"])
-        self.assertEqual(len(flat), len(set(flat)))
+        flat = _ids(g["pinned"]) + _ids(g["all"])
+        self.assertEqual(len(flat), len(set(flat)), "каждая модель ровно в одной группе")
         self.assertEqual(set(flat), {m["id"] for m in items} | {"vendor/my-model"})
-        # Исходный каталог не мутируется
-        self.assertFalse(any(m.get("pinned") or m.get("rec_hidden") for m in items))
+        self.assertFalse(any(m.get("pinned") for m in items), "исходный каталог не мутируется")
 
     def test_custom_local_model_is_free(self):
         g = mp.apply_model_prefs([], {"pinned": ["my-gguf"]}, is_local=True)
@@ -238,17 +233,8 @@ class ModelPrefsOverlayTests(unittest.TestCase):
         prefs = {"pinned": ["vendor/my-qwen", "qwen/qwen4-35b-a3b"], "hidden": []}
         g = mp.apply_model_prefs(items, prefs, query="QWEN")
         self.assertEqual(g["pinned"], [])
-        self.assertEqual(g["recommended"], [])
         self.assertEqual(_ids(g["all"]), ["vendor/my-qwen", "qwen/qwen4-35b-a3b"])
         self.assertTrue(g["all"][1]["pinned"])
-
-    def test_hidden_non_recommended_is_ignored(self):
-        items = _openrouter_catalog()
-        g = mp.apply_model_prefs(items, {"hidden": ["aaa/first-plain", "missing/model"]})
-        row = next(r for r in g["all"] if r["id"] == "aaa/first-plain")
-        self.assertNotIn("rec_hidden", row)
-        self.assertNotIn("missing/model", _ids(g["all"]))
-
 
 class ModelPrefsServiceTests(unittest.TestCase):
     def setUp(self):
@@ -325,14 +311,11 @@ class ModelPrefsFrontendContractTests(unittest.TestCase):
             'from "./model_prefs.js"',
             "applyModelPrefs(items, prefs, query",
             'buildModelSectionHtml("Закреплённые"',
-            'buildModelSectionHtml("Рекомендуемые"',
             'buildModelSectionHtml("Все модели"',
             'data-model-act="${pinned ? "unpin" : "pin"}"',
-            'data-model-act="hide"',
-            'data-model-act="unhide"',
             'data-model-act="reset"',
             'data-model-act="add-open"',
-            "Сбросить к рекомендованным",
+            "Сбросить закреплённые",
             "Добавить модель…",
             'subParts.push("Своя")',
             "save_settings({ model_prefs: { [pid]:",
@@ -372,10 +355,9 @@ class ModelPrefsJsParityTests(unittest.TestCase):
                 "id": r["id"],
                 "pinned": bool(r.get("pinned")),
                 "custom": bool(r.get("custom")),
-                "rec_hidden": bool(r.get("rec_hidden")),
             }
 
-        return {k: [row(r) for r in groups[k]] for k in ("pinned", "recommended", "all")}
+        return {k: [row(r) for r in groups[k]] for k in ("pinned", "all")}
 
     def test_js_mirror_matches_core(self):
         items = _openrouter_catalog()
@@ -391,7 +373,7 @@ class ModelPrefsJsParityTests(unittest.TestCase):
         ]
         apply_cases = [
             ("пусто", items, {}, "", False),
-            ("закреплено+скрыто+своя", items,
+            ("закреплено+своя", items,
              {"pinned": ["vendor/own", "aaa/first-plain", "meta/muse-ember-1.1"], "hidden": ["qwen/qwen4-35b-a3b"]},
              "", False),
             ("всё скрыто", items,

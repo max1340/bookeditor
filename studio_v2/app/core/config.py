@@ -15,7 +15,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -158,7 +158,7 @@ class SettingsStoreV2:
             p_key = str(src_p.get("api_key") or "").strip()
             p_model = str(src_p.get("model") or "").strip()
             is_loc = aip.get_provider_def(pid).get("is_local", False)
-            p_cache = aip.annotate_recommended(
+            p_cache = aip.strip_recommended(
                 aip.sanitize_models_cache(src_p.get("models_cache") or [], is_local=is_loc),
                 pid,
             )

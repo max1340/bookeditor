@@ -1,7 +1,7 @@
 /* Модуль model_prefs.js — закреплённые и скрытые модели (чистые функции, без DOM).
  *
  * Повторяет app/core/providers/model_prefs.py: тот же санитайзер и та же раскладка
- * по группам «Закреплённые» / «Рекомендуемые» / «Все модели». Паритет с Python
+ * по группам «Закреплённые» / «Все модели». Паритет с Python
  * проверяет tests/test_model_prefs.py (через tests/model_prefs_cases.mjs).
  */
 "use strict";
@@ -56,20 +56,15 @@ export function makeCustomModelItem(modelId, isLocal = false) {
   };
 }
 
-function num(val) {
-  const n = Number(val);
-  return Number.isFinite(n) ? n : 0;
-}
-
 /**
  * Раскладка каталога по группам с учётом выбора пользователя.
- * Возвращает { pinned, recommended, all }; каждая модель — ровно в одной группе.
+ * Возвращает { pinned, all }; каждая модель — ровно в одной группе.
  * При query группы не строятся: всё в all (свои закреплённые, затем каталог по порядку).
+ * Рекомендуемых моделей нет: модели меняются каждую неделю.
  */
 export function applyModelPrefs(items, prefs, query = "", isLocal = false) {
   const p = sanitizeProviderPrefs(prefs);
   const pinnedSet = new Set(p.pinned);
-  const hiddenSet = new Set(p.hidden);
   const catalog = [];
   const byId = new Map();
   for (const it of Array.isArray(items) ? items : []) {
@@ -79,13 +74,12 @@ export function applyModelPrefs(items, prefs, query = "", isLocal = false) {
     const row = { ...it };
     delete row.pinned;
     delete row.pin_order;
-    delete row.rec_hidden;
     delete row.custom;
+    for (const stale of ["rec_hidden", "rec_key", "rec_label", "rec_order"]) delete row[stale];
     if (pinnedSet.has(mid)) {
       row.pinned = true;
       row.pin_order = p.pinned.indexOf(mid);
     }
-    if (row.rec_key && hiddenSet.has(mid)) row.rec_hidden = true;
     byId.set(mid, row);
     catalog.push(row);
   }
@@ -100,15 +94,11 @@ export function applyModelPrefs(items, prefs, query = "", isLocal = false) {
   if (q) {
     const match = (row) => (`${row.id || ""} ${row.name || ""}`).toLowerCase().includes(q);
     const flat = pinnedRows.filter((r) => r.custom && match(r)).concat(catalog.filter(match));
-    return { pinned: [], recommended: [], all: flat };
+    return { pinned: [], all: flat };
   }
 
-  const recommended = catalog
-    .filter((r) => r.rec_key && !r.rec_hidden && !r.pinned)
-    .sort((a, b) => num(a.rec_order) - num(b.rec_order));
-  const recIds = new Set(recommended.map((r) => r.id));
-  const rest = catalog.filter((r) => !r.pinned && !recIds.has(r.id));
-  return { pinned: pinnedRows, recommended, all: rest };
+  const rest = catalog.filter((r) => !r.pinned);
+  return { pinned: pinnedRows, all: rest };
 }
 
 // Переходы состояния (возвращают новые очищенные prefs, исходные не меняются)
@@ -122,19 +112,6 @@ export function prefsWithPinned(prefs, modelId, pinned) {
     p.hidden = p.hidden.filter((x) => x !== mid);
   } else {
     p.pinned = p.pinned.filter((x) => x !== mid);
-  }
-  return sanitizeProviderPrefs(p);
-}
-
-export function prefsWithHidden(prefs, modelId, hidden) {
-  const p = sanitizeProviderPrefs(prefs);
-  const mid = String(modelId || "").trim();
-  if (!mid) return p;
-  if (hidden) {
-    p.pinned = p.pinned.filter((x) => x !== mid);
-    if (!p.hidden.includes(mid)) p.hidden.push(mid);
-  } else {
-    p.hidden = p.hidden.filter((x) => x !== mid);
   }
   return sanitizeProviderPrefs(p);
 }

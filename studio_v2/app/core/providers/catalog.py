@@ -470,52 +470,17 @@ def resolve_openrouter_model_pricing(
     }
 
 
-RECOMMENDED_OPENROUTER: tuple[dict, ...] = (
-    {"key": "economy", "ids": ("qwen/qwen4-35b-a3b",), "label": "Экономная · ~$0.01/книга"},
-    {
-        "key": "universal",
-        "ids": ("deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash"),
-        "label": "Универсальная",
-    },
-    {"key": "style", "ids": ("anthropic/claude-haiku-5.5",), "label": "Бережная к стилю"},
-    {"key": "quality", "ids": ("meta/muse-ember-1.1",), "label": "Высокое качество"},
-)
+def strip_recommended(items, provider_id: str = "") -> list[dict]:
+    """Копирует каталог и убирает метки «рекомендуемых» (rec_*) из старых кэшей настроек.
 
-
-def _find_catalog_match(items: list[dict], candidate: str, exclude: set[str]) -> str | None:
-    ids = [str(it.get("id") or "") for it in items if str(it.get("id") or "") not in exclude]
-    if candidate in ids:
-        return candidate
-    prefixes = (f"{candidate}-", f"{candidate}:")
-    matches = [mid for mid in ids if mid and mid.startswith(prefixes)]
-    if not matches:
-        return None
-    non_free = [m for m in matches if not m.endswith(":free")]
-    return max(non_free or matches)
-
-
-def annotate_recommended(items, provider_id: str) -> list[dict]:
-    """Помечает рекомендуемые модели (rec_key, rec_label, rec_order). Отсутствующие пропускаются."""
+    Рекомендованные модели больше не ведутся: модели меняются каждую неделю,
+    список закреплённых пользователь собирает сам.
+    """
     copies = [dict(it) for it in (items or []) if isinstance(it, dict) and it.get("id")]
     for it in copies:
         it.pop("rec_key", None)
         it.pop("rec_label", None)
         it.pop("rec_order", None)
-    if str(provider_id or "").strip().lower() != "openrouter":
-        return copies
-    used: set[str] = set()
-    for order, spec in enumerate(RECOMMENDED_OPENROUTER):
-        for cand in spec["ids"]:
-            mid = _find_catalog_match(copies, cand, used)
-            if mid is None:
-                continue
-            used.add(mid)
-            for it in copies:
-                if it["id"] == mid:
-                    it["rec_key"] = spec["key"]
-                    it["rec_label"] = spec["label"]
-                    it["rec_order"] = order
-            break
     return copies
 
 
@@ -1084,7 +1049,7 @@ def _parse_models_payload(payload, provider_id: str, base_url: str) -> list[dict
         return (len(_PRIORITY_PREFIXES) + 1, low)
 
     items.sort(key=_sort_key)
-    return annotate_recommended(items, provider_id)
+    return strip_recommended(items, provider_id)
 
 
 def fetch_provider_models(

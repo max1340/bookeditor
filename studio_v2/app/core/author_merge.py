@@ -1,0 +1,457 @@
+"""Слияние одного автора, записанного по-разному («Николай Грошев» / «Грошев Н.Г.»).
+
+Чистый Python без сети и UI. Файлы книг и поле ``author`` записей библиотеки не меняются:
+сливается только *показ* на полке (поле ``author_group``), поэтому всё обратимо.
+
+Три уровня:
+
+1. **Безопасное слияние** — тот же набор полных слов в другом порядке или регистре:
+   «Николай Грошев», «Грошев Николай», «грошев, николай», «Грошев Николай» (с ё/е).
+   Выполняется автоматически.
+2. **Подсказки** — «Николай Грошев» и «Грошев Н.Г.»: совпадают фамилия и первая буква
+   имени, но это могут быть и разные люди. Только предлагаются, решает пользователь.
+3. **Таблица псевдонимов** — подтверждённые пользователем слияния (``AuthorAliasStore``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Iterable, Mapping
+
+NO_AUTHOR = "Без автора"
+ALIASES_FILE = "author_aliases.json"
+ALIASES_VERSION = 1
+
+# Сокращение — до трёх букв с точкой, не хвост длинного слова: «Н.», «Дж.», «Ю.»
+_INITIAL_DOT_RE = re.compile(r"(?<![^\W\d_])([^\W\d_]{1,3})\.")
+_WORD_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*", re.UNICODE)
+_MULTI_AUTHOR_RE = re.compile(r"[;/&]|\s(?:и|and)\s", re.IGNORECASE)
+_MAX_TOKENS = 4
+
+
+def _fold(token: str) -> str:
+    return token.casefold().replace("ё", "е")
+
+
+def parse_name(display: str) -> list[str] | None:
+    """Слова имени без регистра и «ё»: «Н.Г.» → ``['н', 'г']``.
+
+    ``None`` — имя не годится для сопоставления (пусто, «Без автора», несколько авторов,
+    слишком длинное).
+    """
+    text = str(display or "").strip()
+    if not text or text == NO_AUTHOR or _MULTI_AUTHOR_RE.search(text):
+        return None
+    text = _INITIAL_DOT_RE.sub(lambda m: m.group(1)[0] + " ", text)
+    words = [_fold(w) for w in _WORD_RE.findall(text)]
+    if not words or len(words) > _MAX_TOKENS:
+        return None
+    return words
+
+
+def alias_key(display: str) -> str:
+    """Ключ записи в таблице псевдонимов: все порядки слов одного имени дают один ключ."""
+    words = parse_name(display)
+    if not words:
+        return _fold(str(display or "").strip())
+    if all(len(w) > 1 for w in words) and len(words) >= 2:
+        return "|".join(sorted(words))
+    return " ".join(words)
+
+
+def safe_key(display: str) -> str | None:
+    """Ключ безопасного слияния: только имена из 2+ полных слов, без инициалов."""
+    words = parse_name(display)
+    if not words or len(words) < 2 or any(len(w) < 2 for w in words):
+        return None
+    return "|".join(sorted(words))
+
+
+def _candidates(display: str) -> list[tuple[str, str, str | None]]:
+    """Варианты (фамилия, первая буква имени, полное имя или ``None``) для подсказок."""
+    words = parse_name(display)
+    if not words:
+        return []
+    full = [w for w in words if len(w) > 1]
+    initials = [w for w in words if len(w) == 1]
+    if not full:
+        return []
+    if initials and len(full) == 1:
+        # «Грошев Н.Г.» или «Н. Грошев»: единственное полное слово — фамилия
+        return [(full[0], initials[0], None)]
+    if not initials and len(full) in (2, 3):
+        out = [(full[0], full[1][0], full[1])]
+        if full[-1] != full[0]:
+            out.append((full[-1], full[0][0], full[0]))
+        return out
+    return []
+
+
+def resolve_alias(display: str, aliases: Mapping[str, str]) -> str:
+    """Конечное имя после цепочки псевдонимов (защита от циклов)."""
+    seen: set[str] = set()
+    current = display
+    for _ in range(12):
+        key = alias_key(current)
+        if key in seen:
+            break
+        seen.add(key)
+        nxt = aliases.get(key)
+        if not nxt or alias_key(nxt) == key:
+            break
+        current = nxt
+    return current
+
+
+def build_author_map(
+    counts: Mapping[str, int],
+    aliases: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Для каждого показываемого имени — имя группы на полке.
+
+    ``counts`` — сколько книг у каждого показываемого имени. «Без автора» не трогаем.
+    """
+    aliases = aliases or {}
+    targets = {alias_key(v) for v in aliases.values()}
+    effective: dict[str, str] = {}
+    eff_counts: Counter[str] = Counter()
+    for name, n in counts.items():
+        eff = name if name == NO_AUTHOR else resolve_alias(name, aliases)
+        effective[name] = eff
+        eff_counts[eff] += int(n or 0)
+
+    buckets: dict[str, list[str]] = defaultdict(list)
+    for name in eff_counts:
+        key = safe_key(name) if name != NO_AUTHOR else None
+        buckets[key if key is not None else f"\0{name}"].append(name)
+
+    canonical: dict[str, str] = {}
+    for members in buckets.values():
+        if len(members) == 1:
+            canonical[members[0]] = members[0]
+            continue
+        members.sort(key=lambda m: (alias_key(m) not in targets, -eff_counts[m], -len(m), m))
+        for m in members:
+            canonical[m] = members[0]
+    return {name: canonical[effective[name]] for name in counts}
+
+
+def suggest_duplicates(
+    groups: Mapping[str, int],
+    dismissed: Iterable[Iterable[str]] = (),
+) -> list[dict]:
+    """Пары групп, похожие на одного автора (фамилия + первая буква имени).
+
+    ``groups`` — имя группы (после :func:`build_author_map`) → число книг. Если у обеих
+    сторон полное имя и оно разное («Николай Грошев» / «Наталья Грошев»), пару не
+    предлагаем. Пары, отклонённые пользователем, пропускаются.
+    """
+    skip = {frozenset(alias_key(x) for x in pair) for pair in dismissed}
+    buckets: dict[tuple[str, str], list[tuple[str, str | None]]] = defaultdict(list)
+    for name in groups:
+        if name == NO_AUTHOR:
+            continue
+        seen: set[tuple[str, str]] = set()
+        for surname, initial, full in _candidates(name):
+            if (surname, initial) in seen:
+                continue
+            seen.add((surname, initial))
+            buckets[(surname, initial)].append((name, full))
+
+    found: dict[frozenset[str], dict] = {}
+    for members in buckets.values():
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                (a, fa), (b, fb) = members[i], members[j]
+                if a == b or (fa and fb and fa != fb):
+                    continue
+                pair = frozenset((alias_key(a), alias_key(b)))
+                if pair in skip or pair in found:
+                    continue
+                # Целевое имя — то, что без инициалов; иначе — где больше книг.
+                a_has_initials = any(len(w) == 1 for w in (parse_name(a) or []))
+                b_has_initials = any(len(w) == 1 for w in (parse_name(b) or []))
+                if a_has_initials != b_has_initials:
+                    into, source = (b, a) if a_has_initials else (a, b)
+                elif groups[a] >= groups[b]:
+                    into, source = a, b
+                else:
+                    into, source = b, a
+                found[pair] = {
+                    "into": into,
+                    "source": source,
+                    "into_count": int(groups[into]),
+                    "source_count": int(groups[source]),
+                }
+    return sorted(
+        found.values(),
+        key=lambda s: (-(s["into_count"] + s["source_count"]), s["into"], s["source"]),
+    )
+
+
+# --- Проверка через ИИ -------------------------------------------------------------------
+# Модель получает пронумерованный список имён и возвращает группы номеров. Выдуманные номера и
+# «объединения» людей с разными полными именами отсекаются здесь, до показа пользователю.
+
+MIN_AI_CONFIDENCE = 0.6
+AI_CHUNK_SIZE = 120
+AI_CHUNK_OVERLAP = 20
+_AI_REASON_MAX = 160
+
+
+def names_conflict(a: str, b: str) -> bool:
+    """Заведомо разные люди: общая фамилия, но разные полные имена («Николай» / «Наталья» Грошев)."""
+    ca, cb = _candidates(a), _candidates(b)
+    clash = False
+    for sa, ia, fa in ca:
+        for sb, ib, fb in cb:
+            if sa != sb:
+                continue
+            if fa and fb and fa != fb:
+                clash = True
+            elif ia == ib:
+                return False  # где-то имена совместимы
+    return clash
+
+
+def _translit_key(name: str) -> str:
+    """Ключ сортировки для разбивки на пачки: рядом оказываются записи одной фамилии, в т.ч. латиницей."""
+    from .metadata_fix import translit  # поздний импорт: metadata_fix сам зависит от library
+
+    words = parse_name(name) or [_fold(str(name or ""))]
+    full = sorted(w for w in words if len(w) > 1) or words
+    return translit(full[0])
+
+
+def ai_chunks(names: Iterable[str], size: int = AI_CHUNK_SIZE, overlap: int = AI_CHUNK_OVERLAP) -> list[list[str]]:
+    """Делит имена на пачки для запросов к модели; соседние пачки перекрываются, чтобы не терять пары."""
+    ordered = sorted({str(n) for n in names if str(n).strip() and str(n) != NO_AUTHOR}, key=lambda n: (_translit_key(n), n))
+    if len(ordered) <= size:
+        return [ordered] if len(ordered) >= 2 else []
+    step = max(1, size - overlap)
+    chunks = []
+    for start in range(0, len(ordered), step):
+        part = ordered[start:start + size]
+        if len(part) >= 2:
+            chunks.append(part)
+        if start + size >= len(ordered):
+            break
+    return chunks
+
+
+def parse_ai_groups(raw, id_to_name: Mapping[int, str]) -> list[dict]:
+    """Проверяет ответ модели ``{"groups":[{"ids":[..],"confidence":0.9,"reason":".."}]}``.
+
+    Оставляет только известные номера, группы из 2+ разных имён и уверенность не ниже порога.
+    Возвращает ``[{"names": [...], "confidence": float, "reason": str}]``.
+    """
+    if not isinstance(raw, dict):
+        return []
+    groups = raw.get("groups")
+    if not isinstance(groups, list):
+        return []
+    out: list[dict] = []
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("ids"), list):
+            continue
+        names: list[str] = []
+        for i in g["ids"]:
+            try:
+                name = id_to_name.get(int(i))
+            except (TypeError, ValueError):
+                continue
+            if name and name not in names:
+                names.append(name)
+        if len(names) < 2:
+            continue
+        try:
+            conf = max(0.0, min(1.0, float(g.get("confidence"))))
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < MIN_AI_CONFIDENCE:
+            continue
+        reason = " ".join(str(g.get("reason") or "").split())[:_AI_REASON_MAX]
+        out.append({"names": names, "confidence": round(conf, 2), "reason": reason})
+    return out
+
+
+def _current_group(name: str, by_key: Mapping[str, str], aliases: Mapping[str, str]) -> str | None:
+    """Имя группы на полке сейчас для имени, найденного моделью раньше (после слияний оно могло смениться)."""
+    resolved = resolve_alias(name, aliases)
+    for cand in (resolved, name):
+        hit = by_key.get(alias_key(cand))
+        if hit:
+            return hit
+        skey = safe_key(cand)
+        if skey and by_key.get("s:" + skey):
+            return by_key["s:" + skey]
+    return None
+
+
+def ai_suggestions(
+    ai_groups: Iterable[Mapping],
+    groups: Mapping[str, int],
+    aliases: Mapping[str, str] | None = None,
+    dismissed: Iterable[Iterable[str]] = (),
+) -> list[dict]:
+    """Пары «слить» по группам модели, актуальные на сейчас.
+
+    ``groups`` — текущие группы на полке (имя → число книг). Уже объединённые, отклонённые и
+    исчезнувшие имена пропускаются; пары с разными полными именами не показываются.
+    """
+    aliases = aliases or {}
+    by_key: dict[str, str] = {}
+    for g in groups:
+        by_key[alias_key(g)] = g
+        sk = safe_key(g)
+        if sk:
+            by_key["s:" + sk] = g
+    skip = {frozenset(alias_key(x) for x in pair) for pair in dismissed}
+    found: dict[frozenset[str], dict] = {}
+    for grp in ai_groups:
+        current: list[str] = []
+        for name in grp.get("names") or []:
+            cur = _current_group(name, by_key, aliases)
+            if cur and cur != NO_AUTHOR and cur not in current:
+                current.append(cur)
+        if len(current) < 2:
+            continue
+
+        def rank(n: str):
+            has_init = any(len(w) == 1 for w in (parse_name(n) or []))
+            has_cyr = any("а" <= ch.lower() <= "я" or ch.lower() == "ё" for ch in n)
+            # без инициалов → больше книг → кириллица (библиотека русская) → по алфавиту
+            return (has_init, -int(groups.get(n, 0)), not has_cyr, n)
+
+        current.sort(key=rank)
+        into = current[0]
+        for source in current[1:]:
+            pair = frozenset((alias_key(into), alias_key(source)))
+            if pair in skip or pair in found or names_conflict(into, source):
+                continue
+            found[pair] = {
+                "into": into,
+                "source": source,
+                "into_count": int(groups.get(into, 0)),
+                "source_count": int(groups.get(source, 0)),
+                "confidence": float(grp.get("confidence") or 0),
+                "reason": str(grp.get("reason") or ""),
+            }
+    return sorted(found.values(), key=lambda s: (-s["confidence"], s["into"], s["source"]))
+
+
+class AuthorAliasStore:
+    """Подтверждённые слияния и отклонённые подсказки: ``author_aliases.json`` рядом с индексом.
+
+    Отдельный файл: формат ``library.json`` не меняется. Ключ — :func:`alias_key`.
+    """
+
+    def __init__(self, data_dir: Path | str):
+        self.path = Path(data_dir) / ALIASES_FILE
+        self._lock = threading.RLock()
+
+    def _read(self) -> dict:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+        aliases = raw.get("aliases") if isinstance(raw.get("aliases"), dict) else {}
+        dismissed = raw.get("dismissed") if isinstance(raw.get("dismissed"), list) else []
+        clean_aliases = {
+            str(k): {"from": str(v.get("from") or k), "to": str(v.get("to") or "")}
+            for k, v in aliases.items()
+            if isinstance(v, dict) and v.get("to")
+        }
+        clean_dismissed = [
+            [str(x) for x in pair[:2]]
+            for pair in dismissed
+            if isinstance(pair, list) and len(pair) >= 2
+        ]
+        return {"aliases": clean_aliases, "dismissed": clean_dismissed}
+
+    def _write(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        payload = {"version": ALIASES_VERSION, **data}
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def aliases(self) -> dict[str, str]:
+        """``{ключ источника: целевое имя}`` для :func:`build_author_map`."""
+        with self._lock:
+            return {k: v["to"] for k, v in self._read()["aliases"].items()}
+
+    def entries(self) -> list[dict]:
+        """Слияния для списка «Объединённые»: ``[{from, to}]``."""
+        with self._lock:
+            return [{"from": v["from"], "to": v["to"]} for v in self._read()["aliases"].values()]
+
+    def dismissed(self) -> list[list[str]]:
+        with self._lock:
+            return self._read()["dismissed"]
+
+    def merge(self, sources: Iterable[str], target: str) -> int:
+        """Сводит ``sources`` в ``target``; возвращает число новых записей."""
+        target = str(target or "").strip()
+        src_list = [str(s or "").strip() for s in sources]
+        if not target or target == NO_AUTHOR:
+            return 0
+        with self._lock:
+            data = self._read()
+            aliases = data["aliases"]
+            flat = {k: v["to"] for k, v in aliases.items()}
+            final = resolve_alias(target, flat)
+            tkey = alias_key(final)
+            changed = 0
+            for src in src_list:
+                skey = alias_key(src)
+                if not src or src == NO_AUTHOR or skey == tkey:
+                    continue
+                # всё, что вело в источник, ведёт в цель
+                for rec in aliases.values():
+                    if alias_key(rec["to"]) == skey:
+                        rec["to"] = final
+                aliases[skey] = {"from": src, "to": final}
+                changed += 1
+            if changed:
+                # объединённое больше не может быть «отклонённой» подсказкой
+                merged = {alias_key(s) for s in src_list} | {tkey}
+                data["dismissed"] = [
+                    p for p in data["dismissed"]
+                    if not (alias_key(p[0]) in merged and alias_key(p[1]) in merged)
+                ]
+                self._write(data)
+            return changed
+
+    def unmerge(self, name: str) -> int:
+        """Разъединяет: убирает слияния, где ``name`` источник или цель."""
+        key = alias_key(name)
+        with self._lock:
+            data = self._read()
+            keep = {
+                k: v for k, v in data["aliases"].items()
+                if k != key and alias_key(v["to"]) != key
+            }
+            removed = len(data["aliases"]) - len(keep)
+            if removed:
+                data["aliases"] = keep
+                self._write(data)
+            return removed
+
+    def dismiss(self, a: str, b: str) -> None:
+        """Запоминает «это разные люди»."""
+        pair = sorted([alias_key(a), alias_key(b)])
+        with self._lock:
+            data = self._read()
+            known = {tuple(sorted(alias_key(x) for x in p)) for p in data["dismissed"]}
+            if tuple(pair) in known:
+                return
+            data["dismissed"].append([a, b])
+            self._write(data)

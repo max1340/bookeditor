@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 import { queueStatusHtml } from "./status.js";
 import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
 import { api } from "./api.js";
-import { cancelScheduledRenders, renderCoverTileHtml, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
+import { cancelScheduledRenders, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
 import { refreshLibraryQuiet, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
@@ -79,6 +79,15 @@ function scrollActiveQueueCardIntoView(list) {
   }
 }
 
+// Маленькая метка формата вместо цветных «монограмм»; настоящая обложка — только если она есть.
+function queueThumbHtml(it) {
+  if (it.cover_url) {
+    return `<img class="book-cover-thumb" src="${escapeHtml(it.cover_url)}" alt="">`;
+  }
+  const ext = String(it.ext || "").replace(/^\./, "").toUpperCase().slice(0, 4) || "FB2";
+  return `<span class="q-ext">${escapeHtml(ext)}</span>`;
+}
+
 export function renderQueue() {
   updateWorkspaceVisibility();
   updateRunButtonLabel();
@@ -93,7 +102,7 @@ export function renderQueue() {
   syncRunControls();
 
   if (!count) {
-    list.innerHTML = '<div class="queue-empty">Перетащите книгу в окно или нажмите «Добавить».</div>';
+    list.innerHTML = '<button id="queue-empty-add" class="queue-empty" type="button">Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл</button>';
     return;
   }
 
@@ -130,16 +139,16 @@ export function renderQueue() {
       : "";
     return `
       <div class="q-card ${sel}" data-id="${escapeHtml(it.id)}">
-        <div class="q-cover-slot" aria-hidden="true">${renderCoverTileHtml(it, { ext: false })}</div>
+        <div class="q-cover-slot" aria-hidden="true">${queueThumbHtml(it)}</div>
         <div class="q-card-body">
           <div class="q-top">
             <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
             <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="Удалить из очереди" aria-label="Удалить ${escapeHtml(displayTitle)} из очереди">${SVG_X_SM}</button>
           </div>
           ${errorLineHtml}
-          <div class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</div>
-          <div class="q-meta-row">
-            ${queueStatusHtml(it)}
+          <div class="q-sub-line">
+            <span class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</span>
+            <span class="q-meta-row">${queueStatusHtml(it)}</span>
           </div>
         </div>
         ${checkpointHtml}

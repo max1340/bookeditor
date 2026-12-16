@@ -13,10 +13,12 @@ import re
 import shutil
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from .author_merge import AuthorAliasStore, build_author_map, suggest_duplicates
 from .diagnostics import LOGGER_NAME
 
 _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -315,6 +317,8 @@ class LibraryStore:
         self.index_path = self.data_dir / "library.json"
         self.sessions_dir = self.data_dir / "sessions"
         self._lock = threading.RLock()
+        # Слияния авторов лежат отдельным файлом: формат library.json не меняется.
+        self.author_aliases = AuthorAliasStore(self.data_dir)
 
     def _quarantine_corrupt_index(self, exc: Exception) -> None:
         """Сохраняет копию повреждённого library.json и пишет предупреждение в журнал."""
@@ -416,7 +420,37 @@ class LibraryStore:
             entries = self._read_index_unlocked()
             out = [self._annotate_entry(e, checkpoint_pct_fn=checkpoint_pct_fn) for e in entries]
             out.sort(key=lambda x: float(x.get("updated_at") or 0.0), reverse=True)
+            self._assign_author_groups(out)
             return out
+
+    def _assign_author_groups(self, entries: list[dict]) -> None:
+        """``author_group`` — имя автора на полке с учётом слияний; ``author_display`` не меняется."""
+        counts = Counter(str(e.get("author_display") or "") for e in entries)
+        try:
+            mapping = build_author_map(counts, self.author_aliases.aliases())
+        except Exception:
+            mapping = {}
+        for e in entries:
+            name = str(e.get("author_display") or "")
+            e["author_group"] = mapping.get(name, name)
+
+    def author_overview(self, entries: list[dict] | None = None) -> dict:
+        """Подсказки дублей и уже сделанные слияния для окна «Авторы».
+
+        ``entries`` — уже полученный ``list_entries()`` (с ``author_group``), чтобы не читать индекс дважды.
+        """
+        if entries is None:
+            entries = self.list_entries()
+        groups = Counter(str(e.get("author_group") or "") for e in entries)
+        groups.pop(_AUTHOR_DISPLAY_FALLBACK, None)
+        return {
+            "authors": [
+                {"name": name, "count": n}
+                for name, n in sorted(groups.items(), key=lambda kv: kv[0].casefold())
+            ],
+            "suggestions": suggest_duplicates(groups, self.author_aliases.dismissed()),
+            "merged": self.author_aliases.entries(),
+        }
 
     def get_entry(
         self,

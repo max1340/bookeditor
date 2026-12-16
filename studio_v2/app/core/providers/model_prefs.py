@@ -5,9 +5,10 @@
 
     {"<provider_id>": {"pinned": [ids], "hidden": [ids]}}
 
-Каталог (``catalog.annotate_recommended``) остаётся источником «рекомендованных
-по умолчанию»; выбор пользователя накладывается поверх чистой функцией
-:func:`apply_model_prefs`. Тот же алгоритм повторён во фронтенде
+Рекомендуемых моделей нет; выбор пользователя («закреплённые») накладывается
+на каталог провайдера чистой функцией :func:`apply_model_prefs`. Ключ ``hidden``
+оставлен в формате настроек без миграции (в интерфейсе не используется).
+Тот же алгоритм повторён во фронтенде
 (``frontend/js/model_prefs.js``), паритет проверяется тестом.
 
 Модуль чистый: без webview/clr/tkinter/HTTP.
@@ -98,25 +99,20 @@ def make_custom_model_item(model_id: str, *, is_local: bool = False) -> dict:
 def apply_model_prefs(items, prefs=None, *, query: str = "", is_local: bool = False) -> dict:
     """Раскладывает каталог провайдера по группам с учётом выбора пользователя.
 
-    Возвращает ``{"pinned": [...], "recommended": [...], "all": [...]}``; каждая
-    модель попадает ровно в одну группу:
+    Возвращает ``{"pinned": [...], "all": [...]}``; каждая модель попадает ровно
+    в одну группу:
 
     - ``pinned`` — в порядке закрепления; модели вне каталога добавляются
       строкой с ``custom=True`` («Своя»);
-    - ``recommended`` — рекомендованные каталогом (``rec_key``), без скрытых и
-      закреплённых, по ``rec_order``;
-    - ``all`` — остальные модели в порядке каталога; скрытые рекомендованные
-      остаются здесь с пометкой ``rec_hidden=True``.
+    - ``all`` — остальные модели в порядке каталога.
 
     При ``query`` группы не строятся: всё попадает в ``all`` (сначала свои
-    закреплённые модели, затем каталог в исходном порядке), с теми же пометками.
-    При пустых ``prefs`` результат совпадает с прежней раскладкой
-    «рекомендуемые сверху, остальные ниже».
+    закреплённые модели, затем каталог в исходном порядке).
+    Рекомендуемых моделей нет: модели меняются каждую неделю.
     """
     p = sanitize_provider_prefs(prefs)
     pinned_ids = p["pinned"]
     pinned_set = set(pinned_ids)
-    hidden_set = set(p["hidden"])
 
     catalog: list[dict] = []
     by_id: dict[str, dict] = {}
@@ -129,13 +125,12 @@ def apply_model_prefs(items, prefs=None, *, query: str = "", is_local: bool = Fa
         row = dict(it)
         row.pop("pinned", None)
         row.pop("pin_order", None)
-        row.pop("rec_hidden", None)
         row.pop("custom", None)
+        for stale in ("rec_hidden", "rec_key", "rec_label", "rec_order"):
+            row.pop(stale, None)
         if mid in pinned_set:
             row["pinned"] = True
             row["pin_order"] = pinned_ids.index(mid)
-        if row.get("rec_key") and mid in hidden_set:
-            row["rec_hidden"] = True
         by_id[mid] = row
         catalog.append(row)
 
@@ -155,22 +150,7 @@ def apply_model_prefs(items, prefs=None, *, query: str = "", is_local: bool = Fa
 
         flat = [r for r in pinned_rows if r.get("custom") and _match(r)]
         flat.extend(r for r in catalog if _match(r))
-        return {"pinned": [], "recommended": [], "all": flat}
+        return {"pinned": [], "all": flat}
 
-    recommended = sorted(
-        (
-            r for r in catalog
-            if r.get("rec_key") and not r.get("rec_hidden") and not r.get("pinned")
-        ),
-        key=lambda r: _num(r.get("rec_order")),
-    )
-    rec_ids = {r["id"] for r in recommended}
-    rest = [r for r in catalog if not r.get("pinned") and r["id"] not in rec_ids]
-    return {"pinned": pinned_rows, "recommended": recommended, "all": rest}
-
-
-def _num(val) -> float:
-    try:
-        return float(val)
-    except (TypeError, ValueError):
-        return 0.0
+    rest = [r for r in catalog if not r.get("pinned")]
+    return {"pinned": pinned_rows, "all": rest}
