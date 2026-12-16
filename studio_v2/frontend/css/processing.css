@@ -393,11 +393,11 @@
 }
 .proc-stepper-list {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   width: 100%;
-  gap: 6px 12px;
-  overflow: visible;
+  gap: 4px;
+  overflow: hidden;
   padding-top: 2px;
 }
 .proc-step-item {

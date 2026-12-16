@@ -1208,6 +1208,12 @@ def autofix_tree(root, fallback_title: str = "", errors: list[str] | None = None
     _fix_attributes(root, actions)
     _fix_ids_and_links(root, actions)
     _remove_empty_sections(root, actions)
+    # После удаления вложенных пустых секций родительская <section> может остаться
+    # только с <title>/преамбулой (или пустая по id-ссылке) — по XSD нужен контент.
+    for sec in [el for el in root.iter() if _local_name(el.tag) == "section"]:
+        if not any(_local_name(c.tag) not in _SECTION_HEADER for c in sec):
+            etree.SubElement(sec, _q("empty-line"))
+            actions.append("Добавлена пустая строка в пустую или заголовочную секцию")
 
     _sort_children(root, _ORDER_ROOT)
     description = _first(root, "description")

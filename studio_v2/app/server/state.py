@@ -439,19 +439,18 @@ class WebBridge:
         run_all = bool(options.get("run_all", False))
         if target_id and target_id in self._items_by_id:
             return [self._items_by_id[target_id]]
-        if (
-            not target_id
-            and not run_all
-            and self._active_id
-            and self._active_id in self._items_by_id
-        ):
-            has_other_non_queued = any(
-                it.get("status") in ("stopped", "done") or bc.has_proofread_checkpoint(Path(it["path"]))
-                for it in self._queue
-                if it["id"] != self._active_id
-            )
-            if has_other_non_queued:
-                return [self._items_by_id[self._active_id]]
+        if not target_id and not run_all:
+            active_item = self._items_by_id.get(self._active_id) if self._active_id else None
+            if active_item is not None and (
+                active_item.get("status") in ("stopped", "done", "error")
+                or bc.has_proofread_checkpoint(Path(active_item["path"]))
+            ):
+                return [active_item]
+            pending_items = [it for it in self._queue if it.get("status") == "pending"]
+            if pending_items:
+                if active_item is not None and active_item in pending_items:
+                    pending_items = [active_item] + [it for it in pending_items if it["id"] != active_item["id"]]
+                return pending_items
         return list(self._queue)
 
     def attach_window(self, window) -> None:

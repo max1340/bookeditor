@@ -484,8 +484,8 @@
 }
 .lib-cards-grid.is-covers {
   display: grid;
-  /* Обложки адаптируются по ширине сетки, сохраняя пропорции 2:3 */
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  /* Обложки одинакового размера 2:3 вне зависимости от ширины заголовка группы */
+  grid-template-columns: repeat(auto-fill, 128px);
   justify-content: start;
   align-items: start;
   gap: 14px 14px;

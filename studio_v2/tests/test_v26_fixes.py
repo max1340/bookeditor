@@ -93,6 +93,21 @@ class TestXsdFixesV26(unittest.TestCase):
         valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
         self.assertTrue(valid, f"XSD errors: {errors}")
 
+    def test_nested_empty_section_removed_parent_still_valid(self):
+        xml = _wrap_fb2(
+            body_inner="<section><title><p>Глава</p></title><section><empty-line/></section></section>"
+        )
+        valid, xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+        self.assertIn("<empty-line/>", xml_text)
+
+    def test_referenced_empty_section_gets_empty_line(self):
+        xml = _wrap_fb2(
+            body_inner='<section><p><a l:href="#s_ref">link</a></p></section><section id="s_ref"/>'
+        )
+        valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+
     def test_empty_section_with_only_title(self):
         xml = _wrap_fb2(body_inner="<section><title><p>Ch</p></title></section>")
         valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
@@ -345,6 +360,22 @@ class TestQueueAndParallelV26(unittest.TestCase):
             self.assertTrue(out["ok"])
             mock_exp.assert_called_once_with(inv, select_file=True)
 
+    def test_select_pending_items_runs_all_pending_even_when_done_exists(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            paths = []
+            for name in ("done.fb2", "p1.fb2", "p2.fb2", "p3.fb2"):
+                p = td_path / name
+                p.write_text(_wrap_fb2(), encoding="utf-8")
+                paths.append(str(p))
+            svc = self._make_bridge(td)
+            res = svc.add_paths(paths)
+            id_done, id1, id2, id3 = res["added_ids"]
+            svc._items_by_id[id_done]["status"] = "done"
+            svc._active_id = id2
+            selected = [it["id"] for it in svc._select_pending_items({})]
+            self.assertEqual(selected, [id2, id1, id3])
+
 
 class TestUiIntegrationV26(unittest.TestCase):
     def test_frontend_contains_v26_elements_and_calls(self):
@@ -357,6 +388,8 @@ class TestUiIntegrationV26(unittest.TestCase):
         self.assertIn('id="parallel-books-seg"', html_txt)
         self.assertIn('id="res-error-box"', html_txt)
         self.assertIn(".lib-tile-dock", css_txt)
+        self.assertIn("grid-template-columns: repeat(auto-fill, 128px);", css_txt)
+        self.assertIn("flex-wrap: nowrap;", css_txt)
         self.assertIn("enqueue_items", js_txt)
 
 

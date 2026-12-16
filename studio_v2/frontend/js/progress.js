@@ -598,7 +598,9 @@ export function renderResultScreen() {
       const preEl = $("res-error-pre");
       const repEl = $("res-error-report");
       if (sumEl) {
-        if (errDetail) {
+        if (xsdErrors.length) {
+          sumEl.textContent = "Итоговый файл не прошёл проверку структуры FB2 (XSD). Черновик сохранён рядом для проверки.";
+        } else if (errDetail) {
           sumEl.textContent = errDetail;
         } else if (invalidPath) {
           sumEl.textContent = "Итоговый файл не прошёл проверку структуры FB2 (XSD). Черновик сохранён рядом для проверки.";
