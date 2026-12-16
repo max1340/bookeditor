@@ -249,6 +249,23 @@
                   </label>
                 </div>
               </div>
+
+              <div class="task-group" id="tasks-parallel-group">
+                <div class="section-head label-caps"><span>Очередь</span></div>
+                <div class="task-list">
+                  <div class="task-row task-row-parallel">
+                    <div class="task-text">
+                      <span class="task-title">Книг одновременно</span>
+                      <span class="task-desc">Сколько файлов обрабатывать сразу</span>
+                    </div>
+                    <div id="parallel-books-seg" class="seg-group seg-group-xs" role="group" aria-label="Книг одновременно">
+                      <button class="seg-btn is-active" type="button" data-parallel="1" aria-pressed="true">1</button>
+                      <button class="seg-btn" type="button" data-parallel="2" aria-pressed="false">2</button>
+                      <button class="seg-btn" type="button" data-parallel="3" aria-pressed="false">3</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -452,6 +469,10 @@
                     <div class="proc-det-label">Токены</div>
                     <div id="proc-det-cost" class="proc-det-val tabular">—</div>
                   </div>
+                  <div id="proc-det-usd-cell" class="proc-det-cell">
+                    <div class="proc-det-label">Стоимость</div>
+                    <div id="proc-det-usd" class="proc-det-val tabular">—</div>
+                  </div>
                 </div>
                 <button id="proc-last-edit" class="proc-last-edit hidden" type="button" title="Открыть правки по ходу"></button>
                 <div id="proc-stepper-list" class="proc-stepper-list"></div>
@@ -487,10 +508,20 @@
             <h2 id="res-headline" class="res-headline tabular">Готово, исправлено 0 мест</h2>
             <p id="res-subline" class="res-subline"></p>
 
+            <div id="res-error-box" class="res-error-box hidden" role="alert">
+              <div id="res-error-summary" class="res-error-summary"></div>
+              <details id="res-error-details" class="res-error-details hidden">
+                <summary>Технические подробности</summary>
+                <pre id="res-error-pre" class="res-error-pre"></pre>
+                <div id="res-error-report" class="res-error-report hidden"></div>
+              </details>
+            </div>
+
             <div id="res-tiles" class="res-tiles"></div>
             <div id="res-meta-line" class="res-meta-line tabular hidden"></div>
 
             <div class="res-actions">
+              <button id="btn-res-retry" class="btn btn-primary hidden" type="button">Повторить</button>
               <button id="btn-res-open-book" class="btn btn-primary" type="button">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>

@@ -186,6 +186,56 @@ export function getLiveEditCounts() {
   return { accepted: c.accepted, review: c.review, total: c.total };
 }
 
+export function switchProcessingViewToItem(itemId) {
+  if (!itemId) return;
+  if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+  if (!state.runPreviewsById) state.runPreviewsById = Object.create(null);
+  if (state.runItemId && state.procTelemetry) {
+    state.procTelemetryById[state.runItemId] = state.procTelemetry;
+  }
+  if (state.runItemId && state.runPreview) {
+    state.runPreviewsById[state.runItemId] = state.runPreview;
+  }
+  state.runItemId = itemId;
+  const it = state.queue.find((x) => x.id === itemId) || null;
+  let nextTel = state.procTelemetryById[itemId];
+  if (!nextTel) {
+    nextTel = createEmptyProcTelemetry();
+    if (it && it.ai_usage) nextTel.usage = it.ai_usage;
+    state.procTelemetryById[itemId] = nextTel;
+  }
+  state.procTelemetry = nextTel;
+  let nextPv = state.runPreviewsById[itemId];
+  if (!nextPv) {
+    nextPv = { ok: true, id: itemId, edits: [], metadata: {} };
+    state.runPreviewsById[itemId] = nextPv;
+  }
+  state.runPreview = nextPv;
+  state.activePreview = nextPv;
+  if (it) {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(it.item_pct ?? it.progress_pct ?? nextTel.displayPctExact ?? 0) || 0)));
+    state.lastPct = pct;
+    const barW = `${Math.min(100, nextTel.displayPctExact || pct).toFixed(1)}%`;
+    if ($("proc-cover")) $("proc-cover").innerHTML = renderCoverTileHtml(it);
+    if ($("proc-book-title")) $("proc-book-title").textContent = it.book_title || it.name || "Обработка…";
+    if ($("proc-book-author")) $("proc-book-author").textContent = normalizeAuthorDisplay(it.book_author_display || it.author_display || it.book_author);
+    if ($("proc-progress-bar")) $("proc-progress-bar").style.width = barW;
+    if ($("tel-progress-bar")) $("tel-progress-bar").style.width = barW;
+    if ($("tel-pct")) $("tel-pct").textContent = `${pct}%`;
+    if ($("tel-title")) $("tel-title").textContent = `${it.book_title || it.name} · В работе`;
+    const phrase = humanStagePhrase(nextTel.stageId);
+    if ($("proc-human-phrase")) {
+      $("proc-human-phrase").dataset.phrase = phrase;
+      $("proc-human-phrase").textContent = `${phrase} · ${pct}%`;
+    }
+  }
+  if ($("proc-live-badge")) {
+    $("proc-live-badge").textContent = String(Array.isArray(nextPv.edits) ? nextPv.edits.length : 0);
+  }
+  renderProcTelemetry();
+  if (state.procView === "live") renderProcLivePreview();
+}
+
 export function renderProcTelemetry() {
   const t = state.procTelemetry || createEmptyProcTelemetry();
   const dot = $("proc-live-dot");
@@ -319,6 +369,23 @@ export function renderProcTelemetry() {
     }
     $("proc-det-cost-cell").classList.toggle("hidden", !state.running && !hasTok);
   }
+  if ($("proc-det-usd-cell") && $("proc-det-usd")) {
+    const hasUsd = Boolean(u && u.cost_usd != null);
+    const hasTok = Boolean(u && Number(u.total_tokens || 0) > 0);
+    if (u && u.is_local) {
+      $("proc-det-usd").textContent = "$0.00 (локально)";
+      $("proc-det-usd").title = "Локальная модель";
+    } else if (hasUsd) {
+      $("proc-det-usd").textContent = formatCostUsdShort(u.cost_usd, false);
+      $("proc-det-usd").title = formatUsageDetailedRu(u);
+    } else if (hasTok) {
+      $("proc-det-usd").textContent = "$0.0000";
+      $("proc-det-usd").title = formatUsageDetailedRu(u);
+    } else {
+      $("proc-det-usd").textContent = "Ожидание…";
+      $("proc-det-usd").title = "";
+    }
+  }
 
   const lastBtn = $("proc-last-edit");
   if (lastBtn) {
@@ -341,8 +408,23 @@ export function renderProcTelemetry() {
         const saRaw = ed.sentence_after || ed.after || ed.span_after || "";
         const sb = String(sbRaw).replace(/\s+/g, " ").trim();
         const sa = String(saRaw).replace(/\s+/g, " ").trim();
-        const beforeBody = ed.sentence_before_html || escapeHtml(sb);
-        const afterBody = ed.sentence_after_html || escapeHtml(sa);
+        let beforeBody = ed.sentence_before_html || escapeHtml(sb);
+        let afterBody = ed.sentence_after_html || escapeHtml(sa);
+        if (Math.max(sb.length, sa.length) > 64) {
+          let p = 0;
+          const minLen = Math.min(sb.length, sa.length);
+          while (p < minLen && sb[p] === sa[p]) p += 1;
+          let s = 0;
+          while (s < (minLen - p) && sb[sb.length - 1 - s] === sa[sa.length - 1 - s]) s += 1;
+          const ctx = 26;
+          const start = Math.max(0, p - ctx);
+          const endB = Math.min(sb.length, sb.length - s + ctx);
+          const endA = Math.min(sa.length, sa.length - s + ctx);
+          const clipB = `${start > 0 ? "…" : ""}${sb.slice(start, endB)}${endB < sb.length ? "…" : ""}`;
+          const clipA = `${start > 0 ? "…" : ""}${sa.slice(start, endA)}${endA < sa.length ? "…" : ""}`;
+          beforeBody = escapeHtml(clipB);
+          afterBody = escapeHtml(clipA);
+        }
         const meta = [ed.chapter, ed.reason || ed.summary].filter(Boolean).join(" · ");
         lastBtn.classList.remove("hidden");
         lastBtn.innerHTML = `
@@ -478,17 +560,62 @@ export function renderResultScreen() {
   if (card) card.classList.toggle("is-error", failed);
   const logsBtn = $("btn-res-logs");
   if (logsBtn) logsBtn.classList.toggle("hidden", !failed);
-  ["btn-res-open-book", "btn-res-review"].forEach((id) => {
-    const b = $(id);
-    if (b) b.classList.toggle("hidden", failed);
-  });
+  const retryBtn = $("btn-res-retry");
+  if (retryBtn) {
+    retryBtn.classList.toggle("hidden", !failed);
+    if (failed) {
+      const hasCkpt = Boolean(activeQ && activeQ.has_checkpoint);
+      const ckptPct = activeQ && activeQ.checkpoint_pct != null ? Math.round(Number(activeQ.checkpoint_pct) || 0) : 0;
+      retryBtn.textContent = hasCkpt
+        ? (ckptPct > 0 ? `Продолжить с ${ckptPct}%` : "Продолжить")
+        : "Повторить";
+    }
+  }
+  const openBookBtn = $("btn-res-open-book");
+  if (openBookBtn) openBookBtn.classList.toggle("hidden", failed);
+  const reviewBtn = $("btn-res-review");
+  if (reviewBtn) {
+    const hasDraft = Boolean(cards.length > 0 || (pv && pv.editor_xml));
+    reviewBtn.classList.toggle("hidden", failed && !hasDraft);
+  }
+  const errBox = $("res-error-box");
+  if (errBox) errBox.classList.toggle("hidden", !failed);
   if (failed) {
     $("res-headline").textContent = "Не удалось обработать книгу";
     $("res-headline").title = "";
     const reason = String((activeQ && (activeQ.stage_detail || activeQ.status_label)) || "").trim();
+    const st = (activeQ && activeQ.stats) || {};
+    const errDetail = String(st.error_detail || "").trim();
+    const xsdErrors = Array.isArray(st.xsd_errors) ? st.xsd_errors : [];
+    const xsdReport = String(st.xsd_report_path || "").trim();
+    const invalidPath = String(st.invalid_path || "").trim();
     $("res-subline").textContent = reason && reason !== "Ошибка"
       ? reason
-      : "Обработка остановилась из-за ошибки. Подробности записаны в журнал.";
+      : "Исходный файл не изменён. Обработка остановилась из-за ошибки.";
+    if (errBox) {
+      const sumEl = $("res-error-summary");
+      const detEl = $("res-error-details");
+      const preEl = $("res-error-pre");
+      const repEl = $("res-error-report");
+      if (sumEl) {
+        if (errDetail) {
+          sumEl.textContent = errDetail;
+        } else if (invalidPath) {
+          sumEl.textContent = "Итоговый файл не прошёл проверку структуры FB2 (XSD). Черновик сохранён рядом для проверки.";
+        } else {
+          sumEl.textContent = "Подробности ошибки записаны в журнал работы.";
+        }
+      }
+      if (detEl && preEl) {
+        const lines = xsdErrors.length ? xsdErrors.slice(0, 8).join("\n") : (errDetail || "");
+        detEl.classList.toggle("hidden", !lines);
+        preEl.textContent = lines;
+      }
+      if (repEl) {
+        repEl.classList.toggle("hidden", !xsdReport);
+        repEl.textContent = xsdReport ? `Отчёт XSD: ${xsdReport}` : "";
+      }
+    }
     $("res-tiles").classList.add("hidden");
     const metaFail = $("res-meta-line");
     if (metaFail) metaFail.classList.add("hidden");
@@ -1283,20 +1410,22 @@ export async function pollEvents() {
         showToast(ev.message || "Не удалось добавить книги", "warn");
         continue;
       }
-      state.libraryOpen = false;
-      state.lastRunResult = null;
-      state.workspaceForceReview = false;
       if (Array.isArray(ev.queue) && ev.queue.length) {
         state.queue = ev.queue;
       } else if (!Array.isArray(state.queue)) {
         state.queue = [];
       }
-      state.activeId = ev.active_id || state.activeId;
       needQueueRender = true;
-      if (ev.preview && ev.preview.ok) {
-        applyPreviewPayload(ev.preview);
-        syncResumePreviewDisplay(ev.preview, ev.active_id || ev.preview.id);
-      } else clearPreview(false);
+      if (!state.running) {
+        state.libraryOpen = false;
+        state.lastRunResult = null;
+        state.workspaceForceReview = false;
+        state.activeId = ev.active_id || state.activeId;
+        if (ev.preview && ev.preview.ok) {
+          applyPreviewPayload(ev.preview);
+          syncResumePreviewDisplay(ev.preview, ev.active_id || ev.preview.id);
+        } else clearPreview(false);
+      }
       if (added > 0) {
         if (issues.length) {
           const skippedTotal = (Number(summary.skipped) || 0) + (Number(summary.rejected) || 0);
@@ -1326,6 +1455,9 @@ export async function pollEvents() {
       state.workspaceForceReview = false;
       state.lastRunResult = null;
       state.runItemId = state.activeId || state.runItemId || null;
+      state.activeRunIds = [];
+      state.procTelemetryById = Object.create(null);
+      state.runPreviewsById = Object.create(null);
       state.runPreview = state.activePreview || state.runPreview || null;
       state.runStartedAtMs = Date.now();
       state.etaAnchorSec = null;
@@ -1434,12 +1566,16 @@ export async function pollEvents() {
       const idx = state.queue.findIndex((x) => x.id === it.id);
       if (idx >= 0) state.queue[idx] = { ...state.queue[idx], ...it };
       const previousRunId = state.runItemId;
-      const viewRun = !state.libraryOpen && (
+      const activeItemObj = state.queue.find((x) => x.id === state.activeId);
+      const isActiveStillProcessing = Boolean(activeItemObj && activeItemObj.status === "processing" && state.activeId !== it.id);
+      const viewRun = !state.libraryOpen && !isActiveStillProcessing && (
         !state.activeId || state.activeId === it.id || state.activeId === previousRunId
       );
-      state.runItemId = it.id;
+      if (viewRun || !state.runItemId) state.runItemId = it.id;
       if (viewRun) state.activeId = it.id;
-      let previewObj = viewRun ? state.activePreview : state.runPreview;
+      if (!state.runPreviewsById) state.runPreviewsById = Object.create(null);
+      if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+      let previewObj = state.runPreviewsById[it.id] || (viewRun ? state.activePreview : null);
       if (!previewObj || previewObj.id !== it.id) {
         previewObj = { ok: true, id: it.id, edits: [], metadata: {} };
         if (viewRun) {
@@ -1452,8 +1588,18 @@ export async function pollEvents() {
         previewObj.edits = [];
         resetPreviewEditCaches(previewObj);
       }
-      state.runPreview = previewObj;
-      if (viewRun) state.activePreview = previewObj;
+      state.runPreviewsById[it.id] = previewObj;
+      if (viewRun) {
+        state.runPreview = previewObj;
+        state.activePreview = previewObj;
+      }
+      if (!viewRun) {
+        const bgTel = createEmptyProcTelemetry();
+        if (it.ai_usage) bgTel.usage = it.ai_usage;
+        state.procTelemetryById[it.id] = bgTel;
+        needQueueRender = true;
+        continue;
+      }
       needQueueRender = true;
       const resumeIds = Array.isArray(state._runResumedIds) ? state._runResumedIds : [];
       const wasResumedRun = Boolean(state._runResumed)
@@ -1528,6 +1674,15 @@ export async function pollEvents() {
         if ($("proc-live-badge")) $("proc-live-badge").textContent = "0";
       }
     } else if (ev.type === "stage") {
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
+        if (ev.state === "active") {
+          if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+          const bg = state.procTelemetryById[ev.item_id] || (state.procTelemetryById[ev.item_id] = createEmptyProcTelemetry());
+          bg.stageId = ev.stage_id || "";
+          bg.phaseDetail = humanStagePhrase(ev.stage_id);
+        }
+        continue;
+      }
       setStageState(ev.stage_id, ev.state);
       if (ev.state === "active") {
         const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
@@ -1558,6 +1713,18 @@ export async function pollEvents() {
       const cur = state.queue.find((x) => x.id === ev.item_id);
       if (cur) {
         cur.stage_detail = `${ev.stage_label}: батч ${ev.batch_idx}/${ev.batch_total}`;
+      }
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
+        if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+        const bg = state.procTelemetryById[ev.item_id] || (state.procTelemetryById[ev.item_id] = createEmptyProcTelemetry());
+        bg.stageId = ev.stage_id || bg.stageId;
+        bg.stageLabel = ev.stage_label || "";
+        bg.batchIdx = Number(ev.batch_idx || 0);
+        bg.batchTotal = Number(ev.batch_total || 0);
+        bg.phase = "prefill";
+        bg.phaseDetail = ev.detail || "Отправляю фрагмент в ИИ…";
+        bg.phaseStartedAtMs = Date.now();
+        continue;
       }
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       t.stageId = ev.stage_id || t.stageId;
@@ -1600,6 +1767,7 @@ export async function pollEvents() {
       $("live-batch-text").textContent = `${ev.stage_label}: ${ev.batch_idx} из ${ev.batch_total}${ev.detail ? ` — ${ev.detail}` : ""}`;
       scheduleProcTelemetryRender();
     } else if (ev.type === "batch_done") {
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) continue;
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       const itemsDoneVal = ev.items_done != null ? ev.items_done : ev.paragraphs_done;
       const itemsTotalVal = ev.items_total != null ? ev.items_total : ev.paragraphs_total;
@@ -1622,6 +1790,7 @@ export async function pollEvents() {
       t.phaseStartedAtMs = Date.now();
       scheduleProcTelemetryRender();
     } else if (ev.type === "ai_phase") {
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) continue;
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       t.phase = String(ev.phase || "prefill");
       t.phaseDetail = String(ev.detail || "");
@@ -1631,6 +1800,7 @@ export async function pollEvents() {
       t.reqElapsedSec = 0;
       scheduleProcTelemetryRender();
     } else if (ev.type === "stream") {
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) continue;
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       t.phase = ev.phase || (ev.thinking ? "thinking" : "generating");
       t.tokens = Number(ev.tokens || 0);
@@ -1660,6 +1830,27 @@ export async function pollEvents() {
       }
       scheduleProcTelemetryRender();
     } else if (ev.type === "progress") {
+      if (Array.isArray(ev.active_run_ids)) {
+        state.activeRunIds = ev.active_run_ids;
+      }
+      const evItemId = ev.item_id || state.runItemId || state.activeId;
+      if (ev.ai_usage && evItemId) {
+        const qItem = state.queue.find((x) => x.id === evItemId);
+        if (qItem) qItem.ai_usage = ev.ai_usage;
+        if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+        const targetTel = evItemId === (state.runItemId || state.activeId)
+          ? (state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry()))
+          : (state.procTelemetryById[evItemId] || (state.procTelemetryById[evItemId] = createEmptyProcTelemetry()));
+        targetTel.usage = ev.ai_usage;
+      }
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
+        const qItem = state.queue.find((x) => x.id === ev.item_id);
+        if (qItem && ev.pct != null) {
+          qItem.item_pct = Math.round(Number(ev.pct) || 0);
+          needQueueRender = true;
+        }
+        continue;
+      }
       const isResumeEvent = ev.resumed === true
         || Array.isArray(ev.completed_stages)
         || (ev.stage_states && typeof ev.stage_states === "object")
@@ -1712,6 +1903,30 @@ export async function pollEvents() {
       $("btn-run-label").textContent = `Обработка · ${state.lastPct}%`;
       updateQueueRunningPct(state.lastPct);
     } else if (ev.type === "edit") {
+      if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
+        if (!state.runPreviewsById) state.runPreviewsById = Object.create(null);
+        if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+        let bgPv = state.runPreviewsById[ev.item_id];
+        if (!bgPv) {
+          bgPv = { ok: true, id: ev.item_id, edits: [], metadata: {} };
+          state.runPreviewsById[ev.item_id] = bgPv;
+        }
+        const card = ev.card || null;
+        if (card) {
+          const key = editStableKey(card);
+          const keySet = ensureEditKeySet(bgPv);
+          const dup = Boolean(key) && keySet.has(key);
+          if (!dup) {
+            bgPv.edits.push(card);
+            if (key) keySet.add(key);
+            const bgTel = state.procTelemetryById[ev.item_id] || (state.procTelemetryById[ev.item_id] = createEmptyProcTelemetry());
+            if (card.decision === "pending") bgTel.reviewCount = Number(bgTel.reviewCount || 0) + 1;
+            else if (card.decision !== "rejected") bgTel.acceptedCount = Number(bgTel.acceptedCount || 0) + 1;
+            bgTel.lastEdit = card;
+          }
+        }
+        continue;
+      }
       if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
       const t = state.procTelemetry;
       if (!t.liveGroupCounts) t.liveGroupCounts = Object.create(null);
@@ -1834,20 +2049,29 @@ export async function pollEvents() {
         }
       }
     } else if (ev.type === "usage") {
-      if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
-      state.procTelemetry.usage = {
+      const usageObj = {
         prompt_tokens: Number(ev.prompt_tokens || 0),
         completion_tokens: Number(ev.completion_tokens || 0),
         cached_tokens: Number(ev.cached_tokens || 0),
         reasoning_tokens: Number(ev.reasoning_tokens || 0),
         total_tokens: Number(ev.total_tokens || 0),
         cost_usd: ev.cost_usd,
+        cost_source: ev.cost_source || "",
         is_local: Boolean(ev.is_local),
         estimated: Boolean(ev.estimated),
         input_per_1m: ev.input_per_1m,
         output_per_1m: ev.output_per_1m,
       };
-      scheduleProcTelemetryRender();
+      const uItemId = ev.item_id || state.runItemId || state.activeId;
+      if (uItemId) {
+        if (!state.procTelemetryById) state.procTelemetryById = Object.create(null);
+        if (state.procTelemetryById[uItemId]) state.procTelemetryById[uItemId].usage = usageObj;
+      }
+      if (!ev.item_id || ev.item_id === (state.runItemId || state.activeId)) {
+        if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
+        state.procTelemetry.usage = usageObj;
+        scheduleProcTelemetryRender();
+      }
     } else if (ev.type === "ai_degraded") {
       showAlert(`ИИ отключился: ${ev.message}. Обработка продолжена без ИИ: исправлены символы, разметка и типографика.`, true);
     } else if (ev.type === "file_done") {

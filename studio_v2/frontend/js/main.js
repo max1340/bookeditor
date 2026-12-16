@@ -9,7 +9,7 @@ import { icon, progressRing, setRingProgress } from "./icons.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
-import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
+import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
 import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, revertMetaFix } from "./metafix.js";
@@ -297,12 +297,18 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const showSub = Boolean(subText);
 
   if (view === "grid") {
+    const tileLabel = pendingN > 0
+      ? `Проверить (${pendingN})`
+      : (isProcessing ? "Ход работы" : (isPaused ? "Продолжить" : "Правки"));
+    const tileBtnHtml = `<button class="btn btn-secondary btn-xs btn-lib-main lib-tile-open" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}" title="${escapeHtml(mainLabel)}">${escapeHtml(tileLabel)}</button>`;
     return `
     <article class="lib-card lib-tile${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
       <div class="lib-tile-cover">
         ${cover}
-        ${moreBtnHtml}
-        ${mainBtnHtml.replace("btn-lib-main", "btn-lib-main lib-tile-open")}
+        <div class="lib-tile-dock">
+          ${tileBtnHtml}
+          ${moreBtnHtml}
+        </div>
         ${progressHtml}
       </div>
       <div class="lib-tile-info">
@@ -871,7 +877,7 @@ export async function returnToProcessing() {
 export function updateWorkspaceVisibility() {
   const hasBooks = state.queue.length > 0 || Boolean(state.activePreview);
   const activeQ = state.queue.find((x) => x.id === state.activeId);
-  const showingRun = Boolean(state.running && state.runItemId && state.activeId === state.runItemId);
+  const showingRun = Boolean(state.running && activeQ && (activeQ.status === "processing" || (state.runItemId && state.activeId === state.runItemId && activeQ.status !== "pending")));
   let mode = "empty";
   if (state.libraryOpen) {
     mode = "empty";
@@ -924,8 +930,14 @@ export function syncActiveBookHeader() {
   if (state.running) {
     const saveNowBtnRunning = $("btn-save-now");
     if (saveNowBtnRunning) saveNowBtnRunning.classList.add("hidden");
+    const activeQRunning = state.queue.find((x) => x.id === state.activeId);
+    const isViewingRunning = Boolean(activeQRunning && (activeQRunning.status === "processing" || (state.activeId === state.runItemId && activeQRunning.status !== "pending")));
     $("telemetry-strip").classList.remove("hidden");
-    $("tel-progress-wrap").classList.remove("hidden");
+    $("tel-progress-wrap").classList.toggle("hidden", !isViewingRunning);
+    if (!isViewingRunning && activeQRunning && activeQRunning.status === "pending") {
+      $("tel-dot").className = "tel-dot";
+      $("tel-title").textContent = `${activeQRunning.book_title || activeQRunning.name} · В очереди`;
+    }
     return;
   }
 
@@ -1101,6 +1113,7 @@ export function syncTaskControlsUI() {
   // сохраняется — иначе панель меняет высоту, появляется скроллбар и всё прыгает.
   prRow.classList.toggle("is-ghost", !useAi);
   prRow.classList.toggle("is-dimmed", !prEnabled);
+  syncParallelBooksUI(state.settings && state.settings.max_parallel_books);
 }
 
 export function setProofreadMode(mode, saveToBackend = false) {
@@ -1359,16 +1372,20 @@ export function showImportReport(result) {
 }
 
 function applyImportSuccess(res, added, summary) {
-  state.libraryOpen = false;
-  state.lastRunResult = null;
-  state.workspaceForceReview = false;
   state.queue = res.queue || [];
-  state.activeId = res.active_id;
-  renderQueue();
-  if (res.preview && res.preview.ok) {
-    applyPreviewPayload(res.preview);
-    syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
-  } else clearPreview(false);
+  if (!state.running) {
+    state.libraryOpen = false;
+    state.lastRunResult = null;
+    state.workspaceForceReview = false;
+    state.activeId = res.active_id;
+    renderQueue();
+    if (res.preview && res.preview.ok) {
+      applyPreviewPayload(res.preview);
+      syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
+    } else clearPreview(false);
+  } else {
+    renderQueue();
+  }
   if (summary.issues.length) renderImportReport(res);
   showImportResultToast(res, added, summary, "ok");
 }
@@ -1428,18 +1445,22 @@ export async function triggerPickFolder() {
   }
   const summary = buildImportSummary(res);
   const added = Number(res.added || 0) || 0;
-  if (added > 0) {
-    state.libraryOpen = false;
-    state.lastRunResult = null;
-    state.workspaceForceReview = false;
-  }
   state.queue = res.queue || [];
-  state.activeId = res.active_id;
-  renderQueue();
-  if (res.preview && res.preview.ok) {
-    applyPreviewPayload(res.preview);
-    syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
-  } else if (added > 0) clearPreview(false);
+  if (!state.running) {
+    if (added > 0) {
+      state.libraryOpen = false;
+      state.lastRunResult = null;
+      state.workspaceForceReview = false;
+    }
+    state.activeId = res.active_id;
+    renderQueue();
+    if (res.preview && res.preview.ok) {
+      applyPreviewPayload(res.preview);
+      syncResumePreviewDisplay(res.preview, res.preview.id || state.activeId);
+    } else if (added > 0) clearPreview(false);
+  } else {
+    renderQueue();
+  }
   if (added > 0) {
     if (summary.issues.length) renderImportReport(res);
     showImportResultToast(res, added, summary, "ok");
@@ -1980,6 +2001,24 @@ export function bindEvents() {
       renderEditsFeed();
     });
   }
+  if ($("btn-res-retry")) {
+    $("btn-res-retry").addEventListener("click", async () => {
+      if (state.running) return;
+      const activeQ = state.queue.find((x) => x.id === state.activeId) || state.queue[0];
+      state.checkpointAction = activeQ && activeQ.has_checkpoint ? "resume" : "restart";
+      await handleRunClick();
+    });
+  }
+  document.querySelectorAll("#parallel-books-seg [data-parallel]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const val = sanitizeParallelBooks(btn.dataset.parallel);
+      state.settings.max_parallel_books = val;
+      syncParallelBooksUI(val);
+      if (api() && api().save_settings) {
+        await api().save_settings({ max_parallel_books: val });
+      }
+    });
+  });
   $("btn-res-review").addEventListener("click", () => {
     state.workspaceForceReview = true;
     updateWorkspaceVisibility();

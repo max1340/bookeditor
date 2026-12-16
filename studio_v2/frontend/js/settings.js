@@ -165,6 +165,23 @@ export function sanitizeAiConcurrency(value) {
   return Math.max(1, Math.min(16, Math.round(n)));
 }
 
+export function sanitizeParallelBooks(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(1, Math.min(3, Math.round(n)));
+}
+
+export function syncParallelBooksUI(value) {
+  const val = sanitizeParallelBooks(value != null ? value : (state.settings && state.settings.max_parallel_books));
+  const seg = $("parallel-books-seg");
+  if (!seg) return;
+  seg.querySelectorAll("[data-parallel]").forEach((btn) => {
+    const active = Number(btn.dataset.parallel) === val;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
 // Рендер статус-чипа ИИ в шапке
 
 export function renderHeaderAiStatus() {
@@ -1570,7 +1587,11 @@ export function renderBookStatsModal(s) {
     ? "без ИИ"
     : (u && u.is_local)
       ? "локально"
-      : (u && u.estimated ? "оценка" : (u && u.price_source === "api" ? "по тарифу API" : ""));
+      : (u && u.estimated
+        ? "оценка"
+        : (u && u.cost_source === "api_billing"
+          ? "по факту API"
+          : (u && u.price_source === "api" ? "по тарифу API" : "")));
   const tokVal = hasTokens ? formatTokensCompact(u.total_tokens) : "—";
   const tokSub = hasTokens && Number(u.requests || 0) > 0 ? `${u.requests} запр.` : (s.used_ai ? "0 запр." : "без ИИ");
   const edTotal = Number(s.edits_total || 0);
@@ -1797,6 +1818,7 @@ export async function saveSettingsFromModal() {
     batch_size: sanitizeBatchSize($("set-batch") ? $("set-batch").value : state.settings.batch_size),
     batch_char_budget: sanitizeBatchCharBudget($("set-char-budget") ? $("set-char-budget").value : state.settings.batch_char_budget),
     ai_concurrency: sanitizeAiConcurrency($("set-concurrency") ? $("set-concurrency").value : state.settings.ai_concurrency),
+    max_parallel_books: sanitizeParallelBooks(state.settings.max_parallel_books),
     auto_connect: $("set-autoconnect").checked,
     fast_no_think: $("set-fast-nothink").checked,
     verify_review_edits: $("set-verify-review").checked,
@@ -1857,6 +1879,7 @@ export function currentRunOptions() {
     batch_size: sanitizeBatchSize(state.settings.batch_size),
     batch_char_budget: sanitizeBatchCharBudget(state.settings.batch_char_budget),
     ai_concurrency: sanitizeAiConcurrency(state.settings.ai_concurrency),
+    max_parallel_books: sanitizeParallelBooks(state.settings.max_parallel_books),
     save_mode: state.saveMode,
   };
 }

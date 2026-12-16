@@ -287,6 +287,12 @@ class WebBridge:
 
         self._running = False
         self._run_item_ids: set[str] = set()
+        self._run_queue_ids: list[str] = []
+        self._active_run_ids: set[str] = set()
+        self._run_item_id: str | None = None
+        self._run_total: int = 0
+        self._run_item_fracs: dict[str, float] = {}
+        self._run_checkpoint_action: str = "resume"
         self._stop_event = threading.Event()
         self._eta = bc.ETATracker()
         self._run_started_at: float = 0.0
@@ -308,6 +314,8 @@ class WebBridge:
         self._last_stream_emit_ts: float = 0.0
         self._edits_lock = threading.Lock()
         self._queue_lock = threading.RLock()
+        self._run_state_lock = threading.Lock()
+        self._run_cond = threading.Condition(self._queue_lock)
         self._lib_sync_timers: dict[str, threading.Timer] = {}
         self._update_lock = threading.Lock()
         self._update_stop_event = threading.Event()
@@ -635,9 +643,11 @@ class WebBridge:
             "active_pricing": self._current_pricing(pid),
             "connection": dict(self._connection_state),
             "estimate": self.get_cost_estimate(),
-            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "queue": self._serialize_queue(),
             "active_id": self._active_id,
             "running": self._running,
+            "run_item_id": self._run_item_id if self._running else None,
+            "active_run_ids": sorted(self._active_run_ids) if self._running else [],
             "supported_exts": sorted(bc.ALL_EXTS),
             "library": self._list_library(),
         }
@@ -1793,8 +1803,19 @@ class WebBridge:
                 return pct
         return 0
 
+    def _serialize_item(self, it: dict) -> dict:
+        return self._serialize_queue_item(
+            it,
+            in_current_run=self._is_item_in_current_run(str(it.get("id") or "")),
+        )
+
+    def _serialize_queue(self, items: list[dict] | None = None) -> list[dict]:
+        with self._queue_lock:
+            snap = list(self._queue if items is None else items)
+        return [self._serialize_item(it) for it in snap]
+
     @staticmethod
-    def _serialize_queue_item(it: dict) -> dict:
+    def _serialize_queue_item(it: dict, *, in_current_run: bool = False) -> dict:
         st = it.get("stats") or {}
         edits_list = it.get("edits") or []
         edits_total = len(edits_list) if edits_list else (
@@ -1848,6 +1869,7 @@ class WebBridge:
             "status_label": it["status_label"],
             "stage_detail": it["stage_detail"],
             "encoding": it["encoding"],
+            "in_current_run": bool(in_current_run),
             "edits_total": edits_total,
             "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
             "used_ai": used_ai_val,
@@ -2013,16 +2035,32 @@ class WebBridge:
         }
 
     @staticmethod
-    def _make_progress_event(it: dict, frac: float, elapsed_sec: int, eta_sec, eta_text: str) -> dict:
+    def _make_progress_event(
+        it: dict,
+        frac: float,
+        elapsed_sec: int,
+        eta_sec,
+        eta_text: str,
+        *,
+        active_run_ids: list[str] | None = None,
+    ) -> dict:
         """Собирает событие progress; в первое после Resume добавляет resume-поля."""
+        ai_usage = it.get("ai_usage")
+        if not isinstance(ai_usage, dict):
+            st = it.get("stats")
+            if isinstance(st, dict) and isinstance(st.get("ai_usage"), dict):
+                ai_usage = st.get("ai_usage")
         ev = {
             "type": "progress",
+            "item_id": str(it.get("id") or ""),
             "frac": frac,
             "pct": int(round(frac * 100)),
             "pct_exact": round(frac * 100.0, 1),
             "elapsed_sec": elapsed_sec,
             "eta_sec": eta_sec,
             "eta_text": eta_text,
+            "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
+            "active_run_ids": list(active_run_ids or []),
         }
         batch_progress = it.get("_batch_progress")
         if isinstance(batch_progress, dict):
@@ -2440,7 +2478,7 @@ class WebBridge:
                     details={"item_id": aid},
                 ))
 
-        if added_ids:
+        if added_ids and (not self._running or not self._active_id):
             with self._queue_lock:
                 self._active_id = added_ids[0]
         result = self._finalize_add_paths(
@@ -2500,7 +2538,7 @@ class WebBridge:
                 "errors": len(errors),
                 "warnings": len(warnings),
             },
-            "queue": [self._serialize_queue_item(it) for it in queue_snapshot],
+            "queue": self._serialize_queue(queue_snapshot),
             "active_id": active_id,
             "preview": preview,
         }
@@ -2594,7 +2632,7 @@ class WebBridge:
                 "detail": str(exc),
                 "error": "permission_denied",
                 "added": 0,
-                "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
+                "queue": self._serialize_queue(),
                 "active_id": self._active_id,
                 "preview": None,
             }
@@ -2604,7 +2642,7 @@ class WebBridge:
                 "message": "Папка не найдена или недоступна",
                 "error": "not_directory",
                 "added": 0,
-                "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
+                "queue": self._serialize_queue(),
                 "active_id": self._active_id,
                 "preview": None,
             }
@@ -2616,7 +2654,7 @@ class WebBridge:
                 "message": first.get("message") or "Не удалось прочитать папку",
                 "error": first.get("reason") or "unreadable",
                 "added": 0,
-                "queue": [self._serialize_queue_item(it) for it in list(self._queue)],
+                "queue": self._serialize_queue(),
                 "active_id": self._active_id,
                 "preview": None,
                 "added_ids": [],
@@ -2674,7 +2712,7 @@ class WebBridge:
                 }
         result = {
             "ok": True,
-            "queue": [self._serialize_queue_item(it) for it in queue_snapshot],
+            "queue": self._serialize_queue(queue_snapshot),
             "active_id": active_id,
             "preview": preview,
         }
@@ -4269,11 +4307,11 @@ class WebBridge:
             pv_payload = self._build_preview_payload(existing)
             return {
                 "ok": True,
-                "queue": [self._serialize_queue_item(it) for it in self._queue],
+                "queue": self._serialize_queue(),
                 "active_id": self._active_id,
                 "preview": pv_payload,
                 "entry": entry,
-                "review_item": self._serialize_queue_item(existing),
+                "review_item": self._serialize_item(existing),
                 "review_only": bool(review_only),
                 "open_mode": "resume" if existing.get("status") == "stopped" else "review",
             }
@@ -4446,11 +4484,11 @@ class WebBridge:
         pv_payload = self._build_preview_payload(item)
         return {
             "ok": True,
-            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "queue": self._serialize_queue(),
             "active_id": self._active_id,
             "preview": pv_payload,
             "entry": entry,
-            "review_item": self._serialize_queue_item(item),
+            "review_item": self._serialize_item(item),
             "review_only": bool(review_only),
             "open_mode": open_mode,
         }
@@ -4966,7 +5004,7 @@ class WebBridge:
         self._invalidate_checkpoint_cache(item)
         return {
             "ok": True,
-            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "queue": self._serialize_queue(),
             "active_id": self._active_id,
         }
 
@@ -5218,7 +5256,12 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False}
-        target = Path(item.get("save_target") or item["path"])
+        st = item.get("stats") if isinstance(item.get("stats"), dict) else {}
+        invalid_path = str(st.get("invalid_path") or "").strip()
+        if item.get("status") == "error" and invalid_path and Path(invalid_path).exists():
+            target = Path(invalid_path)
+        else:
+            target = Path(item.get("save_target") or item["path"])
         try:
             _, folder = self._open_path_in_explorer(target, select_file=True)
             return {"ok": True, "folder": folder}
@@ -5307,6 +5350,111 @@ class WebBridge:
                 }
         return {"ok": True, "ready": True, "mode": "ai", "model": self._settings.get("model", "")}
 
+    def _prepare_item_for_run(self, it: dict, *, checkpoint_action: str = "resume") -> None:
+        keep_resume_state = (
+            checkpoint_action == "resume"
+            and bool(it.get("edits"))
+            and (
+                it.get("status") == "stopped"
+                or bc.has_proofread_checkpoint(Path(it["path"]))
+            )
+        )
+        self._invalidate_checkpoint_cache(it)
+        it["status"] = "pending"
+        it["status_label"] = msg_catalog.status_label("pending")
+        it["stage_detail"] = ""
+        it["resumed"] = False
+        it["resume_info"] = None
+        it["resume_pct"] = None
+        it["current_batch"] = None
+        it["stage_states"] = {}
+        it["enabled_stages"] = []
+        it.pop("_pending_resume_fields", None)
+        it["_pushed_edit_keys"] = set()
+        if keep_resume_state:
+            # Продолжение: сохраняем накопленные правки и счётчики до прихода resume_info/checkpoint.
+            it["completed_stages"] = canonical_stage_order(it.get("completed_stages") or [])
+            it["overall_pct"] = float(it.get("overall_pct") or it.get("last_pct") or 0.0)
+            it["_edit_keys"] = {
+                self._edit_stable_key(c): idx
+                for idx, c in enumerate(it.get("edits") or [])
+                if isinstance(c, dict)
+            }
+        else:
+            it["last_pct"] = 0
+            it["overall_pct"] = 0.0
+            it["edits"] = []
+            self._bump_edits_version(it)
+            it["_applied_decisions"] = {}
+            it["_xml_dirty_decisions"] = False
+            it["completed_stages"] = []
+            it["_edit_keys"] = {}
+            it["stats"] = None
+            it["ai_usage"] = None
+        it["logs"] = []
+        it["log_entries"] = []
+        it.pop("_orig_root_cache", None)
+        # Новый прогон: предложение метаданных и отметка «уже спрашивали» строятся заново
+        it.pop("_meta_proposal", None)
+        it.pop("_meta_review_resolved", None)
+
+    def enqueue_items(self, item_ids: list[str] | None = None) -> dict:
+        """Добавляет книги в текущий активный запуск обработки (на лету)."""
+        if not self._running:
+            return {"ok": False, "message": "Обработка не запущена", "enqueued": [], "total": 0}
+        if self._stop_event.is_set():
+            return {"ok": False, "message": "Обработка останавливается", "enqueued": [], "total": self._run_total}
+
+        enqueued: list[str] = []
+        with self._queue_lock:
+            if item_ids is not None:
+                candidates = [
+                    self._items_by_id[str(iid)]
+                    for iid in item_ids
+                    if str(iid) in self._items_by_id
+                ]
+            else:
+                candidates = [
+                    it for it in self._queue
+                    if it.get("status") == "pending"
+                ]
+
+            for it in candidates:
+                iid = str(it.get("id") or "")
+                if not iid:
+                    continue
+                with self._update_lock:
+                    already_in_run = iid in self._run_item_ids
+                if already_in_run or iid in self._active_run_ids or it.get("status") == "running":
+                    continue
+                if self._run_checkpoint_action == "restart":
+                    bc.clear_proofread_checkpoint(Path(it["path"]))
+                    self._invalidate_checkpoint_cache(it)
+                self._prepare_item_for_run(it, checkpoint_action=self._run_checkpoint_action)
+                self._run_queue_ids.append(iid)
+                with self._update_lock:
+                    self._run_item_ids.add(iid)
+                with self._run_state_lock:
+                    self._run_item_fracs[iid] = 0.0
+                self._run_total += 1
+                enqueued.append(iid)
+
+            total_now = self._run_total
+            if enqueued:
+                self._run_cond.notify_all()
+            queue_snap = self._serialize_queue()
+            active_id = self._active_id
+
+        if enqueued:
+            self._push_event({
+                "type": "queue_updated",
+                "queue": queue_snap,
+                "active_id": active_id,
+                "total": total_now,
+                "enqueued": enqueued,
+            })
+        return {"ok": True, "enqueued": enqueued, "total": total_now, "queue": queue_snap}
+
     def start_processing(self, options: dict | None = None, force_lxml: bool = False) -> dict:
         if self._running:
             return {"ok": False, "message": "Обработка уже идёт"}
@@ -5344,6 +5492,13 @@ class WebBridge:
             ai_concurrency = max(1, min(4, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 1)))))
         except (TypeError, ValueError):
             ai_concurrency = 1
+        try:
+            max_parallel_books = max(
+                1,
+                min(3, int(opts.get("max_parallel_books", self._settings.get("max_parallel_books", 1)))),
+            )
+        except (TypeError, ValueError):
+            max_parallel_books = 1
         custom_dictionary = list(opts.get("custom_dictionary", self._settings.get("custom_dictionary", [])) or [])
         checkpoint_action = str(opts.get("checkpoint_action") or "resume").strip().lower()
         if checkpoint_action not in {"resume", "restart"}:
@@ -5364,8 +5519,16 @@ class WebBridge:
 
         pending = self._select_pending_items(opts)
         total = len(pending)
+        with self._queue_lock:
+            self._run_queue_ids = [str(it.get("id") or "") for it in pending if it.get("id")]
+            self._active_run_ids = set()
+            self._run_item_id = self._run_queue_ids[0] if self._run_queue_ids else None
+            self._run_total = total
+            self._run_checkpoint_action = checkpoint_action
+        with self._run_state_lock:
+            self._run_item_fracs = {iid: 0.0 for iid in self._run_queue_ids}
         with self._update_lock:
-            self._run_item_ids = {str(it.get("id") or "") for it in pending if it.get("id")}
+            self._run_item_ids = set(self._run_queue_ids)
         if checkpoint_action == "restart":
             for it in pending:
                 bc.clear_proofread_checkpoint(Path(it["path"]))
@@ -5379,52 +5542,7 @@ class WebBridge:
         self._eta.reset(expecting_ai_batches=expecting_ai_batches)
 
         for it in pending:
-            keep_resume_state = (
-                checkpoint_action == "resume"
-                and bool(it.get("edits"))
-                and (
-                    it.get("status") == "stopped"
-                    or bc.has_proofread_checkpoint(Path(it["path"]))
-                )
-            )
-            self._invalidate_checkpoint_cache(it)
-            it["status"] = "pending"
-            it["status_label"] = msg_catalog.status_label("pending")
-            it["stage_detail"] = ""
-            it["resumed"] = False
-            it["resume_info"] = None
-            it["resume_pct"] = None
-            it["current_batch"] = None
-            it["stage_states"] = {}
-            it["enabled_stages"] = []
-            it.pop("_pending_resume_fields", None)
-            it["_pushed_edit_keys"] = set()
-            if keep_resume_state:
-                # Продолжение: сохраняем накопленные правки и счётчики до прихода resume_info/checkpoint.
-                it["completed_stages"] = canonical_stage_order(it.get("completed_stages") or [])
-                it["overall_pct"] = float(it.get("overall_pct") or it.get("last_pct") or 0.0)
-                it["_edit_keys"] = {
-                    self._edit_stable_key(c): idx
-                    for idx, c in enumerate(it.get("edits") or [])
-                    if isinstance(c, dict)
-                }
-            else:
-                it["last_pct"] = 0
-                it["overall_pct"] = 0.0
-                it["edits"] = []
-                self._bump_edits_version(it)
-                it["_applied_decisions"] = {}
-                it["_xml_dirty_decisions"] = False
-                it["completed_stages"] = []
-                it["_edit_keys"] = {}
-                it["stats"] = None
-                it["ai_usage"] = None
-            it["logs"] = []
-            it["log_entries"] = []
-            it.pop("_orig_root_cache", None)
-            # Новый прогон: предложение метаданных и отметка «уже спрашивали» строятся заново
-            it.pop("_meta_proposal", None)
-            it.pop("_meta_review_resolved", None)
+            self._prepare_item_for_run(it, checkpoint_action=checkpoint_action)
 
         self._clear_coalesced_events()
         self._push_event({
@@ -5434,8 +5552,9 @@ class WebBridge:
             "provider_id": provider_id,
             "model": model,
             "pricing": model_pricing,
+            "max_parallel_books": max_parallel_books,
             "enabled_stages": canonical_stage_order(enabled_stages),
-            "queue": [self._serialize_queue_item(it) for it in self._queue],
+            "queue": self._serialize_queue(),
         })
 
         def worker():
@@ -5457,460 +5576,561 @@ class WebBridge:
             last_active_item = None
             run_outcomes: list[dict] = []
 
-            for idx, item in enumerate(pending):
-                if self._stop_event.is_set():
-                    break
-                last_active_item = item
-                item["status"] = "running"
-                item["status_label"] = msg_catalog.status_label("running")
-                item["stage_detail"] = "Подготовка…"
-                item["_pushed_edit_keys"] = set()
-                item.setdefault("_edit_keys", {})
-                self._active_id = item["id"]
-                self._push_event({
-                    "type": "file_start",
-                    "item": self._serialize_queue_item(item),
-                    "index": idx,
-                    "total": total,
-                    "enabled_stages": canonical_stage_order(enabled_stages),
-                })
+            def _run_one(item: dict, idx: int) -> None:
+                nonlocal last_overall_frac, last_active_item, used_ai_any, degraded_reason
+                try:
+                    with self._run_state_lock:
+                        last_active_item = item
+                        total_now = max(self._run_total, 1)
+                    item["status"] = "running"
+                    item["status_label"] = msg_catalog.status_label("running")
+                    item["stage_detail"] = "Подготовка…"
+                    item["_pushed_edit_keys"] = set()
+                    item.setdefault("_edit_keys", {})
+                    with self._queue_lock:
+                        if not self._active_id or (
+                            max_parallel_books == 1 and self._active_id not in self._active_run_ids
+                        ):
+                            self._active_id = item["id"]
+                        active_ids_snap = sorted(self._active_run_ids)
+                    self._push_event({
+                        "type": "file_start",
+                        "item": self._serialize_item(item),
+                        "index": idx,
+                        "total": total_now,
+                        "active_run_ids": active_ids_snap,
+                        "enabled_stages": canonical_stage_order(enabled_stages),
+                    })
 
-                def on_log(msg: str, it=item):
-                    self._append_item_log(it, msg)
-                    self._push_event({"type": "log", "item_id": it["id"], "message": msg})
+                    def on_log(msg: str, it=item):
+                        self._append_item_log(it, msg)
+                        self._push_event({"type": "log", "item_id": it["id"], "message": msg})
 
-                def on_progress(frac: float, i=idx, it=item):
-                    nonlocal last_overall_frac
-                    book_frac = max(0.0, min(1.0, frac))
-                    overall = max(0.0, min(1.0, (i + book_frac) / max(total, 1)))
-                    last_overall_frac = overall
-                    it["last_pct"] = int(round(book_frac * 100))
-                    it["overall_pct"] = round(book_frac * 100.0, 1)
-                    eta_sec, eta_text = self._eta.estimate(overall)
-                    elapsed = int(max(0, time.monotonic() - self._run_started_at))
-                    self._push_event(
-                        self._make_progress_event(it, overall, elapsed, eta_sec, eta_text)
-                    )
+                    def on_progress(frac: float, it=item):
+                        nonlocal last_overall_frac
+                        book_frac = max(0.0, min(1.0, frac))
+                        with self._run_state_lock:
+                            self._run_item_fracs[it["id"]] = book_frac
+                            total_cur = max(self._run_total, len(self._run_item_fracs), 1)
+                            overall = max(0.0, min(1.0, sum(self._run_item_fracs.values()) / total_cur))
+                            last_overall_frac = overall
+                            eta_sec, eta_text = self._eta.estimate(overall)
+                        it["last_pct"] = int(round(book_frac * 100))
+                        it["overall_pct"] = round(book_frac * 100.0, 1)
+                        elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                        with self._queue_lock:
+                            active_ids = sorted(self._active_run_ids)
+                        self._push_event(
+                            self._make_progress_event(
+                                it, overall, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                            )
+                        )
 
-                def on_preview(stage: str, xml_text: str, st: dict, highlight_text: str = "", it=item):
-                    # Во время активной вычитки НЕ строим и НЕ пушим полный preview (XML/HTML/diff/base64),
-                    # иначе рендерер WebView2 перегружается на каждом батче. Финальный preview соберётся на file_done.
-                    it["current_full_xml"] = xml_text
-                    if st.get("original_xml") and not it["original_full_xml"]:
-                        it["original_full_xml"] = st["original_xml"]
-                        it.pop("_orig_root_cache", None)
-                    it["stage_detail"] = stage
+                    def on_preview(stage: str, xml_text: str, st: dict, highlight_text: str = "", it=item):
+                        # Во время активной вычитки НЕ строим и НЕ пушим полный preview (XML/HTML/diff/base64),
+                        # иначе рендерер WebView2 перегружается на каждом батче. Финальный preview соберётся на file_done.
+                        it["current_full_xml"] = xml_text
+                        if st.get("original_xml") and not it["original_full_xml"]:
+                            it["original_full_xml"] = st["original_xml"]
+                            it.pop("_orig_root_cache", None)
+                        it["stage_detail"] = stage
 
-                def on_event(ev: dict, it=item):
-                    etype = ev.get("type")
-                    if etype == "resume_info":
-                        info = self._normalize_resume_event(ev)
-                        completed_ordered = canonical_stage_order(info.get("completed_stages") or [])
-                        info["completed_stages"] = completed_ordered
-                        it["resume_info"] = info
-                        it["resumed"] = bool(info.get("resumed"))
-                        it["completed_stages"] = list(completed_ordered)
-                        resume_stage_states = {
-                            str(s): "done" for s in completed_ordered
-                        }
-                        resume_enabled = info.get("enabled_stages") or []
-                        if resume_enabled:
-                            enabled_ordered = canonical_stage_order(resume_enabled)
-                            it["enabled_stages"] = list(enabled_ordered)
-                            for s in CANONICAL_STAGE_ORDER:
-                                if s not in enabled_ordered and s not in resume_stage_states:
-                                    resume_stage_states[s] = "skipped"
-                        it["stage_states"] = resume_stage_states
-                        it["completed_batches"] = info.get("completed_batches", 0)
-                        it["total_batches"] = info.get("total_batches", 0)
-                        it["current_batch"] = info.get("current_batch")
-                        it["chunk_index"] = info.get("chunk_index", 0)
-                        it["resume_pct"] = float(info.get("pct") or 0.0)
-                        it["last_pct"] = int(round(float(info.get("pct") or 0.0)))
-                        it["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
-                        usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
-                        if usage:
-                            it["ai_usage"] = dict(usage)
-                        if info.get("cost_usd") is not None:
-                            it["cost_usd"] = info.get("cost_usd")
-                        if info.get("auto_dictionary") and not it.get("book_proper_nouns"):
-                            it["book_proper_nouns"] = list(info.get("auto_dictionary") or [])
-                        # Восстанавливаем накопленные правки в состоянии книги без дублей.
-                        keys_map = it.setdefault("_edit_keys", {})
-                        pushed_keys = it.setdefault("_pushed_edit_keys", set())
-                        edits_list = it.setdefault("edits", [])
-                        for rec in (info.get("edits") or []):
-                            if not isinstance(rec, dict):
-                                continue
-                            key = self._edit_stable_key(rec)
+                    def on_event(ev: dict, it=item):
+                        nonlocal degraded_reason
+                        etype = ev.get("type")
+                        if etype == "resume_info":
+                            info = self._normalize_resume_event(ev)
+                            completed_ordered = canonical_stage_order(info.get("completed_stages") or [])
+                            info["completed_stages"] = completed_ordered
+                            it["resume_info"] = info
+                            it["resumed"] = bool(info.get("resumed"))
+                            it["completed_stages"] = list(completed_ordered)
+                            resume_stage_states = {
+                                str(s): "done" for s in completed_ordered
+                            }
+                            resume_enabled = info.get("enabled_stages") or []
+                            if resume_enabled:
+                                enabled_ordered = canonical_stage_order(resume_enabled)
+                                it["enabled_stages"] = list(enabled_ordered)
+                                for s in CANONICAL_STAGE_ORDER:
+                                    if s not in enabled_ordered and s not in resume_stage_states:
+                                        resume_stage_states[s] = "skipped"
+                            it["stage_states"] = resume_stage_states
+                            it["completed_batches"] = info.get("completed_batches", 0)
+                            it["total_batches"] = info.get("total_batches", 0)
+                            it["current_batch"] = info.get("current_batch")
+                            it["chunk_index"] = info.get("chunk_index", 0)
+                            it["resume_pct"] = float(info.get("pct") or 0.0)
+                            it["last_pct"] = int(round(float(info.get("pct") or 0.0)))
+                            it["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
+                            usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+                            if usage:
+                                it["ai_usage"] = dict(usage)
+                            if info.get("cost_usd") is not None:
+                                it["cost_usd"] = info.get("cost_usd")
+                            if info.get("auto_dictionary") and not it.get("book_proper_nouns"):
+                                it["book_proper_nouns"] = list(info.get("auto_dictionary") or [])
+                            # Восстанавливаем накопленные правки в состоянии книги без дублей.
+                            keys_map = it.setdefault("_edit_keys", {})
+                            pushed_keys = it.setdefault("_pushed_edit_keys", set())
+                            edits_list = it.setdefault("edits", [])
+                            for rec in (info.get("edits") or []):
+                                if not isinstance(rec, dict):
+                                    continue
+                                key = self._edit_stable_key(rec)
+                                if key in keys_map:
+                                    idx_card = keys_map[key]
+                                    card = edits_list[idx_card] if 0 <= idx_card < len(edits_list) else None
+                                else:
+                                    card = None
+                                if card is None:
+                                    card = self._make_edit_card(rec, f"ed_{len(edits_list) + 1}")
+                                    edits_list.append(card)
+                                    keys_map[key] = len(edits_list) - 1
+                                    it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
+                                    self._bump_edits_version(it)
+                                if key in pushed_keys:
+                                    continue
+                                pushed_keys.add(key)
+                                self._push_event({"type": "edit", "item_id": it["id"], "card": card})
+                            it["_pending_resume_fields"] = {
+                                "item_id": it["id"],
+                                "resumed": True,
+                                "completed_stages": list(completed_ordered),
+                                "stage_states": dict(resume_stage_states),
+                                "completed_batches": info.get("completed_batches", 0),
+                                "total_batches": info.get("total_batches", 0),
+                                "current_batch": info.get("current_batch"),
+                                "batch_index": info.get("current_batch"),
+                                "chunk_index": info.get("chunk_index", 0),
+                                "resume_pct": info.get("pct", 0.0),
+                                "edits": [dict(c) for c in edits_list],
+                                "edits_count": len(edits_list),
+                                "pending_review_count": WebBridge._get_decision_counts(it)["pending"],
+                                "usage": dict(usage) if isinstance(usage, dict) else {},
+                                "cost_usd": info.get("cost_usd"),
+                                "auto_dictionary": list(info.get("auto_dictionary") or []),
+                                "source_sha256": info.get("source_sha256", ""),
+                                "preprocess_fingerprint": info.get("preprocess_fingerprint", ""),
+                                "snapshot_path": info.get("snapshot_path", ""),
+                            }
+                            return
+                        if etype == "stage":
+                            sid = str(ev.get("stage_id") or "")
+                            st_state = str(ev.get("state") or "")
+                            if sid and st_state in ("active", "done", "skipped"):
+                                it.setdefault("stage_states", {})[sid] = st_state
+                            if sid and st_state == "done":
+                                it["completed_stages"] = canonical_stage_order(
+                                    list(it.get("completed_stages") or []) + [sid]
+                                )
+                            self._push_event({"item_id": it["id"], **ev})
+                            return
+                        if etype == "batch_done":
+                            normalized = self._normalize_batch_event(ev, it["id"])
+                            it["_batch_progress"] = {
+                                k: normalized.get(k)
+                                for k in ("items_done", "items_in_batch", "items_total", "item_unit", "scope_label")
+                            }
+                            with self._run_state_lock:
+                                self._eta.record_batch(
+                                    ev.get("duration", 1.0),
+                                    int(ev.get("batch_idx", 1)),
+                                    int(ev.get("batch_total", 1)),
+                                    stage_id=str(ev.get("stage_id") or ""),
+                                )
+                                frac_snap = last_overall_frac
+                                eta_sec, eta_text = self._eta.estimate(frac_snap)
+                            self._push_event(normalized)
+                            elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                            with self._queue_lock:
+                                active_ids = sorted(self._active_run_ids)
+                            self._push_event(
+                                self._make_progress_event(
+                                    it, frac_snap, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                                )
+                            )
+                            return
+                        if etype == "edit":
+                            key = self._edit_stable_key(ev)
+                            keys_map = it.setdefault("_edit_keys", {})
+                            pushed_keys = it.setdefault("_pushed_edit_keys", set())
+                            edits_list = it.setdefault("edits", [])
                             if key in keys_map:
                                 idx_card = keys_map[key]
                                 card = edits_list[idx_card] if 0 <= idx_card < len(edits_list) else None
                             else:
                                 card = None
                             if card is None:
-                                card = self._make_edit_card(rec, f"ed_{len(edits_list) + 1}")
+                                card = self._make_edit_card(ev, f"ed_{len(edits_list) + 1}")
                                 edits_list.append(card)
                                 keys_map[key] = len(edits_list) - 1
                                 it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
                                 self._bump_edits_version(it)
                             if key in pushed_keys:
-                                continue
+                                return
                             pushed_keys.add(key)
                             self._push_event({"type": "edit", "item_id": it["id"], "card": card})
-                        it["_pending_resume_fields"] = {
-                            "item_id": it["id"],
-                            "resumed": True,
-                            "completed_stages": list(completed_ordered),
-                            "stage_states": dict(resume_stage_states),
-                            "completed_batches": info.get("completed_batches", 0),
-                            "total_batches": info.get("total_batches", 0),
-                            "current_batch": info.get("current_batch"),
-                            "batch_index": info.get("current_batch"),
-                            "chunk_index": info.get("chunk_index", 0),
-                            "resume_pct": info.get("pct", 0.0),
-                            "edits": [dict(c) for c in edits_list],
-                            "edits_count": len(edits_list),
-                            "pending_review_count": WebBridge._get_decision_counts(it)["pending"],
-                            "usage": dict(usage) if isinstance(usage, dict) else {},
-                            "cost_usd": info.get("cost_usd"),
-                            "auto_dictionary": list(info.get("auto_dictionary") or []),
-                            "source_sha256": info.get("source_sha256", ""),
-                            "preprocess_fingerprint": info.get("preprocess_fingerprint", ""),
-                            "snapshot_path": info.get("snapshot_path", ""),
-                        }
-                        return
-                    if etype == "stage":
-                        sid = str(ev.get("stage_id") or "")
-                        st_state = str(ev.get("state") or "")
-                        if sid and st_state in ("active", "done", "skipped"):
-                            it.setdefault("stage_states", {})[sid] = st_state
-                        if sid and st_state == "done":
-                            it["completed_stages"] = canonical_stage_order(
-                                list(it.get("completed_stages") or []) + [sid]
-                            )
-                        self._push_event({"item_id": it["id"], **ev})
-                        return
-                    if etype == "batch_done":
-                        normalized = self._normalize_batch_event(ev, it["id"])
-                        it["_batch_progress"] = {
-                            k: normalized.get(k)
-                            for k in ("items_done", "items_in_batch", "items_total", "item_unit", "scope_label")
-                        }
-                        self._eta.record_batch(
-                            ev.get("duration", 1.0),
-                            int(ev.get("batch_idx", 1)),
-                            int(ev.get("batch_total", 1)),
-                            stage_id=str(ev.get("stage_id") or ""),
-                        )
-                        self._push_event(normalized)
-                        eta_sec, eta_text = self._eta.estimate(last_overall_frac)
-                        elapsed = int(max(0, time.monotonic() - self._run_started_at))
-                        self._push_event(
-                            self._make_progress_event(
-                                it, last_overall_frac, elapsed, eta_sec, eta_text
-                            )
-                        )
-                        return
-                    if etype == "edit":
-                        key = self._edit_stable_key(ev)
-                        keys_map = it.setdefault("_edit_keys", {})
-                        pushed_keys = it.setdefault("_pushed_edit_keys", set())
-                        edits_list = it.setdefault("edits", [])
-                        if key in keys_map:
-                            idx_card = keys_map[key]
-                            card = edits_list[idx_card] if 0 <= idx_card < len(edits_list) else None
-                        else:
-                            card = None
-                        if card is None:
-                            card = self._make_edit_card(ev, f"ed_{len(edits_list) + 1}")
-                            edits_list.append(card)
-                            keys_map[key] = len(edits_list) - 1
-                            it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
-                            self._bump_edits_version(it)
-                        if key in pushed_keys:
                             return
-                        pushed_keys.add(key)
-                        self._push_event({"type": "edit", "item_id": it["id"], "card": card})
-                        return
-                    if etype == "batch":
-                        normalized = self._normalize_batch_event(ev, it["id"])
-                        it["_batch_progress"] = {
-                            k: normalized.get(k)
-                            for k in ("items_done", "items_in_batch", "items_total", "item_unit", "scope_label")
-                        }
-                        self._eta.start_batch(
-                            str(ev.get("stage_id") or ""),
-                            int(ev.get("batch_idx", 1)),
-                            int(ev.get("batch_total", 1)),
-                        )
-                        it["stage_detail"] = f"{ev.get('stage_label', '')}: батч {ev.get('batch_idx')}/{ev.get('batch_total')}"
-                        self._push_event(normalized)
-                        eta_sec, eta_text = self._eta.estimate(last_overall_frac)
-                        elapsed = int(max(0, time.monotonic() - self._run_started_at))
-                        self._push_event(
-                            self._make_progress_event(
-                                it, last_overall_frac, elapsed, eta_sec, eta_text
+                        if etype == "batch":
+                            normalized = self._normalize_batch_event(ev, it["id"])
+                            it["_batch_progress"] = {
+                                k: normalized.get(k)
+                                for k in ("items_done", "items_in_batch", "items_total", "item_unit", "scope_label")
+                            }
+                            with self._run_state_lock:
+                                self._eta.start_batch(
+                                    str(ev.get("stage_id") or ""),
+                                    int(ev.get("batch_idx", 1)),
+                                    int(ev.get("batch_total", 1)),
+                                )
+                                frac_snap = last_overall_frac
+                                eta_sec, eta_text = self._eta.estimate(frac_snap)
+                            it["stage_detail"] = f"{ev.get('stage_label', '')}: батч {ev.get('batch_idx')}/{ev.get('batch_total')}"
+                            self._push_event(normalized)
+                            elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                            with self._queue_lock:
+                                active_ids = sorted(self._active_run_ids)
+                            self._push_event(
+                                self._make_progress_event(
+                                    it, frac_snap, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                                )
                             )
-                        )
-                        return
-                    if etype == "stats":
-                        st_d = ev.get("stats") or {}
-                        it["stats"] = st_d
-                        live_totals = {
-                            k: totals[k] + int(st_d.get(k, 0) or 0)
-                            for k in totals
-                        }
-                        item_stats = {
-                            "guard_rejected": int(st_d.get("guard_rejected", 0) or 0),
-                            "review_pending": int(st_d.get("review_pending", 0) or 0),
-                            "text_corrected": int(st_d.get("text_corrected", 0) or 0),
-                            "typography_fixed": int(st_d.get("typography_fixed", 0) or 0),
-                        }
-                        self._push_event({
-                            "type": "stats",
-                            "item_id": it["id"],
-                            "status": it["status"],
-                            "pending_review_count": WebBridge._get_decision_counts(it)["pending"],
-                            "totals": live_totals,
-                            "item_stats": item_stats,
-                        })
-                        return
-                    if etype == "usage":
-                        u_snap = {k: v for k, v in ev.items() if k != "type"}
-                        it["ai_usage"] = u_snap
-                        self._push_event({"type": "usage", "item_id": it["id"], **u_snap})
-                        return
-                    if etype == "book_dictionary":
-                        it["book_proper_nouns"] = list(ev.get("names") or [])
-                        return
-                    if etype == "log_entry":
-                        entry = {
-                            "level": str(ev.get("level") or "info"),
-                            "text": str(ev.get("text") or ""),
-                            "detail": str(ev.get("detail") or ""),
-                        }
-                        self._append_item_log_entry(it, entry)
-                        self._push_event({"type": "log_entry", "item_id": it["id"], "entry": entry})
-                        return
-                    if etype == "ai_degraded":
-                        nonlocal degraded_reason
-                        degraded_reason = ev.get("message") or "ИИ отключился"
-                        self._push_event({"type": "ai_degraded", **ev})
-                        return
-                    self._push_event({"item_id": it["id"], **ev})
+                            return
+                        if etype == "stats":
+                            st_d = ev.get("stats") or {}
+                            it["stats"] = st_d
+                            with self._run_state_lock:
+                                live_totals = {
+                                    k: totals[k] + int(st_d.get(k, 0) or 0)
+                                    for k in totals
+                                }
+                            item_stats = {
+                                "guard_rejected": int(st_d.get("guard_rejected", 0) or 0),
+                                "review_pending": int(st_d.get("review_pending", 0) or 0),
+                                "text_corrected": int(st_d.get("text_corrected", 0) or 0),
+                                "typography_fixed": int(st_d.get("typography_fixed", 0) or 0),
+                            }
+                            self._push_event({
+                                "type": "stats",
+                                "item_id": it["id"],
+                                "status": it["status"],
+                                "pending_review_count": WebBridge._get_decision_counts(it)["pending"],
+                                "totals": live_totals,
+                                "item_stats": item_stats,
+                            })
+                            return
+                        if etype == "usage":
+                            u_snap = {k: v for k, v in ev.items() if k != "type"}
+                            it["ai_usage"] = u_snap
+                            self._push_event({"type": "usage", "item_id": it["id"], **u_snap})
+                            return
+                        if etype == "book_dictionary":
+                            it["book_proper_nouns"] = list(ev.get("names") or [])
+                            return
+                        if etype == "log_entry":
+                            entry = {
+                                "level": str(ev.get("level") or "info"),
+                                "text": str(ev.get("text") or ""),
+                                "detail": str(ev.get("detail") or ""),
+                            }
+                            self._append_item_log_entry(it, entry)
+                            self._push_event({"type": "log_entry", "item_id": it["id"], "entry": entry})
+                            return
+                        if etype == "ai_degraded":
+                            with self._run_state_lock:
+                                degraded_reason = ev.get("message") or "ИИ отключился"
+                            self._push_event({"type": "ai_degraded", **ev})
+                            return
+                        self._push_event({"item_id": it["id"], **ev})
 
-                engine = bc.FB2RepairEngineV2(
-                    on_log=on_log,
-                    on_progress=on_progress,
-                    stop_event=self._stop_event,
-                    on_preview=on_preview,
-                    on_event=on_event,
-                    usage_sink=self._make_ledger_sink(item),
-                )
-                try:
-                    stats = engine.process_file(
-                        item["path"],
-                        use_ai=use_ai,
-                        base_url=base_url,
-                        api_key=api_key,
-                        model=model,
-                        save_mode=save_mode,
-                        timeout=timeout,
-                        batch_size=batch_size,
-                        fast_no_think=fast_no_think,
-                        proofread_mode=proofread_mode,
-                        verify_review_edits=verify_review_edits,
-                        ai_arbiter_enabled=ai_arbiter_enabled,
-                        concurrency=ai_concurrency,
-                        custom_dictionary=custom_dictionary,
-                        excluded_auto_terms=list(item.get("excluded_auto_terms") or []),
-                        excluded_auto_terms_provider=lambda it=item: list(it.get("excluded_auto_terms") or []),
-                        library_dir=library_dir,
-                        backup_source=backup_source,
-                        provider_id=provider_id,
-                        model_pricing=model_pricing,
-                        checkpoint_action=checkpoint_action,
-                        openrouter_provider=str(self._settings.get("openrouter_provider") or ""),
-                        openrouter_allow_fallbacks=bool(self._settings.get("openrouter_allow_fallbacks", False)),
-                        **flags,
+                    engine = bc.FB2RepairEngineV2(
+                        on_log=on_log,
+                        on_progress=on_progress,
+                        stop_event=self._stop_event,
+                        on_preview=on_preview,
+                        on_event=on_event,
+                        usage_sink=self._make_ledger_sink(item),
                     )
-                except Exception as exc:
-                    _log.warning("Ошибка обработки книги: %s", diag.mask_secrets(str(exc)))
-                    stats = {
-                        "status": "error",
-                        "error": msg_catalog.full_text("internal"),
-                        "error_detail": diag.mask_secrets(f"{type(exc).__name__}: {exc}"),
-                        "paragraphs_fixed": 0,
-                        "headings_found": 0,
-                        "ocr_merged": 0,
-                        "broken_links_removed": 0,
-                        "metadata_restored": 0,
-                        "fixed_path": None,
-                        "used_ai": False,
-                    }
-
-                stats.setdefault("elapsed_sec", round(max(0.0, time.monotonic() - self._run_started_at), 1))
-                stats.setdefault("finished_at", time.time())
-                stats.setdefault("save_mode", save_mode)
-                stats.setdefault("fast_no_think", bool(fast_no_think))
-                if stats.get("used_ai"):
-                    stats.setdefault("ai_provider_id", provider_id)
-                    stats.setdefault("ai_model_used", model)
-                item["stats"] = stats
-                stats_resume = stats.get("resume")
-                if isinstance(stats_resume, dict) and stats_resume:
-                    info = self._normalize_resume_event(
-                        {"type": "resume_info", "resumed": True, **stats_resume}
-                    )
-                    item["resume_info"] = info
-                    item["resumed"] = True
-                    item["completed_stages"] = canonical_stage_order(info.get("completed_stages") or [])
-                    item["resume_pct"] = info.get("pct")
-                    item["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
-                    item["current_batch"] = info.get("current_batch")
-                item["used_ai"] = bool(stats.get("used_ai"))
-                item["model"] = str(stats.get("ai_model_used") or "")
-                item["ai_provider_id"] = str(stats.get("ai_provider_id") or "")
-                item["proofread_mode"] = str(stats.get("proofread_mode") or "")
-                item["fast_no_think"] = bool(stats.get("fast_no_think", fast_no_think))
-                item["save_mode"] = str(stats.get("save_mode") or save_mode)
-                item["elapsed_sec"] = float(stats.get("elapsed_sec") or 0.0)
-                item["finished_at"] = float(stats.get("finished_at") or time.time())
-                if stats.get("used_ai"):
-                    used_ai_any = True
-                if stats.get("encoding_in"):
-                    item["encoding"] = stats["encoding_in"]
-                if stats.get("fixed_path"):
-                    item["save_target"] = stats["fixed_path"]
-                if stats.get("book_dir"):
-                    item["book_dir"] = stats["book_dir"]
-                if stats.get("backup_path"):
-                    item["backup_path"] = stats["backup_path"]
-                if stats.get("book_title"):
-                    item["book_title"] = stats["book_title"]
-                if stats.get("book_author"):
-                    item["book_author"] = stats["book_author"]
-                if stats.get("result_xml"):
-                    item["current_full_xml"] = stats["result_xml"]
-                    if stats.get("original_xml"):
-                        item["original_full_xml"] = stats["original_xml"]
-                        item.pop("_orig_root_cache", None)
-                        b_strip, _ = pv.strip_binaries_for_editor(stats["original_xml"])
-                        item["baseline_editor_xml"] = b_strip
-                    stripped, bin_map = pv.strip_binaries_for_editor(stats["result_xml"])
-                    item["editor_xml"] = stripped
-                    item["bin_map"] = bin_map
-                elif item.get("current_full_xml"):
-                    if item.get("original_full_xml") and not item.get("baseline_editor_xml"):
-                        try:
-                            b_strip, _ = pv.strip_binaries_for_editor(item["original_full_xml"])
-                            item["baseline_editor_xml"] = b_strip
-                        except Exception:
-                            pass
                     try:
-                        stripped, bin_map = pv.strip_binaries_for_editor(item["current_full_xml"])
-                        item["editor_xml"] = stripped
-                        item["bin_map"] = bin_map
-                    except Exception:
-                        pass
-
-                st_val = stats.get("status")
-                item["_unsaved"] = False
-                item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
-                item["status_label"] = msg_catalog.status_label(item["status"])
-                item["stage_detail"] = (
-                    f"Сохранено → {Path(stats['fixed_path']).name}"
-                    if stats.get("fixed_path")
-                    else (stats.get("error") or item["status_label"])
-                )
-                if stats.get("error_detail"):
-                    item["error_detail"] = diag.mask_secrets(str(stats.get("error_detail") or ""))
-                for k in totals:
-                    totals[k] += int(stats.get(k, 0) or 0)
-                run_outcomes.append({
-                    "id": str(item.get("id") or ""),
-                    "name": str(item.get("name") or Path(str(item.get("path") or "")).name),
-                    "status": item["status"],
-                    "message": str(item.get("stage_detail") or ""),
-                })
-                st_u = stats.get("ai_usage")
-                if isinstance(st_u, dict):
-                    item["ai_usage"] = dict(st_u)
-                    run_usage["prompt_tokens"] += int(st_u.get("prompt_tokens") or 0)
-                    run_usage["completion_tokens"] += int(st_u.get("completion_tokens") or 0)
-                    run_usage["cached_tokens"] += int(st_u.get("cached_tokens") or 0)
-                    run_usage["reasoning_tokens"] += int(st_u.get("reasoning_tokens") or 0)
-                    run_usage["total_tokens"] = run_usage["prompt_tokens"] + run_usage["completion_tokens"]
-                    run_usage["requests"] += int(st_u.get("requests") or 0)
-                    if st_u.get("estimated"):
-                        run_usage["estimated"] = True
-                    run_usage["cost_usd"] = aip.calculate_cost_usd(
-                        run_usage["prompt_tokens"],
-                        run_usage["completion_tokens"],
-                        model_pricing,
-                        cached_tokens=run_usage["cached_tokens"],
-                    )
-
-                try:
-                    final_preview = self._build_preview_payload(item)
-                except Exception:
-                    final_preview = None
-
-                if item["status"] in ("done", "stopped"):
-                    try:
-                        self._save_item_to_library(
-                            item,
-                            model=str(stats.get("ai_model_used") or model or ""),
+                        stats = engine.process_file(
+                            item["path"],
+                            use_ai=use_ai,
+                            base_url=base_url,
+                            api_key=api_key,
+                            model=model,
                             save_mode=save_mode,
+                            timeout=timeout,
+                            batch_size=batch_size,
+                            fast_no_think=fast_no_think,
+                            proofread_mode=proofread_mode,
+                            verify_review_edits=verify_review_edits,
+                            ai_arbiter_enabled=ai_arbiter_enabled,
+                            concurrency=ai_concurrency,
+                            custom_dictionary=custom_dictionary,
+                            excluded_auto_terms=list(item.get("excluded_auto_terms") or []),
+                            excluded_auto_terms_provider=lambda it=item: list(it.get("excluded_auto_terms") or []),
+                            library_dir=library_dir,
+                            backup_source=backup_source,
+                            provider_id=provider_id,
+                            model_pricing=model_pricing,
+                            checkpoint_action=checkpoint_action,
+                            openrouter_provider=str(self._settings.get("openrouter_provider") or ""),
+                            openrouter_allow_fallbacks=bool(self._settings.get("openrouter_allow_fallbacks", False)),
+                            **flags,
                         )
                     except Exception as exc:
-                        msg = diag.mask_secrets(str(exc))
-                        _log.warning("Ошибка сохранения книги в библиотеку: %s", msg)
-                        self._push_event({
-                            "type": "library_error",
-                            "item_id": str(item.get("id") or ""),
-                            "entry_id": str(item.get("library_id") or ""),
-                            "code": "library_save_failed",
-                            "message": msg_catalog.describe("library_save_failed")["message"],
-                            "hint": msg_catalog.describe("library_save_failed")["hint"],
-                            "detail": msg,
-                            "error": msg_catalog.describe("library_save_failed")["message"],
-                        })
+                        _log.warning("Ошибка обработки книги: %s", diag.mask_secrets(str(exc)))
+                        stats = {
+                            "status": "error",
+                            "error": msg_catalog.full_text("internal"),
+                            "error_detail": diag.mask_secrets(f"{type(exc).__name__}: {exc}"),
+                            "paragraphs_fixed": 0,
+                            "headings_found": 0,
+                            "ocr_merged": 0,
+                            "broken_links_removed": 0,
+                            "metadata_restored": 0,
+                            "fixed_path": None,
+                            "used_ai": False,
+                        }
 
-                # Предложение метаданных для диалога «Сохранить» (сам диалог не открывается):
-                # запрос к ИИ только при включённом этапе «Метаданные» и только для подозрительных книг.
-                if (
-                    item["status"] == "done"
-                    and "metadata" in enabled_stages
-                    and stats.get("used_ai")
-                    and not degraded_reason
-                    and not self._stop_event.is_set()
-                ):
+                    stats.setdefault("elapsed_sec", round(max(0.0, time.monotonic() - self._run_started_at), 1))
+                    stats.setdefault("finished_at", time.time())
+                    stats.setdefault("save_mode", save_mode)
+                    stats.setdefault("fast_no_think", bool(fast_no_think))
+                    if stats.get("used_ai"):
+                        stats.setdefault("ai_provider_id", provider_id)
+                        stats.setdefault("ai_model_used", model)
+                    item["stats"] = stats
+                    stats_resume = stats.get("resume")
+                    if isinstance(stats_resume, dict) and stats_resume:
+                        info = self._normalize_resume_event(
+                            {"type": "resume_info", "resumed": True, **stats_resume}
+                        )
+                        item["resume_info"] = info
+                        item["resumed"] = True
+                        item["completed_stages"] = canonical_stage_order(info.get("completed_stages") or [])
+                        item["resume_pct"] = info.get("pct")
+                        item["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
+                        item["current_batch"] = info.get("current_batch")
+                    item["used_ai"] = bool(stats.get("used_ai"))
+                    item["model"] = str(stats.get("ai_model_used") or "")
+                    item["ai_provider_id"] = str(stats.get("ai_provider_id") or "")
+                    item["proofread_mode"] = str(stats.get("proofread_mode") or "")
+                    item["fast_no_think"] = bool(stats.get("fast_no_think", fast_no_think))
+                    item["save_mode"] = str(stats.get("save_mode") or save_mode)
+                    item["elapsed_sec"] = float(stats.get("elapsed_sec") or 0.0)
+                    item["finished_at"] = float(stats.get("finished_at") or time.time())
+                    if stats.get("encoding_in"):
+                        item["encoding"] = stats["encoding_in"]
+                    if stats.get("fixed_path"):
+                        item["save_target"] = stats["fixed_path"]
+                    if stats.get("book_dir"):
+                        item["book_dir"] = stats["book_dir"]
+                    if stats.get("backup_path"):
+                        item["backup_path"] = stats["backup_path"]
+                    if stats.get("book_title"):
+                        item["book_title"] = stats["book_title"]
+                    if stats.get("book_author"):
+                        item["book_author"] = stats["book_author"]
+                    if stats.get("result_xml"):
+                        item["current_full_xml"] = stats["result_xml"]
+                        if stats.get("original_xml"):
+                            item["original_full_xml"] = stats["original_xml"]
+                            item.pop("_orig_root_cache", None)
+                            b_strip, _ = pv.strip_binaries_for_editor(stats["original_xml"])
+                            item["baseline_editor_xml"] = b_strip
+                        stripped, bin_map = pv.strip_binaries_for_editor(stats["result_xml"])
+                        item["editor_xml"] = stripped
+                        item["bin_map"] = bin_map
+                    elif item.get("current_full_xml"):
+                        if item.get("original_full_xml") and not item.get("baseline_editor_xml"):
+                            try:
+                                b_strip, _ = pv.strip_binaries_for_editor(item["original_full_xml"])
+                                item["baseline_editor_xml"] = b_strip
+                            except Exception:
+                                pass
+                        try:
+                            stripped, bin_map = pv.strip_binaries_for_editor(item["current_full_xml"])
+                            item["editor_xml"] = stripped
+                            item["bin_map"] = bin_map
+                        except Exception:
+                            pass
+
+                    st_val = stats.get("status")
+                    item["_unsaved"] = False
+                    item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
+                    item["status_label"] = msg_catalog.status_label(item["status"])
+                    item["stage_detail"] = (
+                        f"Сохранено → {Path(stats['fixed_path']).name}"
+                        if stats.get("fixed_path")
+                        else (stats.get("error") or item["status_label"])
+                    )
+                    if stats.get("error_detail"):
+                        item["error_detail"] = diag.mask_secrets(str(stats.get("error_detail") or ""))
+
+                    st_u = stats.get("ai_usage")
+                    if isinstance(st_u, dict):
+                        item["ai_usage"] = dict(st_u)
+
+                    with self._run_state_lock:
+                        if stats.get("used_ai"):
+                            used_ai_any = True
+                        if item["status"] == "done":
+                            self._run_item_fracs[item["id"]] = 1.0
+                        total_cur = max(self._run_total, len(self._run_item_fracs), 1)
+                        last_overall_frac = max(
+                            last_overall_frac,
+                            min(1.0, sum(self._run_item_fracs.values()) / total_cur),
+                        )
+                        for k in totals:
+                            totals[k] += int(stats.get(k, 0) or 0)
+                        run_outcomes.append({
+                            "id": str(item.get("id") or ""),
+                            "name": str(item.get("name") or Path(str(item.get("path") or "")).name),
+                            "status": item["status"],
+                            "message": str(item.get("stage_detail") or ""),
+                        })
+                        if isinstance(st_u, dict):
+                            run_usage["prompt_tokens"] += int(st_u.get("prompt_tokens") or 0)
+                            run_usage["completion_tokens"] += int(st_u.get("completion_tokens") or 0)
+                            run_usage["cached_tokens"] += int(st_u.get("cached_tokens") or 0)
+                            run_usage["reasoning_tokens"] += int(st_u.get("reasoning_tokens") or 0)
+                            run_usage["total_tokens"] = run_usage["prompt_tokens"] + run_usage["completion_tokens"]
+                            run_usage["requests"] += int(st_u.get("requests") or 0)
+                            if st_u.get("estimated"):
+                                run_usage["estimated"] = True
+                            st_cost = st_u.get("cost_usd")
+                            if st_cost is not None:
+                                try:
+                                    run_usage["cost_usd"] = round(
+                                        float(run_usage.get("cost_usd") or 0.0) + float(st_cost),
+                                        6,
+                                    )
+                                except (TypeError, ValueError):
+                                    st_cost = None
+                            if st_cost is None:
+                                fallback_cost = aip.calculate_cost_usd(
+                                    int(st_u.get("prompt_tokens") or 0),
+                                    int(st_u.get("completion_tokens") or 0),
+                                    model_pricing,
+                                    cached_tokens=int(st_u.get("cached_tokens") or 0),
+                                )
+                                if fallback_cost is not None:
+                                    run_usage["cost_usd"] = round(
+                                        float(run_usage.get("cost_usd") or 0.0) + float(fallback_cost),
+                                        6,
+                                    )
+                        totals_snap = dict(totals)
+
                     try:
-                        self._prepare_meta_proposal_ai(item, {
-                            "provider_id": provider_id, "model": model, "base_url": base_url,
-                            "api_key": api_key, "timeout": min(float(timeout), 60.0),
-                            "pricing": model_pricing, "fast_no_think": bool(fast_no_think),
-                        })
+                        final_preview = self._build_preview_payload(item)
                     except Exception:
-                        _log.warning("Не удалось подготовить предложение метаданных")
+                        final_preview = None
 
-                self._invalidate_checkpoint_cache(item)
-                serialized_item = self._serialize_queue_item(item)
-                self._push_event({
-                    "type": "file_done",
-                    "item": serialized_item,
-                    "item_pct": serialized_item.get("item_pct", 0),
-                    "totals": dict(totals),
-                    "ai_usage": item.get("ai_usage"),
-                    "preview": final_preview,
-                    "library": self._list_library(),
-                })
+                    if item["status"] in ("done", "stopped"):
+                        try:
+                            with self._book_save_lock:
+                                self._save_item_to_library(
+                                    item,
+                                    model=str(stats.get("ai_model_used") or model or ""),
+                                    save_mode=save_mode,
+                                )
+                        except Exception as exc:
+                            msg = diag.mask_secrets(str(exc))
+                            _log.warning("Ошибка сохранения книги в библиотеку: %s", msg)
+                            self._push_event({
+                                "type": "library_error",
+                                "item_id": str(item.get("id") or ""),
+                                "entry_id": str(item.get("library_id") or ""),
+                                "code": "library_save_failed",
+                                "message": msg_catalog.describe("library_save_failed")["message"],
+                                "hint": msg_catalog.describe("library_save_failed")["hint"],
+                                "detail": msg,
+                                "error": msg_catalog.describe("library_save_failed")["message"],
+                            })
+
+                    # Предложение метаданных для диалога «Сохранить» (сам диалог не открывается):
+                    # запрос к ИИ только при включённом этапе «Метаданные» и только для подозрительных книг.
+                    if (
+                        item["status"] == "done"
+                        and "metadata" in enabled_stages
+                        and stats.get("used_ai")
+                        and not degraded_reason
+                        and not self._stop_event.is_set()
+                    ):
+                        try:
+                            self._prepare_meta_proposal_ai(item, {
+                                "provider_id": provider_id, "model": model, "base_url": base_url,
+                                "api_key": api_key, "timeout": min(float(timeout), 60.0),
+                                "pricing": model_pricing, "fast_no_think": bool(fast_no_think),
+                            })
+                        except Exception:
+                            _log.warning("Не удалось подготовить предложение метаданных")
+
+                    self._invalidate_checkpoint_cache(item)
+                    with self._queue_lock:
+                        self._active_run_ids.discard(item["id"])
+                        if self._run_item_id == item["id"]:
+                            self._run_item_id = next(iter(sorted(self._active_run_ids)), None)
+                        active_ids_after = sorted(self._active_run_ids)
+                        self._run_cond.notify_all()
+                    serialized_item = self._serialize_item(item)
+                    self._push_event({
+                        "type": "file_done",
+                        "item": serialized_item,
+                        "item_pct": serialized_item.get("item_pct", 0),
+                        "totals": totals_snap,
+                        "ai_usage": item.get("ai_usage"),
+                        "active_run_ids": active_ids_after,
+                        "preview": final_preview,
+                        "library": self._list_library(),
+                    })
+                except Exception as exc:
+                    _log.warning("Внутренняя ошибка воркера книги: %s", diag.mask_secrets(str(exc)))
+                finally:
+                    with self._queue_lock:
+                        self._active_run_ids.discard(item["id"])
+                        if self._run_item_id == item["id"]:
+                            self._run_item_id = next(iter(sorted(self._active_run_ids)), None)
+                        self._run_cond.notify_all()
+
+            active_threads: dict[str, threading.Thread] = {}
+            next_idx = 0
+            while True:
+                to_launch: list[tuple[dict, int]] = []
+                with self._queue_lock:
+                    for iid in list(active_threads):
+                        if not active_threads[iid].is_alive():
+                            active_threads.pop(iid, None)
+                    if not self._stop_event.is_set():
+                        while len(active_threads) + len(to_launch) < max_parallel_books and self._run_queue_ids:
+                            next_id = self._run_queue_ids.pop(0)
+                            it_obj = self._items_by_id.get(next_id)
+                            if it_obj is None:
+                                continue
+                            self._active_run_ids.add(next_id)
+                            if not self._run_item_id or self._run_item_id not in self._active_run_ids:
+                                self._run_item_id = next_id
+                            to_launch.append((it_obj, next_idx))
+                            next_idx += 1
+                    if not to_launch and not active_threads and (self._stop_event.is_set() or not self._run_queue_ids):
+                        break
+                    if not to_launch:
+                        self._run_cond.wait(timeout=0.5)
+                for it_obj, item_idx in to_launch:
+                    t = threading.Thread(target=_run_one, args=(it_obj, item_idx), daemon=True)
+                    with self._queue_lock:
+                        active_threads[it_obj["id"]] = t
+                    t.start()
 
             stopped = self._stop_event.is_set()
             elapsed = int(max(0, time.monotonic() - self._run_started_at))
             self._running = False
+            with self._queue_lock:
+                self._run_queue_ids.clear()
+                self._active_run_ids.clear()
+                self._run_item_id = None
             with self._update_lock:
                 self._run_item_ids.clear()
             queue_pct = int(round(last_overall_frac * 100))
@@ -5951,6 +6171,8 @@ class WebBridge:
     def stop_processing(self) -> dict:
         if self._running:
             self._stop_event.set()
+            with self._queue_lock:
+                self._run_cond.notify_all()
             return {"ok": True}
         return {"ok": False}
 

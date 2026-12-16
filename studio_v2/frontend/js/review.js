@@ -6,9 +6,9 @@ import { icon } from "./icons.js";
 import { queueStatusHtml } from "./status.js";
 import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
 import { api } from "./api.js";
-import { cancelScheduledRenders, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
+import { cancelScheduledRenders, switchProcessingViewToItem, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
-import { refreshLibraryQuiet, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { refreshLibraryQuiet, returnToProcessing, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
 export function updateTabIndicator() {
   const isSub = state.activeTab === "xml" || state.activeTab === "log";
@@ -173,6 +173,13 @@ export function renderQueue() {
         }
         state.activeId = id;
         if (switched) {
+          const clickedItem = state.queue.find((x) => x.id === id);
+          if (state.running && clickedItem && clickedItem.status === "processing") {
+            switchProcessingViewToItem(id);
+            renderQueue();
+            updateWorkspaceVisibility();
+            return;
+          }
           clearPreview(true);
         }
         renderQueue();
@@ -866,6 +873,42 @@ export function renderEditsFeed() {
           <button class="btn btn-secondary btn-sm js-err-open-log" type="button">Открыть журнал</button>
         </div>
       </div>`;
+    return;
+  }
+
+  if (!cards.length && state.running && activeQ && activeQ.status === "processing") {
+    groupBar.classList.add("hidden");
+    feed.innerHTML = `<div class="edits-feed-inner">${renderEditsSkeletons()}</div>`;
+    return;
+  }
+
+  if (!cards.length && state.running && activeQ && activeQ.status === "pending") {
+    groupBar.classList.add("hidden");
+    const inRun = Boolean(activeQ.in_current_run);
+    const pendingHtml = inRun
+      ? `<div class="empty-state"><h3>Книга в очереди</h3><p>Обработка начнётся автоматически после завершения текущей книги.</p><button class="btn btn-secondary btn-sm js-return-proc" type="button">Вернуться к обработке</button></div>`
+      : `<div class="empty-state"><h3>Книга ещё не добавлена в текущий запуск</h3><p>Вы можете добавить её в работающую очередь или вернуться к текущей обработке.</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px;"><button class="btn btn-primary btn-sm js-enqueue-book" type="button" data-enqueue-id="${escapeHtml(activeQ.id)}">Запустить в работу</button><button class="btn btn-ghost btn-sm js-return-proc" type="button">Вернуться к обработке</button></div></div>`;
+    feed.innerHTML = `<div class="edits-feed-inner">${pendingHtml}</div>`;
+    feed.querySelectorAll(".js-return-proc").forEach((btn) => {
+      btn.addEventListener("click", () => returnToProcessing());
+    });
+    const enqBtn = feed.querySelector(".js-enqueue-book");
+    if (enqBtn) {
+      enqBtn.addEventListener("click", async () => {
+        if (!api() || !api().enqueue_items) return;
+        enqBtn.disabled = true;
+        const res = await api().enqueue_items([enqBtn.dataset.enqueueId]);
+        if (res && res.ok) {
+          activeQ.in_current_run = true;
+          showToast("Книга добавлена в текущий запуск", "ok");
+          renderQueue();
+          renderEditsFeed();
+        } else {
+          enqBtn.disabled = false;
+          showToast((res && res.message) || "Не удалось добавить книгу в очередь", "warn");
+        }
+      });
+    }
     return;
   }
 

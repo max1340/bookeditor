@@ -595,6 +595,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._openrouter_provider_tag: str = ""
         self._openrouter_allow_fallbacks: bool = False
         self._exact_cost_usd: float | None = None
+        self._accumulated_cost_usd: float | None = 0.0
+        self._cost_requests_exact: int = 0
+        self._cost_requests_catalog: int = 0
         self._usage_lock = threading.Lock()
         self._active_pricing: dict = aip.resolve_model_pricing("local", "", base_url="")
         self._usage_totals: dict = self._empty_usage_totals(self._active_pricing)
@@ -942,6 +945,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     def _empty_usage_totals(pricing: dict | None = None, *, model: str = "", provider_id: str = "") -> dict:
         pr = pricing if isinstance(pricing, dict) else aip.resolve_model_pricing("local", "", base_url="")
         is_loc = bool(pr.get("is_local"))
+        has_rates = pr.get("input_per_1m") is not None and pr.get("output_per_1m") is not None
         return {
             "provider_id": provider_id or ("local" if is_loc else "custom"),
             "model": model,
@@ -956,7 +960,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "input_per_1m": pr.get("input_per_1m"),
             "output_per_1m": pr.get("output_per_1m"),
             "price_source": pr.get("price_source", "unknown"),
-            "cost_usd": 0.0 if is_loc else (0.0 if (pr.get("input_per_1m") is not None and pr.get("output_per_1m") is not None) else None),
+            "cost_source": "local" if is_loc else ("catalog" if has_rates else "estimate"),
+            "cost_usd": 0.0 if is_loc else (0.0 if has_rates else None),
         }
 
     def reset_usage_tracking(self, pricing: dict | None = None, *, model: str = "", provider_id: str = "") -> None:
@@ -965,31 +970,88 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self._active_pricing = dict(pr)
             self._usage_totals = self._empty_usage_totals(pr, model=model, provider_id=provider_id)
             self._exact_cost_usd = None
+            self._accumulated_cost_usd = self._usage_totals.get("cost_usd")
+            self._cost_requests_exact = 0
+            self._cost_requests_catalog = 0
 
     def get_usage_snapshot(self) -> dict:
         with self._usage_lock:
             return dict(self._usage_totals)
 
     def _merge_usage_snapshot(self, saved: dict | None) -> None:
-        """Добавляет уже оплаченные токены из чекпоинта к текущему учёту запуска."""
+        """Добавляет уже оплаченные токены и стоимость из чекпоинта к текущему учёту запуска."""
         if not isinstance(saved, dict):
             return
         with self._usage_lock:
             totals = self._usage_totals
+            saved_pt = saved_ct = saved_cached = saved_reqs = 0
             for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens", "requests"):
                 try:
-                    totals[key] = int(totals.get(key) or 0) + max(0, int(saved.get(key) or 0))
+                    inc = max(0, int(saved.get(key) or 0))
                 except (TypeError, ValueError):
                     continue
+                totals[key] = int(totals.get(key) or 0) + inc
+                if key == "prompt_tokens":
+                    saved_pt = inc
+                elif key == "completion_tokens":
+                    saved_ct = inc
+                elif key == "cached_tokens":
+                    saved_cached = inc
+                elif key == "requests":
+                    saved_reqs = inc
             totals["total_tokens"] = int(totals.get("prompt_tokens") or 0) + int(totals.get("completion_tokens") or 0)
             if saved.get("estimated"):
                 totals["estimated"] = True
-            totals["cost_usd"] = aip.calculate_cost_usd(
-                totals["prompt_tokens"],
-                totals["completion_tokens"],
-                self._active_pricing,
-                cached_tokens=int(totals.get("cached_tokens") or 0),
-            )
+
+            raw_saved_cost = saved.get("cost_usd")
+            saved_cost: float | None = None
+            if isinstance(raw_saved_cost, (int, float)) and not isinstance(raw_saved_cost, bool):
+                try:
+                    val = float(raw_saved_cost)
+                    if val >= 0.0:
+                        saved_cost = val
+                except (TypeError, ValueError):
+                    saved_cost = None
+            if saved_cost is None:
+                saved_cost = aip.calculate_cost_usd(
+                    saved_pt,
+                    saved_ct,
+                    self._active_pricing,
+                    cached_tokens=saved_cached,
+                )
+
+            if saved_cost is not None:
+                cur_acc = getattr(self, "_accumulated_cost_usd", None)
+                if cur_acc is None:
+                    prev_u = totals.get("cost_usd")
+                    cur_acc = (
+                        float(prev_u)
+                        if isinstance(prev_u, (int, float)) and not isinstance(prev_u, bool)
+                        else 0.0
+                    )
+                self._accumulated_cost_usd = float(cur_acc) + float(saved_cost)
+                totals["cost_usd"] = round(self._accumulated_cost_usd, 6)
+            else:
+                totals["cost_usd"] = aip.calculate_cost_usd(
+                    totals["prompt_tokens"],
+                    totals["completion_tokens"],
+                    self._active_pricing,
+                    cached_tokens=int(totals.get("cached_tokens") or 0),
+                )
+
+            saved_src = str(saved.get("cost_source") or "").strip().lower()
+            if saved_src == "api_billing":
+                self._cost_requests_exact = int(getattr(self, "_cost_requests_exact", 0)) + max(1, saved_reqs)
+                if saved_cost is not None:
+                    self._exact_cost_usd = float(self._exact_cost_usd or 0.0) + float(saved_cost)
+                totals["cost_source"] = "api_billing"
+            elif totals.get("is_local"):
+                totals["cost_source"] = "local"
+            elif totals.get("cost_usd") is not None:
+                self._cost_requests_catalog = int(getattr(self, "_cost_requests_catalog", 0)) + max(1, saved_reqs)
+                totals["cost_source"] = "catalog"
+            else:
+                totals["cost_source"] = "estimate"
             snap = dict(totals)
         self._emit_event({"type": "usage", **snap})
 
@@ -1073,52 +1135,69 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         api_cost_usd: float | None = None,
     ) -> None:
         r_tok = max(0, int(reasoning_tokens or 0))
+        pt_inc = max(0, int(prompt_tokens or 0))
+        ct_inc = max(0, int(completion_tokens or 0))
+        ca_inc = max(0, int(cached_tokens or 0))
         sink_event: dict | None = None
         sink = getattr(self, "_usage_sink", None)
         with self._usage_lock:
             u = self._usage_totals
+            # Прирост именно этого запроса (не итог): после Resume итоги содержат токены чекпоинта.
+            if api_cost_usd is not None:
+                inc_cost: float | None = float(api_cost_usd)
+            else:
+                inc_cost = aip.calculate_cost_usd(
+                    pt_inc,
+                    ct_inc,
+                    self._active_pricing,
+                    cached_tokens=ca_inc,
+                )
             if sink is not None:
-                # Прирост именно этого запроса (не итог): после Resume итоги содержат токены чекпоинта.
-                if api_cost_usd is not None:
-                    inc_cost = float(api_cost_usd)
-                else:
-                    inc_cost = aip.calculate_cost_usd(
-                        max(0, int(prompt_tokens or 0)),
-                        max(0, int(completion_tokens or 0)),
-                        self._active_pricing,
-                        cached_tokens=max(0, int(cached_tokens or 0)),
-                    )
                 sink_event = {
                     "stage_label": stage_label,
                     "provider_id": str(u.get("provider_id") or ""),
                     "model": str(u.get("model") or ""),
                     "is_local": bool(u.get("is_local")),
-                    "tokens_in": max(0, int(prompt_tokens or 0)),
-                    "tokens_out": max(0, int(completion_tokens or 0)),
-                    "tokens_cached": max(0, int(cached_tokens or 0)),
+                    "tokens_in": pt_inc,
+                    "tokens_out": ct_inc,
+                    "tokens_cached": ca_inc,
                     "reasoning_tokens": r_tok,
                     "cost_usd": inc_cost,
                     "cost_exact": api_cost_usd is not None,
                     "estimated": bool(estimated),
                 }
             u["requests"] = int(u.get("requests", 0)) + 1
-            u["prompt_tokens"] = int(u.get("prompt_tokens", 0)) + max(0, int(prompt_tokens or 0))
-            u["completion_tokens"] = int(u.get("completion_tokens", 0)) + max(0, int(completion_tokens or 0))
-            u["cached_tokens"] = int(u.get("cached_tokens", 0)) + max(0, int(cached_tokens or 0))
+            u["prompt_tokens"] = int(u.get("prompt_tokens", 0)) + pt_inc
+            u["completion_tokens"] = int(u.get("completion_tokens", 0)) + ct_inc
+            u["cached_tokens"] = int(u.get("cached_tokens", 0)) + ca_inc
             u["reasoning_tokens"] = int(u.get("reasoning_tokens", 0)) + r_tok
             u["total_tokens"] = u["prompt_tokens"] + u["completion_tokens"]
             if estimated:
                 u["estimated"] = True
+            if inc_cost is not None:
+                cur_acc = getattr(self, "_accumulated_cost_usd", None)
+                if cur_acc is None:
+                    prev_u = u.get("cost_usd")
+                    cur_acc = (
+                        float(prev_u)
+                        if isinstance(prev_u, (int, float)) and not isinstance(prev_u, bool)
+                        else 0.0
+                    )
+                self._accumulated_cost_usd = float(cur_acc) + float(inc_cost)
+                u["cost_usd"] = round(self._accumulated_cost_usd, 6)
             if api_cost_usd is not None:
                 self._exact_cost_usd = float(self._exact_cost_usd or 0.0) + float(api_cost_usd)
-                u["cost_usd"] = round(self._exact_cost_usd, 6)
+                self._cost_requests_exact = int(getattr(self, "_cost_requests_exact", 0)) + 1
+                u["cost_source"] = "api_billing"
             else:
-                u["cost_usd"] = aip.calculate_cost_usd(
-                    u["prompt_tokens"],
-                    u["completion_tokens"],
-                    self._active_pricing,
-                    cached_tokens=u["cached_tokens"],
-                )
+                if inc_cost is not None:
+                    self._cost_requests_catalog = int(getattr(self, "_cost_requests_catalog", 0)) + 1
+                if u.get("is_local"):
+                    u["cost_source"] = "local"
+                elif inc_cost is not None:
+                    u["cost_source"] = "catalog"
+                else:
+                    u["cost_source"] = "estimate"
             snap = dict(u)
         if sink_event is not None:
             try:
@@ -1138,7 +1217,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         human_msg = diagnostics.mask_secrets(human_msg)
         tech_detail = diagnostics.mask_secrets(tech_detail)
         try:
-            getattr(core.log, level, core.log.info)(human_msg)
+            log_fn = getattr(core.log, level, core.log.info)
+            if level in ("error", "warning") and tech_detail and tech_detail != human_msg:
+                log_fn(f"{human_msg} | {tech_detail}")
+            else:
+                log_fn(human_msg)
         except Exception:
             pass
         try:
@@ -2932,8 +3015,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         bt = ti.find(f"{F}book-title")
         authors = ti.findall(f"{F}author")
         has_author = any(
-            ((a.findtext(f"{F}first-name") or "").strip() or
-             (a.findtext(f"{F}last-name") or "").strip())
+            (
+                (a.findtext(f"{F}first-name") or "").strip()
+                or (a.findtext(f"{F}last-name") or "").strip()
+                or (a.findtext(f"{F}nickname") or "").strip()
+            )
             for a in authors
         )
         need_title = bt is None or not (bt.text or "").strip()
@@ -3017,7 +3103,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         if ann_text and (ann is None or not "".join(ann.itertext()).strip()):
             if ann is None:
                 ann = etree.Element(f"{F}annotation")
-                ti.append(ann)
+                after_ann = {
+                    "keywords", "date", "coverpage", "lang",
+                    "src-lang", "translator", "sequence",
+                }
+                insert_at = len(ti)
+                for idx_c, ch in enumerate(ti):
+                    if _local_name(ch.tag) in after_ann:
+                        insert_at = idx_c
+                        break
+                ti.insert(insert_at, ann)
             for c in list(ann):
                 ann.remove(c)
             p_el = etree.SubElement(ann, f"{F}p")
@@ -3512,6 +3607,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         preset_sig_override: str | None = None,
         resume_snapshot_restored: bool | None = None,
         enabled_stages: list[str] | None = None,
+        clear_checkpoint_on_done: bool = True,
     ) -> int:
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
@@ -3746,7 +3842,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if not cands:
                 self._collect_offline_edits = False
                 self._checkpoint_runtime_active = False
-                if source_path is not None:
+                if source_path is not None and clear_checkpoint_on_done:
                     clear_proofread_checkpoint(
                         source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
                     )
@@ -3961,23 +4057,86 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._merge_usage_snapshot(ckpt.get("usage") or ckpt.get("ai_usage"))
                 self._resume_usage_merged = True
             saved_applied = ckpt.get("applied") or {}
+            cands_by_text: dict[str, list[tuple[int, etree._Element, str, dict]]] = {}
+            for el_c, txt_c, info_c in all_cands:
+                cands_by_text.setdefault(txt_c, []).append((int(info_c["p_idx"]), el_c, txt_c, info_c))
+            used_restored_p_idx: set[int] = set()
             restored_cnt = 0
+            missed_cnt = 0
             for p_idx_str, rec in saved_applied.items():
                 try:
                     p_idx_i = int(p_idx_str)
                 except (TypeError, ValueError):
                     continue
-                target = cands_by_p_idx.get(p_idx_i)
-                if not target or not isinstance(rec, dict):
+                if not isinstance(rec, dict):
                     continue
-                el, cur_txt, info = target
                 b_txt = str(rec.get("before") or "")
                 a_txt = str(rec.get("after") or "")
-                if b_txt and a_txt and cur_txt == b_txt and a_txt != b_txt:
-                    el.text = a_txt
-                    applied_map[p_idx_str] = dict(rec)
-                    restored_cnt += 1
-                    total_fixed += 1
+                if not b_txt or not a_txt or a_txt == b_txt:
+                    continue
+                chosen = None
+                direct = cands_by_p_idx.get(p_idx_i)
+                if direct and p_idx_i not in used_restored_p_idx and direct[1] == b_txt:
+                    chosen = direct
+                else:
+                    # Fallback при сдвиге p_idx: ищем ближайший неиспользованный абзац с точным текстом before.
+                    text_matches = [
+                        cand for cand in (cands_by_text.get(b_txt) or [])
+                        if cand[0] not in used_restored_p_idx
+                    ]
+                    if text_matches:
+                        best = min(text_matches, key=lambda item: abs(item[0] - p_idx_i))
+                        chosen = (best[1], best[2], best[3])
+                if chosen is None:
+                    missed_cnt += 1
+                    continue
+                el, _cur_txt, info = chosen
+                actual_p_idx = int(info["p_idx"])
+                used_restored_p_idx.add(actual_p_idx)
+                el.text = a_txt
+                applied_map[str(actual_p_idx)] = dict(rec)
+                restored_cnt += 1
+                total_fixed += 1
+                saved_spans = rec.get("edits") if isinstance(rec.get("edits"), list) else []
+                emitted_multi = False
+                if saved_spans:
+                    step_txt = b_txt
+                    step_cards: list[tuple[str, str, str, str, str, str]] = []
+                    all_spans_ok = True
+                    for sp in saved_spans:
+                        if not isinstance(sp, dict):
+                            all_spans_ok = False
+                            break
+                        sp_b = str(sp.get("span_before") or "")
+                        sp_a = str(sp.get("span_after") or "")
+                        if not sp_b or step_txt.count(sp_b) != 1 or sp_b == sp_a:
+                            all_spans_ok = False
+                            break
+                        nxt_step = step_txt.replace(sp_b, sp_a, 1)
+                        step_cards.append((
+                            step_txt,
+                            nxt_step,
+                            sp_b,
+                            sp_a,
+                            str(sp.get("category") or rec.get("category") or "пунктуация"),
+                            str(sp.get("reason") or rec.get("reason") or "Корректура"),
+                        ))
+                        step_txt = nxt_step
+                    if all_spans_ok and step_txt == a_txt and step_cards:
+                        for b_s, a_s, sb_s, sa_s, cat_s, rsn_s in step_cards:
+                            _emit_proofread_card(
+                                el_info=info,
+                                b_para=b_s,
+                                a_para=a_s,
+                                span_b=sb_s,
+                                span_a=sa_s,
+                                category=cat_s,
+                                reason=rsn_s,
+                                confidence="confident",
+                                decision="accepted",
+                            )
+                        emitted_multi = True
+                if not emitted_multi:
                     _emit_proofread_card(
                         el_info=info,
                         b_para=b_txt,
@@ -3989,6 +4148,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         confidence="confident",
                         decision="accepted",
                     )
+            if missed_cnt > 0:
+                self.warn(
+                    f"При продолжении не удалось восстановить часть правок: {missed_cnt} из {len(saved_applied)}",
+                    detail="Текст некоторых абзацев изменился по сравнению с чекпоинтом",
+                )
             saved_pending = ckpt.get("pending") or []
             if isinstance(saved_pending, list):
                 for rec in saved_pending:
@@ -3998,29 +4162,45 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         p_idx_i = int(rec.get("p_idx"))
                     except (TypeError, ValueError):
                         continue
-                    target = cands_by_p_idx.get(p_idx_i)
-                    if not target:
-                        continue
-                    el, _, info = target
-                    cur_para = " ".join((el.text or "").split()).strip()
                     sp_b = str(rec.get("span_before") or "")
                     sp_a = str(rec.get("span_after") or "")
-                    if sp_b and sp_a and cur_para.count(sp_b) == 1:
-                        pending_records.append(dict(rec))
-                        prop_para = cur_para.replace(sp_b, sp_a, 1)
-                        _emit_proofread_card(
-                            el_info=info,
-                            b_para=cur_para,
-                            a_para=prop_para,
-                            span_b=sp_b,
-                            span_a=sp_a,
-                            category=str(rec.get("category") or "пунктуация"),
-                            reason=str(rec.get("reason") or "Проверьте правку"),
-                            confidence="review",
-                            decision="pending",
-                        )
-                        if stats is not None:
-                            stats["review_pending"] = stats.get("review_pending", 0) + 1
+                    if not sp_b or not sp_a:
+                        continue
+                    target = cands_by_p_idx.get(p_idx_i)
+                    matched_pending = None
+                    if target is not None:
+                        el_p, _, info_p = target
+                        cur_para_p = " ".join((el_p.text or "").split()).strip()
+                        if cur_para_p.count(sp_b) == 1:
+                            matched_pending = (el_p, cur_para_p, info_p)
+                    if matched_pending is None:
+                        # Fallback-поиск ближайшего абзаца с точным совпадением before или span_before.
+                        rec_before = str(rec.get("before") or "")
+                        if rec_before and rec_before in cands_by_text:
+                            best_p = min(cands_by_text[rec_before], key=lambda item: abs(item[0] - p_idx_i))
+                            cur_para_p = " ".join((best_p[1].text or "").split()).strip()
+                            if cur_para_p.count(sp_b) == 1:
+                                matched_pending = (best_p[1], cur_para_p, best_p[3])
+                    if matched_pending is None:
+                        continue
+                    el, cur_para, info = matched_pending
+                    rec_out = dict(rec)
+                    rec_out["p_idx"] = info["p_idx"]
+                    pending_records.append(rec_out)
+                    prop_para = cur_para.replace(sp_b, sp_a, 1)
+                    _emit_proofread_card(
+                        el_info=info,
+                        b_para=cur_para,
+                        a_para=prop_para,
+                        span_b=sp_b,
+                        span_a=sp_a,
+                        category=str(rec.get("category") or "пунктуация"),
+                        reason=str(rec.get("reason") or "Проверьте правку"),
+                        confidence="review",
+                        decision="pending",
+                    )
+                    if stats is not None:
+                        stats["review_pending"] = stats.get("review_pending", 0) + 1
             if stats is not None and (restored_cnt or pending_records):
                 stats["text_corrected"] = stats.get("text_corrected", 0) + restored_cnt
                 stats["paragraphs_fixed"] = stats.get("paragraphs_fixed", 0) + restored_cnt
@@ -4028,10 +4208,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if progress_range is not None:
                 p0, p1 = progress_range
                 self._progress(p0 + (p1 - p0) * (completed_batches / max(total_batches, 1)))
-            self.info(
-                f"Продолжение корректуры с шага {completed_batches + 1} из {total_batches} "
-                f"(восстановлено правок: {restored_cnt})"
-            )
+            if completed_batches >= total_batches:
+                self.info(
+                    f"Корректура уже завершена ({completed_batches} из {total_batches}), "
+                    f"восстановлено правок: {restored_cnt}"
+                )
+            else:
+                self.info(
+                    f"Продолжение корректуры с шага {completed_batches + 1} из {total_batches} "
+                    f"(восстановлено правок: {restored_cnt})"
+                )
 
         b_cursor = completed_batches + 1
         warmed_up = False  # первый реальный батч этапа — последовательно, до запуска пула
@@ -4192,18 +4378,28 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     last_reason_conf = ""
                     last_span_b_conf = ""
                     last_span_a_conf = ""
+                    last_cat_conf = "пунктуация"
+                    para_spans_conf: list[dict] = []
                     for ed in pg_item["confident"]:
                         sp_b = str(ed.get("before") or "")
                         sp_a = str(ed.get("after") or "")
                         if not sp_b or cur_txt.count(sp_b) != 1 or sp_b == sp_a:
                             continue
                         next_txt = cur_txt.replace(sp_b, sp_a, 1)
+                        cat_c = str(ed.get("category") or "пунктуация")
                         reason_s = str(ed.get("reason") or "").strip() or str(ed.get("category") or "Корректура").capitalize()
                         el.text = next_txt
                         para_changed_confident = True
                         last_reason_conf = reason_s
                         last_span_b_conf = sp_b
                         last_span_a_conf = sp_a
+                        last_cat_conf = cat_c
+                        para_spans_conf.append({
+                            "span_before": sp_b,
+                            "span_after": sp_a,
+                            "category": cat_c,
+                            "reason": reason_s,
+                        })
                         batch_emitted_any = True
                         _emit_proofread_card(
                             el_info=info,
@@ -4211,7 +4407,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             a_para=next_txt,
                             span_b=sp_b,
                             span_a=sp_a,
-                            category=str(ed.get("category") or "пунктуация"),
+                            category=cat_c,
                             reason=reason_s,
                             confidence="confident",
                             decision="accepted",
@@ -4222,12 +4418,26 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         batch_applied += 1
                         total_fixed += 1
                         last_fixed_txt = cur_txt
-                        applied_map[str(info["p_idx"])] = {
-                            "before": base_para,
+                        p_key = str(info["p_idx"])
+                        prev_rec = applied_map.get(p_key)
+                        orig_before = (
+                            str(prev_rec.get("before") or base_para)
+                            if isinstance(prev_rec, dict)
+                            else base_para
+                        )
+                        prev_spans = (
+                            list(prev_rec.get("edits") or [])
+                            if isinstance(prev_rec, dict) and isinstance(prev_rec.get("edits"), list)
+                            else []
+                        )
+                        applied_map[p_key] = {
+                            "before": orig_before,
                             "after": cur_txt,
-                            "span_before": last_span_b_conf or base_para,
+                            "span_before": last_span_b_conf or orig_before,
                             "span_after": last_span_a_conf or cur_txt,
+                            "category": last_cat_conf,
                             "reason": last_reason_conf or "Корректура",
+                            "edits": prev_spans + para_spans_conf,
                         }
 
                     for r_idx, ed in enumerate(pg_item["raw_review"]):
@@ -4242,6 +4452,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         cat_s = str(ed.get("category") or "опечатка")
                         pending_records.append({
                             "p_idx": info["p_idx"],
+                            "before": cur_txt,
                             "span_before": sp_b,
                             "span_after": sp_a,
                             "category": cat_s,
@@ -4329,12 +4540,32 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 if dec == "accept" and sp_b and cur_para.count(sp_b) == 1 and sp_b != sp_a:
                     next_txt = cur_para.replace(sp_b, sp_a, 1)
                     el.text = next_txt
-                    applied_map[str(info["p_idx"])] = {
-                        "before": cur_para,
+                    p_key = str(info["p_idx"])
+                    prev_rec = applied_map.get(p_key)
+                    orig_before = (
+                        str(prev_rec.get("before") or cur_para)
+                        if isinstance(prev_rec, dict)
+                        else cur_para
+                    )
+                    prev_spans = (
+                        list(prev_rec.get("edits") or [])
+                        if isinstance(prev_rec, dict) and isinstance(prev_rec.get("edits"), list)
+                        else []
+                    )
+                    prev_spans.append({
+                        "span_before": sp_b,
+                        "span_after": sp_a,
+                        "category": cat_s,
+                        "reason": reason_s,
+                    })
+                    applied_map[p_key] = {
+                        "before": orig_before,
                         "after": next_txt,
                         "span_before": sp_b,
                         "span_after": sp_a,
+                        "category": cat_s,
                         "reason": reason_s,
+                        "edits": prev_spans,
                     }
                     arb_acc += 1
                     total_fixed += 1
@@ -4365,6 +4596,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     arb_rev += 1
                     pending_records.append({
                         "p_idx": info["p_idx"],
+                        "before": cur_para,
                         "span_before": sp_b,
                         "span_after": sp_a,
                         "category": cat_s,
@@ -4397,11 +4629,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._collect_offline_edits = False
         self._checkpoint_runtime_active = False
         if source_path is not None:
-            # Standalone proofread_text завершён и очищает свой чекпоинт.
-            # Pipeline сразу восстанавливает финальный payload из памяти, чтобы
-            # прогресс не потерялся при последующей ошибке записи книги.
+            # Сохраняем финальный чекпоинт (включая решения арбитра).
+            # При вызове из _run_pipeline (clear_checkpoint_on_done=False) чекпоинт и его
+            # XML-снапшот удаляются только после успешной записи итогового FB2.
             _save_proofread_ckpt(total_batches)
-            clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
+            if clear_checkpoint_on_done:
+                clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
         if total_fixed:
             self.info(f"ИИ-корректура: автоматически исправлено абзацев ({total_fixed})")
         if stats is not None and stats.get("review_pending", 0):
@@ -4602,7 +4835,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stats["resume"] = copy.deepcopy(self._resume_info)
             stats["ai_usage"] = self.get_usage_snapshot()
             ps = resume_ckpt.get("prelim_stats")
-            if isinstance(ps, dict):
+            # Восстанавливаем счётчики предварительных этапов только если снапшот реально
+            # загружен (иначе препроцессинг прогонится заново и счётчики удвоятся).
+            if snapshot_restored and isinstance(ps, dict):
                 for _k in _PRELIM_STATS_KEYS:
                     if _k in ps:
                         try:
@@ -4918,6 +5153,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             preset_sig_override=preset_sig,
                             resume_snapshot_restored=bool(snapshot_restored),
                             enabled_stages=list(enabled_stages),
+                            clear_checkpoint_on_done=False,
                         )
                         _final_ckpt = getattr(self, "_proofread_checkpoint_payload", None)
                         if isinstance(_final_ckpt, dict) and _final_ckpt:
@@ -5067,10 +5303,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stats["xsd_report_path"] = str(save_result.report_path) if save_result.report_path else None
                 stats["status"] = "error"
                 stats["error"] = save_result.message
+                err_head = list(save_result.errors)[:5]
+                report_name = save_result.report_path.name if save_result.report_path else ""
+                detail_parts: list[str] = []
+                if err_head:
+                    detail_parts.append("Ошибки XSD: " + " | ".join(err_head))
+                if report_name:
+                    detail_parts.append(f"подробный отчёт: {report_name}")
+                stats["error_detail"] = "; ".join(detail_parts)
                 self.error(
                     save_result.message,
                     detail=(
-                        "Ошибки XSD: " + " | ".join(list(save_result.errors)[:5])
+                        "Ошибки XSD: " + " | ".join(err_head)
                         + (f"; отчёт: {save_result.report_path}" if save_result.report_path else "")
                     ),
                 )

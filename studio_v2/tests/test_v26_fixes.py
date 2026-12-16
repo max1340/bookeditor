@@ -1,0 +1,364 @@
+# -*- coding: utf-8 -*-
+"""Регрессионные тесты исправлений v2.6: XSD, стоимость при Resume, логирование, чекпоинты, очередь и UI."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+STUDIO_DIR = Path(__file__).resolve().parent.parent
+if str(STUDIO_DIR) not in sys.path:
+    sys.path.insert(0, str(STUDIO_DIR))
+
+from app.core import config as cfg  # noqa: E402
+from app.core.formats import xsd as fbs  # noqa: E402
+from app.core.pipeline import checkpoints as ckpt  # noqa: E402
+from app.core.pipeline import engine as eng_mod  # noqa: E402
+from app.server import state as srv_state  # noqa: E402
+
+
+def _wrap_fb2(*, desc_extra: str = "", body_inner: str = "<section><p>Текст.</p></section>") -> str:
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+        'xmlns:l="http://www.w3.org/1999/xlink">'
+        "<description>"
+        "<title-info>"
+        "<genre>prose</genre>"
+        "<author><first-name>Иван</first-name><last-name>Тестов</last-name></author>"
+        "<book-title>Книга</book-title>"
+        "<lang>ru</lang>"
+        "</title-info>"
+        "<document-info>"
+        "<author><first-name>Иван</first-name><last-name>Тестов</last-name></author>"
+        "<program-used>Test</program-used>"
+        "<date>2026-01-01</date>"
+        "<id>id-1</id>"
+        "<version>1.0</version>"
+        "</document-info>"
+        f"{desc_extra}"
+        "</description>"
+        f"<body>{body_inner}</body>"
+        "</FictionBook>"
+    )
+
+
+class TestXsdFixesV26(unittest.TestCase):
+    def test_author_empty_first_name_reused_without_duplicate(self):
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+            'xmlns:l="http://www.w3.org/1999/xlink">'
+            "<description><title-info>"
+            "<genre>prose</genre>"
+            "<author><first-name/><last-name>Иванов</last-name></author>"
+            "<book-title>Книга</book-title>"
+            "<lang>ru</lang>"
+            "</title-info><document-info>"
+            "<author><first-name>А</first-name><last-name>Б</last-name></author>"
+            "<program-used>Test</program-used><date>2026-01-01</date><id>id-1</id><version>1.0</version>"
+            "</document-info></description>"
+            "<body><section><p>Текст.</p></section></body></FictionBook>"
+        )
+        valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+
+    def test_author_last_name_and_nickname(self):
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+            'xmlns:l="http://www.w3.org/1999/xlink">'
+            "<description><title-info>"
+            "<genre>prose</genre>"
+            "<author><last-name>X</last-name><nickname>Y</nickname></author>"
+            "<book-title>Книга</book-title>"
+            "<lang>ru</lang>"
+            "</title-info><document-info>"
+            "<author><first-name>А</first-name><last-name>Б</last-name></author>"
+            "<program-used>Test</program-used><date>2026-01-01</date><id>id-1</id><version>1.0</version>"
+            "</document-info></description>"
+            "<body><section><p>Текст.</p></section></body></FictionBook>"
+        )
+        valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+
+    def test_block_image_with_id_and_title_inside_section(self):
+        xml = _wrap_fb2(
+            body_inner='<section><image id="i1" title="t" l:href="#img1"/><p>Текст.</p></section>'
+        )
+        valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+
+    def test_empty_section_with_only_title(self):
+        xml = _wrap_fb2(body_inner="<section><title><p>Ch</p></title></section>")
+        valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+
+    def test_publish_info_year_normalized(self):
+        xml = _wrap_fb2(desc_extra="<publish-info><year>2020 г.</year></publish-info>")
+        valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+        self.assertIn("<year>2020</year>", _xml_text)
+
+
+class TestUsageCostAndLoggingV26(unittest.TestCase):
+    def test_resume_incremental_cost_preserves_checkpoint_cost_and_source(self):
+        engine = eng_mod.FB2RepairEngineV2()
+        pricing = {
+            "input_per_1m": 0.07,
+            "output_per_1m": 0.35,
+            "is_local": False,
+            "price_source": "api",
+        }
+        engine.reset_usage_tracking(pricing, model="meta/muse-ember-1.1", provider_id="openrouter")
+        engine._merge_usage_snapshot(
+            {
+                "prompt_tokens": 380000,
+                "completion_tokens": 120000,
+                "cached_tokens": 90000,
+                "reasoning_tokens": 70000,
+                "requests": 180,
+                "cost_usd": 0.062,
+                "cost_source": "api_billing",
+            }
+        )
+        engine._record_usage(
+            10232,
+            3559,
+            3916,
+            2195,
+            stage_label="Корректура",
+            api_cost_usd=0.0026,
+        )
+        snap = engine.get_usage_snapshot()
+        self.assertAlmostEqual(snap["cost_usd"], 0.0646, places=6)
+        self.assertEqual(snap["cost_source"], "api_billing")
+        self.assertEqual(snap["requests"], 181)
+
+    def test_log_error_writes_tech_detail_to_core_log(self):
+        engine = eng_mod.FB2RepairEngineV2()
+        with mock.patch.object(eng_mod.core.log, "error") as mock_err:
+            engine._log("error", "human", detail="XSD detail")
+        mock_err.assert_called_once()
+        logged_msg = mock_err.call_args[0][0]
+        self.assertIn("human", logged_msg)
+        self.assertIn("XSD detail", logged_msg)
+
+
+class TestCheckpointAndResumeV26(unittest.TestCase):
+    def test_prelim_stats_not_doubled_when_snapshot_not_restored(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fb2_path = td_path / "book.fb2"
+            fb2_path.write_text(
+                _wrap_fb2(body_inner="<section><p>Первый абзац,</p><p>второй абзац.</p></section>"),
+                encoding="utf-8",
+            )
+            ckpt_dir = td_path / "ckpts"
+            engine = eng_mod.FB2RepairEngineV2()
+            resume_ckpt = {
+                "completed_stages": ["encoding", "structure", "ocr"],
+                "prelim_stats": {
+                    "ocr_merged": 5,
+                    "typography_fixed": 3,
+                    "paragraphs_fixed": 2,
+                    "headings_found": 1,
+                    "metadata_restored": 1,
+                },
+                "offline_edits": [],
+            }
+            with (
+                mock.patch.object(engine, "merge_ocr_pairs", return_value=0),
+                mock.patch.object(engine, "detect_headings", return_value=0),
+                mock.patch.object(engine, "restore_metadata", return_value=0),
+            ):
+                tree, enc = engine.load_and_clean(fb2_path, fix_encoding=False)
+                stats = engine._run_pipeline(
+                    fb2_path,
+                    tree,
+                    enc,
+                    fix_encoding=False,
+                    fix_structure=False,
+                    fix_typography=False,
+                    ai_metadata=False,
+                    ai_headings=False,
+                    ai_ocr=False,
+                    ai_proofread=False,
+                    use_ai=False,
+                    base_url="",
+                    model="",
+                    save_mode="sidecar",
+                    checkpoint_dir=ckpt_dir,
+                    resume_ckpt=resume_ckpt,
+                    resume_skip_stages=[],
+                    snapshot_restored=False,
+                )
+            self.assertEqual(stats["ocr_merged"], 0)
+            self.assertEqual(stats["typography_fixed"], 0)
+            self.assertEqual(stats["headings_found"], 0)
+
+    def test_applied_map_preserves_original_before_on_second_edit(self):
+        from lxml import etree
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "book.fb2"
+            xml = _wrap_fb2(body_inner="<section><p>Првет мир!</p></section>")
+            p.write_text(xml, encoding="utf-8")
+            cp_dir = Path(td) / "ckpts"
+            root = etree.fromstring(xml.encode("utf-8"))
+            engine = eng_mod.FB2RepairEngineV2()
+
+            def fake_batch(client, model, system, batch, **kwargs):
+                return [
+                    {
+                        "item": batch[0],
+                        "edits": [
+                            {
+                                "before": "Првет",
+                                "after": "Привет",
+                                "confidence": "confident",
+                                "category": "опечатка",
+                                "reason": "опечатка",
+                            },
+                            {
+                                "before": "мир!",
+                                "after": "мир.",
+                                "confidence": "review",
+                                "category": "пунктуация",
+                                "reason": "пунктуация",
+                            },
+                        ],
+                    }
+                ]
+
+            def fake_classify(base_para, ed, **kwargs):
+                return "confident" if ed.get("before") == "Првет" else "review"
+
+            with (
+                mock.patch.object(engine, "_ask_proofread_batch_with_split", side_effect=fake_batch),
+                mock.patch.object(eng_mod.pg, "classify_edit_confidence", side_effect=fake_classify),
+                mock.patch.object(
+                    engine,
+                    "_arbitrate_pending_edits_with_llm",
+                    return_value=[("accept", "ok")],
+                ),
+            ):
+                engine.proofread_text(
+                    root,
+                    mock.MagicMock(),
+                    "test-model",
+                    apply_live=True,
+                    proofread_mode="full",
+                    source_path=p,
+                    checkpoint_dir=cp_dir,
+                    verify_review_edits=False,
+                    ai_arbiter_enabled=True,
+                    arbiter_threshold=0,
+                    clear_checkpoint_on_done=False,
+                )
+
+            ckpt_files = list(cp_dir.glob("*.json"))
+            self.assertTrue(ckpt_files)
+            loaded = json.loads(ckpt_files[0].read_text(encoding="utf-8"))
+            self.assertIsNotNone(loaded)
+            rec = next(iter((loaded.get("applied") or {}).values()), None)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["before"], "Првет мир!")
+            self.assertEqual(rec["after"], "Привет мир.")
+            self.assertGreaterEqual(len(rec.get("edits") or []), 2)
+
+
+class TestQueueAndParallelV26(unittest.TestCase):
+    def test_settings_clamps_max_parallel_books(self):
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "settings.json"
+            store = cfg.SettingsStoreV2(sp)
+            s_low = store.save({"max_parallel_books": 0})
+            self.assertEqual(s_low["max_parallel_books"], 1)
+            s_high = store.save({"max_parallel_books": 9})
+            self.assertEqual(s_high["max_parallel_books"], 3)
+            s_mid = store.save({"max_parallel_books": 2})
+            self.assertEqual(s_mid["max_parallel_books"], 2)
+
+    def _make_bridge(self, td: str) -> srv_state.StudioService:
+        td_path = Path(td)
+        return srv_state.StudioService(
+            config_path=td_path / "settings.json",
+            library_data_dir=td_path / "lib",
+        )
+
+    def test_add_paths_while_running_does_not_overwrite_active_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            f1 = td_path / "a.fb2"
+            f2 = td_path / "b.fb2"
+            f1.write_text(_wrap_fb2(), encoding="utf-8")
+            f2.write_text(_wrap_fb2(), encoding="utf-8")
+            svc = self._make_bridge(td)
+            svc.add_paths([str(f1)])
+            first_id = svc._active_id
+            self.assertTrue(first_id)
+            svc._running = True
+            svc.add_paths([str(f2)])
+            self.assertEqual(svc._active_id, first_id)
+
+    def test_enqueue_items_adds_to_run_queue_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            f1 = td_path / "a.fb2"
+            f2 = td_path / "b.fb2"
+            f1.write_text(_wrap_fb2(), encoding="utf-8")
+            f2.write_text(_wrap_fb2(), encoding="utf-8")
+            svc = self._make_bridge(td)
+            res1 = svc.add_paths([str(f1), str(f2)])
+            id1, id2 = res1["added_ids"]
+            svc._running = True
+            svc._run_queue_ids = [id1]
+            svc._run_item_ids = {id1}
+            svc._run_total = 1
+            svc._run_checkpoint_action = "resume"
+            enq = svc.enqueue_items([id2])
+            self.assertTrue(enq["ok"])
+            self.assertEqual(enq["enqueued"], [id2])
+            self.assertIn(id2, svc._run_queue_ids)
+            self.assertEqual(enq["total"], 2)
+
+    def test_open_item_folder_uses_invalid_path_on_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            src = td_path / "book.fb2"
+            inv = td_path / "book_fixed_invalid.fb2"
+            src.write_text(_wrap_fb2(), encoding="utf-8")
+            inv.write_text(_wrap_fb2(), encoding="utf-8")
+            svc = self._make_bridge(td)
+            res = svc.add_paths([str(src)])
+            iid = res["added_ids"][0]
+            it = svc._items_by_id[iid]
+            it["status"] = "error"
+            it["stats"] = {"invalid_path": str(inv)}
+            with mock.patch.object(svc, "_open_path_in_explorer", return_value=("", str(td_path))) as mock_exp:
+                out = svc.open_item_folder(iid)
+            self.assertTrue(out["ok"])
+            mock_exp.assert_called_once_with(inv, select_file=True)
+
+
+class TestUiIntegrationV26(unittest.TestCase):
+    def test_frontend_contains_v26_elements_and_calls(self):
+        fe = STUDIO_DIR / "frontend"
+        html_txt = (fe / "index.html").read_text(encoding="utf-8")
+        css_txt = "\n".join(p.read_text(encoding="utf-8") for p in (fe / "css").glob("*.css"))
+        js_txt = "\n".join(p.read_text(encoding="utf-8") for p in (fe / "js").glob("*.js"))
+
+        self.assertIn('id="proc-det-usd"', html_txt)
+        self.assertIn('id="parallel-books-seg"', html_txt)
+        self.assertIn('id="res-error-box"', html_txt)
+        self.assertIn(".lib-tile-dock", css_txt)
+        self.assertIn("enqueue_items", js_txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

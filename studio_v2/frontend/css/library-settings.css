@@ -31,6 +31,20 @@
   }
 }
 
+.task-row-parallel {
+  cursor: default;
+}
+.seg-group-xs {
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.seg-group-xs .seg-btn {
+  padding: 3px 8px;
+  font-size: var(--text-2xs);
+  min-width: 24px;
+}
+
 /* ===== Библиотека книг (Вариант C) ===== */
 .btn-library-nav {
   display: inline-flex;
@@ -470,8 +484,8 @@
 }
 .lib-cards-grid.is-covers {
   display: grid;
-  /* Обложки фиксированного небольшого размера: не растягиваются на всю ширину */
-  grid-template-columns: repeat(auto-fill, 108px);
+  /* Обложки адаптируются по ширине сетки, сохраняя пропорции 2:3 */
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
   justify-content: start;
   align-items: start;
   gap: 14px 14px;
@@ -758,6 +772,22 @@
 }
 .lib-tile-cover {
   position: relative;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.lib-tile-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, var(--overlay-scrim) 0%, transparent 55%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+.lib-tile:hover .lib-tile-cover::after,
+.lib-tile:focus-within .lib-tile-cover::after,
+.lib-tile:has(.lib-card-more[aria-expanded="true"]) .lib-tile-cover::after {
+  opacity: 1;
 }
 .lib-tile .lib-cover {
   width: 100%;
@@ -786,41 +816,53 @@
   transform: translateY(-2px);
   box-shadow: var(--shadow-sm);
 }
-.lib-tile .lib-card-more {
+.lib-tile-dock {
   position: absolute;
-  top: 6px;
+  left: 6px;
   right: 6px;
-  margin: 0;
-  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
-  color: var(--ink);
-  opacity: 0;
-  transition: opacity var(--dur-1) var(--ease-out), background var(--dur-fast) var(--ease);
-}
-.lib-tile-open {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  background: var(--bg-surface);
-  border-color: var(--border-hover);
-  color: var(--ink);
+  bottom: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   opacity: 0;
   transform: translateY(4px);
   transition: opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
 }
-.lib-tile:hover .lib-card-more,
-.lib-tile:focus-within .lib-card-more,
-.lib-tile .lib-card-more[aria-expanded="true"] {
-  opacity: 1;
+.lib-tile .lib-card-more {
+  position: static;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  border: 1px solid var(--border-hover);
+  color: var(--ink);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
-.lib-tile:hover .lib-tile-open,
-.lib-tile:focus-within .lib-tile-open {
+.lib-tile .lib-card-more:hover {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+.lib-tile-open {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg-surface);
+  border-color: var(--border-hover);
+  color: var(--ink);
+}
+.lib-tile:hover .lib-tile-dock,
+.lib-tile:focus-within .lib-tile-dock,
+.lib-tile:has(.lib-card-more[aria-expanded="true"]) .lib-tile-dock {
   opacity: 1;
   transform: translateY(0);
 }
 @media (hover: none) {
-  .lib-tile .lib-card-more,
-  .lib-tile .lib-tile-open {
+  .lib-tile-dock {
     opacity: 1;
     transform: none;
   }

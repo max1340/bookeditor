@@ -470,7 +470,7 @@ def _prepare_checkpoint_payload(
     data["usage"] = usage
     if not isinstance(data.get("ai_usage"), dict):
         data["ai_usage"] = dict(usage)
-    if usage.get("cost_usd") is not None and data.get("cost_usd") is None:
+    if usage.get("cost_usd") is not None:
         data["cost_usd"] = usage.get("cost_usd")
 
     # Отпечаток настроек препроцессинга (два взаимозаменяемых имени поля).

@@ -338,6 +338,7 @@ const httpFacade = {
   get_cost_estimate: (options) => post("/api/processing/cost-estimate", { options: options || {} }),
   preflight_check: (options) => post("/api/processing/preflight", { options: options || {} }),
   start_processing: (options, force_lxml) => post("/api/processing/start", { options: options || {}, force_lxml: Boolean(force_lxml) }),
+  enqueue_items: (item_ids) => post("/api/processing/enqueue", { item_ids: Array.isArray(item_ids) ? item_ids : [] }),
   stop_processing: () => post("/api/processing/stop", {}),
   add_paths: (paths, source) => post("/api/books/add-paths", { paths: paths || [], source: source || "drop" }),
   pick_files: async () => {

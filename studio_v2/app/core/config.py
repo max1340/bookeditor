@@ -15,7 +15,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.10.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -47,6 +47,7 @@ DEFAULT_SETTINGS_V2 = {
     "proofread_mode": "smart",
     "verify_review_edits": True,
     "ai_concurrency": 0,      # 0 = авто по провайдеру; иначе 0…16
+    "max_parallel_books": 1,  # 1…3 одновременно обрабатываемых книг
     "custom_dictionary": [],
     "save_mode": "library",
     "library_dir": str(lib_store.get_default_library_output_dir()),
@@ -256,6 +257,11 @@ class SettingsStoreV2:
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))
             out["ai_concurrency"] = max(0, min(16, c_val))
+        except (TypeError, ValueError):
+            pass
+        try:
+            mp_val = int(raw.get("max_parallel_books", out["max_parallel_books"]))
+            out["max_parallel_books"] = max(1, min(3, mp_val))
         except (TypeError, ValueError):
             pass
         if "custom_dictionary" in raw:

@@ -447,6 +447,14 @@ def _start_processing(service, p, body, q):
     return service.start_processing(options, bool(b.get("force_lxml", False)))
 
 
+@route("POST", r"/api/processing/enqueue")
+def _enqueue_items(service, p, body, q):
+    b = _body_dict(body)
+    raw_ids = b.get("item_ids")
+    item_ids = list(raw_ids) if isinstance(raw_ids, list) else None
+    return service.enqueue_items(item_ids)
+
+
 @route("POST", r"/api/processing/stop")
 def _stop_processing(service, p, body, q):
     return service.stop_processing()

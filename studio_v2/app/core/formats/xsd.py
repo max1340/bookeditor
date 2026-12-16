@@ -350,35 +350,46 @@ def _dedupe_children(parent, names: set[str]) -> None:
 def _fix_author(author, actions: list[str]) -> None:
     _dedupe_children(author, {"first-name", "middle-name", "last-name", "nickname", "id"})
     first = _first(author, "first-name")
+    middle = _first(author, "middle-name")
     last = _first(author, "last-name")
-    nick = _first(author, "middle-name")  # only to keep linters quiet about lookup order
-    del nick
     nickname = _first(author, "nickname")
     has_first = first is not None and bool(_text_of(first))
+    has_middle = middle is not None and bool(_text_of(middle))
     has_last = last is not None and bool(_text_of(last))
     has_nick = nickname is not None and bool(_text_of(nickname))
-    if not has_first and not has_last and not has_nick:
-        fn = _first(author, "first-name")
-        if fn is None:
-            fn = etree.Element(_q("first-name"))
-            author.insert(0, fn)
-        fn.text = "Unknown"
-        ln = _first(author, "last-name")
-        if ln is None:
-            ln = etree.Element(_q("last-name"))
-            author.append(ln)
-        ln.text = "Unknown"
-        actions.append("Восстановлено обязательное имя автора")
-    elif has_first and not has_last and not has_nick:
-        ln = etree.Element(_q("last-name"))
-        ln.text = "Unknown"
-        author.insert(author.index(first) + 1, ln)
-        actions.append("Добавлена обязательная фамилия автора")
-    elif has_last and not has_first and not has_nick:
-        fn = etree.Element(_q("first-name"))
-        fn.text = "Unknown"
-        author.insert(author.index(last), fn)
-        actions.append("Добавлено обязательное имя автора")
+
+    if has_nick and not has_first and not has_middle and not has_last:
+        # Ветка authorType с одним <nickname>: пустые first/middle/last нарушают XSD.
+        for empty_el in (first, middle, last):
+            if empty_el is not None:
+                author.remove(empty_el)
+                actions.append("Удалён пустой элемент имени автора при наличии псевдонима")
+    else:
+        # Ветка authorType (first-name, [middle-name], last-name, [nickname], ...):
+        # всегда переиспользуем существующие теги, чтобы не плодить дубли.
+        if not has_first and not has_last and not has_nick:
+            if first is None:
+                first = etree.Element(_q("first-name"))
+                author.insert(0, first)
+            first.text = "Unknown"
+            if last is None:
+                last = etree.Element(_q("last-name"))
+                author.append(last)
+            last.text = "Unknown"
+            actions.append("Восстановлено обязательное имя автора")
+        else:
+            if not has_first:
+                if first is None:
+                    first = etree.Element(_q("first-name"))
+                    author.insert(0, first)
+                first.text = "Unknown"
+                actions.append("Добавлено обязательное имя автора")
+            if not has_last:
+                if last is None:
+                    last = etree.Element(_q("last-name"))
+                    author.append(last)
+                last.text = "Unknown"
+                actions.append("Добавлена обязательная фамилия автора")
     _sort_children(author, _ORDER_AUTHOR)
 
 
@@ -420,16 +431,29 @@ def _fix_title_info(ti, root, fallback_title: str, actions: list[str]) -> None:
         for author in authors:
             _fix_author(author, actions)
 
-    _dedupe_children(ti, {"book-title", "lang"})
+    _dedupe_children(ti, {"book-title", "annotation", "keywords", "date", "coverpage", "lang", "src-lang"})
     bt = _ensure_child(ti, "book-title", text=fallback_title or "Без названия")
     if not _text_of(bt):
         bt.text = fallback_title or "Без названия"
         actions.append("Добавлено обязательное название книги")
 
+    coverpage = _first(ti, "coverpage")
+    if coverpage is not None:
+        for child in list(coverpage):
+            if not isinstance(child.tag, str) or _local_name(child.tag) != "image":
+                coverpage.remove(child)
+        if not _children(coverpage, "image"):
+            ti.remove(coverpage)
+            actions.append("Удалён пустой блок coverpage")
+
     lang = _ensure_child(ti, "lang", text=_detect_lang(root))
     if not _text_of(lang):
         lang.text = _detect_lang(root)
         actions.append("Добавлен обязательный язык книги")
+
+    for translator in _children(ti, "translator"):
+        _fix_author(translator, actions)
+
     _sort_children(ti, _ORDER_TITLE_INFO)
 
 
@@ -449,7 +473,7 @@ def _fix_document_info(di, title_info, fallback_title: str, actions: list[str]) 
         di.append(_make_author(title_author_first or "Unknown", title_author_last or "Unknown"))
         actions.append("Добавлена обязательная информация об авторе документа")
 
-    _dedupe_children(di, {"date", "id", "version"})
+    _dedupe_children(di, {"program-used", "date", "src-ocr", "id", "version", "history"})
     date_el = _ensure_child(di, "date")
     if not _text_of(date_el):
         date_el.text = str(date_el.get("value") or date.today().isoformat())
@@ -469,12 +493,35 @@ def _fix_document_info(di, title_info, fallback_title: str, actions: list[str]) 
     except ValueError:
         version.text = "1.0"
         actions.append("Исправлена версия документа")
+
+    for pub in _children(di, "publisher"):
+        _fix_author(pub, actions)
+
     _sort_children(di, _ORDER_DOCUMENT_INFO)
     return {
         "first": title_author_first,
         "last": title_author_last,
         "id": _text_of(id_el),
     }
+
+
+_GYEAR_RE = re.compile(r"^-?\d{4}(?:Z|[+-]\d{2}:\d{2})?$")
+
+
+def _fix_publish_info(pi, actions: list[str]) -> None:
+    _dedupe_children(pi, {"book-name", "publisher", "city", "year", "isbn"})
+    year_el = _first(pi, "year")
+    if year_el is not None:
+        raw_year = _text_of(year_el)
+        if not _GYEAR_RE.match(raw_year):
+            m = re.search(r"\b(\d{4})\b", raw_year)
+            if m:
+                _set_text(year_el, m.group(1))
+                actions.append("Исправлен формат года издания в publish-info")
+            else:
+                pi.remove(year_el)
+                actions.append("Удалён некорректный год издания в publish-info")
+    _sort_children(pi, _ORDER_PUBLISH_INFO)
 
 
 def _fix_metadata(root, fallback_title: str, actions: list[str]) -> None:
@@ -494,6 +541,8 @@ def _fix_metadata(root, fallback_title: str, actions: list[str]) -> None:
         root.remove(extra)
         actions.append("Объединены повторные блоки description")
 
+    _dedupe_children(description, {"title-info", "src-title-info", "document-info", "publish-info"})
+
     ti = _first(description, "title-info")
     if ti is None:
         ti = etree.Element(_q("title-info"))
@@ -501,12 +550,21 @@ def _fix_metadata(root, fallback_title: str, actions: list[str]) -> None:
         actions.append("Добавлен обязательный title-info")
     _fix_title_info(ti, root, fallback_title, actions)
 
+    sti = _first(description, "src-title-info")
+    if sti is not None:
+        _fix_title_info(sti, root, fallback_title, actions)
+
     di = _first(description, "document-info")
     if di is None:
         di = etree.Element(_q("document-info"))
         description.append(di)
         actions.append("Добавлен обязательный document-info")
     _fix_document_info(di, ti, fallback_title, actions)
+
+    pi = _first(description, "publish-info")
+    if pi is not None:
+        _fix_publish_info(pi, actions)
+
     _sort_children(description, _ORDER_DESCRIPTION)
 
 
@@ -666,10 +724,17 @@ def _fix_attributes(root, actions: list[str]) -> None:
             el.set(XLINK_TYPE, "simple")
 
         if name == "image":
-            ancestors = {_local_name(a.tag) for a in el.iterancestors()}
-            allowed = {XLINK_TYPE, XLINK_HREF, "alt"} if "coverpage" in ancestors else {
-                XLINK_TYPE, XLINK_HREF, "alt", "title", "id", XML_LANG,
-            }
+            parent = el.getparent()
+            parent_name = _local_name(parent.tag) if parent is not None and isinstance(parent.tag, str) else ""
+            if parent_name in {"body", "section"}:
+                allowed = {XLINK_TYPE, XLINK_HREF, "alt", "title", "id"}
+            else:
+                allowed = {XLINK_TYPE, XLINK_HREF, "alt"}
+        elif name in {"strong", "emphasis", "style", "strikethrough", "sub", "sup", "code"} and any(
+            _local_name(a.tag) == "a" for a in el.iterancestors()
+        ):
+            # Внутри <a> схема использует styleLinkType — без xml:lang и без style/@name.
+            allowed = set()
         elif name == "body":
             allowed = {XML_LANG, "name"}
         elif name in _TEXTFIELD_ELEMENTS:
@@ -683,7 +748,7 @@ def _fix_attributes(root, actions: list[str]) -> None:
 
         if name == "stylesheet" and not (el.get("type") or "").strip():
             el.set("type", "text/css")
-        elif name == "style" and not (el.get("name") or "").strip():
+        elif name == "style" and "name" in allowed and not (el.get("name") or "").strip():
             el.set("name", "emphasis")
         elif name == "sequence":
             if not (el.get("name") or "").strip():
@@ -914,6 +979,11 @@ def _fix_special_blocks(root, actions: list[str]) -> None:
             stanza.remove(child)
         for child in ordered:
             stanza.append(child)
+        if not _children(stanza, "v"):
+            parent = stanza.getparent()
+            if parent is not None:
+                parent.remove(stanza)
+                actions.append("Удалена пустая строфа стихотворения")
 
     for poem in [el for el in root.iter() if _local_name(el.tag) == "poem"]:
         _wrap_stray_text(poem, "v", actions)
@@ -956,6 +1026,11 @@ def _fix_special_blocks(root, actions: list[str]) -> None:
             poem.remove(child)
         for child in rebuilt:
             poem.append(child)
+        if not any(_local_name(c.tag) in {"stanza", "subtitle"} for c in _children(poem)):
+            parent = poem.getparent()
+            if parent is not None:
+                parent.remove(poem)
+                actions.append("Удалено пустое стихотворение")
 
     for container_name in ("cite", "epigraph", "annotation"):
         for container in [el for el in root.iter() if _local_name(el.tag) == container_name]:
@@ -964,18 +1039,24 @@ def _fix_special_blocks(root, actions: list[str]) -> None:
                 if _local_name(child.tag) == "section":
                     _unwrap_element(child)
                     actions.append("Секция внутри цитаты/эпиграфа развёрнута")
-            authors = _children(container, "text-author")
-            others = [c for c in _children(container) if _local_name(c.tag) != "text-author"]
-            for child in list(container):
-                container.remove(child)
-            for child in others + authors:
-                container.append(child)
+            if container_name == "annotation":
+                for ta in _children(container, "text-author"):
+                    ta.tag = _q("p")
+                    actions.append("text-author внутри annotation приведён к <p>")
+            else:
+                authors = _children(container, "text-author")
+                others = [c for c in _children(container) if _local_name(c.tag) != "text-author"]
+                for child in list(container):
+                    container.remove(child)
+                for child in others + authors:
+                    container.append(child)
 
 
 def _fix_sections(root, actions: list[str]) -> None:
     for sec in [el for el in root.iter() if _local_name(el.tag) == "section"]:
         _wrap_stray_text(sec, "p", actions)
-        # Прямые inline-элементы и <code> на уровне секции по схеме недопустимы.
+        # Прямые inline-элементы и <code> на уровне секции по схеме недопустимы;
+        # блочный <image> на уровне <section> допустим (imageType) и не должен оборачиваться в <p>.
         for child in list(sec):
             name = _local_name(child.tag)
             if name == "code":
@@ -985,7 +1066,7 @@ def _fix_sections(root, actions: list[str]) -> None:
                 p.append(child)
                 sec.insert(idx, p)
                 actions.append("Блочный <code> помещён в абзац")
-            elif name in _INLINE_ELEMENTS:
+            elif name in _INLINE_ELEMENTS and name != "image":
                 p = etree.Element(_q("p"))
                 idx = sec.index(child)
                 sec.remove(child)
@@ -1034,9 +1115,9 @@ def _fix_sections(root, actions: list[str]) -> None:
             first_name = _local_name(run[0].tag)
             if first_name == "image":
                 if not any(_local_name(c.tag) == "image" for c in preamble):
-                    preamble.append(run.pop(0))
-                    sec.insert(len(preamble) - 1 if preamble else 0, run and run[0] or preamble[-1])
-                    # Элемент уже выше добавлен в sec через insert; остальные положим в новую секцию ниже.
+                    img = run.pop(0)
+                    preamble.append(img)
+                    sec.insert(len(preamble) - 1, img)
                     actions.append("Первая картинка секции перенесена в её заголовок")
                     if not run:
                         return
@@ -1066,6 +1147,10 @@ def _fix_sections(root, actions: list[str]) -> None:
                 sec.remove(child)
             for child in sorted(preamble_now, key=lambda c: ranks.get(_local_name(c.tag), 9)) + others_now:
                 sec.append(child)
+            if not others_now:
+                # По XSD секция с заголовком/преамбулой обязана содержать хотя бы один контентный элемент.
+                etree.SubElement(sec, _q("empty-line"))
+                actions.append("Добавлена пустая строка в секцию без текста")
 
 
 def _remove_empty_sections(root, actions: list[str]) -> None:
@@ -1117,10 +1202,10 @@ def autofix_tree(root, fallback_title: str = "", errors: list[str] | None = None
     _fix_binaries(root, actions)
     _fix_metadata(root, fallback_title, actions)
     _fix_bodies(root, fallback_title, actions, errors)
-    _fix_attributes(root, actions)
     _fix_nested_paragraphs(root, actions)
     _fix_special_blocks(root, actions)
     _fix_sections(root, actions)
+    _fix_attributes(root, actions)
     _fix_ids_and_links(root, actions)
     _remove_empty_sections(root, actions)
 
