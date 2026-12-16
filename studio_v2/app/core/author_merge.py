@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -64,12 +65,38 @@ def alias_key(display: str) -> str:
     return " ".join(words)
 
 
+def _nominative_words(words: list[str]) -> list[str]:
+    """Приводит слова полного имени к именительному падежу (для сопоставления падежей одного автора)."""
+    if not words:
+        return words
+    from .metadata_fix import normalize_author_nominative, normalize_name_words
+
+    if len(words) >= 2 and all(len(w) > 1 for w in words):
+        normed = normalize_name_words(words)
+        return [_fold(w) for w in normed]
+    full = [w for w in words if len(w) > 1]
+    if len(full) == 1 and len(words) >= 2:
+        # Одно полное слово + инициалы («Грошеву Н.Г.»): правим только явный косвенный падеж фамилии
+        _, nl = normalize_author_nominative("", full[0])
+        nl_fold = _fold(nl)
+        if nl_fold != full[0]:
+            return [nl_fold if w == full[0] else w for w in words]
+    return words
+
+
+def _is_oblique_display(display: str) -> bool:
+    words = parse_name(display)
+    if not words:
+        return False
+    return _nominative_words(words) != words
+
+
 def safe_key(display: str) -> str | None:
     """Ключ безопасного слияния: только имена из 2+ полных слов, без инициалов."""
     words = parse_name(display)
     if not words or len(words) < 2 or any(len(w) < 2 for w in words):
         return None
-    return "|".join(sorted(words))
+    return "|".join(sorted(_nominative_words(words)))
 
 
 def _candidates(display: str) -> list[tuple[str, str, str | None]]:
@@ -77,6 +104,7 @@ def _candidates(display: str) -> list[tuple[str, str, str | None]]:
     words = parse_name(display)
     if not words:
         return []
+    words = _nominative_words(words)
     full = [w for w in words if len(w) > 1]
     initials = [w for w in words if len(w) == 1]
     if not full:
@@ -135,7 +163,7 @@ def build_author_map(
         if len(members) == 1:
             canonical[members[0]] = members[0]
             continue
-        members.sort(key=lambda m: (alias_key(m) not in targets, -eff_counts[m], -len(m), m))
+        members.sort(key=lambda m: (alias_key(m) not in targets, _is_oblique_display(m), -eff_counts[m], -len(m), m))
         for m in members:
             canonical[m] = members[0]
     return {name: canonical[effective[name]] for name in counts}
@@ -204,15 +232,26 @@ AI_CHUNK_OVERLAP = 20
 _AI_REASON_MAX = 160
 
 
+def _case_similar(fa: str, fb: str) -> bool:
+    """Близкие основы с одной первой буквой (падежные формы, которые pymorphy мог не свести: «жюль»/«жюля»)."""
+    if fa == fb:
+        return True
+    if not fa or not fb or fa[0] != fb[0]:
+        return False
+    if min(len(fa), len(fb)) >= 4 and difflib.SequenceMatcher(None, fa, fb).ratio() >= 0.75:
+        return True
+    return False
+
+
 def names_conflict(a: str, b: str) -> bool:
     """Заведомо разные люди: общая фамилия, но разные полные имена («Николай» / «Наталья» Грошев)."""
     ca, cb = _candidates(a), _candidates(b)
     clash = False
     for sa, ia, fa in ca:
         for sb, ib, fb in cb:
-            if sa != sb:
+            if not _case_similar(sa, sb):
                 continue
-            if fa and fb and fa != fb:
+            if fa and fb and not _case_similar(fa, fb):
                 clash = True
             elif ia == ib:
                 return False  # где-то имена совместимы
