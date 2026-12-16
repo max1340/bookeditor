@@ -2970,6 +2970,75 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             max_tokens=1024 if fast_no_think else 3072,
         )
 
+    def find_author_via_web(
+        self,
+        client,
+        model: str,
+        *,
+        title: str,
+        author: str = "",
+        filename: str = "",
+        max_results: int = 5,
+    ) -> tuple[dict | None, list[dict]]:
+        """Спрашивает модель об авторе книги с живым веб-поиском OpenRouter (плагин ``web``).
+
+        Возвращает ``(ответ_модели, источники)``: источники — страницы, которые поиск подложил в
+        запрос (``[{"title", "snippet", "url"}]``). Автора принимает только проверка
+        ``metadata_fix.author_confirmed_by_sources``: модель может ошибиться, страницы — нет.
+        """
+        system = (
+            "Ты помогаешь определить автора электронной книги. Найди в интернете, кто написал книгу "
+            "с указанным названием, и опирайся ТОЛЬКО на найденные страницы: не угадывай по памяти. "
+            "Если страницы называют разных авторов или книга не находится, верни пустые строки. "
+            "Имя (first_name) и фамилию (last_name) пиши строго в именительном падеже, полным именем, "
+            "без инициалов, если полное имя есть на страницах. Ответь СТРОГО JSON-объектом вида "
+            '{"first_name": "...", "last_name": "...", "confidence": 0.0, "source_url": "..."}, '
+            "где confidence от 0 до 1. Без другого текста."
+        )
+        user = (
+            f"Название книги: {title}\n"
+            f"Текущий автор в метаданных: {author or '(не указан)'}\n"
+            f"Имя файла: {filename or '(неизвестно)'}"
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            temperature=0.0,
+            max_tokens=2048,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            extra_body={"plugins": [{"id": "web", "max_results": int(max_results)}]},
+        )
+        choices = getattr(resp, "choices", None) or []
+        msg = getattr(choices[0], "message", None) if choices else None
+        content = (getattr(msg, "content", None) if msg is not None else None) or ""
+        u_p, u_c, u_cached, u_reason = self._extract_usage_counts(getattr(resp, "usage", None))
+        self._record_usage(
+            u_p or max(1, (len(system) + len(user)) // 4),
+            u_c or max(1, len(content) // 4),
+            u_cached,
+            u_reason,
+            estimated=(u_p == 0 or u_c == 0),
+            stage_label="Поиск автора",
+            api_cost_usd=self._extract_usage_cost(getattr(resp, "usage", None)),
+        )
+        sources: list[dict] = []
+        for ann in (getattr(msg, "annotations", None) if msg is not None else None) or []:
+            cit = ann.get("url_citation") if isinstance(ann, dict) else getattr(ann, "url_citation", None)
+            if cit is None:
+                continue
+            get = (lambda k: cit.get(k)) if isinstance(cit, dict) else (lambda k: getattr(cit, k, None))
+            sources.append(
+                {
+                    "title": str(get("title") or ""),
+                    "snippet": str(get("content") or "")[:1500],
+                    "url": str(get("url") or ""),
+                }
+            )
+        try:
+            data = pg.repair_and_parse_json(content)
+        except (json.JSONDecodeError, ValueError):
+            data = None
+        return (data if isinstance(data, dict) else None), sources
+
     def compare_authors(
         self,
         client,

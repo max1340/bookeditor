@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -971,6 +972,221 @@ def best_web_author(title: str, *, timeout: float = 2.5) -> tuple[str, str]:
     return "", ""
 
 
+# -- Веб-поиск: автор по выдаче поисковика ---------------------------------------------------------
+
+_NAME_WORD = r"[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?"
+_NAME_RE = rf"({_NAME_WORD}(?:\s+{_NAME_WORD}){{1,2}})"
+_PATRONYMIC_ENDINGS = ("ович", "евич", "ьич", "овна", "евна", "ична")
+_NAME_STOP_WORDS = frozenset(
+    "читать онлайн книга книги автор авторы скачать бесплатно роман рассказ повесть рецензии рецензия "
+    "отзывы цитаты серия цикл часть том аудиокнига описание произведение читайте купить полностью "
+    "электронная библиотека сайт fb2 epub".split()
+)
+WEB_MIN_VOTES = 2
+
+
+def _title_pattern(title: str) -> str:
+    words = re.findall(r"[0-9A-Za-zА-Яа-яЁё]+", str(title or ""))
+    return r"\W+".join(re.escape(w) for w in words)
+
+
+def _name_from_words(words: list[str], title_tokens: set[str]) -> tuple[str, str] | None:
+    """Слова имени из выдачи -> ``(имя, фамилия)``; ``None``, если это не похоже на имя автора."""
+    words = list(words)
+    while words and words[-1].lower().replace("ё", "е") in title_tokens:
+        words.pop()
+    while words and words[0].lower().replace("ё", "е") in title_tokens:
+        words.pop(0)
+    if len(words) == 3 and words[1].lower().endswith(_PATRONYMIC_ENDINGS):
+        words = [words[0], words[2]]
+    if len(words) != 2:
+        return None
+    for w in words:
+        low = w.lower().replace("ё", "е")
+        if low in _NAME_STOP_WORDS or low in title_tokens or len(w) < 2:
+            return None
+    return words[0], words[1]
+
+
+def authors_from_web_results(results: Iterable[dict], title: str) -> list[tuple[str, str, int]]:
+    """Авторы, названные в выдаче рядом с названием книги: ``[(имя, фамилия, голосов)]``, больше голосов — раньше.
+
+    Голос — одна страница выдачи, где имя стоит рядом с названием («Название — Имя Фамилия»,
+    «Имя Фамилия: Название», «Название (Имя Фамилия)», «автор Имя Фамилия»). Одна страница даёт
+    не больше одного голоса за человека, поэтому случайный разбор не перевешивает общее мнение.
+    """
+    tp = _title_pattern(title)
+    if not tp:
+        return []
+    title_tokens = {t for t in _norm(title).split(" ") if t}
+    sep = r"[-–—:|]"
+    patterns = (
+        re.compile(rf"{_NAME_RE}\s*{sep}\s*[«\"“]?\s*{tp}"),
+        re.compile(rf"{tp}[»\"”]?\s*(?:{sep}|\()\s*(?:[Аа]втор:?\s*)?{_NAME_RE}"),
+        re.compile(rf"[Аа]вторы?:?\s+{_NAME_RE}"),
+    )
+    votes: dict[tuple[str, str], dict] = {}
+    for res in results or ():
+        if not isinstance(res, dict):
+            continue
+        texts = [str(res.get("title") or ""), str(res.get("snippet") or "")]
+        texts.append(" ".join(t for t in texts if t))
+        found: dict[tuple[str, str], tuple[str, str]] = {}
+        for text in texts:
+            for pat in patterns:
+                for m in pat.finditer(text):
+                    name = _name_from_words(m.group(m.lastindex).split(), title_tokens)
+                    if name is None:
+                        continue
+                    first, last = normalize_author_nominative(*name)
+                    key = (_norm(last), _norm(first)[:1])
+                    if key[0]:
+                        found.setdefault(key, (first, last))
+        for key, name in found.items():
+            slot = votes.setdefault(key, {"n": 0, "names": {}})
+            slot["n"] += 1
+            slot["names"][name] = slot["names"].get(name, 0) + 1
+    ranked = sorted(votes.values(), key=lambda s: -s["n"])
+    out = []
+    for slot in ranked:
+        first, last = max(slot["names"].items(), key=lambda kv: kv[1])[0]
+        out.append((first, last, slot["n"]))
+    return out
+
+
+def author_from_web_results(results: Iterable[dict], title: str) -> str:
+    """Однозначный автор по выдаче («Имя Фамилия») или пустая строка, если голоса не сошлись."""
+    ranked = authors_from_web_results(results, title)
+    if not ranked:
+        return ""
+    first, last, n = ranked[0]
+    second = ranked[1][2] if len(ranked) > 1 else 0
+    if n < WEB_MIN_VOTES or n <= second * 2 - 1:
+        return ""
+    return f"{first} {last}".strip()
+
+
+def web_evidence_text(results: Iterable[dict], limit: int = 3000) -> str:
+    """Выдача поисковика одним текстом: на нём проверяется, не выдумал ли ИИ автора."""
+    parts = []
+    for res in results or ():
+        if isinstance(res, dict):
+            line = f"{res.get('title') or ''}. {res.get('snippet') or ''}".strip(" .")
+            if line:
+                parts.append(line)
+    return "\n".join(parts)[:limit]
+
+
+def web_search_queries(title: str, author: str = "", stem: str = "") -> list[str]:
+    """Запросы к поисковику по порядку: сначала только название, затем с тем, что известно об авторе."""
+    t = clean_title(title or stem).title.strip()
+    if len(_norm(t)) < 3:
+        return []
+    queries = [f"{t} книга автор"]
+    a = str(author or "").strip()
+    if a and not blank_author(a):
+        queries.append(f"{t} {a}")
+    return queries
+
+
+def author_confirmed_by_sources(data, sources: Iterable[dict]) -> tuple[str, str]:
+    """Принимает автора от ИИ с веб-поиском только если его фамилия и имя есть на найденных страницах.
+
+    Возвращает ``(«Имя Фамилия», статус)``; статус ``confirmed`` (страницы подтверждают), ``trusted``
+    (страниц нет, но модель очень уверена и назвала источник) или пустая строка, если автора нет.
+    """
+    if not isinstance(data, dict):
+        return "", ""
+    first, last = normalize_author_nominative(_clean_str(data.get("first_name"), 80), _clean_str(data.get("last_name"), 80))
+    full = f"{first} {last}".strip()
+    if not last or blank_author(full) or is_abbreviated_author(full):
+        return "", ""
+    evidence = _norm(web_evidence_text(sources, limit=60000))
+    tokens = evidence.split(" ") if evidence else []
+    if tokens:
+        last_n = _norm(last)
+        stem_l = last_n[: max(4, len(last_n) - 2)] if len(last_n) >= 5 else last_n
+        first_n = _norm(first).split(" ")[0] if first else ""
+        stem_f = first_n[: max(3, len(first_n) - 2)] if len(first_n) >= 4 else first_n
+        if _prefix_in(stem_l, tokens) and (not stem_f or _prefix_in(stem_f, tokens)):
+            return full, "confirmed"
+        return "", ""
+    if _clamp_conf(data.get("confidence")) >= 0.85 and _clean_str(data.get("source_url")):
+        return full, "trusted"
+    return "", ""
+
+
+def resolve_author_via_web(
+    title: str,
+    author: str = "",
+    stem: str = "",
+    *,
+    search=None,
+    catalog=None,
+    llm_web=None,
+) -> tuple[str, str]:
+    """Ищет автора книги в интернете: поисковик → каталоги → ИИ с веб-поиском. ``(«Имя Фамилия», источник)``.
+
+    Каждый шаг необязателен и при сбое сети просто ничего не находит. ``search``, ``catalog`` и
+    ``llm_web`` подменяются в тестах; ``llm_web(title, author) -> «Имя Фамилия»`` вызывается последним.
+    """
+    eff_title = clean_title(title or stem).title.strip()
+    if len(_norm(eff_title)) < 3:
+        return "", ""
+    if search is None:
+        from app.core import web_search
+
+        search = web_search.search_web
+    for query in web_search_queries(title, author, stem):
+        name = author_from_web_results(search(query) or (), eff_title)
+        if name:
+            return name, "web"
+    if llm_web is not None:
+        try:
+            name = str(llm_web(eff_title, author) or "").strip()
+        except Exception:
+            name = ""
+        if name:
+            return name, "web_ai"
+    # Каталоги ищут только по названию: у короткого однословного («Песок») находится чужая книга.
+    if catalog is None:
+        catalog = best_web_author
+    if len(_norm(eff_title).split(" ")) >= 2 or len(_norm(eff_title)) >= 12:
+        try:
+            c_fn, c_ln = catalog(eff_title)
+        except Exception:
+            c_fn, c_ln = "", ""
+        if c_ln:
+            return f"{c_fn} {c_ln}".strip(), "web"
+    return "", ""
+
+
+AUTHOR_RECHECK_MS = 3 * 24 * 3600 * 1000  # как долго не перепроверять автора, если в прошлый раз он не нашёлся
+
+
+def is_open_suspect(fix: dict | None, title: str, author: str, stem: str = "", *, now_ms: int | None = None) -> bool:
+    """Нужна ли книге проверка с учётом прошлых исправлений.
+
+    «Отменено» пользователем не трогаем. «Исправлено» перепроверяем, пока автор не указан,
+    записан с инициалами или в косвенном падеже, но не чаще раза в ``AUTHOR_RECHECK_MS``: прошлое
+    исправление могло лишь почистить название, а автор мог не найтись (нет сети, поиск отказал).
+    Записи старого вида без отметки ``author_checked_at`` перепроверяются сразу.
+    """
+    state = str((fix or {}).get("state") or "")
+    if state == STATE_REVERTED:
+        return False
+    if state == STATE_APPLIED:
+        if not (blank_author(author) or is_abbreviated_author(author) or has_oblique_author(author)):
+            return False
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        try:
+            checked = int((fix or {}).get("author_checked_at") or 0)
+        except (TypeError, ValueError):
+            checked = 0
+        return now - checked >= AUTHOR_RECHECK_MS
+    return is_suspect(title, author, stem)
+
+
 # -- Диалог метаданных при сохранении (этап F): ввод пользователя ---------------------------------
 
 USER_FIELD_MAX = 300
@@ -1081,6 +1297,7 @@ def make_fix_record(
         "method": method,
         "confidence": round(float(confidence), 2),
         "applied_at": int(applied_at_ms),
+        "author_checked_at": int(applied_at_ms),  # автор искался вместе с предложением; повтор — позже
         "file_written": bool(file_written),
         "sha256_before": sha256_before,
         "sha256_after": sha256_after,

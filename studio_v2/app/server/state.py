@@ -636,8 +636,7 @@ class WebBridge:
                     entry["processing_pct"] = pct
             fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
             entry["metadata_suspect"] = bool(
-                not (fix and fix.get("state") in (mfix.STATE_APPLIED, mfix.STATE_REVERTED))
-                and mfix.is_suspect(entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem)
+                mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem)
                 and not entry.get("is_processing")
                 and str(entry.get("status") or "") == "done"
             )
@@ -3926,10 +3925,8 @@ class WebBridge:
                 continue
             fix = e.get("metadata_fix") if isinstance(e.get("metadata_fix"), dict) else None
             if ids is None:
-                if fix and fix.get("state") in (mfix.STATE_APPLIED, mfix.STATE_REVERTED):
-                    continue
                 stem = Path(str(e.get("source_path") or "")).stem
-                if not mfix.is_suspect(e.get("title"), e.get("author"), stem):
+                if not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem):
                     continue
             out.append(e)
         return out
@@ -4037,10 +4034,23 @@ class WebBridge:
                         ai_failed = True
                         _log.warning("Запрос метаданных к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
                 web_author = ""
-                if mfix.blank_author(author) and not library_author and not (ai_res and ai_res.get("last_name")):
+                can_fix_author = (
+                    mfix.blank_author(author) or mfix.is_abbreviated_author(author) or mfix.has_oblique_author(author)
+                )
+                if can_fix_author and not library_author and not (ai_res and ai_res.get("last_name")):
                     effective_title = (ai_res or {}).get("title") or mfix.clean_title(title or stem).title
-                    w_fn, w_ln = mfix.best_web_author(effective_title)
-                    web_author = f"{w_fn} {w_ln}".strip()
+                    llm_web = None
+                    if (
+                        ai and engine is not None and client is not None
+                        and ai["provider_id"] == "openrouter"
+                        and self._settings.get("metadata_web_ai", True)
+                    ):
+                        def llm_web(t, a, _e=engine, _c=client, _m=ai["model"], _f=Path(str(entry.get("source_path") or "")).name):
+                            data, sources = _e.find_author_via_web(_c, _m, title=t, author=a, filename=_f)
+                            return mfix.author_confirmed_by_sources(data, sources)[0]
+                    web_author, _web_src = mfix.resolve_author_via_web(
+                        effective_title, author, stem, llm_web=llm_web
+                    )
                     if web_author and raw is not None and (ai_res is None or "author" in (ai_res.get("dropped") or [])):
                         ai_res = mfix.validate_ai_result(
                             raw, sample=sample, filename_text=stem + " " + title, extra_authors=[web_author]
@@ -4049,6 +4059,16 @@ class WebBridge:
                     current_title=title, current_author=author, stem=stem, ai=ai_res,
                     library_author=library_author, web_author=web_author,
                 )
+                if prop is None:
+                    prev_fix = entry.get("metadata_fix")
+                    if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
+                        # автор не нашёлся: не перепроверяем эту книгу при каждом открытии окна
+                        try:
+                            self._library.patch_entry(
+                                eid, {"metadata_fix": {**prev_fix, "author_checked_at": int(time.time() * 1000)}}
+                            )
+                        except Exception:
+                            pass
                 if prop is not None:
                     result = {
                         **self._meta_view(entry),
@@ -4923,10 +4943,13 @@ class WebBridge:
                 exclude_id=str(item.get("library_id") or ""),
             )
         web_author = ""
-        if mfix.blank_author(cur["author"]) and not lib_author and not (ai_res and ai_res.get("last_name")):
+        can_fix_author = (
+            mfix.blank_author(cur["author"]) or mfix.is_abbreviated_author(cur["author"])
+            or mfix.has_oblique_author(cur["author"])
+        )
+        if can_fix_author and not lib_author and not (ai_res and ai_res.get("last_name")):
             effective_title = (ai_res or {}).get("title") or mfix.clean_title(cur["title"] or stem).title
-            w_fn, w_ln = mfix.best_web_author(effective_title)
-            web_author = f"{w_fn} {w_ln}".strip()
+            web_author, _web_src = mfix.resolve_author_via_web(effective_title, cur["author"], stem)
         build_kwargs: dict = {
             "current_title": cur["title"],
             "current_author": cur["author"],

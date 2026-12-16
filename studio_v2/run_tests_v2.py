@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 STUDIO_DIR = Path(__file__).resolve().parent
 TESTS_DIR = STUDIO_DIR / "tests"
+os.environ.setdefault("FB2_STUDIO_NO_WEB", "1")  # тесты не ходят в интернет
 
 
 def _pytest_style_modules() -> list[Path]:
