@@ -698,6 +698,10 @@ export function renderLibraryShelf() {
   if ($("header-lib-count")) {
     $("header-lib-count").textContent = String(items.length);
   }
+  if ($("btn-lib-clear")) {
+    $("btn-lib-clear").classList.toggle("hidden", items.length === 0);
+    $("btn-lib-clear").disabled = Boolean(state.running);
+  }
   syncAuthorsButton(items);
   const suspectN = countSuspectBooks(items);
   if ($("btn-lib-fix-meta")) {

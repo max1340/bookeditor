@@ -316,7 +316,7 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn('class="lib-card-actions"', main_js)
         self.assertIn('data-lib-action="menu"', main_js)
         self.assertIn('data-menu-action="remove"', main_js)
-        self.assertIn("Убрать из библиотеки", main_js)
+        self.assertIn("Удалить из библиотеки…", main_js)
 
     def test_paused_checkpoint_actions_fill_row_without_left_gap(self):
         v23_css = (STUDIO_DIR / "frontend" / "css" / "layout.css").read_text(encoding="utf-8")
