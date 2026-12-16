@@ -121,10 +121,7 @@ python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.6 --onedir
 - Релиз: тег `vX.Y.Z`, совпадающий с `APP_VERSION` → `.github/workflows/release.yml`
   (тесты → onedir → CLR smoke с Mark of the Web → self-test → Setup.exe + ZIP +
   единый `sha256sums.txt` → GitHub Release).
-- Автоматический выпуск релиза: заметки для пользователей пишутся в `RELEASE_NOTES.md`,
-  затем запускается `python scripts/release.py --bump patch -m "..."` (или точная версия
-  `X.Y.Z` и `--add <новые файлы>`). Скрипт сам обновляет `APP_VERSION`, `CHANGELOG.md`,
-  `installer/whatsnew.iss`, прогоняет тесты, делает коммит, тег и push, и очищает `RELEASE_NOTES.md`.
+- **ОБЯЗАТЕЛЬНОЕ ПРАВИЛО ВЫПУСКА РЕЛИЗА:** для любого коммита-релиза и пуша **всегда** используй `RELEASE_NOTES.md` + `python scripts/release.py` (НЕ правь вручную `APP_VERSION`, `CHANGELOG.md`, `installer/whatsnew.iss`, НЕ делай `git add -A` и не создавай теги вручную). Запиши пользовательские заметки в `RELEASE_NOTES.md`, затем запусти `python scripts/release.py --bump patch -m "..."` (или `--bump minor` / точную версию `X.Y.Z`, и `--add <новые файлы>` при наличии новых untracked-файлов). Скрипт сам обновит `APP_VERSION`, `CHANGELOG.md`, `installer/whatsnew.iss`, прогонит тесты, сделает коммит, тег и push, и очистит `RELEASE_NOTES.md`.
 - Не освобождать пины `pywebview==6.2.1`, `pythonnet==3.2.1`, `clr_loader==0.3.1`
   без smoke-прогона. Очистка Zone.Identifier в `launcher.py` обязана
   выполняться до любых импортов webview/clr.
