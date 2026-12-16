@@ -16,7 +16,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from app.core import library
+from app.core import library, metadata_fix as mfix
 from app.core.formats import xsd
 
 NS_FB = "http://www.gribuser.ru/xml/fictionbook/2.0"
@@ -106,25 +106,56 @@ def apply_title_info(root, *, title: str | None = None, first_name: str = "", la
     if first_name.strip() or last_name.strip():
         authors = [c for c in ti if _name(c) == "author"]
         def _full(a) -> str:
-            fn_, ln_ = _child(a, "first-name"), _child(a, "last-name")
-            return f"{xsd._text_of(fn_)} {xsd._text_of(ln_)}".strip()
+            fn_, mn_, ln_ = _child(a, "first-name"), _child(a, "middle-name"), _child(a, "last-name")
+            return " ".join(p for p in (xsd._text_of(fn_), xsd._text_of(mn_), xsd._text_of(ln_)) if p).strip()
 
-        # Заглушки вроде Unknown Unknown считаются отсутствием автора
+        # Заглушки вроде Unknown Unknown считаются отсутствием автора;
+        # сокращённого инициалами («Грошев Н.Г.») или в косвенном падеже («Николая Грошев»)
+        # тоже разрешаем уточнить полным/нормализованным именем (без конфликта фамилий/инициалов).
         has_named = any(library.normalize_author_display(_full(a)) != "Без автора" for a in authors)
-        if not has_named:
+        proposed_author = f"{first_name.strip()} {last_name.strip()}".strip()
+        can_replace_existing = False
+        if has_named and len(authors) == 1 and proposed_author:
+            cur_author = _full(authors[0])
+            can_replace_existing = mfix.author_matches_existing(cur_author, proposed_author)
+
+        if not has_named or can_replace_existing:
             a = authors[0] if authors else _mk(ti, "author", ns)
-            fn, ln = _child(a, "first-name"), _child(a, "last-name")
-            if first_name.strip():
+            fn, mn, ln = _child(a, "first-name"), _child(a, "middle-name"), _child(a, "last-name")
+            new_fn_parts = first_name.strip().split()
+            new_fn = new_fn_parts[0] if new_fn_parts else ""
+            new_mn = " ".join(new_fn_parts[1:]) if len(new_fn_parts) > 1 else ""
+            new_ln = last_name.strip()
+            if new_fn:
                 if fn is None:
                     fn = etree.Element(f"{{{ns}}}first-name" if ns else "first-name")
                     a.insert(0, fn)
-                fn.text = first_name.strip()
-            if last_name.strip():
+                    changed = True
+                if (fn.text or "").strip() != new_fn:
+                    fn.text = new_fn
+                    changed = True
+            if new_mn:
+                if mn is None:
+                    mn = _mk(a, "middle-name", ns)
+                    changed = True
+                if (mn.text or "").strip() != new_mn:
+                    mn.text = new_mn
+                    changed = True
+            elif can_replace_existing and mn is not None:
+                mn_txt = xsd._text_of(mn).strip().rstrip(".")
+                if len(mn_txt) <= 1:
+                    a.remove(mn)
+                    changed = True
+            if new_ln:
                 if ln is None:
                     ln = _mk(a, "last-name", ns)
-                ln.text = last_name.strip()
+                    changed = True
+                if (ln.text or "").strip() != new_ln:
+                    ln.text = new_ln
+                    changed = True
+            if not has_named:
+                changed = True
             xsd._sort_children(a, xsd._ORDER_AUTHOR)
-            changed = True
 
     if series.strip():
         seq = _child(ti, "sequence")

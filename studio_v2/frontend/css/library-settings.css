@@ -45,24 +45,83 @@
   min-width: 24px;
 }
 
-.q-card {
-  grid-template-columns: 16px 30px minmax(0, 1fr);
-  column-gap: 8px;
+.queue-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.queue-head-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+.queue-head-link:hover {
+  color: var(--ink);
+}
+.queue-head-link[aria-pressed="true"] {
+  color: var(--ink);
 }
 .q-check {
+  display: none;
+  appearance: none;
+  -webkit-appearance: none;
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
   flex-shrink: 0;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-hover);
+  background: var(--bg-surface);
+  color: var(--ink);
+  cursor: pointer;
+  place-items: center;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.q-check::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.7 9.5 3.5' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.7 9.5 3.5' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: scale(0);
+}
+.q-check:checked {
+  border-color: var(--ink);
+  background: var(--accent-soft);
+}
+.q-check:checked::after {
+  transform: scale(1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .q-check::after {
+    transition: transform 120ms var(--ease);
+  }
+}
+.q-check:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 .q-check:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.q-ckpt-block {
-  grid-column: 1 / -1;
+#queue-list.is-selecting .q-check {
+  display: inline-grid;
+}
+#queue-list.is-selecting .q-card:not(:has(.q-check:checked)) {
+  opacity: 0.58;
+}
+@supports not selector(:has(*)) {
+  #queue-list.is-selecting .q-card.is-unchecked {
+    opacity: 0.58;
+  }
 }
 
 /* ===== Библиотека книг (Вариант C) ===== */

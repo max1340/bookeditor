@@ -45,6 +45,7 @@ class CleanTitleTests(unittest.TestCase):
             "10_Novyj_vektor_Chast_1-spcs_me": ("Novyj vektor Chast 1", 10),
             "9_Zona_dremlet-spcs_me": ("Zona dremlet", 9),
             "11_Novyj_vektor_Chast_2-spcs_me": ("Novyj vektor Chast 2", 11),
+            "Новый вектор. Белая волна. 1-157": ("Новый вектор. Белая волна", None),
         }
         for raw, (title, no) in cases.items():
             c = mfix.clean_title(raw)
@@ -52,7 +53,7 @@ class CleanTitleTests(unittest.TestCase):
             self.assertTrue(mfix.is_garbage_title(raw))
 
     def test_good_titles_untouched(self):
-        for raw in ("Новый вектор. Белая волна. 1-157", "1984", "451 градус по Фаренгейту"):
+        for raw in ("Война и мир", "1984", "451 градус по Фаренгейту", "Битва (1941-1945)"):
             self.assertFalse(mfix.is_garbage_title(raw), raw)
             c = mfix.clean_title(raw)
             self.assertEqual((c.title, c.series_no, c.changed), (raw, None, False))

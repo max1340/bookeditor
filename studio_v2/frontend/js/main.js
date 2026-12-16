@@ -877,7 +877,7 @@ export async function returnToProcessing() {
 export function updateWorkspaceVisibility() {
   const hasBooks = state.queue.length > 0 || Boolean(state.activePreview);
   const activeQ = state.queue.find((x) => x.id === state.activeId);
-  const showingRun = Boolean(state.running && activeQ && (activeQ.status === "processing" || (state.runItemId && state.activeId === state.runItemId && activeQ.status !== "pending")));
+  const showingRun = Boolean(state.running && activeQ && (activeQ.status === "running" || (state.runItemId && state.activeId === state.runItemId && activeQ.status !== "pending")));
   let mode = "empty";
   if (state.libraryOpen) {
     mode = "empty";
@@ -2022,6 +2022,23 @@ export function bindEvents() {
       renderEditsFeed();
     });
   }
+  if ($("btn-queue-select")) {
+    $("btn-queue-select").addEventListener("click", () => {
+      state.queueSelectMode = !state.queueSelectMode;
+      renderQueue();
+    });
+  }
+  if ($("btn-queue-select-all")) {
+    $("btn-queue-select-all").addEventListener("click", () => {
+      const selectable = (state.queue || []).filter((x) => x && x.status !== "running");
+      const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
+      for (const x of selectable) {
+        if (allChecked) state.checkedQueueIds.delete(x.id);
+        else state.checkedQueueIds.add(x.id);
+      }
+      renderQueue();
+    });
+  }
   if ($("btn-res-retry")) {
     $("btn-res-retry").addEventListener("click", async () => {
       if (state.running) return;
@@ -2469,7 +2486,16 @@ export function bindEvents() {
   };
   $("btn-save-book").addEventListener("click", saveBookWithReview);
   // «Сохранить сейчас» и «Сохранить XML» — как раньше, без окна метаданных
-  if ($("btn-save-now")) $("btn-save-now").addEventListener("click", saveCurrent);
+  if ($("btn-save-now")) {
+    $("btn-save-now").addEventListener("click", () => {
+      const activeQ = state.queue.find((x) => x.id === state.activeId);
+      const metaSetting = (state.settings && state.settings.metadata_review_on_save) || "ask";
+      if (metaSetting !== "off" && activeQ && activeQ.status === "done") {
+        return saveBookWithReview();
+      }
+      return saveCurrent();
+    });
+  }
   $("btn-xml-save").addEventListener("click", saveCurrent);
   $("btn-open-folder").addEventListener("click", async () => {
     if (api() && state.activeId) await api().open_item_folder(state.activeId);

@@ -1308,7 +1308,7 @@ export function syncRunControls() {
   const runBtn = $("btn-run");
   if (runBtn) {
     const toEnqueueCount = state.running
-      ? state.queue.filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "processing" && !x.in_current_run).length
+      ? state.queue.filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "running" && !x.in_current_run).length
       : 0;
     runBtn.disabled = state.running ? (toEnqueueCount === 0) : !hasQueue;
     runBtn.setAttribute("aria-disabled", String(runBtn.disabled));
@@ -1350,7 +1350,7 @@ export function setRunningUI(isRunning) {
   if ($("proc-top-eta")) $("proc-top-eta").classList.toggle("hidden", !isRunning);
   if ($("live-batch-strip")) {
     const activeQ = state.queue.find((x) => x.id === state.activeId);
-    const viewingProc = Boolean(isRunning && activeQ && activeQ.status === "processing");
+    const viewingProc = Boolean(isRunning && activeQ && activeQ.status === "running");
     $("live-batch-strip").classList.toggle("hidden", !viewingProc);
   }
   $("btn-run-icon").innerHTML = isRunning ? SVG_SPINNER : SVG_PLAY;
@@ -1581,7 +1581,7 @@ export async function pollEvents() {
       if (idx >= 0) state.queue[idx] = { ...state.queue[idx], ...it };
       const previousRunId = state.runItemId;
       const activeItemObj = state.queue.find((x) => x.id === state.activeId);
-      const isActiveStillProcessing = Boolean(activeItemObj && activeItemObj.status === "processing" && state.activeId !== it.id);
+      const isActiveStillProcessing = Boolean(activeItemObj && activeItemObj.status === "running" && state.activeId !== it.id);
       const viewRun = !state.libraryOpen && !isActiveStillProcessing && (
         !state.activeId || state.activeId === it.id || state.activeId === previousRunId
       );
@@ -1840,7 +1840,7 @@ export async function pollEvents() {
             state.lastPct = roundPct;
             $("btn-run-fill").style.width = `${state.lastPct}%`;
             $("btn-run-label").textContent = `Обработка · ${state.lastPct}%`;
-            updateQueueRunningPct(state.lastPct);
+            updateQueueRunningPct(state.lastPct, ev.item_id || state.runItemId);
           }
           const phrase = $("proc-human-phrase").dataset.phrase || "Обработка";
           const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct);
@@ -1925,7 +1925,7 @@ export async function pollEvents() {
       $("proc-human-phrase").textContent = `${phrase} · ${pctStr}`;
       $("btn-run-fill").style.width = `${state.lastPct}%`;
       $("btn-run-label").textContent = `Обработка · ${state.lastPct}%`;
-      updateQueueRunningPct(state.lastPct);
+      updateQueueRunningPct(state.lastPct, ev.item_id || state.runItemId);
     } else if (ev.type === "edit") {
       if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
         if (!state.runPreviewsById) state.runPreviewsById = Object.create(null);

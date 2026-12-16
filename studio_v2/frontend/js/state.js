@@ -111,6 +111,7 @@ export const state = {
   expandedTypes: new Set(),
   checkedQueueIds: new Set(),
   knownQueueIds: new Set(),
+  queueSelectMode: false,
   logFilter: "all",
   logLines: [],
   logEntries: [],

@@ -31,7 +31,7 @@ export function queueStatusHtml(it, pendingOverride = null) {
     ? (pendingOverride != null ? Number(pendingOverride) : Number(it.pending_review_count || 0))
     : 0;
   if (it.status === "running") {
-    const live = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
+    const live = Math.max(0, Math.min(100, Math.round(Number(it.item_pct ?? it.progress_pct ?? 0))));
     return live > 0
       ? statusLabelHtml({ cls: "is-running", lead: progressRing(live, { size: "sm" }), text: "Обработка", pct: live })
       : statusLabelHtml({ cls: "is-running", lead: progressRing(0, { size: "sm" }), text: "В работе" });
@@ -54,10 +54,20 @@ export function queueStatusHtml(it, pendingOverride = null) {
 }
 
 /** Живое обновление процента у карточки в очереди (без перерисовки списка). */
-export function updateQueueRunningPct(pct) {
+export function updateQueueRunningPct(pct, itemId = "") {
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
   if (p <= 0) return;
-  const el = document.querySelector("#queue-list .status-label.is-running");
+  let el = null;
+  if (itemId) {
+    const cards = document.querySelectorAll("#queue-list .q-card");
+    for (const c of cards) {
+      if (c.dataset.id === itemId) {
+        el = c.querySelector(".status-label.is-running");
+        break;
+      }
+    }
+  }
+  if (!el) el = document.querySelector("#queue-list .status-label.is-running");
   if (!el) return;
   const text = el.querySelector(".status-label-text");
   if (text) text.textContent = "Обработка";

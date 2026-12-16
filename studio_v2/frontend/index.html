@@ -126,7 +126,11 @@
         <section class="sidebar-queue">
           <div class="section-head sidebar-title">
             <span>Очередь</span>
-            <span id="queue-count" class="muted-count tabular">0 файлов</span>
+            <div class="queue-head-right">
+              <button id="btn-queue-select-all" class="queue-head-link hidden" type="button">Все</button>
+              <button id="btn-queue-select" class="queue-head-link hidden" type="button" aria-pressed="false">Выбрать</button>
+              <span id="queue-count" class="muted-count tabular">0 файлов</span>
+            </div>
           </div>
           <div id="queue-list" class="queue-list">
             <button id="queue-empty-add" class="queue-empty" type="button">

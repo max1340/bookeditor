@@ -1862,7 +1862,7 @@ export async function saveSettingsFromModal() {
 export function currentRunOptions() {
   const checkpointAction = state.checkpointAction || "resume";
   const checkedIds = (state.queue || [])
-    .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "processing")
+    .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "running")
     .map((x) => x.id);
   return {
     item_id: checkedIds.length === 1 ? checkedIds[0] : "",
@@ -1892,7 +1892,7 @@ export async function handleRunClick() {
   if (!api()) return;
   if (state.running) {
     const toEnqueue = (state.queue || [])
-      .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "processing" && !x.in_current_run)
+      .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "running" && !x.in_current_run)
       .map((x) => x.id);
     if (!toEnqueue.length || !api().enqueue_items) return;
     const res = await api().enqueue_items(toEnqueue);

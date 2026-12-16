@@ -499,6 +499,57 @@ class TestUiIntegrationV26(unittest.TestCase):
         self.assertIn("expandedChapters", js_txt)
         self.assertIn("workspaceForceReview", js_txt)
         self.assertIn("item_ids", js_txt)
+        self.assertIn('id="btn-queue-select"', html_txt)
+        self.assertIn("is-selecting", css_txt)
+        self.assertIn("is-selecting", js_txt)
+        self.assertNotIn('status === "processing"', js_txt)
+        metareview_js = (fe / "js" / "metareview.js").read_text(encoding="utf-8")
+        self.assertIn("library:", metareview_js)
+
+
+class TestMetadataAndLibraryMatchV26(unittest.TestCase):
+    def test_clean_title_and_is_suspect_for_chapter_range(self):
+        from app.core import metadata_fix as mfix
+
+        c = mfix.clean_title("Новый вектор. Белая волна. 1-157")
+        self.assertEqual(c.title, "Новый вектор. Белая волна")
+        self.assertTrue(mfix.is_suspect("Новый вектор. Белая волна. 1-157", "Грошев Н.Г."))
+
+    def test_normalize_author_nominative_and_safe_names(self):
+        from app.core import metadata_fix as mfix
+
+        self.assertEqual(mfix.normalize_author_nominative("Николая", "Грошев"), ("Николай", "Грошев"))
+        for fn, ln in (
+            ("Илья", "Ильин"),
+            ("Никита", "Соколов"),
+            ("Анна", "Грошева"),
+            ("Александра", "Маринина"),
+        ):
+            self.assertEqual(mfix.normalize_author_nominative(fn, ln), (fn, ln))
+
+    def test_find_library_author_match_unique_and_ambiguous(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            svc = srv_state.StudioService(
+                config_path=td_path / "settings.json",
+                library_data_dir=td_path / "lib",
+            )
+            with mock.patch.object(
+                svc._library,
+                "list_entries",
+                return_value=[{"id": "1", "author": "Николай Грошев"}],
+            ):
+                self.assertEqual(svc._find_library_author_match("Грошев Н.Г."), "Николай Грошев")
+
+            with mock.patch.object(
+                svc._library,
+                "list_entries",
+                return_value=[
+                    {"id": "1", "author": "Николай Грошев"},
+                    {"id": "2", "author": "Наталья Грошев"},
+                ],
+            ):
+                self.assertEqual(svc._find_library_author_match("Грошев Н.Г."), "")
 
 
 if __name__ == "__main__":

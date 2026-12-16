@@ -15,7 +15,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.10.2"
+APP_VERSION = "2.10.3"
 GITHUB_REPO = "max1340/bookeditor"
 
 

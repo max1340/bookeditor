@@ -13,7 +13,7 @@ import { refreshLibraryQuiet, returnToProcessing, showToast, syncActiveBookHeade
 export function isActiveBookProcessing() {
   if (!state.running || !state.activeId) return false;
   const activeQ = state.queue.find((x) => x.id === state.activeId);
-  if (activeQ) return activeQ.status === "processing";
+  if (activeQ) return activeQ.status === "running";
   return state.activeId === state.runItemId;
 }
 
@@ -108,7 +108,27 @@ export function renderQueue() {
   $("queue-count").textContent = `${count} ${word}`;
   syncRunControls();
 
+  const prevScrollTop = list.scrollTop;
+  list.classList.toggle("is-selecting", Boolean(state.queueSelectMode));
+  const selBtn = $("btn-queue-select");
+  const selAllBtn = $("btn-queue-select-all");
+  if (selBtn) {
+    selBtn.classList.toggle("hidden", count <= 1 && !state.queueSelectMode);
+    selBtn.textContent = state.queueSelectMode ? "Готово" : "Выбрать";
+    selBtn.setAttribute("aria-pressed", String(Boolean(state.queueSelectMode)));
+  }
+  if (selAllBtn) {
+    selAllBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0);
+    const selectable = state.queue.filter((x) => x && x.status !== "running");
+    const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
+    selAllBtn.textContent = allChecked ? "Снять" : "Все";
+  }
+
   if (!count) {
+    state.queueSelectMode = false;
+    list.classList.remove("is-selecting");
+    if (selBtn) selBtn.classList.add("hidden");
+    if (selAllBtn) selAllBtn.classList.add("hidden");
     list.innerHTML = '<button id="queue-empty-add" class="queue-empty" type="button">Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл</button>';
     return;
   }
@@ -160,13 +180,14 @@ export function renderQueue() {
       ? `<div class="q-error-reason" title="${escapeHtml(errorReason)}">${escapeHtml(errorReason)}</div>`
       : "";
     return `
-      <div class="q-card ${sel}" data-id="${escapeHtml(it.id)}">
-        <input class="q-check" type="checkbox" data-q-check="${escapeHtml(it.id)}" ${state.checkedQueueIds.has(it.id) ? "checked" : ""} ${it.status === "processing" ? "disabled" : ""} aria-label="Выбрать ${escapeHtml(displayTitle)} для обработки" title="Выбрать для обработки">
+      <div class="q-card ${sel}${state.checkedQueueIds.has(it.id) ? "" : " is-unchecked"}" data-id="${escapeHtml(it.id)}">
+
         <div class="q-cover-slot" aria-hidden="true">${queueThumbHtml(it)}</div>
         <div class="q-card-body">
           <div class="q-top">
             <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
             <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="Удалить из очереди" aria-label="Удалить ${escapeHtml(displayTitle)} из очереди">${SVG_X_SM}</button>
+            <input class="q-check" type="checkbox" data-q-check="${escapeHtml(it.id)}" ${state.checkedQueueIds.has(it.id) ? "checked" : ""} ${it.status === "running" ? "disabled" : ""} aria-label="Выбрать ${escapeHtml(displayTitle)} для обработки" title="Выбрать для обработки">
           </div>
           ${errorLineHtml}
           <div class="q-sub-line">
@@ -179,6 +200,7 @@ export function renderQueue() {
     `;
   }).join("");
 
+  list.scrollTop = prevScrollTop;
   scrollActiveQueueCardIntoView(list);
 
   list.querySelectorAll(".q-check").forEach((chk) => {
@@ -189,6 +211,14 @@ export function renderQueue() {
       if (!id) return;
       if (chk.checked) state.checkedQueueIds.add(id);
       else state.checkedQueueIds.delete(id);
+      const cardEl = chk.closest(".q-card");
+      if (cardEl) cardEl.classList.toggle("is-unchecked", !chk.checked);
+      const selAllBtnNow = $("btn-queue-select-all");
+      if (selAllBtnNow) {
+        const selectable = state.queue.filter((x) => x && x.status !== "running");
+        const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
+        selAllBtnNow.textContent = allChecked ? "Снять" : "Все";
+      }
       syncRunControls();
       updateRunButtonLabel();
       refreshCostEstimate();
@@ -215,7 +245,7 @@ export function renderQueue() {
         state.activeId = id;
         if (switched) {
           const clickedItem = state.queue.find((x) => x.id === id);
-          if (state.running && clickedItem && clickedItem.status === "processing") {
+          if (state.running && clickedItem && clickedItem.status === "running") {
             switchProcessingViewToItem(id);
             renderQueue();
             updateWorkspaceVisibility();
@@ -917,7 +947,7 @@ export function renderEditsFeed() {
     return;
   }
 
-  if (!cards.length && state.running && activeQ && activeQ.status === "processing") {
+  if (!cards.length && state.running && activeQ && activeQ.status === "running") {
     groupBar.classList.add("hidden");
     feed.innerHTML = `<div class="edits-feed-inner">${renderEditsSkeletons()}</div>`;
     return;

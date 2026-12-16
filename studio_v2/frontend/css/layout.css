@@ -129,7 +129,6 @@
   padding: 6px 6px 6px 10px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease);
-  animation: fadeSlideUp var(--dur-base) var(--ease);
 }
 .q-cover-slot {
   width: 30px;

@@ -23,6 +23,7 @@ const SOURCE_TEXT = {
   filename: "по имени файла",
   clean: "очистка имени файла",
   ai: "предложено ИИ",
+  library: "по библиотеке",
 };
 
 const view = {

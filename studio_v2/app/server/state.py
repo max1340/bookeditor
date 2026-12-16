@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import inspect
 import io
 import itertools
 import json
@@ -4729,13 +4730,78 @@ class WebBridge:
         except Exception:
             return ""
 
+    def _find_library_author_match(self, current_author: str) -> str:
+        """Если автор сокращён инициалами («Грошев Н.Г.»), ищет однозначное полное имя в библиотеке."""
+        cur_str = str(current_author or "").strip()
+        if not cur_str or cur_str == author_merge.NO_AUTHOR:
+            return ""
+        is_abbr_fn = getattr(mfix, "is_abbreviated_author", None)
+        if callable(is_abbr_fn):
+            if not is_abbr_fn(cur_str):
+                return ""
+        else:
+            words = author_merge.parse_name(cur_str)
+            if not words or not any(len(w) == 1 for w in words):
+                return ""
+        cur_cands = author_merge._candidates(cur_str)
+        if not cur_cands:
+            return ""
+
+        try:
+            aliases = self._library.author_aliases.aliases()
+        except Exception:
+            aliases = {}
+        raw_names: list[str] = []
+        try:
+            for entry in self._library.list_entries():
+                a = str(entry.get("author") or "").strip()
+                if a:
+                    raw_names.append(a)
+        except Exception:
+            pass
+        for target_name in aliases.values():
+            t = str(target_name or "").strip()
+            if t:
+                raw_names.append(t)
+
+        matches: dict[str, str] = {}
+        for raw_name in raw_names:
+            cand = author_merge.resolve_alias(raw_name, aliases)
+            if not cand or cand == author_merge.NO_AUTHOR:
+                continue
+            s_key = author_merge.safe_key(cand)
+            if s_key is None:
+                continue
+            if author_merge.names_conflict(cur_str, cand):
+                continue
+            cand_cands = author_merge._candidates(cand)
+            if any(
+                sa == sb and ia == ib and fb
+                for (sa, ia, _fa) in cur_cands
+                for (sb, ib, fb) in cand_cands
+            ):
+                matches.setdefault(s_key, cand)
+        if len(matches) == 1:
+            return next(iter(matches.values()))
+        return ""
+
     def _build_meta_proposal(self, item: dict, root, *, ai_res: dict | None = None, ai_used: bool = False,
                              ai_failed: bool = False, model: str = "") -> dict:
         """Строит и запоминает на книге серверное предложение (клиент его не присылает)."""
         cur = fb2_meta.read_title_info(root)
-        prop = mfix.build_proposal(
-            current_title=cur["title"], current_author=cur["author"], stem=self._item_stem(item), ai=ai_res
-        )
+        lib_author = self._find_library_author_match(cur["author"])
+        build_kwargs: dict = {
+            "current_title": cur["title"],
+            "current_author": cur["author"],
+            "stem": self._item_stem(item),
+            "ai": ai_res,
+        }
+        try:
+            if "library_author" in inspect.signature(mfix.build_proposal).parameters:
+                build_kwargs["library_author"] = lib_author
+        except (TypeError, ValueError):
+            pass
+        prop = mfix.build_proposal(**build_kwargs)
         state = {
             "token": "mp_" + uuid.uuid4().hex[:16],
             "built_at": time.time(),
@@ -4836,7 +4902,16 @@ class WebBridge:
             stem = self._item_stem(item)
             mprop = None
             if proposal is not None:
-                mprop = mfix.Proposal(title=str(proposal.get("title") or ""))
+                author_parts = str(proposal.get("author") or "").split(None, 1)
+                p_first = author_parts[0] if len(author_parts) >= 1 else ""
+                p_last = author_parts[1] if len(author_parts) >= 2 else ""
+                mprop = mfix.Proposal(
+                    title=str(proposal.get("title") or ""),
+                    first_name=p_first,
+                    last_name=p_last,
+                    series=str(proposal.get("series") or ""),
+                    series_no=proposal.get("series_no"),
+                )
             need, why = mfix.needs_review(
                 {"title": cur["title"], "author": cur["author"]}, mprop, stem, ai_meta_edits=bool(ai_fields)
             )
@@ -5601,6 +5676,7 @@ class WebBridge:
 
             def _run_one(item: dict, idx: int) -> None:
                 nonlocal last_overall_frac, last_active_item, used_ai_any, degraded_reason
+                item_degraded = False
                 try:
                     with self._run_state_lock:
                         last_active_item = item
@@ -5659,7 +5735,7 @@ class WebBridge:
                         it["stage_detail"] = stage
 
                     def on_event(ev: dict, it=item):
-                        nonlocal degraded_reason
+                        nonlocal degraded_reason, item_degraded
                         etype = ev.get("type")
                         if etype == "resume_info":
                             info = self._normalize_resume_event(ev)
@@ -5861,9 +5937,10 @@ class WebBridge:
                             self._push_event({"type": "log_entry", "item_id": it["id"], "entry": entry})
                             return
                         if etype == "ai_degraded":
+                            item_degraded = True
                             with self._run_state_lock:
                                 degraded_reason = ev.get("message") or "ИИ отключился"
-                            self._push_event({"type": "ai_degraded", **ev})
+                            self._push_event({"type": "ai_degraded", "item_id": it["id"], **ev})
                             return
                         self._push_event({"item_id": it["id"], **ev})
 
@@ -6079,7 +6156,7 @@ class WebBridge:
                         item["status"] == "done"
                         and "metadata" in enabled_stages
                         and stats.get("used_ai")
-                        and not degraded_reason
+                        and not item_degraded
                         and not self._stop_event.is_set()
                     ):
                         try:

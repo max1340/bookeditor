@@ -38,3 +38,6 @@ test_books/*.zip
 .idea/
 Thumbs.db
 .DS_Store
+
+# Local release notes draft (consumed by scripts/release.py)
+RELEASE_NOTES.md
