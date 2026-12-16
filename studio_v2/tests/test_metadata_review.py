@@ -184,7 +184,9 @@ class RevertBackupRuleTests(unittest.TestCase):
 class BridgeMetadataReviewTests(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._td.name)
+        # resolve(): на CI временная папка лежит под коротким именем (RUNNER~1),
+        # а add_paths хранит полный путь — без этого пути не совпадают.
+        self.tmp = Path(self._td.name).resolve()
 
     def tearDown(self):
         self._td.cleanup()

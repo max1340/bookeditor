@@ -69,7 +69,8 @@ class WhatsNewGeneratorTests(unittest.TestCase):
         self.assertTrue(items)
         self.assertLessEqual(len(items), mod.MAX_ITEMS)
         expected = ("﻿" + mod.render(ver, items)).encode("utf-8")
-        actual = (INSTALLER / "whatsnew.iss").read_bytes()
+        # на CI git может отдать файл с CRLF: сравниваем без учёта перевода строки
+        actual = (INSTALLER / "whatsnew.iss").read_bytes().replace(b"\r\n", b"\n")
         self.assertEqual(
             actual, expected,
             "installer/whatsnew.iss устарел: python installer/make_whatsnew.py",
