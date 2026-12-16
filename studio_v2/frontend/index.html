@@ -952,15 +952,17 @@
             </div>
 
             <div class="field-group">
-              <span class="field-label">Ключ доступа (API-ключ)</span>
+              <div class="field-label-row">
+                <span class="field-label">API-ключ</span>
+                <button id="btn-key-help" class="link-btn" type="button" aria-expanded="false" aria-controls="key-help-pop">Как получить?</button>
+              </div>
               <div class="key-input-row">
-                <input id="set-key" class="input" type="password" placeholder="Вставьте ключ (Ctrl+V или кнопка справа)">
+                <input id="set-key" class="input" type="password" placeholder="Вставьте ключ">
                 <button id="btn-paste-key" class="btn btn-secondary btn-sm" type="button">Вставить</button>
                 <button id="btn-toggle-key" class="btn btn-ghost btn-sm" type="button">Показать</button>
               </div>
-              <span id="set-key-hint" class="field-hint">Ключ сохраняется отдельно для каждого провайдера.</span>
+              <span id="set-key-hint" class="field-hint">Ключ хранится отдельно для каждого провайдера</span>
               <div class="key-help-wrap">
-                <button id="btn-key-help" class="link-btn" type="button" aria-expanded="false" aria-controls="key-help-pop">Как получить ключ?</button>
                 <div id="key-help-pop" class="key-help-pop hidden" role="dialog" aria-label="Как получить ключ"></div>
               </div>
             </div>
@@ -1000,7 +1002,7 @@
 
             <div id="set-or-provider-block" class="field-group or-provider-block hidden">
               <div class="or-provider-head">
-                <span class="field-label">Провайдер модели (хост)</span>
+                <span class="field-label">Хост модели</span>
                 <button id="btn-refresh-or-providers" class="btn btn-secondary model-refresh-icon-btn or-provider-refresh" type="button" title="Обновить список провайдеров" aria-label="Обновить список провайдеров">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
@@ -1011,9 +1013,9 @@
                 <select id="set-or-provider" class="input or-provider-select" aria-label="Провайдер модели"></select>
               </div>
               <div id="set-or-provider-summary" class="field-hint tabular or-provider-summary"></div>
-              <label class="or-provider-fallback">
+              <label class="or-provider-fallback" title="Если выбранный хост недоступен, OpenRouter возьмёт другой. Это может стоить дороже.">
                 <input id="set-or-allow-fallbacks" type="checkbox">
-                <span>Разрешить запасной провайдер при сбое (может быть дороже)</span>
+                <span>Запасной хост при сбое<em>может быть дороже</em></span>
               </label>
             </div>
 
@@ -1021,7 +1023,7 @@
               <button id="btn-test-conn" class="btn btn-secondary btn-sm" type="button">Проверить подключение</button>
               <div id="settings-conn-status" class="conn-inline-status is-idle">
                 <span class="pill-dot"></span>
-                <span id="settings-conn-text">Нажмите «Проверить подключение»</span>
+                <span id="settings-conn-text">Не проверено</span>
               </div>
             </div>
             <p id="settings-conn-reason" class="conn-inline-reason hidden" role="status"></p>
@@ -1175,81 +1177,95 @@
 
           <!-- Раздел 5: Расширенные -->
           <div id="settings-panel-advanced" class="settings-tab-panel hidden">
-            <div class="two-col">
-              <label class="field-group">
-                <span class="field-label">Время ожидания ответа (секунд)</span>
-                <input id="set-timeout" class="input tabular" type="number" min="15" max="600" value="120">
-                <span class="field-hint">Таймаут одного запроса к ИИ на порцию текста.</span>
-              </label>
-              <label class="field-group">
-                <span class="field-label">Размер порции текста (абзацев)</span>
-                <input id="set-batch" class="input tabular" type="number" min="0" max="120" step="1" value="0" placeholder="Авто">
-                <span class="field-hint">0 — авто: облако ~110 абзацев, локальные ~60. Вручную: 1–120 абзацев на порцию.</span>
-              </label>
-            </div>
-
-            <label class="field-group">
-              <span class="field-label">Бюджет символов на порцию</span>
-              <input id="set-char-budget" class="input tabular" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто">
-              <span class="field-hint">0 — авто: облако ~8000 символов, локальные ~3000. Вручную: 1000–20000 символов на порцию.</span>
-            </label>
-
-            <label class="field-group">
-              <span class="field-label">Параллельные запросы к ИИ</span>
-              <input id="set-concurrency" class="input tabular" type="number" min="0" max="16" step="1" value="0" placeholder="Авто">
-              <span class="field-hint">0 — авто: локальные 1–2, бесплатные 2–3, облако 8–10 (потолок 16).</span>
-            </label>
-
-            <label class="field-group">
-              <span class="field-label">Адрес сервера (Base URL)</span>
-              <input id="set-url" class="input" type="text" placeholder="http://127.0.0.1:1337/v1">
-              <span class="field-hint">Для OpenRouter и Google Gemini заполняется автоматически; меняйте только для прокси.</span>
-            </label>
-
-            <div class="setting-rows">
-              <label class="setting-row">
-                <div class="setting-row-text">
-                  <span class="setting-row-title">Автоподключение при запуске</span>
-                  <span class="setting-row-desc">Проверять готовность выбранного ИИ-сервера сразу при открытии программы</span>
-                </div>
-                <span class="task-switch">
-                  <input id="set-autoconnect" type="checkbox" checked>
-                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                </span>
-              </label>
-              <div class="settings-update-card">
-                <div class="settings-update-head">
+            <section class="set-sec">
+              <h3 class="set-sec-title">Запросы к ИИ</h3>
+              <div class="setting-rows">
+                <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Обновления</span>
-                    <span class="setting-row-desc">Версия <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status">не проверялось</span></span>
+                    <span class="setting-row-title">Время ожидания</span>
+                    <span class="setting-row-desc">Секунд на один запрос</span>
                   </div>
-                  <span class="settings-update-actions">
-                    <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button">Обновить</button>
-                    <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить обновления</button>
-                  </span>
-                </div>
-                <label class="settings-update-toggle">
+                  <input id="set-timeout" class="input tabular set-num" type="number" min="15" max="600" value="120" title="Таймаут одного запроса к ИИ на порцию текста">
+                </label>
+                <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Проверять автоматически при запуске</span>
-                    <span class="setting-row-desc">Тихо проверять наличие новой версии при открытии программы</span>
+                    <span class="setting-row-title">Размер порции</span>
+                    <span class="setting-row-desc">Абзацев в запросе · 0 — авто</span>
+                  </div>
+                  <input id="set-batch" class="input tabular set-num" type="number" min="0" max="120" step="1" value="0" placeholder="Авто" title="Авто: облако ~110 абзацев, локальные ~60. Вручную: 1–120">
+                </label>
+                <label class="setting-row">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Бюджет символов</span>
+                    <span class="setting-row-desc">На порцию · 0 — авто</span>
+                  </div>
+                  <input id="set-char-budget" class="input tabular set-num" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто" title="Авто: облако ~8000 символов, локальные ~3000. Вручную: 1000–20000">
+                </label>
+                <label class="setting-row">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Параллельные запросы</span>
+                    <span class="setting-row-desc">0 — авто</span>
+                  </div>
+                  <input id="set-concurrency" class="input tabular set-num" type="number" min="0" max="16" step="1" value="0" placeholder="Авто" title="Авто: локальные 1–2, бесплатные 2–3, облако 8–10 (потолок 16)">
+                </label>
+                <label class="setting-row is-stack">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Адрес сервера</span>
+                    <span class="setting-row-desc">Только для прокси. У OpenRouter и Gemini подставляется сам</span>
+                  </div>
+                  <input id="set-url" class="input" type="text" placeholder="http://127.0.0.1:1337/v1" spellcheck="false">
+                </label>
+              </div>
+            </section>
+
+            <section class="set-sec">
+              <h3 class="set-sec-title">Приложение</h3>
+              <div class="setting-rows">
+                <label class="setting-row">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Автоподключение</span>
+                    <span class="setting-row-desc">Проверять ИИ-сервер при запуске</span>
                   </div>
                   <span class="task-switch">
-                    <input id="set-check-updates" type="checkbox" checked>
+                    <input id="set-autoconnect" type="checkbox" checked>
                     <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
                   </span>
                 </label>
-                <div id="settings-update-message" class="update-message" role="status"></div>
+                <div class="settings-update-card">
+                  <div class="settings-update-head">
+                    <div class="setting-row-text">
+                      <span class="setting-row-title">Обновления</span>
+                      <span class="setting-row-desc">Версия <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status">не проверялось</span></span>
+                    </div>
+                    <span class="settings-update-actions">
+                      <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button">Обновить</button>
+                      <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить</button>
+                    </span>
+                  </div>
+                  <label class="settings-update-toggle">
+                    <div class="setting-row-text">
+                      <span class="setting-row-title">Проверять при запуске</span>
+                      <span class="setting-row-desc">Тихо, без окон</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="set-check-updates" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+                  <div id="settings-update-message" class="update-message" role="status"></div>
+                </div>
+                <div class="setting-row diag-section">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title">Диагностика</span>
+                    <span class="setting-row-desc">Журнал на этом ПК, ключи не записываются</span>
+                  </div>
+                  <div class="diag-actions">
+                    <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button">Папка с логами</button>
+                    <button id="btn-copy-sysinfo" class="btn btn-ghost btn-xs" type="button">Данные о системе</button>
+                  </div>
+                </div>
               </div>
-            </div>
-
-            <div class="diag-section">
-              <span class="field-label">Диагностика</span>
-              <span class="field-hint">Журнал работы хранится на этом ПК и обновляется автоматически. Ключи API в журнал не попадают.</span>
-              <div class="diag-actions">
-                <button id="btn-open-logs" class="btn btn-secondary btn-sm" type="button">Открыть папку с логами</button>
-                <button id="btn-copy-sysinfo" class="btn btn-ghost btn-sm" type="button">Скопировать информацию о системе</button>
-              </div>
-            </div>
+            </section>
           </div>
         </div>
       </div>
@@ -1636,8 +1652,8 @@
         </div>
         <button id="btn-close-authors" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
-      <div class="metafix-note"><p>Меняется только показ на полке. Файлы книг и их метаданные не изменяются, объединение можно отменить.</p></div>
       <div id="authors-body" class="authors-body"></div>
+      <p class="authors-foot">Меняется только показ на полке. Файлы книг не затрагиваются, объединение можно отменить.</p>
     </div>
   </div>
 

@@ -39,9 +39,9 @@ function previewText(sourceName, intoName = "") {
   if (!titles.length) return "";
   const shown = titles.slice(0, 3).map((t) => `«${t}»`).join(", ");
   const rest = titles.length > 3 ? ` и ещё ${titles.length - 3}` : "";
-  const verb = titles.length === 1 ? "Переедет" : "Переедут";
-  const dest = intoName ? ` к «${intoName}»` : "";
-  return `${verb} ${booksText(titles.length)}${dest}: ${shown}${rest}`;
+  const verb = titles.length === 1 ? "Перейдёт" : "Перейдут";
+  void intoName; // куда — видно по выбранному автору, в подсказке не повторяем
+  return `${verb} ${booksText(titles.length)}: ${shown}${rest}`;
 }
 
 function suggestionRow(s) {
@@ -87,12 +87,21 @@ function aiSection(d) {
   const canRun = d.authors.length >= 2;
   let head;
   if (ai.running) {
-    head = `<p class="authors-empty">Модель сравнивает имена… ${ai.done || 0} из ${ai.total || 1}</p>`;
-  } else {
-    const note = `В модель${model ? ` «${escapeHtml(model)}»` : ""} уйдут имена авторов и по два названия книг каждого. Расход попадёт в «Расходы». ИИ только предлагает, решаете вы.`;
     head = `<div class="authors-ai-head">
-      <p class="authors-empty">${note}</p>
-      <button id="btn-authors-ai" class="btn btn-secondary btn-sm" type="button"${canRun ? "" : " disabled"}>${ai.checked ? "Проверить ещё раз" : "Проверить через ИИ"}</button>
+      <div class="authors-ai-text">
+        <span class="authors-ai-title">Проверка через ИИ</span>
+        <span class="authors-ai-desc">Сравниваю имена · ${ai.done || 0} из ${ai.total || 1}</span>
+      </div>
+    </div>`;
+  } else {
+    // Что именно уходит в модель, сказать нужно, остальное — в подсказке кнопки.
+    const note = `Уйдут имена авторов и по два названия книг${model ? ` · ${escapeHtml(model)}` : ""}`;
+    head = `<div class="authors-ai-head">
+      <div class="authors-ai-text">
+        <span class="authors-ai-title">Проверка через ИИ</span>
+        <span class="authors-ai-desc" title="Расход попадёт в «Расходы». ИИ только предлагает, решаете вы.">${note}</span>
+      </div>
+      <button id="btn-authors-ai" class="btn btn-secondary btn-sm" type="button"${canRun ? "" : " disabled"}>${ai.checked ? "Проверить снова" : "Проверить"}</button>
     </div>`;
   }
   let result = "";
@@ -101,9 +110,9 @@ function aiSection(d) {
   } else if (found.length) {
     result = found.map(suggestionRow).join("");
   } else if (ai.checked && !ai.running) {
-    result = '<p class="authors-empty">ИИ не нашёл имён одного человека, которых ещё нет в списке.</p>';
+    result = '<p class="authors-empty">Новых дублей ИИ не нашёл</p>';
   }
-  return `<section class="authors-sec"><h3 class="authors-h">Проверка через ИИ</h3>${head}${result}</section>`;
+  return `<section class="authors-sec authors-ai">${head}${result}</section>`;
 }
 
 function updateManualPreview() {
@@ -130,14 +139,13 @@ function render() {
   const n = d.suggestions.length + ((view.ai && view.ai.suggestions) || []).length;
   const baseSub = n
     ? `Похоже на одного автора: ${n}`
-    : `${d.authors.length} ${pluralRu(d.authors.length, "автор", "автора", "авторов")} на полке`;
-  $("authors-subtitle").textContent = view.wizardStep2 ? `Шаг 2 из 2 · ${baseSub}` : baseSub;
+    : `${d.authors.length} ${pluralRu(d.authors.length, "автор", "автора", "авторов")} на полке`;  $("authors-subtitle").textContent = view.wizardStep2 ? `Шаг 2 из 2 · ${baseSub}` : baseSub;
 
   const parts = [];
   if (n) {
     parts.push(`<section class="authors-sec"><h3 class="authors-h">Похоже на одного автора</h3>${d.suggestions.map(suggestionRow).join("")}</section>`);
   } else {
-    parts.push('<section class="authors-sec"><p class="authors-empty">Похожих имён не найдено. Одинаковые имена в другом порядке («Николай Грошев» и «Грошев Николай») объединяются сами.</p></section>');
+    parts.push('<section class="authors-sec"><p class="authors-empty" title="Одинаковые имена в другом порядке («Николай Грошев» и «Грошев Николай») объединяются сами">Похожих имён не найдено</p></section>');
   }
   parts.push(aiSection(d));
   if (d.authors.length >= 2) {
@@ -145,7 +153,7 @@ function render() {
       <div class="authors-manual">
         <label class="authors-field"><span>Кого</span><select data-authors-src class="input">${optionsHtml(d.authors)}</select></label>
         <button type="button" class="btn-icon authors-swap-btn" data-authors-swap title="Поменять местами" aria-label="Поменять местами">${icon("swap", "sm")}</button>
-        <label class="authors-field"><span>С кем</span><select data-authors-dst class="input">${optionsHtml(d.authors)}</select></label>
+        <label class="authors-field"><span>К кому</span><select data-authors-dst class="input">${optionsHtml(d.authors)}</select></label>
         <button id="btn-authors-manual" class="btn btn-secondary btn-sm" type="button">Объединить</button>
       </div>
       <p class="authors-preview authors-manual-preview" data-authors-manual-preview></p>

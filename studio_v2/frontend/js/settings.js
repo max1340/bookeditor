@@ -776,6 +776,20 @@ export function getEditingProviderDraft(pid) {
   };
 }
 
+// Короткие подписи карточек провайдеров и подсказки к ключу: одна строка, без перечислений.
+const PROVIDER_BLURB = {
+  local: "На вашем компьютере",
+  openrouter: "Один ключ, сотни моделей",
+  google: "Напрямую от Google",
+  custom: "Любой совместимый сервер",
+};
+const KEY_HINT_SHORT = {
+  local: "Для локального сервера ключ не нужен",
+  openrouter: "Ключ с openrouter.ai/keys",
+  google: "Ключ из aistudio.google.com/apikey",
+  custom: "Ключ вашего сервиса",
+};
+
 export function renderProviderSelector() {
   const host = $("provider-selector");
   if (!host) return;
@@ -784,24 +798,25 @@ export function renderProviderSelector() {
   host.innerHTML = defs.map((p) => {
     const d = getEditingProviderDraft(p.id);
     const isAct = p.id === activePid;
-    let badge = "Не настроен";
+    const count = (d.models_cache || []).length;
+    // Статус — только точка; расшифровка в подсказке, чтобы карточка не шумела.
+    let status = "Не настроен";
     let ready = false;
     if (p.is_local) {
-      badge = (d.models_cache || []).length ? `Моделей: ${d.models_cache.length}` : "Локально";
-      ready = (d.models_cache || []).length > 0;
+      status = count ? `Моделей: ${count}` : "Локальный сервер";
+      ready = count > 0;
     } else if (d.api_key) {
-      badge = (d.models_cache || []).length ? `Готов · ${d.models_cache.length}` : "Ключ задан";
+      status = count ? `Готов · моделей: ${count}` : "Ключ задан";
       ready = true;
-    } else if (!p.requires_key && d.base_url) {
-      badge = "OpenAI API";
     }
+    const blurb = PROVIDER_BLURB[p.id] || p.description || "";
     return `
-      <button class="provider-card ${isAct ? "is-active" : ""}" type="button" role="radio" aria-checked="${String(isAct)}" data-provider-id="${escapeHtml(p.id)}">
-        <div class="provider-card-top">
+      <button class="provider-card ${isAct ? "is-active" : ""}" type="button" role="radio" aria-checked="${String(isAct)}" data-provider-id="${escapeHtml(p.id)}" title="${escapeHtml(`${p.label} · ${status}`)}">
+        <span class="provider-card-top">
           <span class="provider-card-title">${escapeHtml(p.label)}</span>
-          <span class="provider-card-badge ${ready ? "is-ready" : ""}">${escapeHtml(badge)}</span>
-        </div>
-        <span class="provider-card-desc" title="${escapeHtml(p.description || "")}">${escapeHtml(p.description || "")}</span>
+          <span class="provider-card-dot ${ready ? "is-ready" : ""}" aria-label="${escapeHtml(status)}"></span>
+        </span>
+        <span class="provider-card-desc">${escapeHtml(blurb)}</span>
       </button>
     `;
   }).join("");
@@ -1070,8 +1085,15 @@ export function renderSettingsModelPrice() {
     trigRate.classList.toggle("hidden", !prTag.text);
   }
   if (!bar) return;
+  // Цена уже видна справа в поле модели — второй раз её не повторяем.
+  const rateShown = Boolean(trigRate && trigRate.textContent);
+  bar.classList.toggle("hidden", rateShown);
+  if (rateShown) {
+    bar.textContent = "";
+    return;
+  }
   if (!mid) {
-    bar.textContent = "Выберите или загрузите модель, чтобы увидеть тариф за 1M токенов.";
+    bar.textContent = "Загрузите список моделей, чтобы увидеть тариф";
     return;
   }
   const pricing = resolveClientPricing(pid, mid);
@@ -1304,7 +1326,7 @@ export function selectSettingsProvider(pid, flushPrev = true) {
     $("set-key").type = state.keyVisible ? "text" : "password";
   }
   if ($("set-key-hint")) {
-    $("set-key-hint").textContent = pdef.key_hint || "Ключ сохраняется отдельно для каждого провайдера.";
+    $("set-key-hint").textContent = KEY_HINT_SHORT[clean] || pdef.key_hint || "Ключ хранится отдельно для каждого провайдера";
   }
   state.settingsModelQuery = "";
   if ($("set-model-search")) $("set-model-search").value = "";
@@ -1331,9 +1353,9 @@ export function selectSettingsProvider(pid, flushPrev = true) {
   if (clean === activePid) {
     renderModalConnStatus(state.connection);
   } else if (d.requires_key && !d.api_key) {
-    renderModalConnStatus({ connected: false, kind: "idle", message: "Вставьте API-ключ и проверьте подключение" });
+    renderModalConnStatus({ connected: false, kind: "idle", message: "Нужен API-ключ" });
   } else {
-    renderModalConnStatus({ connected: false, kind: "idle", message: "Нажмите «Проверить подключение»" });
+    renderModalConnStatus({ connected: false, kind: "idle", message: "Не проверено" });
   }
 }
 
@@ -1423,7 +1445,7 @@ export function renderModalConnStatus(c) {
     txt.textContent = "Не подключено";
     showReason();
   } else if (c.kind === "idle") {
-    txt.textContent = c.message || "Нажмите «Проверить подключение»";
+    txt.textContent = c.message || "Не проверено";
   } else {
     box.classList.add("is-err");
     txt.textContent = "Не подключено";
@@ -1586,8 +1608,8 @@ export function renderBookStatsModal(s) {
       : (u && u.estimated
         ? "оценка"
         : (u && u.cost_source === "api_billing"
-          ? "по факту API"
-          : (u && u.price_source === "api" ? "по тарифу API" : "")));
+          ? "за запуск · по факту API"
+          : (u && u.price_source === "api" ? "за запуск · по тарифу" : "за запуск")));
   const tokVal = hasTokens ? formatTokensCompact(u.total_tokens) : "—";
   const tokSub = hasTokens && Number(u.requests || 0) > 0 ? `${u.requests} запр.` : (s.used_ai ? "0 запр." : "без ИИ");
   const edTotal = Number(s.edits_total || 0);

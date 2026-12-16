@@ -385,7 +385,9 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
   const cost = libraryMenuEntryCost(entry);
   const items = [];
   if (cost) {
-    items.push(`<div class="lib-menu-info" role="presentation" title="${escapeHtml(formatUsageDetailedRu(entry.ai_usage))}">Потрачено · ${escapeHtml(cost)}</div>`);
+    // Сумма из журнала расходов — за всю жизнь книги (все запуски, проверки названия и автора),
+    // поэтому она больше, чем «Статистика обработки», где показан только последний запуск.
+    items.push(`<div class="lib-menu-info" role="presentation" title="Все запуски и проверки этой книги. В «Статистике обработки» — только последний запуск.">Всего на книгу · ${escapeHtml(cost)}</div>`);
   }
   if (entry.backup_exists) {
     items.push('<div class="lib-menu-info" role="presentation">Есть копия исходного файла</div>');

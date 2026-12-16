@@ -1100,11 +1100,11 @@ class FrontendV24ContractTests(unittest.TestCase):
         api = self._read("frontend/js/api.js")
         for marker in (
             'id="set-or-provider-block"',
-            "Провайдер модели (хост)",
+            "Хост модели",
             'id="set-or-provider"',
             'id="set-or-provider-summary"',
             'id="set-or-allow-fallbacks"',
-            "Разрешить запасной провайдер при сбое",
+            "Запасной хост при сбое",
         ):
             self.assertIn(marker, html)
         self.assertIn("fetchOpenRouterEndpoints", api)
@@ -1245,7 +1245,7 @@ class FrontendV24ContractTests(unittest.TestCase):
             'min="0" max="120"',
             'min="0" max="20000"',
             'min="0" max="16"',
-            "Бюджет символов на порцию",
+            "Бюджет символов",
             "облако ~8000",
             "локальные ~3000",
             "потолок 16",
