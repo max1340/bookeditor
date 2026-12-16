@@ -36,6 +36,7 @@ export function mergeUpdateInfo(src) {
   Object.assign(updateUi.info, src);
   if (src.current_version) updateUi.version = src.current_version;
   renderUpdateBadge();
+  renderFloatingUpdateBadge();
   renderSettingsUpdateBlock();
   renderUpdateModal();
   maybeAutoOpenUpdate();
@@ -102,7 +103,7 @@ export function renderUpdateBadge() {
 }
 
 function ensureFloatingUpdateBadge() {
-  let root = $("floating-update-badge");
+  let root = document.getElementById("floating-update-badge");
   if (root) return root;
   if (!document.body) return null;
   root = document.createElement("div");
@@ -125,7 +126,20 @@ function ensureFloatingUpdateBadge() {
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "fub-close";
-  closeBtn.textContent = "×";
+  const svgNS = "http://www.w3.org/2000/svg";
+  const closeSvg = document.createElementNS(svgNS, "svg");
+  closeSvg.setAttribute("viewBox", "0 0 16 16");
+  closeSvg.setAttribute("width", "12");
+  closeSvg.setAttribute("height", "12");
+  closeSvg.setAttribute("fill", "none");
+  closeSvg.setAttribute("stroke", "currentColor");
+  closeSvg.setAttribute("stroke-width", "1.75");
+  closeSvg.setAttribute("stroke-linecap", "round");
+  closeSvg.setAttribute("aria-hidden", "true");
+  const p1 = document.createElementNS(svgNS, "path");
+  p1.setAttribute("d", "M4 4l8 8M12 4l-8 8");
+  closeSvg.appendChild(p1);
+  closeBtn.appendChild(closeSvg);
   closeBtn.title = "Скрыть уведомление";
   closeBtn.setAttribute("aria-label", "Скрыть уведомление об обновлении");
   closeBtn.addEventListener("click", (e) => {
@@ -286,7 +300,7 @@ export function closeUpdateModal(force = false) {
 function notifyReadyWhileAway(tag) {
   const badge = $("btn-update-badge");
   if (badge) badge.classList.add("is-attention");
-  const floating = $("floating-update-badge");
+  const floating = document.getElementById("floating-update-badge");
   if (floating) floating.classList.add("is-attention");
   if (!document.title.startsWith("● ")) document.title = `● ${document.title}`;
   if (readyNotifiedTag === tag) return;
@@ -297,7 +311,7 @@ function notifyReadyWhileAway(tag) {
 function clearReadyAttention() {
   const badge = $("btn-update-badge");
   if (badge) badge.classList.remove("is-attention");
-  const floating = $("floating-update-badge");
+  const floating = document.getElementById("floating-update-badge");
   if (floating) floating.classList.remove("is-attention");
   if (document.title.startsWith("● ")) document.title = document.title.slice(2);
 }
