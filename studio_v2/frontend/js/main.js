@@ -15,6 +15,7 @@ import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, revertMetaFix } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, syncAuthorsButton } from "./authors.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview } from "./metareview.js";
+import { closeBookEdit, initBookEditUi, openBookEdit } from "./bookedit.js";
 
 function debounce(fn, wait) {
   let timer = null;
@@ -395,6 +396,7 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
     '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file">Показать файл</button>',
     '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">Статистика обработки</button>',
     '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">Расходы на книгу</button>',
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="edit-meta"${isProcessing ? ' disabled title="Нельзя изменить данные, пока книга обрабатывается"' : ""}>Изменить данные книги</button>`,
     ...(entryHasMetaFix(entry) && !isProcessing
       ? ['<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="revert-meta">Вернуть исходные название и автора</button>']
       : []),
@@ -488,6 +490,9 @@ async function runLibraryMenuAction(action, entryId) {
   } else if (action === "usage") {
     const entry = (state.library || []).find((x) => x.id === entryId);
     if (entry) openUsageModal(entryId, entry.title || "");
+  } else if (action === "edit-meta") {
+    const entry = (state.library || []).find((x) => x.id === entryId);
+    if (entry) openBookEdit(entry);
   } else if (action === "revert-meta") {
     await revertMetaFix(entryId);
   } else if (action === "folder") {
@@ -804,6 +809,7 @@ export function renderLibraryShelf() {
 
   if (!filtered.length) {
     grid.innerHTML = '<div class="lib-empty-filtered">Книги не найдены. Измените фильтр или поисковый запрос.</div>';
+    syncLibCollapseAll();
     return;
   }
 
@@ -815,6 +821,7 @@ export function renderLibraryShelf() {
       (a, b) => (normalizeDateMs(b.updated_at) || 0) - (normalizeDateMs(a.updated_at) || 0)
     );
     grid.innerHTML = `<div class="${gridClass}">${sorted.map((e) => renderLibraryCardHtml(e, cardOpts)).join("")}</div>`;
+    syncLibCollapseAll();
     if (animate) animateLibraryCards(grid, oldRects, viewKey);
     return;
   }
@@ -872,7 +879,41 @@ export function renderLibraryShelf() {
       </div>
     `;
   }).join("");
+  syncLibCollapseAll();
   if (animate) animateLibraryCards(grid, oldRects, viewKey);
+}
+
+// Тумблер «Свернуть / Развернуть все» над полкой: виден только при группировке по авторам.
+// Если все показанные группы уже свёрнуты — разворачивает их, иначе сворачивает все.
+function syncLibCollapseAll() {
+  const wrap = $("lib-collapse-all");
+  const btn = $("btn-lib-toggle-all");
+  if (!wrap || !btn) return;
+  const groups = Array.from(document.querySelectorAll("#lib-grid .lib-author-group"));
+  const show = groups.length > 0 && state.libGrouping !== "recent";
+  wrap.classList.toggle("hidden", !show);
+  if (!show) return;
+  const allCollapsed = groups.every((g) => g.classList.contains("is-collapsed"));
+  const mode = allCollapsed ? "expand" : "collapse";
+  btn.dataset.mode = mode;
+  const label = allCollapsed ? "Развернуть все группы" : "Свернуть все группы";
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+}
+
+function toggleAllLibraryGroups() {
+  const groups = Array.from(document.querySelectorAll("#lib-grid .lib-author-group"));
+  if (!groups.length) return;
+  const collapse = !groups.every((g) => g.classList.contains("is-collapsed"));
+  for (const g of groups) {
+    const author = g.dataset.libAuthor || "Без автора";
+    if (collapse) state.collapsedLibAuthors.add(author);
+    else state.collapsedLibAuthors.delete(author);
+    g.classList.toggle("is-collapsed", collapse);
+    const head = g.querySelector("[data-lib-toggle-author]");
+    if (head) head.setAttribute("aria-expanded", String(!collapse));
+  }
+  syncLibCollapseAll();
 }
 
 export async function openLibraryBook(entryId, options = {}) {
@@ -1861,6 +1902,9 @@ export function bindEvents() {
       renderLibraryShelf();
     });
   }
+  if ($("btn-lib-toggle-all")) {
+    $("btn-lib-toggle-all").addEventListener("click", toggleAllLibraryGroups);
+  }
   if ($("lib-view-modes")) {
     $("lib-view-modes").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-lib-view]");
@@ -1902,6 +1946,7 @@ export function bindEvents() {
         const groupEl = toggleBtn.closest(".lib-author-group");
         if (groupEl) groupEl.classList.toggle("is-collapsed", collapsedNow);
         toggleBtn.setAttribute("aria-expanded", String(!collapsedNow));
+        syncLibCollapseAll();
         return;
       }
       const actBtn = e.target.closest("[data-lib-action]");
@@ -2108,8 +2153,10 @@ export function bindEvents() {
   });
 
   $("btn-toggle-custom-tasks").addEventListener("click", () => {
+    // Плавное раскрытие (grid-template-rows 0fr → 1fr); inert не пускает табуляцию в свёрнутый блок
     const box = $("sidebar-custom-tasks");
-    const open = box.classList.toggle("hidden") === false;
+    const open = box.classList.toggle("is-open");
+    box.inert = !open;
     $("btn-toggle-custom-tasks").setAttribute("aria-expanded", String(open));
   });
 
@@ -2352,6 +2399,7 @@ export function bindEvents() {
       closeMetaFixModal();
       closeAuthorsModal();
       closeMetaReview();
+      closeBookEdit();
       closePf();
       closeConfirmClear();
       closeLibDeleteModal();
@@ -2363,6 +2411,15 @@ export function bindEvents() {
     toast: (text, kind) => showToast(text, kind),
     onSettings: (s) => {
       if (s && typeof s === "object") state.settings = { ...state.settings, ...s };
+    },
+  });
+  initBookEditUi({
+    toast: (text, kind) => showToast(text, kind),
+    writeToFile: () => Boolean(state.settings && state.settings.metadata_write_to_file),
+    onLibrary: (lib) => {
+      state.library = Array.isArray(lib) ? lib : state.library;
+      state.libForceFlip = true;
+      renderLibraryShelf();
     },
   });
   initAuthorsUi({

@@ -373,8 +373,14 @@ def write_metadata_only(
     last_name: str = "",
     series: str = "",
     series_no: int | None = None,
+    exact: bool = False,
+    author: tuple[str, str, str] | None = None,
 ) -> dict:
     """Безопасно правит метаданные FB2-файла на месте.
+
+    ``exact=True`` — режим ручной правки: значения выставляются ровно как переданы
+    (``author`` — ``(имя, отчество, фамилия)`` или ``None``, пустая серия убирает ``sequence``).
+    Без него действуют мягкие правила автоисправления (``apply_title_info``).
 
     Возвращает ``{"ok", "message", "sha256_before", "sha256_after", "changed"}``; при отказе файл не тронут.
     """
@@ -401,9 +407,14 @@ def write_metadata_only(
         return res
     digest_before = _content_digest(root)
     try:
-        changed = apply_title_info(
-            root, title=title, first_name=first_name, last_name=last_name, series=series, series_no=series_no
-        )
+        if exact:
+            changed = set_title_info(
+                root, title=str(title or ""), author=author, series=series, series_no=series_no
+            )
+        else:
+            changed = apply_title_info(
+                root, title=title, first_name=first_name, last_name=last_name, series=series, series_no=series_no
+            )
     except ValueError as exc:
         res["message"] = str(exc)
         return res

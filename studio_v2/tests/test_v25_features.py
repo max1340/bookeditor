@@ -320,7 +320,7 @@ class FrontendV25ContractTests(unittest.TestCase):
     def test_model_badge_width_and_suffix_contract(self):
         lib_css = self._read("frontend/css/library-settings.css")
         utils_js = self._read("frontend/js/utils.js")
-        self.assertIn("max-width: 260px", self._read("frontend/css/base.css"))
+        self.assertIn("max-width: 200px", self._read("frontend/css/base.css"))
         self.assertIn("const maxLen = 28;", utils_js)
         self.assertIn("suffixMatch", utils_js)
         self.assertIn("${cut}…${suffix}", utils_js)

@@ -1300,7 +1300,10 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn("refreshBtn.classList.toggle(\"is-spin\", loading)", js)
         self.assertIn('class="btn btn-secondary model-refresh-icon-btn or-provider-refresh"', html)
         self.assertIn('aria-label="Обновить список провайдеров"', html)
-        self.assertIn("max-width: 260px", self._read("frontend/css/base.css"))
+        # Индикатор ИИ в шапке компактный: статус вместо имени модели, модель — в подсказке
+        base_css = self._read("frontend/css/base.css")
+        self.assertIn("max-width: 200px", base_css)
+        self.assertIn("--pill-dot", base_css)
         self.assertIn(".qm-search-input:focus-visible", lib_css)
         self.assertIn("outline: none !important", lib_css)
         self.assertIn("box-shadow: none !important", lib_css)

@@ -163,32 +163,18 @@ export function renderFloatingUpdateBadge() {
   const ready = phase === "ready" && Boolean(i.ready_to_install);
   const isError = phase === "error";
   const dismissed = Boolean(floatingBadgeDismissedTag && floatingBadgeDismissedTag === tag && !busy && !ready && !isError);
-  const show = Boolean(!dismissed && ((i.update_available && tag) || busy || ready || isError));
+  // Пока пользователь запустил обновление (загрузка/проверка/установка), состояние показывает
+  // индикатор в шапке — нижний бейдж не дублирует его.
+  const show = Boolean(!busy && !dismissed && ((i.update_available && tag) || ready || isError));
 
   root.classList.toggle("hidden", !show);
-  root.classList.toggle("is-progress", busy);
   root.classList.toggle("is-ready", ready && !busy);
-  root.classList.toggle("is-indeterminate", busy && phase !== "downloading");
   root.dataset.updateState = busy ? "progress" : (isError ? "error" : (ready ? "ready" : "available"));
-  const pct = Math.max(0, Math.min(100, Math.round(Number(i.progress_pct || 0))));
-  root.style.setProperty("--update-pct", `${pct}%`);
   if (!show) return;
 
   let text = "";
   let title = "Открыть окно обновления";
-  if (phase === "downloading") {
-    text = `Загрузка v${tag || ""} · ${pct}%`.trim();
-    title = "Обновление загружается в фоне — нажмите, чтобы открыть подробности";
-  } else if (phase === "preparing") {
-    text = "Проверка обновления…";
-    title = "Проверяем контрольную сумму обновления";
-  } else if (phase === "stopping") {
-    text = "Подготовка к установке…";
-    title = "Останавливаем обработку книги перед установкой";
-  } else if (phase === "installing") {
-    text = "Установка обновления…";
-    title = "Устанавливаем обновление";
-  } else if (isError) {
+  if (isError) {
     text = "Ошибка обновления";
     title = "Не удалось подготовить обновление — нажмите, чтобы открыть подробности";
   } else if (ready) {

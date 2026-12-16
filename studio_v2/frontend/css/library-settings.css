@@ -338,6 +338,15 @@
   background: var(--bg-subtle);
   color: var(--ink);
 }
+.lib-seg-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+/* Тумблер «Свернуть / Развернуть все»: одна кнопка, иконка меняется по режиму */
+#btn-lib-toggle-all[data-mode="collapse"] .lib-ta-expand,
+#btn-lib-toggle-all[data-mode="expand"] .lib-ta-collapse {
+  display: none;
+}
 /* Статусы — вкладки с подчёркиванием; счётчик приглушён, нулевые вкладки скрыты */
 .lib-filters {
   display: flex;
@@ -582,6 +591,10 @@
   flex: 0 1 auto;
   max-width: 100%;
   min-width: 140px;
+}
+/* Колонка автора может быть шире обложки — обложки по центру колонки */
+.lib-grid.is-shelf .lib-cards-grid.is-covers {
+  justify-content: center;
 }
 .lib-grid.is-shelf .lib-author-name {
   min-width: 0;

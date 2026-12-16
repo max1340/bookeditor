@@ -298,16 +298,22 @@
   padding-right: 2px;
   scrollbar-gutter: stable;
 }
+/* «Свой набор»: тихий нейтральный бейдж в палитре приложения */
 .preset-custom-tag {
   font-size: var(--text-2xs);
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-semibold);
   text-transform: none;
   letter-spacing: 0;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: var(--radius-pill);
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  color: var(--warn);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  animation: presetTagIn var(--dur-2) var(--ease-out) both;
+}
+@keyframes presetTagIn {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .preset-list {
   display: flex;
@@ -316,6 +322,7 @@
 }
 /* Сценарий — сегментированный переключатель + одна строка описания под ним */
 .preset-seg {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
@@ -323,7 +330,29 @@
   border-radius: var(--radius-sm);
   background: var(--bg-muted);
 }
+/* Белый «ползунок» скользит под активной кнопкой (позиция — по :has, без JS).
+   У «Свой набор» активной кнопки нет — ползунок гаснет. */
+.preset-seg::before,
+.pr-seg::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px - 4px) / 3);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  transform: translateX(calc(var(--seg-i, 0) * (100% + 2px)));
+  transition: transform var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out);
+  pointer-events: none;
+}
+.preset-seg:has(> :nth-child(2).is-active) { --seg-i: 1; }
+.preset-seg:has(> :nth-child(3).is-active) { --seg-i: 2; }
+.preset-seg:not(:has(> .is-active))::before { opacity: 0; }
 .preset-opt {
+  position: relative;
+  z-index: 1;
   min-width: 0;
   padding: 6px 4px;
   border: 0;
@@ -338,15 +367,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-  transition: background var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+  transition: color var(--dur-2) var(--ease-out);
 }
 .preset-opt:hover {
   color: var(--ink);
 }
 .preset-opt.is-active {
-  background: var(--bg-surface);
   color: var(--ink);
-  box-shadow: var(--shadow-xs);
 }
 .preset-desc {
   margin: 0;
@@ -377,8 +404,30 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.custom-tasks-toggle .chev-icon {
+  transition: transform var(--dur-2) var(--ease-out);
+}
 .custom-tasks-toggle[aria-expanded="true"] .chev-icon {
   transform: rotate(180deg);
+}
+/* Плавное раскрытие «Параметров»: высота 0fr → 1fr (как у групп библиотеки).
+   Отрицательный отступ гасит gap колонки, пока блок свёрнут. */
+.custom-tasks-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: -6px;
+  visibility: hidden;
+  transition: grid-template-rows var(--dur-3) var(--ease-out), margin-top var(--dur-3) var(--ease-out), visibility 0s linear var(--dur-3);
+}
+.custom-tasks-collapse.is-open {
+  grid-template-rows: 1fr;
+  margin-top: 0;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.custom-tasks-clip {
+  min-height: 0;
+  overflow: hidden;
 }
 .custom-tasks-drawer {
   display: flex;
@@ -481,28 +530,38 @@
   color: var(--ink-2);
 }
 .pr-seg {
-  display: inline-flex;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
   padding: 2px;
   border-radius: var(--radius-sm);
   background: var(--bg-muted);
   gap: 2px;
 }
+.pr-seg::before {
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px - 2px) / 2);
+  border-radius: 4px;
+}
+.pr-seg:has(> :nth-child(2).is-active) { --seg-i: 1; }
 .pr-seg-btn {
+  position: relative;
+  z-index: 1;
   border: none;
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
-  padding: 3px var(--sp-2);
+  padding: 3px var(--sp-3);
   border-radius: 4px;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
 .pr-seg-btn.is-active {
-  background: var(--bg-surface);
   color: var(--ink);
-  box-shadow: var(--shadow-xs);
 }
 
 /* Сегментированный режим сохранения с плавным ползунком */

@@ -40,9 +40,6 @@
           <button id="header-ai-pill" class="ai-pill is-idle" type="button" aria-haspopup="dialog" aria-expanded="false" title="Быстрый выбор модели и провайдера">
             <span class="pill-dot" aria-hidden="true"></span>
             <span id="header-ai-text">ИИ не проверен</span>
-            <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 9 12 15 18 9"/>
-            </svg>
           </button>
 
           <div id="model-switcher-popover" class="model-switcher-popover hidden" role="dialog" aria-label="Быстрый выбор модели">
@@ -166,7 +163,9 @@
               <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
 
-            <div id="sidebar-custom-tasks" class="custom-tasks-drawer hidden">
+            <div id="sidebar-custom-tasks" class="custom-tasks-collapse" inert>
+             <div class="custom-tasks-clip">
+              <div class="custom-tasks-drawer">
               <div class="task-group">
                 <div class="section-head label-caps"><span>Базовое</span></div>
                 <div class="task-list">
@@ -270,6 +269,8 @@
                   </div>
                 </div>
               </div>
+              </div>
+             </div>
             </div>
           </div>
         </section>
@@ -399,6 +400,12 @@
                 <button class="filter-chip" type="button" role="tab" data-lib-filter="review">Проверить</button>
               </div>
               <div class="lib-toolbar-right">
+                <div id="lib-collapse-all" class="lib-seg lib-seg-icons hidden" role="group" aria-label="Группы авторов">
+                  <button id="btn-lib-toggle-all" class="lib-seg-btn" type="button" data-mode="collapse" title="Свернуть все группы" aria-label="Свернуть все группы">
+                    <svg class="lib-ta-collapse" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>
+                    <svg class="lib-ta-expand" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+                  </button>
+                </div>
                 <div id="lib-group-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Группировка библиотеки">
                   <button class="lib-seg-btn is-active" type="button" data-lib-group="author" title="По авторам" aria-label="По авторам">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
@@ -1655,6 +1662,27 @@
         <button id="btn-metareview-cancel" class="btn btn-ghost btn-sm" type="button">Отмена</button>
         <button id="btn-metareview-plain" class="btn btn-secondary btn-sm" type="button">Сохранить без изменений</button>
         <button id="btn-metareview-confirm" class="btn btn-primary btn-sm" type="button">Подтвердить и сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: ручная правка данных книги из меню карточки библиотеки -->
+  <div id="modal-bookedit" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bookedit-title">
+    <div class="modal-card modal-bookedit-card">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="bookedit-title">Данные книги</h2>
+          <p id="bookedit-sub" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-bookedit" class="btn-icon" type="button" aria-label="Закрыть без сохранения"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div id="bookedit-body" class="metareview-body"></div>
+      <div id="bookedit-note" class="metareview-note"></div>
+      <div id="bookedit-error" class="metareview-error hidden" role="alert"></div>
+      <div class="metareview-foot">
+        <span class="metareview-foot-gap"></span>
+        <button id="btn-bookedit-cancel" class="btn btn-ghost btn-sm" type="button">Отмена</button>
+        <button id="btn-bookedit-save" class="btn btn-primary btn-sm" type="button">Сохранить</button>
       </div>
     </div>
   </div>

@@ -182,7 +182,8 @@ export function syncParallelBooksUI(value) {
   });
 }
 
-// Рендер статус-чипа ИИ в шапке
+// Рендер индикатора подключения ИИ в шапке: точка + короткий статус.
+// Название модели не показываем — оно в подсказке и в окне выбора модели.
 
 export function renderHeaderAiStatus() {
   const pill = $("header-ai-pill");
@@ -195,7 +196,7 @@ export function renderHeaderAiStatus() {
 
   if (!useAi) {
     pill.classList.add("is-idle");
-    txt.textContent = "Офлайн · без ИИ";
+    txt.textContent = "Без ИИ";
     pill.title = "Выбран сценарий без нейросети. Нажмите, чтобы выбрать модель для сценариев с ИИ";
     return;
   }
@@ -204,44 +205,38 @@ export function renderHeaderAiStatus() {
   const activePid = String((state.settings && state.settings.active_provider) || c.provider_id || "local").toLowerCase();
   const pdef = getProviderDef(activePid);
   const fullModel = c.model || state.settings.model || "";
-  const shortModel = formatShortModelName(fullModel);
   const pref = formatProviderPrefix(activePid);
-  const baseDisplayModel = (pref && fullModel && !shortModel.toLowerCase().startsWith(pref.toLowerCase()))
-    ? `${pref} · ${shortModel}`
-    : shortModel;
   const hostName = activePid === "openrouter"
     ? String((state.settings && state.settings.openrouter_provider_name) || "").trim()
     : "";
-  const displayModel = (hostName && baseDisplayModel && (baseDisplayModel.length + hostName.length <= 30))
-    ? `${baseDisplayModel} · ${hostName}`
-    : baseDisplayModel;
   const hostHint = hostName ? ` · хост: ${hostName}` : "";
   const lat = c.latency_ms != null ? `${c.latency_ms} мс` : "—";
   const pricing = resolveClientPricing(activePid, fullModel);
   const rateHint = formatPriceRateRu(pricing);
+  const modelLine = fullModel ? `${pdef.title}: ${fullModel}${hostHint}` : pdef.title;
 
   if (c.connected && state.running) {
     pill.classList.add("is-busy");
-    txt.textContent = displayModel;
-    pill.title = `${pdef.title}: ${fullModel}${hostHint} · ${rateHint} · Нажмите для выбора модели`;
+    txt.textContent = "ИИ работает";
+    pill.title = `${modelLine} · ${rateHint} · Нажмите для выбора модели`;
   } else if (c.connected) {
     pill.classList.add("is-ok");
-    txt.textContent = displayModel;
-    pill.title = `Подключено (${pdef.title}): ${fullModel}${hostHint} · ${rateHint} · Отклик: ${lat}`;
+    txt.textContent = "ИИ подключён";
+    pill.title = `Подключено (${modelLine}) · ${rateHint} · Отклик: ${lat}. Нажмите для выбора модели`;
   } else if (c.kind === "auth") {
     pill.classList.add("is-err");
-    txt.textContent = pref ? `${pref}: ключ API` : "Ошибка API-ключа";
-    pill.title = `${c.message || "Неверный API-ключ"} — нажмите для смены модели или настройки${hostHint}`;
+    txt.textContent = "Ошибка ключа";
+    pill.title = `${c.message || "Неверный API-ключ"} (${modelLine}) — нажмите для смены модели или настройки`;
   } else if (c.kind === "offline" || c.kind === "connection") {
     pill.classList.add("is-warn");
-    txt.textContent = pref && fullModel ? displayModel : "Не подключено";
-    pill.title = `${c.message || "Сервер ИИ не отвечает"} — нажмите для смены модели${hostHint}`;
+    txt.textContent = "Нет связи";
+    pill.title = `${c.message || "Сервер ИИ не отвечает"} (${modelLine}) — нажмите для смены модели`;
   } else {
     pill.classList.add("is-warn");
-    txt.textContent = fullModel ? displayModel : (pref ? `${pref}: выбрать модель` : "Выбрать модель");
+    txt.textContent = fullModel ? "Не проверено" : "Выбрать модель";
     pill.title = fullModel
-      ? `${pdef.title}: ${fullModel}${hostHint} · ${rateHint}`
-      : "Нажмите, чтобы быстро выбрать провайдера и модель";
+      ? `${modelLine} · ${rateHint}. Нажмите для выбора модели`
+      : `${pref ? `${pref}: ` : ""}нажмите, чтобы быстро выбрать провайдера и модель`;
   }
 }
 

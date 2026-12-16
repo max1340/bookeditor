@@ -533,7 +533,8 @@
 }
 
 /* --- Окно «Данные книги» перед сохранением (этап F, metareview.js) --- */
-.modal-metareview-card {
+.modal-metareview-card,
+.modal-bookedit-card {
   width: min(640px, 92vw);
   max-height: min(720px, 90vh);
   display: flex;

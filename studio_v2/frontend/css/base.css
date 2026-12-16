@@ -64,13 +64,15 @@
 }
 
 .ai-pill {
+  /* Индикатор подключения ИИ: точка + короткий статус; цвет точки задаётся состоянием */
+  --pill-dot: var(--ink-3);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   min-width: 0;
-  max-width: 260px;
+  max-width: 200px;
   height: 32px;
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-3) 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
@@ -87,14 +89,16 @@
   background: var(--bg-surface);
 }
 /* Один компонент для всех состояний пилюли ИИ: отличается только цвет точки (.pill-dot). */
-.ai-pill.is-idle .pill-dot {
-  background: var(--ink-3);
-}
+.ai-pill.is-idle { --pill-dot: var(--ink-3); }
+.ai-pill.is-ok { --pill-dot: var(--ok-dot); }
 .ai-pill.is-busy {
+  --pill-dot: var(--accent);
   background: var(--bg-surface);
   border-color: var(--border-strong);
   color: var(--ink);
 }
+.ai-pill.is-warn { --pill-dot: var(--warn-dot); }
+.ai-pill.is-err { --pill-dot: var(--err-dot); }
 
 .pill-dot {
   width: 7px;
@@ -103,18 +107,14 @@
   background: currentColor;
   flex-shrink: 0;
 }
-.ai-pill.is-ok .pill-dot {
-  background: var(--ok-dot);
+/* В шапке точка получает мягкий ореол того же цвета */
+.ai-pill .pill-dot {
+  background: var(--pill-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pill-dot) 20%, transparent);
+  transition: background var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
 .ai-pill.is-busy .pill-dot {
-  background: var(--accent);
   animation: pulseDot 1.2s ease-in-out infinite;
-}
-.ai-pill.is-warn .pill-dot {
-  background: var(--warn-dot);
-}
-.ai-pill.is-err .pill-dot {
-  background: var(--err-dot);
 }
 
 /* Тумблер ИИ (общий стиль 32px с остальными контролами шапки) */

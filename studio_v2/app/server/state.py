@@ -4110,6 +4110,12 @@ class WebBridge:
             root = etree.fromstring(xml_text.encode("utf-8"), parser)
             if donor_root is not None:
                 fb2_meta.transplant_title_info(root, donor_root)
+            elif kw.pop("exact", False):
+                # Ручная правка: значения выставляются ровно как введены.
+                fb2_meta.set_title_info(
+                    root, title=str(kw.get("title") or ""), author=kw.get("author_parts"),
+                    series=str(kw.get("series") or ""), series_no=kw.get("series_no"),
+                )
             else:
                 fb2_meta.apply_title_info(root, **kw)
             return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True).decode("utf-8")
@@ -4118,7 +4124,8 @@ class WebBridge:
 
     def _sync_fix_to_session(self, entry_id: str, *, title: str, first_name: str, last_name: str,
                              series: str, series_no, overwrite: bool, patch_xml: bool = True,
-                             mark_unsaved: bool = False, donor_root=None) -> dict | None:
+                             mark_unsaved: bool = False, donor_root=None, exact: bool = False,
+                             author_parts: tuple | None = None) -> dict | None:
         """Подмена метаданных в сохранённой сессии и открытой книге; возвращает новую сессию или None.
 
         ``patch_xml=False`` (запись в файл выключена): меняется только показ названия/автора, XML книги
@@ -4127,6 +4134,8 @@ class WebBridge:
         """
         kw = dict(title=title, first_name=first_name, last_name=last_name, series=series,
                   series_no=series_no, overwrite=overwrite)
+        if exact:
+            kw = dict(exact=True, title=title, author_parts=author_parts, series=series, series_no=series_no)
         for it in self._items_by_id.values():
             if it.get("library_id") != entry_id:
                 continue
@@ -4176,7 +4185,9 @@ class WebBridge:
         last = str(prop.get("last_name") or "").strip()
         series = str(prop.get("series") or "").strip()
         series_no = prop.get("series_no") if series else None
-        prev_fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
+        exact = bool(prop.get("exact"))
+        author_parts = prop.get("author_parts") if exact else None
+        prev_fix =entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
         if prev_fix and prev_fix.get("state") == mfix.STATE_APPLIED:
             original = dict(prev_fix.get("original") or {})  # оригинал пишется один раз
         else:
@@ -4207,6 +4218,7 @@ class WebBridge:
                 w = fb2_meta.write_metadata_only(
                     Path(out_s), backup_path=self._meta_backup_path(entry_id), title=title,
                     first_name=first, last_name=last, series=series, series_no=series_no,
+                    exact=exact, author=author_parts,
                 )
                 if w["ok"]:
                     file_written = bool(w["changed"])
@@ -4220,6 +4232,7 @@ class WebBridge:
         sess = self._sync_fix_to_session(
             entry_id, title=title, first_name=first, last_name=last, series=series,
             series_no=series_no, overwrite=False, patch_xml=write_on, mark_unsaved=write_on and not file_written,
+            exact=exact, author_parts=author_parts,
         )
         record = mfix.make_fix_record(
             original=original,
@@ -4342,6 +4355,51 @@ class WebBridge:
                 pass
         self._library.patch_entry(entry_id, fields, session_payload=sess)
         return {"ok": True, "message": note, "library": self._list_library()}
+
+    def edit_library_book_metadata(self, entry_id: str, values: dict | None) -> dict:
+        """Ручная правка названия, автора, серии и номера книги из библиотеки.
+
+        Идёт тем же путём, что и исправление данных (запись ``metadata_fix``, учёт настройки
+        «писать в файл», откат через «Вернуть исходные название и автора»), но значения
+        выставляются ровно как введены.
+        """
+        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is None:
+            return {"ok": False, "code": "not_found", "message": "Книги нет в библиотеке"}
+        cur_author = str(entry.get("author") or "")
+        vals, errors = mfix.sanitize_user_values(values, current_author=cur_author)
+        if vals is None:
+            return {"ok": False, "code": "invalid_values", "errors": errors, "message": "Проверьте поля"}
+        norm = mfix.clean_user_text
+        cur_no = entry.get("series_no")
+        author_changed = bool(vals["author"]) and vals["author"] != norm(cur_author)[0]
+        unchanged = (
+            vals["title"] == norm(entry.get("title"))[0]
+            and not author_changed
+            and vals["series"] == norm(entry.get("series"))[0]
+            and str(vals["series_no"] or "") == str(cur_no or "")
+        )
+        if unchanged:
+            return {"ok": True, "changed": False, "message": "Данные не изменились",
+                    "library": self._list_library()}
+        first = last = ""
+        author_parts = None
+        if author_changed:
+            fn, mn, ln = mfix.split_author(vals["author"])
+            first = f"{fn} {mn}".strip() if mn else fn
+            last = ln
+            author_parts = (fn, mn, ln)
+        prop = {
+            "title": vals["title"], "first_name": first, "last_name": last, "series": vals["series"],
+            "series_no": vals["series_no"], "method": "user", "confidence": 1.0,
+            "exact": True, "author_parts": author_parts,
+        }
+        res = self._apply_one_metadata_fix(entry_id, prop)
+        if not res.get("ok"):
+            return {"ok": False, "code": "failed", "message": str(res.get("message") or "Не удалось сохранить")}
+        lib_entries = self._list_library()
+        return {**res, "changed": True, "library": lib_entries,
+                "author_suggestions": self._count_author_suggestions(lib_entries)}
 
     def open_library_root(self) -> dict:
         root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())

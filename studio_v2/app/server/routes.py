@@ -374,6 +374,12 @@ def _meta_fix_revert(service, p, body, q):
     return service.revert_metadata_fix(p["entry_id"])
 
 
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/metadata/edit")
+def _meta_edit(service, p, body, q):
+    values = _body_dict(body).get("values")
+    return service.edit_library_book_metadata(p["entry_id"], values if isinstance(values, dict) else {})
+
+
 @route("POST", r"/api/library/pick-dir")
 def _lib_pick_dir(service, p, body, q):
     return service.pick_library_dir()

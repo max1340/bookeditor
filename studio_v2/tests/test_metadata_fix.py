@@ -211,6 +211,35 @@ class Fb2MetaWriterTests(unittest.TestCase):
         self.assertIsNone(root.find(".//f:title-info/f:sequence", ns))
 
 
+class ManualEditWriterTests(unittest.TestCase):
+    NS = {"f": "http://www.gribuser.ru/xml/fictionbook/2.0"}
+
+    def test_exact_mode_replaces_author_and_removes_series(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.fb2"
+            data = FB2_TEMPLATE.format(title="T", author=AUTHOR_FULL).replace(
+                "<lang>ru</lang>", '<lang>ru</lang><sequence name="Старая" number="4"/>').encode("utf-8")
+            book.write_bytes(data)
+            res = fb2_meta.write_metadata_only(
+                book, backup_path=Path(td) / "bak" / "b.fb2", title="Новое", series="", series_no=None,
+                exact=True, author=("Пётр", "", "Сидоров"),
+            )
+            self.assertTrue(res["ok"] and res["changed"], res)
+            root = etree.fromstring(book.read_bytes())
+            self.assertEqual(xsd._schema_errors(root), [])
+            self.assertEqual(root.findtext(".//f:title-info/f:author/f:last-name", namespaces=self.NS), "Сидоров")
+            self.assertEqual(root.findtext(".//f:book-title", namespaces=self.NS), "Новое")
+            self.assertIsNone(root.find(".//f:title-info/f:sequence", self.NS))
+
+    def test_default_mode_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.fb2"
+            _write_fb2(book, author=AUTHOR_FULL)
+            res = fb2_meta.write_metadata_only(
+                book, backup_path=Path(td) / "bak" / "b.fb2", first_name="Пётр", last_name="Сидоров")
+            self.assertFalse(res["changed"])
+
+
 class LibraryStorageTests(unittest.TestCase):
     def test_upsert_preserves_fix_and_patch_entry(self):
         with tempfile.TemporaryDirectory() as td:
@@ -319,6 +348,84 @@ class BridgeMetadataFixTests(unittest.TestCase):
             self.assertEqual(e["title"], "Второе")
 
 
+class BridgeManualEditTests(unittest.TestCase):
+    """Ручная правка данных книги из меню карточки (edit_library_book_metadata)."""
+
+    _bridge = BridgeMetadataFixTests._bridge
+
+    NS = {"f": "http://www.gribuser.ru/xml/fictionbook/2.0"}
+    VALUES = {"title": "Зона дремлет", "author": "Пётр Сидоров", "series": "Зона", "series_no": 3}
+
+    def test_library_only_then_revert(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge, store, out, original = self._bridge(Path(td), False)
+            res = bridge.edit_library_book_metadata("lib_z", dict(self.VALUES))
+            self.assertTrue(res["ok"] and res["changed"], res)
+            e = store.get_entry("lib_z")
+            self.assertEqual((e["title"], e["author"], e["series"], e["series_no"]),
+                             ("Зона дремлет", "Пётр Сидоров", "Зона", 3))
+            self.assertEqual(e["metadata_fix"]["method"], "user")
+            self.assertFalse(e["metadata_fix"]["file_written"])
+            self.assertEqual(out.read_bytes(), original)
+            self.assertTrue(any(x["id"] == "lib_z" for x in res["library"]))
+            rev = bridge.revert_metadata_fix("lib_z")
+            self.assertTrue(rev["ok"])
+            e = store.get_entry("lib_z")
+            self.assertEqual((e["title"], e["author"]), ("9_Zona_dremlet-spcs_me", ""))
+
+    def test_file_write_exact_and_byte_exact_revert(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge, store, out, original = self._bridge(Path(td), True)
+            res = bridge.edit_library_book_metadata("lib_z", dict(self.VALUES))
+            self.assertTrue(res["ok"] and res["file_written"], res)
+            root = etree.fromstring(out.read_bytes())
+            self.assertEqual(xsd._schema_errors(root), [])
+            self.assertEqual(root.findtext(".//f:title-info/f:author/f:first-name", namespaces=self.NS), "Пётр")
+            self.assertEqual(root.findtext(".//f:title-info/f:author/f:last-name", namespaces=self.NS), "Сидоров")
+            seq = root.find(".//f:title-info/f:sequence", self.NS)
+            self.assertEqual((seq.get("name"), seq.get("number")), ("Зона", "3"))
+            # второй раз: убрать серию — из файла она пропадает, оригинал остаётся первым
+            res2 = bridge.edit_library_book_metadata("lib_z", {**self.VALUES, "series": "", "series_no": None})
+            self.assertTrue(res2["ok"], res2)
+            root = etree.fromstring(out.read_bytes())
+            self.assertIsNone(root.find(".//f:title-info/f:sequence", self.NS))
+            self.assertEqual(store.get_entry("lib_z")["metadata_fix"]["original"]["title"], "9_Zona_dremlet-spcs_me")
+            rev = bridge.revert_metadata_fix("lib_z")
+            self.assertTrue(rev["ok"])
+            self.assertEqual(out.read_bytes(), original)
+
+    def test_invalid_values_rejected_without_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge, store, out, original = self._bridge(Path(td), True)
+            res = bridge.edit_library_book_metadata("lib_z", {"title": "", "author": "Один", "series": "", "series_no": 5})
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["code"], "invalid_values")
+            self.assertIn("title", res["errors"])
+            self.assertIn("author", res["errors"])
+            self.assertIn("series_no", res["errors"])
+            self.assertNotIn("metadata_fix", store.get_entry("lib_z"))
+            self.assertEqual(out.read_bytes(), original)
+
+    def test_unchanged_values_and_missing_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge, store, out, original = self._bridge(Path(td), True)
+            same = {"title": "9_Zona_dremlet-spcs_me", "author": "", "series": "", "series_no": None}
+            res = bridge.edit_library_book_metadata("lib_z", same)
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["changed"])
+            self.assertNotIn("metadata_fix", store.get_entry("lib_z"))
+            self.assertEqual(bridge.edit_library_book_metadata("nope", dict(self.VALUES))["code"], "not_found")
+
+    def test_only_title_keeps_author_in_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge, store, out, original = self._bridge(Path(td), True)
+            res = bridge.edit_library_book_metadata("lib_z", {"title": "Только название", "author": "", "series": "", "series_no": None})
+            self.assertTrue(res["ok"] and res["changed"], res)
+            root = etree.fromstring(out.read_bytes())
+            self.assertEqual(root.findtext(".//f:book-title", namespaces=self.NS), "Только название")
+            self.assertEqual(root.findtext(".//f:title-info/f:author/f:last-name", namespaces=self.NS), "Unknown")
+
+
 class FrontendContractTests(unittest.TestCase):
     FRONT = STUDIO_DIR / "frontend"
 
@@ -342,6 +449,19 @@ class FrontendContractTests(unittest.TestCase):
             self.assertIn(token, main)
         settings = self._read("js/settings.js")
         self.assertIn("metadata_write_to_file", settings)
+
+    def test_book_edit_modal_wired(self):
+        api = self._read("js/api.js")
+        self.assertIn("edit_library_book_metadata", api)
+        routes = (STUDIO_DIR / "app" / "server" / "routes.py").read_text(encoding="utf-8")
+        self.assertIn("/metadata/edit", routes)
+        html = self._read("index.html")
+        for el in ("modal-bookedit", "bookedit-body", "btn-bookedit-save", "btn-bookedit-cancel", "btn-close-bookedit"):
+            self.assertIn(f'id="{el}"', html)
+        main = self._read("js/main.js")
+        for token in ("initBookEditUi", "openBookEdit", "closeBookEdit", 'data-menu-action="edit-meta"'):
+            self.assertIn(token, main)
+        self.assertTrue((self.FRONT / "js" / "bookedit.js").is_file())
 
     def test_setting_is_sanitized(self):
         from app.core import config
