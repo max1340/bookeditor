@@ -243,11 +243,13 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         token = bridge.get_metadata_proposal(item_id)["token"]
         bridge._running = True
         bridge._run_item_ids = {item_id}
+        item["status"] = "running"
         try:
             self.assertEqual(bridge.get_metadata_proposal(item_id)["code"], "processing")
             self.assertEqual(bridge.confirm_metadata_and_save(item_id, token, self._vals(), "sidecar")["code"],
                              "processing")
         finally:
+            item["status"] = "done"
             bridge._running = False
             bridge._run_item_ids = set()
 

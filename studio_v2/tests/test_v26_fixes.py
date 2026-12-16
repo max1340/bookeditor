@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -376,6 +377,107 @@ class TestQueueAndParallelV26(unittest.TestCase):
             selected = [it["id"] for it in svc._select_pending_items({})]
             self.assertEqual(selected, [id2, id1, id3])
 
+    def test_start_processing_parallel_3_books_with_item_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            files = []
+            for idx in range(4):
+                fp = td_path / f"book_{idx}.fb2"
+                fp.write_text(_wrap_fb2(), encoding="utf-8")
+                files.append(str(fp))
+            svc = self._make_bridge(td)
+            res = svc.add_paths(files)
+            ids = res["added_ids"]
+            self.assertEqual(len(ids), 4)
+
+            barrier = threading.Barrier(3, timeout=5.0)
+            lock = threading.Lock()
+            active = 0
+            max_active = 0
+            order: list[str] = []
+
+            def fake_process_file(self_eng, path, **kwargs):
+                nonlocal active, max_active
+                name = Path(path).name
+                with lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                    order.append(name)
+                if name in ("book_0.fb2", "book_1.fb2", "book_2.fb2"):
+                    barrier.wait()
+                with lock:
+                    active -= 1
+                out_p = Path(path).with_name(Path(path).stem + "_fixed.fb2")
+                out_p.write_text(_wrap_fb2(), encoding="utf-8")
+                return {
+                    "status": "done",
+                    "fixed_path": str(out_p),
+                    "used_ai": False,
+                    "result_xml": _wrap_fb2(),
+                    "original_xml": _wrap_fb2(),
+                }
+
+            with mock.patch.object(srv_state.bc.FB2RepairEngineV2, "process_file", new=fake_process_file):
+                start_res = svc.start_processing(
+                    {
+                        "use_ai": False,
+                        "save_mode": "sidecar",
+                        "max_parallel_books": 3,
+                        "item_ids": ids,
+                    }
+                )
+                self.assertTrue(start_res["ok"], start_res)
+                import time as _t
+                deadline = _t.monotonic() + 10.0
+                while svc._running and _t.monotonic() < deadline:
+                    _t.sleep(0.02)
+
+            self.assertEqual(max_active, 3)
+            self.assertEqual(len(order), 4)
+            for iid in ids:
+                self.assertEqual(svc._items_by_id[iid]["status"], "done")
+
+    def test_done_book_unlocked_while_other_book_running(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            f_done = td_path / "done_book.fb2"
+            f_run = td_path / "run_book.fb2"
+            xml_done = _wrap_fb2(body_inner="<section><p>Исходный текст.</p></section>")
+            f_done.write_text(xml_done, encoding="utf-8")
+            f_run.write_text(_wrap_fb2(), encoding="utf-8")
+
+            svc = self._make_bridge(td)
+            ids = svc.add_paths([str(f_done), str(f_run)])["added_ids"]
+            done_id, run_id = ids[0], ids[1]
+
+            done_it = svc._items_by_id[done_id]
+            done_it["status"] = "done"
+            done_it["save_target"] = str(td_path / "done_book_fixed.fb2")
+            done_it["current_full_xml"] = xml_done
+            done_it["editor_xml"] = xml_done
+            done_it["edits"] = [
+                {
+                    "id": "e1",
+                    "kind": "proofread",
+                    "decision": "pending",
+                    "p_idx": 0,
+                    "before": "Исходный текст.",
+                    "after": "Исправленный текст.",
+                    "revertible": True,
+                }
+            ]
+
+            svc._running = True
+            svc._run_item_ids = {run_id}
+            svc._active_run_ids = {run_id}
+            svc._items_by_id[run_id]["status"] = "running"
+
+            self.assertIsNone(svc._processing_block(done_id, "blocked"))
+            dec_res = svc.set_edit_decision(done_id, "e1", "accepted")
+            self.assertTrue(dec_res.get("ok"), dec_res)
+            save_res = svc.save_item_edits(done_id, None, "sidecar")
+            self.assertTrue(save_res.get("ok"), save_res)
+
 
 class TestUiIntegrationV26(unittest.TestCase):
     def test_frontend_contains_v26_elements_and_calls(self):
@@ -391,6 +493,12 @@ class TestUiIntegrationV26(unittest.TestCase):
         self.assertIn("grid-template-columns: repeat(auto-fill, 128px);", css_txt)
         self.assertIn("flex-wrap: nowrap;", css_txt)
         self.assertIn("enqueue_items", js_txt)
+        self.assertIn(".q-check", css_txt)
+        self.assertIn("q-check", js_txt)
+        self.assertIn("isActiveBookProcessing", js_txt)
+        self.assertIn("expandedChapters", js_txt)
+        self.assertIn("workspaceForceReview", js_txt)
+        self.assertIn("item_ids", js_txt)
 
 
 if __name__ == "__main__":

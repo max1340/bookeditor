@@ -8,7 +8,7 @@ import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
-import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
+import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
 import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
@@ -931,14 +931,35 @@ export function syncActiveBookHeader() {
     const saveNowBtnRunning = $("btn-save-now");
     if (saveNowBtnRunning) saveNowBtnRunning.classList.add("hidden");
     const activeQRunning = state.queue.find((x) => x.id === state.activeId);
-    const isViewingRunning = Boolean(activeQRunning && (activeQRunning.status === "processing" || (state.activeId === state.runItemId && activeQRunning.status !== "pending")));
+    const isViewingRunning = isActiveBookProcessing();
     $("telemetry-strip").classList.remove("hidden");
     $("tel-progress-wrap").classList.toggle("hidden", !isViewingRunning);
-    if (!isViewingRunning && activeQRunning && activeQRunning.status === "pending") {
+    if ($("live-batch-strip")) $("live-batch-strip").classList.toggle("hidden", !isViewingRunning);
+    if (isViewingRunning) {
+      return;
+    }
+    if (activeQRunning && activeQRunning.status === "pending") {
       $("tel-dot").className = "tel-dot";
       $("tel-title").textContent = `${activeQRunning.book_title || activeQRunning.name} · В очереди`;
+      $("tel-pct").textContent = "0%";
+      const sb = $("btn-save-book");
+      if (sb) sb.disabled = true;
+      return;
     }
-    return;
+    if (activeQRunning) {
+      const bookTitle = activeQRunning.book_title || activeQRunning.name || "Книга";
+      if (activeQRunning.status === "done") {
+        $("tel-dot").className = "tel-dot is-done";
+        $("tel-title").textContent = `${bookTitle} · Готово`;
+        $("tel-pct").textContent = "100%";
+      } else if (activeQRunning.status === "error") {
+        $("tel-dot").className = "tel-dot is-error";
+        $("tel-title").textContent = `${bookTitle} · Ошибка`;
+      } else {
+        $("tel-dot").className = "tel-dot is-stopped";
+        $("tel-title").textContent = `${bookTitle} · На паузе`;
+      }
+    }
   }
 
   const activeQ = state.queue.find((x) => x.id === state.activeId);
@@ -969,7 +990,7 @@ export function syncActiveBookHeader() {
   }
   // У кнопки сохранения постоянное место в панели: состав панели не «прыгает».
   saveBtn.classList.remove("hidden");
-  saveBtn.disabled = !canSave || !activeQ || state.running;
+  saveBtn.disabled = !canSave || !activeQ || isActiveBookProcessing();
   saveBtn.setAttribute("aria-disabled", String(saveBtn.disabled));
   saveBtn.classList.toggle("btn-primary", canSave && (unsaved || !pv));
   saveBtn.classList.toggle("btn-secondary", !unsaved && Boolean(pv));
@@ -982,9 +1003,9 @@ export function syncActiveBookHeader() {
     : (unsaved ? "Есть правки, которых ещё нет в файле" : "Все правки записаны в файл");
   const saveNowBtn = $("btn-save-now");
   if (saveNowBtn) {
-    const showSaveNow = Boolean(activeQ && pv && pendingCount > 0 && decidedCount > 0 && !state.running);
+    const showSaveNow = Boolean(activeQ && pv && pendingCount > 0 && decidedCount > 0 && !isActiveBookProcessing());
     saveNowBtn.classList.toggle("hidden", !showSaveNow);
-    saveNowBtn.disabled = !canSave || !activeQ || state.running;
+    saveNowBtn.disabled = !canSave || !activeQ || isActiveBookProcessing();
     saveNowBtn.setAttribute("aria-disabled", String(saveNowBtn.disabled));
     saveNowBtn.title = showSaveNow
       ? "Записать уже принятые правки в итоговый файл, не дожидаясь разбора оставшихся спорных мест"
@@ -1722,7 +1743,7 @@ export function bindEvents() {
       } else if (action === "open") {
         await openLibraryBook(entryId);
       } else if (action === "resume") {
-        if (state.running) {
+        if (isActiveBookProcessing()) {
           showToast("Сейчас уже идёт обработка — вернитесь к ней в шапке", "info");
           return;
         }
@@ -2469,7 +2490,7 @@ export function bindEvents() {
   document.querySelectorAll("#book-scope-modes .seg-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const sc = btn.dataset.bookScope;
-      if (sc === "all" && state.activePreview && state.activePreview.compare_is_light && !state.running && api() && state.activeId) {
+      if (sc === "all" && state.activePreview && state.activePreview.compare_is_light && !isActiveBookProcessing() && api() && state.activeId) {
         const full = await api().select_item(state.activeId);
         if (full && full.ok) {
           applyPreviewPayload(full);
@@ -2486,7 +2507,7 @@ export function bindEvents() {
     containerEl.addEventListener("click", async (e) => {
       const gap = e.target.closest(".cmp-gap");
       if (gap) {
-        if (state.running) {
+        if (isActiveBookProcessing()) {
           showToast("Полный текст книги откроется сразу после окончания этапа", "info");
           return;
         }
@@ -2522,7 +2543,7 @@ export function bindEvents() {
     });
     containerEl.addEventListener("focusout", async (e) => {
       const target = e.target.closest("[data-p-idx]");
-      if (!target || state.running || !api() || !state.activeId) return;
+      if (!target || isActiveBookProcessing() || !api() || !state.activeId) return;
       const pIdx = Number(target.dataset.pIdx);
       const orig = target.dataset.origEditText ?? "";
       const nextTxt = (target.innerText || "").replace(/\s+/g, " ").trim();

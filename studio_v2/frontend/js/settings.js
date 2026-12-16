@@ -1861,8 +1861,12 @@ export async function saveSettingsFromModal() {
 
 export function currentRunOptions() {
   const checkpointAction = state.checkpointAction || "resume";
+  const checkedIds = (state.queue || [])
+    .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "processing")
+    .map((x) => x.id);
   return {
-    item_id: state.activeId || "",
+    item_id: checkedIds.length === 1 ? checkedIds[0] : "",
+    item_ids: checkedIds,
     checkpoint_action: checkpointAction,
     use_ai: Boolean(state.settings.use_ai),
     fix_encoding: $("chk-encoding").checked,
@@ -1885,8 +1889,34 @@ export function currentRunOptions() {
 }
 
 export async function handleRunClick() {
-  if (!api() || state.running) return;
+  if (!api()) return;
+  if (state.running) {
+    const toEnqueue = (state.queue || [])
+      .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "processing" && !x.in_current_run)
+      .map((x) => x.id);
+    if (!toEnqueue.length || !api().enqueue_items) return;
+    const res = await api().enqueue_items(toEnqueue);
+    if (res && res.ok) {
+      const enqSet = new Set(Array.isArray(res.enqueued) ? res.enqueued : toEnqueue);
+      for (const q of state.queue || []) {
+        if (q && enqSet.has(q.id)) q.in_current_run = true;
+      }
+      showToast(`Добавлено в очередь: ${enqSet.size}`, "ok");
+      const btn = $("btn-run");
+      if (btn) {
+        btn.disabled = true;
+        btn.setAttribute("aria-disabled", "true");
+      }
+    } else if (res && res.message) {
+      showToast(res.message, "warn");
+    }
+    return;
+  }
   const opts = currentRunOptions();
+  if (state.queue.length > 0 && (!opts.item_ids || !opts.item_ids.length)) {
+    showToast("Отметьте хотя бы одну книгу для обработки", "warn");
+    return;
+  }
   const pf = await api().preflight_check(opts);
   if (!pf.ok && pf.reason === "empty") {
     showToast(pf.message, "warn");

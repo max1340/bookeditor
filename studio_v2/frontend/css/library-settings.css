@@ -45,6 +45,26 @@
   min-width: 24px;
 }
 
+.q-card {
+  grid-template-columns: 16px 30px minmax(0, 1fr);
+  column-gap: 8px;
+}
+.q-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.q-check:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.q-ckpt-block {
+  grid-column: 1 / -1;
+}
+
 /* ===== Библиотека книг (Вариант C) ===== */
 .btn-library-nav {
   display: inline-flex;

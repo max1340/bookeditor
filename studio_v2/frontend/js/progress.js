@@ -1307,8 +1307,16 @@ export function syncRunControls() {
   const hasQueue = state.queue.length > 0;
   const runBtn = $("btn-run");
   if (runBtn) {
-    runBtn.disabled = state.running || !hasQueue;
+    const toEnqueueCount = state.running
+      ? state.queue.filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "processing" && !x.in_current_run).length
+      : 0;
+    runBtn.disabled = state.running ? (toEnqueueCount === 0) : !hasQueue;
     runBtn.setAttribute("aria-disabled", String(runBtn.disabled));
+    if (state.running && $("btn-run-label")) {
+      $("btn-run-label").textContent = toEnqueueCount > 0
+        ? `В очередь (${toEnqueueCount})`
+        : (state.lastPct > 0 ? `Обработка · ${state.lastPct}%` : "Идёт обработка…");
+    }
   }
   const importBar = $("sidebar-import");
   if (importBar) importBar.classList.toggle("hidden", !hasQueue);
@@ -1340,7 +1348,11 @@ export function setRunningUI(isRunning) {
   $("btn-run").classList.toggle("is-busy", isRunning);
   $("btn-stop").disabled = !isRunning;
   if ($("proc-top-eta")) $("proc-top-eta").classList.toggle("hidden", !isRunning);
-  if ($("live-batch-strip")) $("live-batch-strip").classList.toggle("hidden", !isRunning);
+  if ($("live-batch-strip")) {
+    const activeQ = state.queue.find((x) => x.id === state.activeId);
+    const viewingProc = Boolean(isRunning && activeQ && activeQ.status === "processing");
+    $("live-batch-strip").classList.toggle("hidden", !viewingProc);
+  }
   $("btn-run-icon").innerHTML = isRunning ? SVG_SPINNER : SVG_PLAY;
   if (isRunning) {
     $("btn-run-label").textContent = "Идёт обработка…";
@@ -1708,7 +1720,9 @@ export async function pollEvents() {
         $("proc-human-phrase").textContent = `${phrase} · ${formatPctDisplay(t.displayPctExact, state.lastPct || 0)}`;
         $("proc-human-phrase").dataset.phrase = phrase;
         const cur = state.queue.find((x) => x.id === ev.item_id);
-        $("tel-title").textContent = `${cur ? (cur.book_title || cur.name) + " · " : ""}${phrase}`;
+        if (!ev.item_id || state.activeId === ev.item_id) {
+          $("tel-title").textContent = `${cur ? (cur.book_title || cur.name) + " · " : ""}${phrase}`;
+        }
         scheduleProcTelemetryRender();
       }
     } else if (ev.type === "batch") {
@@ -1765,8 +1779,10 @@ export async function pollEvents() {
       }
       const phrase = $("proc-human-phrase").dataset.phrase || ev.stage_label || "Обработка текста";
       $("proc-human-phrase").textContent = `${phrase} · ${formatPctDisplay(t.displayPctExact, state.lastPct || 0)}`;
-      $("tel-title").textContent = `${cur ? (cur.book_title || cur.name) + " · " : ""}${phrase}`;
-      $("live-batch-text").textContent = `${ev.stage_label}: ${ev.batch_idx} из ${ev.batch_total}${ev.detail ? ` — ${ev.detail}` : ""}`;
+      if (!ev.item_id || state.activeId === ev.item_id) {
+        $("tel-title").textContent = `${cur ? (cur.book_title || cur.name) + " · " : ""}${phrase}`;
+        $("live-batch-text").textContent = `${ev.stage_label}: ${ev.batch_idx} из ${ev.batch_total}${ev.detail ? ` — ${ev.detail}` : ""}`;
+      }
       scheduleProcTelemetryRender();
     } else if (ev.type === "batch_done") {
       if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) continue;
@@ -1816,7 +1832,9 @@ export async function pollEvents() {
           t.displayPctExact = subPct;
           const barW = `${Math.min(100, t.displayPctExact).toFixed(1)}%`;
           $("proc-progress-bar").style.width = barW;
-          $("tel-progress-bar").style.width = barW;
+          if (!ev.item_id || state.activeId === ev.item_id) {
+            $("tel-progress-bar").style.width = barW;
+          }
           const roundPct = Math.round(t.displayPctExact);
           if (roundPct > state.lastPct) {
             state.lastPct = roundPct;
@@ -1827,7 +1845,9 @@ export async function pollEvents() {
           const phrase = $("proc-human-phrase").dataset.phrase || "Обработка";
           const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct);
           $("proc-human-phrase").textContent = `${phrase} · ${pctStr}`;
-          $("tel-pct").textContent = pctStr;
+          if (!ev.item_id || state.activeId === ev.item_id) {
+            $("tel-pct").textContent = pctStr;
+          }
         }
       }
       scheduleProcTelemetryRender();
@@ -1879,8 +1899,10 @@ export async function pollEvents() {
       }
       const barW = `${Math.min(100, t.displayPctExact).toFixed(1)}%`;
       const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct);
-      $("tel-progress-bar").style.width = barW;
-      $("tel-pct").textContent = pctStr;
+      if (!ev.item_id || state.activeId === ev.item_id) {
+        $("tel-progress-bar").style.width = barW;
+        $("tel-pct").textContent = pctStr;
+      }
       $("proc-progress-bar").style.width = barW;
       const nowMs = Date.now();
       if (ev.elapsed_sec != null && Number.isFinite(Number(ev.elapsed_sec))) {

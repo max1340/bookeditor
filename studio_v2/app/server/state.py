@@ -435,6 +435,25 @@ class WebBridge:
     def _select_pending_items(self, opts: dict | None = None) -> list[dict]:
         """Книги, которые пойдут в обработку при запуске (общая логика для start и сметы)."""
         options = opts or {}
+        raw_ids = options.get("item_ids")
+        if isinstance(raw_ids, list):
+            wanted: list[str] = []
+            seen: set[str] = set()
+            for raw_id in raw_ids:
+                sid = str(raw_id or "").strip()
+                if sid and sid not in seen and sid in self._items_by_id:
+                    seen.add(sid)
+                    wanted.append(sid)
+            if not wanted:
+                return []
+            wanted_set = set(wanted)
+            selected = [it for it in self._queue if str(it.get("id") or "") in wanted_set]
+            if len(selected) < len(wanted):
+                in_q = {str(it.get("id") or "") for it in selected}
+                for sid in wanted:
+                    if sid not in in_q and sid in self._items_by_id:
+                        selected.append(self._items_by_id[sid])
+            return selected
         target_id = str(options.get("item_id") or "").strip()
         run_all = bool(options.get("run_all", False))
         if target_id and target_id in self._items_by_id:
@@ -585,6 +604,9 @@ class WebBridge:
             return bool(self._running and item_id and item_id in self._run_item_ids)
 
     def _processing_block(self, item_id: str, message: str) -> dict | None:
+        it = self._items_by_id.get(item_id)
+        if it is not None and it.get("status") in ("done", "error", "stopped"):
+            return None
         if self._is_item_in_current_run(item_id):
             return {"ok": False, "message": message}
         return None
@@ -5517,6 +5539,8 @@ class WebBridge:
                 enabled_stages.add("proofread")
 
         pending = self._select_pending_items(opts)
+        if not pending:
+            return {"ok": False, "message": "Не выбрано ни одной книги для обработки"}
         total = len(pending)
         with self._queue_lock:
             self._run_queue_ids = [str(it.get("id") or "") for it in pending if it.get("id")]
@@ -6068,6 +6092,8 @@ class WebBridge:
                             _log.warning("Не удалось подготовить предложение метаданных")
 
                     self._invalidate_checkpoint_cache(item)
+                    with self._update_lock:
+                        self._run_item_ids.discard(item["id"])
                     with self._queue_lock:
                         self._active_run_ids.discard(item["id"])
                         if self._run_item_id == item["id"]:
@@ -6088,6 +6114,8 @@ class WebBridge:
                 except Exception as exc:
                     _log.warning("Внутренняя ошибка воркера книги: %s", diag.mask_secrets(str(exc)))
                 finally:
+                    with self._update_lock:
+                        self._run_item_ids.discard(item["id"])
                     with self._queue_lock:
                         self._active_run_ids.discard(item["id"])
                         if self._run_item_id == item["id"]:
