@@ -1222,7 +1222,7 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn('mainLabel = "Продолжить"', main_js)
         self.assertIn('mainAction = "resume"', main_js)
         self.assertNotIn('secondaryAction = "open"', main_js)  # «Правки» — в меню «⋯»
-        self.assertIn("Нельзя убрать книгу с полки, пока она обрабатывается", main_js)
+        self.assertIn("Нельзя удалить книгу, пока она обрабатывается", main_js)
         self.assertIn("is_processing", main_js)
         self.assertIn("is-processing", main_js)
         self.assertIn("disabled", main_js)

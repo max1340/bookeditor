@@ -398,7 +398,17 @@ def _lib_open_file(service, p, body, q):
 
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/remove")
 def _lib_remove(service, p, body, q):
-    return service.remove_library_entry(p["entry_id"])
+    b = _body_dict(body)
+    return service.remove_library_entry(
+        p["entry_id"],
+        delete_files=bool(b.get("delete_files", False)),
+    )
+
+
+@route("POST", r"/api/library/clear")
+def _lib_clear(service, p, body, q):
+    b = _body_dict(body)
+    return service.clear_library(delete_files=bool(b.get("delete_files", False)))
 
 
 @route("POST", r"/api/library/authors/overview")

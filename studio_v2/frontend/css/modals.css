@@ -668,3 +668,93 @@
     padding-top: 0;
   }
 }
+
+/* Модальные окна удаления и очистки библиотеки */
+.lib-delete-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lib-delete-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-sidebar);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.lib-delete-option:hover {
+  border-color: var(--border-hover);
+  background: var(--bg-subtle);
+}
+.lib-delete-option:has(input:checked) {
+  border-color: var(--ink-3);
+  background: var(--bg-surface);
+}
+.lib-delete-option.is-danger:has(input:checked) {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}
+.lib-delete-option input[type="radio"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--ink);
+}
+.lib-delete-option.is-danger input[type="radio"] {
+  accent-color: var(--err);
+}
+.lib-delete-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.lib-delete-option-body strong {
+  font-size: var(--text-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+.lib-delete-option.is-danger:has(input:checked) .lib-delete-option-body strong {
+  color: var(--err);
+}
+.lib-delete-option-body span {
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.lib-delete-path-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.lib-delete-path-note code {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink);
+}
+.lib-clear-warn {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink);
+}
+.lib-clear-warn.is-danger {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+  color: var(--err);
+}
+.lib-clear-warn p {
+  margin: 0;
+}

@@ -374,6 +374,10 @@
                   </svg>
                   <span>Папка библиотеки</span>
                 </button>
+                <button id="btn-lib-clear" class="btn btn-danger-ghost btn-sm" type="button" title="Очистить всю библиотеку">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                  <span>Очистить</span>
+                </button>
               </div>
             </div>
 
@@ -1485,6 +1489,91 @@
       <div class="modal-foot">
         <button id="btn-confirm-clear-cancel" class="btn btn-ghost" type="button">Отмена</button>
         <button id="btn-confirm-clear-ok" class="btn btn-danger" type="button">Очистить очередь</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Удаление одной книги из библиотеки -->
+  <div id="modal-lib-delete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lib-delete-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="lib-delete-title">Удалить книгу из библиотеки?</h2>
+          <p id="lib-delete-book-info" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-lib-delete" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="lib-delete-options" role="radiogroup" aria-labelledby="lib-delete-title">
+          <label class="lib-delete-option">
+            <input type="radio" name="lib-delete-mode" value="list" checked>
+            <div class="lib-delete-option-body">
+              <strong>Убрать только из списка библиотеки</strong>
+              <span>Книга исчезнет с полки, но готовый файл и резервная копия на диске останутся.</span>
+            </div>
+          </label>
+          <label class="lib-delete-option is-danger">
+            <input type="radio" name="lib-delete-mode" value="files">
+            <div class="lib-delete-option-body">
+              <strong>Удалить полностью (включая файлы на диске)</strong>
+              <span>Удалит запись, готовый файл, резервную копию и папку книги в библиотеке. Исходный файл вне библиотеки не затрагивается.</span>
+            </div>
+          </label>
+        </div>
+        <div id="lib-delete-path-note" class="lib-delete-path-note hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-lib-delete-cancel" class="btn btn-ghost" type="button">Отмена</button>
+        <button id="btn-lib-delete-ok" class="btn btn-danger" type="button">Убрать из списка</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Очистка всей библиотеки (2-шаговое подтверждение) -->
+  <div id="modal-lib-clear" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lib-clear-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="lib-clear-title">Очистить библиотеку?</h2>
+          <p id="lib-clear-sub" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-lib-clear" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div id="lib-clear-step-1">
+        <div class="modal-body">
+          <div class="lib-delete-options" role="radiogroup" aria-labelledby="lib-clear-title">
+            <label class="lib-delete-option">
+              <input type="radio" name="lib-clear-mode" value="list" checked>
+              <div class="lib-delete-option-body">
+                <strong>Очистить только список в приложении</strong>
+                <span>Все книги будут убраны с полки, но файлы и папки в Документах останутся.</span>
+              </div>
+            </label>
+            <label class="lib-delete-option is-danger">
+              <input type="radio" name="lib-clear-mode" value="files">
+              <div class="lib-delete-option-body">
+                <strong>Удалить список и все файлы из папки библиотеки</strong>
+                <span>Удалит все готовые книги, резервные копии и подпапки авторов внутри папки библиотеки. Исходные файлы вне библиотеки останутся.</span>
+              </div>
+            </label>
+          </div>
+          <div id="lib-clear-path-note" class="lib-delete-path-note"></div>
+        </div>
+        <div class="modal-foot">
+          <button id="btn-lib-clear-cancel" class="btn btn-ghost" type="button">Отмена</button>
+          <button id="btn-lib-clear-next" class="btn btn-danger" type="button">Продолжить</button>
+        </div>
+      </div>
+      <div id="lib-clear-step-2" class="hidden">
+        <div class="modal-body">
+          <div id="lib-clear-confirm-box" class="lib-clear-warn">
+            <p id="lib-clear-confirm-msg"></p>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button id="btn-lib-clear-back" class="btn btn-ghost" type="button">Назад</button>
+          <button id="btn-lib-clear-ok" class="btn btn-danger" type="button">Да, очистить</button>
+        </div>
       </div>
     </div>
   </div>
