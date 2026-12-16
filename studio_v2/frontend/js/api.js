@@ -377,7 +377,7 @@ const httpFacade = {
   get_usage_stats: (opts) => post("/api/usage/stats", opts || {}),
   start_metadata_scan: (ids) => post("/api/library/metadata-scan/start", { ids: ids || null }),
   get_metadata_scan: () => post("/api/library/metadata-scan/status", {}),
-  apply_metadata_fixes: (ids) => post("/api/library/metadata-fix/apply", { ids: ids || null }),
+  apply_metadata_fixes: (ids, overrides) => post("/api/library/metadata-fix/apply", { ids: ids || null, overrides: overrides || null }),
   revert_metadata_fix: (id) => post(`/api/library/${encodeURIComponent(id)}/metadata-fix/revert`, {}),  open_library_book_folder: (entry_id) => post(`/api/library/${encodeURIComponent(entry_id)}/open-folder`, {}),
   open_library_book_file: (entry_id) => post(`/api/library/${encodeURIComponent(entry_id)}/open-file`, {}),
   open_from_library: (entry_id, options) => post(`/api/library/${encodeURIComponent(entry_id)}/open`, { review_only: Boolean(options && options.review_only) }),

@@ -362,7 +362,11 @@ def _meta_scan_status(service, p, body, q):
 def _meta_fix_apply(service, p, body, q):
     b = _body_dict(body)
     ids = b.get("ids")
-    return service.apply_metadata_fixes(ids if isinstance(ids, list) else None)
+    overrides = b.get("overrides")
+    return service.apply_metadata_fixes(
+        ids if isinstance(ids, list) else None,
+        overrides=overrides if isinstance(overrides, dict) else None,
+    )
 
 
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/metadata-fix/revert")

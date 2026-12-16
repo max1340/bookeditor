@@ -15,7 +15,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.10.3"
+APP_VERSION = "2.11.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -56,6 +56,7 @@ DEFAULT_SETTINGS_V2 = {
     "ai_arbiter_enabled": True,
     "library_view": "list",   # вид библиотеки: "list" (плотный список) | "grid" (сетка обложек)
     "metadata_write_to_file": False,  # записывать исправленные название/автора/серию в готовый FB2
+    "auto_normalize_authors": False,  # автоматически объединять очевидные дубли авторов при добавлении книг
     # Диалог метаданных по кнопке «Сохранить»: "ask" — показывать, если есть что проверить; "off" — сохранять сразу.
     "metadata_review_on_save": "ask",
     # Выбор пользователя в списке моделей: {"<provider_id>": {"pinned": [ids], "hidden": [ids]}}.
@@ -248,6 +249,8 @@ class SettingsStoreV2:
             out["library_view"] = lv if lv in ("list", "grid") else "list"
         if "metadata_write_to_file" in raw:
             out["metadata_write_to_file"] = bool(raw.get("metadata_write_to_file"))
+        if "auto_normalize_authors" in raw:
+            out["auto_normalize_authors"] = bool(raw.get("auto_normalize_authors"))
         if "metadata_review_on_save" in raw:
             mr = str(raw.get("metadata_review_on_save") or "").strip().lower()
             out["metadata_review_on_save"] = "off" if mr == "off" else "ask"

@@ -12,8 +12,8 @@ import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAccep
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
 import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
-import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, revertMetaFix } from "./metafix.js";
-import { closeAuthorsModal, initAuthorsUi, syncAuthorsButton } from "./authors.js";
+import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, revertMetaFix } from "./metafix.js";
+import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, syncAuthorsButton } from "./authors.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview } from "./metareview.js";
 
 function debounce(fn, wait) {
@@ -707,6 +707,20 @@ export function renderLibraryShelf() {
   if ($("btn-lib-fix-meta")) {
     $("btn-lib-fix-meta").classList.toggle("hidden", suspectN === 0);
     if ($("lib-fix-meta-count")) $("lib-fix-meta-count").textContent = String(suspectN);
+  }
+  const tidyBanner = $("lib-tidy-banner");
+  const tidyMsg = $("lib-tidy-msg");
+  const dupN = Number(state.authorSuggestions || 0);
+  const showTidy = !state.tidyBannerDismissed && items.length > 0 && (suspectN > 0 || dupN > 0);
+  if (tidyBanner) tidyBanner.classList.toggle("hidden", !showTidy);
+  if (showTidy && tidyMsg) {
+    if (suspectN > 0 && dupN > 0) {
+      tidyMsg.textContent = `Найдены похожие авторы (${dupN}) и названия для уточнения (${suspectN})`;
+    } else if (suspectN > 0) {
+      tidyMsg.textContent = `Найдены книги с названиями из имён файлов или без автора (${suspectN})`;
+    } else {
+      tidyMsg.textContent = `Найдены похожие имена авторов (${dupN})`;
+    }
   }
   const hero = $("workspace-empty-hero");
   const shelf = $("library-shelf-section");
@@ -2366,7 +2380,23 @@ export function bindEvents() {
       state.libForceFlip = true;
       renderLibraryShelf();
     },
+    onOpenAuthors: (opts) => openAuthorsModal(opts),
   });
+  if ($("btn-lib-tidy")) {
+    $("btn-lib-tidy").addEventListener("click", () => {
+      const items = Array.isArray(state.library) ? state.library : [];
+      const suspectN = countSuspectBooks(items);
+      const dupN = Number(state.authorSuggestions || 0);
+      if (suspectN > 0) openMetaFixModal({ wizard: dupN > 0 });
+      else if (dupN > 0) openAuthorsModal();
+    });
+  }
+  if ($("btn-lib-tidy-dismiss")) {
+    $("btn-lib-tidy-dismiss").addEventListener("click", () => {
+      state.tidyBannerDismissed = true;
+      if ($("lib-tidy-banner")) $("lib-tidy-banner").classList.add("hidden");
+    });
+  }
 
   // Навигация «Список / В тексте», статистика и меню инструментов
   if ($("btn-book-stats")) {

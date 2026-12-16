@@ -1279,8 +1279,11 @@ class WebBridge:
         prev_active = self._current_provider_id()
         prev_url = self._settings.get("base_url")
         prev_key = self._settings.get("api_key")
+        prev_auto_norm = bool(self._settings.get("auto_normalize_authors"))
         self._settings = self._store.save(patch or {})
         self._register_known_secrets()
+        if not prev_auto_norm and bool(self._settings.get("auto_normalize_authors")):
+            self._maybe_auto_merge_authors()
         new_active = self._current_provider_id()
         if (
             new_active != prev_active
@@ -3590,6 +3593,7 @@ class WebBridge:
         if write_session:
             with _PENDING_SESSION_LOCK:
                 _PENDING_SESSION_FLUSH.pop(entry_id, None)
+        self._maybe_auto_merge_authors()
         return result
 
     def _sync_library_if_tracked(self, item: dict, *, write_session: bool = True) -> list[dict] | None:
@@ -3623,13 +3627,35 @@ class WebBridge:
         except Exception:
             pass
 
+    def _count_author_suggestions(self, entries: list[dict] | None = None) -> int:
+        rows = entries if entries is not None else self._list_library()
+        return len(self._library.author_overview(rows)["suggestions"])
+
+    def _maybe_auto_merge_authors(self) -> int:
+        """При включённой авто-нормализации объединяет очевидные дубли авторов на полке."""
+        if not self._settings.get("auto_normalize_authors"):
+            return 0
+        entries = self._library.list_entries()
+        if not entries:
+            return 0
+        overview = self._library.author_overview(entries)
+        suggestions = overview.get("suggestions") or []
+        merged = 0
+        for s in suggestions:
+            src = str(s.get("source") or "").strip()
+            into = str(s.get("into") or "").strip()
+            if not src or not into or src == "Без автора" or into == "Без автора":
+                continue
+            merged += self._library.author_aliases.merge([src], into)
+        return merged
+
     def get_library(self) -> dict:
         entries = self._list_library()
         return {
             "ok": True,
             "library": entries,
             "library_dir": self._settings.get("library_dir", ""),
-            "author_suggestions": len(self._library.author_overview(entries)["suggestions"]),
+            "author_suggestions": self._count_author_suggestions(entries),
         }
 
     # -- Слияние авторов ------------------------------------------------------------
@@ -4196,7 +4222,7 @@ class WebBridge:
         self._library.patch_entry(entry_id, fields, session_payload=sess)
         return {"id": entry_id, "ok": True, "file_written": file_written, "message": note}
 
-    def apply_metadata_fixes(self, ids: list | None = None) -> dict:
+    def apply_metadata_fixes(self, ids: list | None = None, overrides: dict | None = None) -> dict:
         """Применяет найденные последним поиском исправления (по умолчанию все)."""
         with self._meta_lock:
             results = {str(r["id"]): r for r in (self._meta_scan.get("results") or [])}
@@ -4207,13 +4233,30 @@ class WebBridge:
             r = results.get(eid)
             if r is None:
                 continue
-            done.append(self._apply_one_metadata_fix(eid, r["proposal"]))
+            prop = dict(r["proposal"])
+            if isinstance(overrides, dict) and isinstance(overrides.get(eid), dict):
+                ov = overrides[eid]
+                if "title" in ov and str(ov.get("title") or "").strip():
+                    prop["title"] = str(ov.get("title") or "").strip()
+                if "author" in ov:
+                    auth_s = str(ov.get("author") or "").strip()
+                    prop["author"] = auth_s
+                    fn, mn, ln = mfix.split_author(auth_s)
+                    prop["first_name"] = f"{fn} {mn}".strip() if mn else fn
+                    prop["last_name"] = ln
+                if "series" in ov:
+                    prop["series"] = str(ov.get("series") or "").strip()
+                if "series_no" in ov:
+                    prop["series_no"] = str(ov.get("series_no") or "").strip()
+            done.append(self._apply_one_metadata_fix(eid, prop))
         ok_ids = {d["id"] for d in done if d.get("ok")}
         with self._meta_lock:
             self._meta_scan["results"] = [r for r in (self._meta_scan.get("results") or []) if str(r["id"]) not in ok_ids]
+        lib_entries = self._list_library()
         return {
             "ok": True, "applied": done, "applied_count": len(ok_ids), "scan_running": running,
-            "library": self._list_library(),
+            "library": lib_entries,
+            "author_suggestions": self._count_author_suggestions(lib_entries),
         }
 
     def revert_metadata_fix(self, entry_id: str) -> dict:

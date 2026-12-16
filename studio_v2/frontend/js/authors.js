@@ -5,6 +5,7 @@
 
 import { $, state } from "./state.js";
 import { api } from "./api.js";
+import { icon } from "./icons.js";
 import { escapeHtml, pluralRu } from "./utils.js";
 
 const view = {
@@ -12,6 +13,7 @@ const view = {
   ai: null,
   poll: null,
   busy: false,
+  wizardStep2: false,
   hooks: { toast: () => {}, onLibrary: () => {} },
 };
 
@@ -19,15 +21,40 @@ function booksText(n) {
   return `${n} ${pluralRu(n, "книга", "книги", "книг")}`;
 }
 
+function booksForAuthor(authorName) {
+  const target = String(authorName || "").trim();
+  if (!target) return [];
+  const out = [];
+  for (const e of state.library || []) {
+    const g = String((e && (e.author_group || e.author_display || e.author)) || "").trim();
+    if (g === target) {
+      out.push(String((e && e.title) || "Без названия").trim());
+    }
+  }
+  return out;
+}
+
+function previewText(sourceName, intoName = "") {
+  const titles = booksForAuthor(sourceName);
+  if (!titles.length) return "";
+  const shown = titles.slice(0, 3).map((t) => `«${t}»`).join(", ");
+  const rest = titles.length > 3 ? ` и ещё ${titles.length - 3}` : "";
+  const verb = titles.length === 1 ? "Переедет" : "Переедут";
+  const dest = intoName ? ` к «${intoName}»` : "";
+  return `${verb} ${booksText(titles.length)}${dest}: ${shown}${rest}`;
+}
+
 function suggestionRow(s) {
   const why = s.reason ? `<p class="authors-why">${escapeHtml(s.reason)}</p>` : "";
+  const prev = previewText(s.source);
+  const prevHtml = prev ? `<p class="authors-preview">${escapeHtml(prev)}</p>` : "";
   return `<div class="authors-row" data-source="${escapeHtml(s.source)}" data-into="${escapeHtml(s.into)}">
     <div class="authors-main">
       <div class="authors-pair">
         <span class="authors-name">${escapeHtml(s.source)}<small>${escapeHtml(booksText(s.source_count))}</small></span>
         <span class="authors-arrow" aria-hidden="true">→</span>
         <span class="authors-name">${escapeHtml(s.into)}<small>${escapeHtml(booksText(s.into_count))}</small></span>
-      </div>${why}
+      </div>${why}${prevHtml}
     </div>
     <div class="authors-actions">
       <button class="btn btn-primary btn-sm" type="button" data-authors-act="merge">Объединить</button>
@@ -79,14 +106,32 @@ function aiSection(d) {
   return `<section class="authors-sec"><h3 class="authors-h">Проверка через ИИ</h3>${head}${result}</section>`;
 }
 
+function updateManualPreview() {
+  const body = $("authors-body");
+  if (!body) return;
+  const el = body.querySelector("[data-authors-manual-preview]");
+  const srcEl = body.querySelector("[data-authors-src]");
+  const dstEl = body.querySelector("[data-authors-dst]");
+  if (!el || !srcEl || !dstEl) return;
+  if (srcEl.value === dstEl.value) {
+    el.textContent = "Выберите двух разных авторов";
+    el.classList.add("is-muted");
+    return;
+  }
+  const msg = previewText(srcEl.value, dstEl.value);
+  el.textContent = msg;
+  el.classList.toggle("is-muted", !msg);
+}
+
 function render() {
   const body = $("authors-body");
   if (!body) return;
   const d = view.data || { authors: [], suggestions: [], merged: [] };
   const n = d.suggestions.length + ((view.ai && view.ai.suggestions) || []).length;
-  $("authors-subtitle").textContent = n
+  const baseSub = n
     ? `Похоже на одного автора: ${n}`
     : `${d.authors.length} ${pluralRu(d.authors.length, "автор", "автора", "авторов")} на полке`;
+  $("authors-subtitle").textContent = view.wizardStep2 ? `Шаг 2 из 2 · ${baseSub}` : baseSub;
 
   const parts = [];
   if (n) {
@@ -99,17 +144,23 @@ function render() {
     parts.push(`<section class="authors-sec"><h3 class="authors-h">Объединить вручную</h3>
       <div class="authors-manual">
         <label class="authors-field"><span>Кого</span><select data-authors-src class="input">${optionsHtml(d.authors)}</select></label>
-        <span class="authors-arrow" aria-hidden="true">→</span>
+        <button type="button" class="btn-icon authors-swap-btn" data-authors-swap title="Поменять местами" aria-label="Поменять местами">${icon("swap", "sm")}</button>
         <label class="authors-field"><span>С кем</span><select data-authors-dst class="input">${optionsHtml(d.authors)}</select></label>
         <button id="btn-authors-manual" class="btn btn-secondary btn-sm" type="button">Объединить</button>
-      </div></section>`);
+      </div>
+      <p class="authors-preview authors-manual-preview" data-authors-manual-preview></p>
+    </section>`);
   }
   if (d.merged.length) {
-    parts.push(`<section class="authors-sec"><h3 class="authors-h">Уже объединены</h3>${d.merged.map(mergedRow).join("")}</section>`);
+    parts.push(`<details class="authors-sec authors-merged-details">
+      <summary class="authors-h authors-merged-summary"><span>Уже объединены (${d.merged.length})</span>${icon("chevron-down", "xs")}</summary>
+      <div class="authors-merged-list">${d.merged.map(mergedRow).join("")}</div>
+    </details>`);
   }
   body.innerHTML = parts.join("");
   const dst = body.querySelector("[data-authors-dst]");
   if (dst && dst.options.length > 1) dst.selectedIndex = 1;
+  updateManualPreview();
 }
 
 function stopPoll() {
@@ -150,8 +201,9 @@ export function isAuthorsOpen() {
   return Boolean(m && !m.classList.contains("hidden"));
 }
 
-export async function openAuthorsModal() {
+export async function openAuthorsModal(opts = {}) {
   if (!api() || !api().get_author_overview) return;
+  view.wizardStep2 = Boolean(opts && opts.wizardStep2);
   $("modal-authors").classList.remove("hidden");
   view.data = null;
   render();
@@ -162,6 +214,7 @@ export async function openAuthorsModal() {
 export function closeAuthorsModal() {
   const m = $("modal-authors");
   if (m) m.classList.add("hidden");
+  view.wizardStep2 = false;
   stopPoll();
 }
 
@@ -188,9 +241,25 @@ export function initAuthorsUi(hooks) {
   if (close) close.addEventListener("click", closeAuthorsModal);
   const modal = $("modal-authors");
   if (!modal) return;
+  modal.addEventListener("change", (e) => {
+    if (e.target.closest("[data-authors-src]") || e.target.closest("[data-authors-dst]")) {
+      updateManualPreview();
+    }
+  });
   modal.addEventListener("click", (e) => {
     if (e.target === modal) {
       closeAuthorsModal();
+      return;
+    }
+    if (e.target.closest("[data-authors-swap]")) {
+      const srcEl = modal.querySelector("[data-authors-src]");
+      const dstEl = modal.querySelector("[data-authors-dst]");
+      if (srcEl && dstEl) {
+        const tmp = srcEl.value;
+        srcEl.value = dstEl.value;
+        dstEl.value = tmp;
+        updateManualPreview();
+      }
       return;
     }
     const manual = e.target.closest("#btn-authors-manual");

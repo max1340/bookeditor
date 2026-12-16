@@ -381,6 +381,16 @@
               </div>
             </div>
 
+            <div id="lib-tidy-banner" class="lib-tidy-banner hidden" role="status">
+              <div class="lib-tidy-text">
+                <span id="lib-tidy-msg"></span>
+              </div>
+              <div class="lib-tidy-actions">
+                <button id="btn-lib-tidy" class="btn btn-primary btn-xs" type="button">Навести порядок</button>
+                <button id="btn-lib-tidy-dismiss" class="btn-icon btn-xs" type="button" aria-label="Скрыть подсказку" title="Скрыть на эту сессию"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+              </div>
+            </div>
+
             <div class="lib-toolbar">
               <div id="lib-filters" class="lib-filters" role="tablist" aria-label="Фильтр библиотеки">
                 <button class="filter-chip is-active" type="button" role="tab" data-lib-filter="all">Все</button>
@@ -1064,6 +1074,16 @@
                   <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
                 </span>
               </label>
+              <label class="setting-row">
+                <div class="setting-row-text">
+                  <span class="setting-row-title">Автоматически объединять дубли авторов при добавлении книг</span>
+                  <span class="setting-row-desc">При добавлении или сохранении книг очевидные варианты написания одного автора (падежи, перестановка имени и фамилии, инициалы) объединяются на полке автоматически</span>
+                </div>
+                <span class="task-switch">
+                  <input id="set-auto-normalize-authors" type="checkbox">
+                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                </span>
+              </label>
             </div>
           </div>
 
@@ -1593,6 +1613,7 @@
       <div class="metafix-foot">
         <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span>Выбрать все</span></label>
         <span id="metafix-foot-info" class="metafix-foot-info"></span>
+        <button id="btn-metafix-next-authors" class="btn btn-secondary btn-sm hidden" type="button"><span data-metafix-next-label>Объединить похожих авторов</span><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
         <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" disabled>Применить</button>
       </div>
     </div>

@@ -48,6 +48,7 @@ export const state = {
     library_view: "list",
     backup_source: true,
     metadata_review_on_save: "ask",
+    auto_normalize_authors: false,
     openrouter_provider: "",
     openrouter_provider_name: "",
     openrouter_allow_fallbacks: false,
@@ -82,6 +83,7 @@ export const state = {
   libraryOpen: false,
   libGrouping: "author",
   authorSuggestions: 0, // сколько пар «похоже на одного автора» нашёл сервер
+  tidyBannerDismissed: false,
   libView: "list",
   libWasProcessing: new Set(),
   libJustDone: new Map(),
