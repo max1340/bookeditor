@@ -337,7 +337,7 @@ class FrontendContractTests(unittest.TestCase):
         for el in ("btn-lib-fix-meta", "modal-metafix", "metafix-body", "btn-metafix-apply", "set-meta-write"):
             self.assertIn(f'id="{el}"', html)
         main = self._read("js/main.js")
-        for token in ("initMetaFixUi", "revert-meta", "is-fixed", "countSuspectBooks", "authorBySeries"):
+        for token in ("initMetaFixUi", "revert-meta", "fixedMarkHtml", "countSuspectBooks", "authorBySeries"):
             self.assertIn(token, main)
         settings = self._read("js/settings.js")
         self.assertIn("metadata_write_to_file", settings)

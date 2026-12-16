@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import itertools
@@ -268,6 +269,8 @@ class WebBridge:
             _log.warning("Не удалось подготовить журнал расходов")
 
         self._meta_lock = threading.Lock()
+        # Одна запись книги/метаданных за раз: сохранение, диалог метаданных, исправление и откат.
+        self._book_save_lock = threading.RLock()
         self._meta_seq = 0
         self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "ai_used": False,
                                  "model": "", "error": "", "seq": 0}
@@ -944,6 +947,7 @@ class WebBridge:
                         speed.update(t=now_t, b=int(dl_b))
                     bps = int(speed["ema"])
                     eta = int((tot_b - dl_b) / speed["ema"]) if speed["ema"] > 0 and tot_b > dl_b else 0
+                    recovered = False
                     with self._update_lock:
                         self._update_state["downloaded_bytes"] = int(dl_b)
                         self._update_state["total_bytes"] = int(tot_b)
@@ -952,16 +956,24 @@ class WebBridge:
                         self._update_state["eta_sec"] = eta
                         if self._update_state.get("retry_attempt"):
                             self._update_state["retry_attempt"] = 0
+                            self._update_state["retry_max"] = 0
                             self._update_state["message"] = "Загружаем обновление…"
+                            recovered = True
                         # Финальный on_progress(100) приходит уже после проверки SHA-256;
                         # он не должен откатывать фазу preparing обратно в downloading.
                         if self._update_state.get("phase") != "preparing":
                             self._update_state["phase"] = "downloading"
                         phase = str(self._update_state.get("phase") or "downloading")
+                    if recovered:
+                        # Связь восстановилась: полный статус снимает «повторяем» на клиенте
+                        # (update_progress несёт только счётчики и фазу не меняет).
+                        self._push_update_status(manual=False)
                     self._push_event({
                         "type": "update_progress",
                         "item_id": "ota",
                         "phase": phase,
+                        "retry_attempt": 0 if recovered else int(self._update_state.get("retry_attempt") or 0),
+                        "retry_max": 0 if recovered else int(self._update_state.get("retry_max") or 0),
                         "downloaded_bytes": int(dl_b),
                         "total_bytes": int(tot_b),
                         "progress_pct": int(pct),
@@ -1254,6 +1266,20 @@ class WebBridge:
             "models_meta": meta,
             "active_pricing": self._current_pricing(new_active),
         }
+
+    def reset_model_prefs(self, provider_id: str | None = None) -> dict:
+        """Сброс закреплённых/скрытых моделей к рекомендованным каталогом.
+
+        provider_id задан — сбрасывается только этот провайдер, пусто — все.
+        """
+        pid = str(provider_id or "").strip().lower()
+        if pid and pid not in aip.PROVIDER_ORDER:
+            return {"ok": False, "message": "Неизвестный провайдер"}
+        targets = [pid] if pid else list(aip.PROVIDER_ORDER)
+        res = self.save_settings({"model_prefs": {t: None for t in targets}})
+        res["provider_id"] = pid
+        res["model_prefs"] = dict(self._settings.get("model_prefs") or {})
+        return res
 
     def save_provider_config(self, provider_id: str, patch: dict | None = None) -> dict:
         pid = str(provider_id or "").strip().lower()
@@ -3341,7 +3367,8 @@ class WebBridge:
         return NativeBridge.open_path_in_explorer(target, select_file=select_file)
 
     def _save_item_to_library(
-        self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True
+        self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True,
+        extra_fields: dict | None = None,
     ) -> dict | None:
         src_s = str(item.get("path") or "")
         if not src_s:
@@ -3445,6 +3472,9 @@ class WebBridge:
             "totals": totals_clean,
             "updated_at": time.time(),
         }
+        if extra_fields:
+            # Диалог метаданных: поля записи (название, автор, серия, исправление) одной записью индекса
+            entry.update(extra_fields)
         session_payload = None
         if write_session:
             session_payload = {
@@ -3788,19 +3818,31 @@ class WebBridge:
                     self._meta_scan["running"] = False
                     self._meta_scan["error"] = error
 
-    def _patch_xml_title_info(self, xml_text: str, **kw) -> str | None:
-        """Правит title-info в XML-строке (сессия/редактор); ``None``, если разобрать не удалось."""
+    def _patch_xml_title_info(self, xml_text: str, *, donor_root=None, **kw) -> str | None:
+        """Правит title-info в XML-строке (сессия/редактор); ``None``, если разобрать не удалось.
+
+        ``donor_root``: вместо правки по значениям пересадить ``title-info`` из копии (точный откат).
+        """
         try:
             parser = etree.XMLParser(recover=False, resolve_entities=False, huge_tree=True)
             root = etree.fromstring(xml_text.encode("utf-8"), parser)
-            fb2_meta.apply_title_info(root, **kw)
+            if donor_root is not None:
+                fb2_meta.transplant_title_info(root, donor_root)
+            else:
+                fb2_meta.apply_title_info(root, **kw)
             return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True).decode("utf-8")
         except Exception:
             return None
 
     def _sync_fix_to_session(self, entry_id: str, *, title: str, first_name: str, last_name: str,
-                             series: str, series_no, overwrite: bool) -> dict | None:
-        """Подмена метаданных в сохранённой сессии и открытой книге; возвращает новую сессию или None."""
+                             series: str, series_no, overwrite: bool, patch_xml: bool = True,
+                             mark_unsaved: bool = False, donor_root=None) -> dict | None:
+        """Подмена метаданных в сохранённой сессии и открытой книге; возвращает новую сессию или None.
+
+        ``patch_xml=False`` (запись в файл выключена): меняется только показ названия/автора, XML книги
+        и сессии не трогаются — иначе следующее «Сохранить» неожиданно записало бы исправление в файл.
+        ``mark_unsaved``: XML изменён, а файл нет — книга помечается «Не сохранено».
+        """
         kw = dict(title=title, first_name=first_name, last_name=last_name, series=series,
                   series_no=series_no, overwrite=overwrite)
         for it in self._items_by_id.values():
@@ -3808,21 +3850,29 @@ class WebBridge:
                 continue
             if self._is_item_in_current_run(it["id"]):
                 continue
-            patched = self._patch_xml_title_info(str(it.get("editor_xml") or ""), **kw) if it.get("editor_xml") else None
-            if patched:
-                it["editor_xml"] = patched
-                try:
-                    it["current_full_xml"] = pv.restore_binaries_from_editor(patched, it.get("bin_map") or {})
-                except Exception:
-                    pass
+            if patch_xml:
+                patched = (
+                    self._patch_xml_title_info(str(it.get("editor_xml") or ""), donor_root=donor_root, **kw)
+                    if it.get("editor_xml") else None
+                )
+                if patched:
+                    it["editor_xml"] = patched
+                    try:
+                        it["current_full_xml"] = pv.restore_binaries_from_editor(patched, it.get("bin_map") or {})
+                    except Exception:
+                        pass
+                    if mark_unsaved:
+                        self._mark_unsaved(it)
             it["book_title"] = title
             a = f"{first_name} {last_name}".strip()
             if a or overwrite:
                 it["book_author"] = a
+        if not patch_xml:
+            return None
         sess = self._library.load_session(entry_id)
         if not sess or not str(sess.get("editor_xml") or "").strip():
             return None
-        patched = self._patch_xml_title_info(str(sess["editor_xml"]), **kw)
+        patched = self._patch_xml_title_info(str(sess["editor_xml"]), donor_root=donor_root, **kw)
         if not patched:
             return None
         sess = dict(sess)
@@ -3830,6 +3880,10 @@ class WebBridge:
         return sess
 
     def _apply_one_metadata_fix(self, entry_id: str, prop: dict) -> dict:
+        with self._book_save_lock:
+            return self._apply_one_metadata_fix_locked(entry_id, prop)
+
+    def _apply_one_metadata_fix_locked(self, entry_id: str, prop: dict) -> dict:
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is None:
             return {"id": entry_id, "ok": False, "message": "Книги нет в библиотеке"}
@@ -3853,7 +3907,8 @@ class WebBridge:
         file_written = False
         note = ""
         sha_before = sha_after = ""
-        if self._settings.get("metadata_write_to_file"):
+        write_on = bool(self._settings.get("metadata_write_to_file"))
+        if write_on:
             out_s = str(entry.get("output_path") or "")
             blocked = ""
             if not out_s or not Path(out_s).is_file():
@@ -3877,9 +3932,12 @@ class WebBridge:
                 else:
                     note = "В файл не записано: " + str(w["message"])
 
+        # Запись выключена — только показ в библиотеке; XML книги и сессии не меняются.
+        # Включена, но файл не записан (несохранённые правки, нет файла) — XML меняется, книга
+        # помечается «Не сохранено», и исправление попадёт в файл при обычном «Сохранить».
         sess = self._sync_fix_to_session(
             entry_id, title=title, first_name=first, last_name=last, series=series,
-            series_no=series_no, overwrite=False,
+            series_no=series_no, overwrite=False, patch_xml=write_on, mark_unsaved=write_on and not file_written,
         )
         record = mfix.make_fix_record(
             original=original,
@@ -3889,8 +3947,11 @@ class WebBridge:
             sha256_before=sha_before or str((prev_fix or {}).get("sha256_before") or ""),
             sha256_after=sha_after,
         )
+        record["session_patched"] = write_on
         fields = {"title": title, "author": new_author, "series": series, "series_no": series_no,
                   "metadata_fix": record}
+        if write_on and not file_written and sess is not None:
+            fields["unsaved"] = True
         if file_written:
             try:
                 fields["size_bytes"] = int(Path(str(entry.get("output_path"))).stat().st_size)
@@ -3920,6 +3981,10 @@ class WebBridge:
         }
 
     def revert_metadata_fix(self, entry_id: str) -> dict:
+        with self._book_save_lock:
+            return self._revert_metadata_fix_locked(entry_id)
+
+    def _revert_metadata_fix_locked(self, entry_id: str) -> dict:
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is None:
             return {"ok": False, "message": "Книги нет в библиотеке"}
@@ -3930,13 +3995,32 @@ class WebBridge:
             return {"ok": False, "message": "Книга сейчас обрабатывается"}
         orig = dict(fix.get("original") or {})
         note = ""
+        bk_path = self._meta_backup_path(entry_id)
+        donor = None
         if fix.get("file_written"):
             out_s = str(entry.get("output_path") or "")
-            ok, msg = fb2_meta.restore_from_backup(
-                Path(out_s), self._meta_backup_path(entry_id), expect_sha256=str(fix.get("sha256_after") or "")
-            ) if out_s else (False, "Готового файла нет")
-            if not ok:
-                note = msg
+            if not out_s or not Path(out_s).is_file():
+                note = "Готового файла нет"
+            else:
+                # Побайтовый откат — только если книга не менялась после записи и копия с тем же текстом.
+                ok, msg = fb2_meta.restore_from_backup(
+                    Path(out_s), bk_path, expect_sha256=str(fix.get("sha256_after") or ""),
+                    require_same_content=True,
+                )
+                if not ok:
+                    if bk_path.is_file():
+                        # Книгу с тех пор обработали или сохранили с правками: возвращаем только
+                        # title-info из копии, текст книги остаётся новым.
+                        ok2, msg2 = fb2_meta.restore_title_info_from(Path(out_s), bk_path)
+                        if not ok2:
+                            note = msg2
+                    else:
+                        note = msg
+            if bk_path.is_file():
+                try:
+                    donor = fbs._parse_xml_bytes(bk_path.read_bytes())
+                except Exception:
+                    donor = None
         o_title = str(orig.get("title") or "")
         o_author = str(orig.get("author") or "")
         parts = o_author.split(" ", 1)
@@ -3945,6 +4029,7 @@ class WebBridge:
         sess = self._sync_fix_to_session(
             entry_id, title=o_title, first_name=o_first, last_name=o_last, series=o_series,
             series_no=orig.get("series_no"), overwrite=True,
+            patch_xml=bool(fix.get("session_patched", True)), donor_root=donor,
         )
         new_fix = dict(fix)
         new_fix["state"] = mfix.STATE_REVERTED
@@ -4238,13 +4323,126 @@ class WebBridge:
                 it.pop("library_id", None)
         return {"ok": True, "removed": removed, "library": self._list_library()}
 
-    def save_item_edits(self, item_id: str, editor_xml: str | None = None, save_mode: str = "sidecar") -> dict:
+    def save_item_edits(
+        self, item_id: str, editor_xml: str | None = None, save_mode: str = "sidecar", dismiss_token: str = ""
+    ) -> dict:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": "Файл не найден"}
         blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
         if blocked:
             return blocked
+        with self._book_save_lock:
+            out = self._save_item_edits_locked(item, item_id, editor_xml, save_mode)
+            if out.get("ok") and dismiss_token:
+                prop = item.get("_meta_proposal")
+                if isinstance(prop, dict) and prop.get("token") == str(dismiss_token):
+                    # «Сохранить без изменений»: в этой сессии книги больше не спрашиваем
+                    prop["state"] = "dismissed"
+                    item["_meta_review_resolved"] = True
+            return out
+
+    def _resolve_save_target(self, item: dict, save_mode: str, root, *, pin_in_place: bool = False) -> Path:
+        """Куда писать книгу; в режиме библиотеки создаёт папку и копию исходника (как раньше).
+
+        ``pin_in_place`` (диалог метаданных): если книга уже лежит в библиотеке, путь не
+        пересчитывается по новому названию/автору — файл переписывается на месте.
+        """
+        src = Path(item["path"])
+        stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
+        if save_mode == "library":
+            lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+            pinned = None
+            if pin_in_place:
+                cur_t = Path(str(item.get("save_target") or ""))
+                try:
+                    if (str(item.get("save_target") or "") and cur_t.is_file() and cur_t.suffix.lower() == ".fb2"
+                            and cur_t.resolve().is_relative_to(lib_root.resolve())):
+                        pinned = cur_t
+                except (OSError, ValueError):
+                    pinned = None
+            if pinned is not None:
+                target = pinned
+                book_dir = pinned.parent
+                bak_p = book_dir / "backup" / src.name
+            else:
+                meta_cur = pv.extract_metadata(root) if root is not None else {}
+                cur_title = str(meta_cur.get("title") or item.get("book_title") or "").strip()
+                cur_author = " ".join(
+                    p for p in (meta_cur.get("first_name"), meta_cur.get("last_name")) if p
+                ).strip() or str(item.get("book_author") or "")
+                book_dir, target, bak_p = lib_store.resolve_library_book_paths(
+                    lib_root,
+                    author=cur_author,
+                    title=cur_title,
+                    source_path=src,
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if bool(self._settings.get("backup_source", True)):
+                created_bak = lib_store.ensure_source_backup(src, bak_p)
+                if created_bak is not None:
+                    item["backup_path"] = str(created_bak)
+            item["book_dir"] = str(book_dir)
+        elif save_mode == "overwrite" and src.suffix.lower() in bc.FB2_EXTS:
+            target = src
+        else:
+            target = Path(item["save_target"] or src.with_name(f"{stem}_fixed.fb2"))
+            if target.suffix.lower() != ".fb2":
+                target = src.with_name(f"{stem}_fixed.fb2")
+            target.parent.mkdir(parents=True, exist_ok=True)
+        return target
+
+    @staticmethod
+    def _save_failure_payload(save_result) -> dict:
+        return {
+            "ok": False,
+            "message": save_result.message,
+            "path": str(save_result.path) if save_result.path else None,
+            "invalid_path": str(save_result.path) if save_result.path else None,
+            "report_path": str(save_result.report_path) if save_result.report_path else None,
+            "xsd_errors": list(save_result.errors),
+            "xsd_valid": bool(save_result.valid),
+        }
+
+    def _commit_saved_item(self, item: dict, save_result, target: Path, full_xml: str,
+                           *, library_extra: dict | None = None) -> dict:
+        """Общая часть успешного сохранения: состояние книги, чекпоинт, предпросмотр, библиотека."""
+        src = Path(item["path"])
+        saved_target = save_result.path or target
+        saved_xml = save_result.xml_text or full_xml
+        bc.clear_proofread_checkpoint(src)
+        self._invalidate_checkpoint_cache(item)
+        item["save_target"] = str(saved_target)
+        item["current_full_xml"] = saved_xml
+        stripped_saved, saved_bin_map = pv.strip_binaries_for_editor(saved_xml)
+        item["editor_xml"] = stripped_saved
+        item["bin_map"] = saved_bin_map
+        item["baseline_editor_xml"] = stripped_saved
+        item["_unsaved"] = False
+        item["_xml_dirty_decisions"] = False
+        if isinstance(item.get("stats"), dict):
+            item["stats"]["xsd_valid"] = True
+            item["stats"]["xsd_fixed"] = bool(save_result.fixed)
+            item["stats"]["xsd_errors"] = []
+            item["stats"]["fixed_path"] = str(saved_target)
+        payload = self._build_preview_payload(item)
+        lib_list = None
+        if item.get("library_id") or item.get("status") in ("done", "stopped"):
+            self._save_item_to_library(item, write_session=True, extra_fields=library_extra)
+            lib_list = self._list_library()
+        out = {
+            "ok": True,
+            "path": str(saved_target),
+            "message": save_result.message or f"Сохранено в {saved_target.name}",
+            "preview": payload,
+            "xsd_valid": True,
+            "xsd_fixed": bool(save_result.fixed),
+        }
+        if lib_list is not None:
+            out["library"] = lib_list
+        return out
+
+    def _save_item_edits_locked(self, item: dict, item_id: str, editor_xml: str | None, save_mode: str) -> dict:
         self._cancel_lib_sync_timer(item_id)
         explicit_xml = editor_xml is not None and bool(str(editor_xml).strip())
         if not explicit_xml:
@@ -4263,77 +4461,349 @@ class WebBridge:
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
-        if save_mode == "library":
-            lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
-            meta_cur = pv.extract_metadata(root) if root is not None else {}
-            cur_title = str(meta_cur.get("title") or item.get("book_title") or "").strip()
-            cur_author = " ".join(
-                p for p in (meta_cur.get("first_name"), meta_cur.get("last_name")) if p
-            ).strip() or str(item.get("book_author") or "")
-            book_dir, target, bak_p = lib_store.resolve_library_book_paths(
-                lib_root,
-                author=cur_author,
-                title=cur_title,
-                source_path=src,
-            )
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if bool(self._settings.get("backup_source", True)):
-                created_bak = lib_store.ensure_source_backup(src, bak_p)
-                if created_bak is not None:
-                    item["backup_path"] = str(created_bak)
-            item["book_dir"] = str(book_dir)
-        elif save_mode == "overwrite" and src.suffix.lower() in bc.FB2_EXTS:
-            target = src
-        else:
-            target = Path(item["save_target"] or src.with_name(f"{stem}_fixed.fb2"))
-            if target.suffix.lower() != ".fb2":
-                target = src.with_name(f"{stem}_fixed.fb2")
-            target.parent.mkdir(parents=True, exist_ok=True)
-
+        target = self._resolve_save_target(item, save_mode, root)
         save_result = fbs.write_fb2_file(
             full_xml,
             target,
             fallback_title=str(item.get("book_title") or stem),
         )
         if not save_result.ok:
-            return {
-                "ok": False,
-                "message": save_result.message,
-                "path": str(save_result.path) if save_result.path else None,
-                "invalid_path": str(save_result.path) if save_result.path else None,
-                "report_path": str(save_result.report_path) if save_result.report_path else None,
-                "xsd_errors": list(save_result.errors),
-                "xsd_valid": bool(save_result.valid),
-            }
-        saved_target = save_result.path or target
-        saved_xml = save_result.xml_text or full_xml
-        bc.clear_proofread_checkpoint(src)
-        self._invalidate_checkpoint_cache(item)
-        item["save_target"] = str(saved_target)
-        item["current_full_xml"] = saved_xml
-        stripped_saved, saved_bin_map = pv.strip_binaries_for_editor(saved_xml)
-        item["editor_xml"] = stripped_saved
-        item["bin_map"] = saved_bin_map
-        item["baseline_editor_xml"] = stripped_saved
-        item["_unsaved"] = False
-        if isinstance(item.get("stats"), dict):
-            item["stats"]["xsd_valid"] = True
-            item["stats"]["xsd_fixed"] = bool(save_result.fixed)
-            item["stats"]["xsd_errors"] = []
-            item["stats"]["fixed_path"] = str(saved_target)
-        payload = self._build_preview_payload(item)
-        lib_list = self._sync_library_if_tracked(item)
-        out = {
-            "ok": True,
-            "path": str(saved_target),
-            "message": save_result.message or f"Сохранено в {saved_target.name}",
-            "preview": payload,
-            "xsd_valid": True,
-            "xsd_fixed": bool(save_result.fixed),
-        }
-        if lib_list is not None:
-            out["library"] = lib_list
+            return self._save_failure_payload(save_result)
+        return self._commit_saved_item(item, save_result, target, full_xml)
+
+    # -- Диалог метаданных по кнопке «Сохранить» (этап F) -----------------------------
+
+    @staticmethod
+    def _item_stem(item: dict) -> str:
+        src = Path(str(item.get("path") or ""))
+        return src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
+
+    @staticmethod
+    def _item_ai_meta_fields(item: dict) -> set[str]:
+        """Какие поля пайплайн заполнил ответом ИИ без проверки (этап «Метаданные»)."""
+        out: set[str] = set()
+        for c in item.get("edits") or []:
+            if not isinstance(c, dict) or c.get("kind") != "metadata":
+                continue
+            summary = str(c.get("summary") or "")
+            if summary.startswith("Восстановлено название"):
+                out.add("title")
+            elif summary.startswith("Восстановлен автор"):
+                out.add("author")
         return out
+
+    def _meta_review_state_block(self, item: dict) -> str:
+        """Пустая строка — диалог допустим; иначе причина, по которой «Сохранить» идёт без него."""
+        if str(item.get("status") or "") != "done":
+            return "not_done"
+        try:
+            if bc.has_proofread_checkpoint(Path(str(item.get("path") or ""))):
+                return "checkpoint"
+        except Exception:
+            return "checkpoint"
+        return ""
+
+    @staticmethod
+    def _editor_root(item: dict):
+        try:
+            return fbs.parse_xml_text(str(item.get("editor_xml") or ""))
+        except Exception:
+            return None
+
+    def _meta_sample_from_root(self, root) -> str:
+        if root is None:
+            return ""
+        try:
+            ann = root.find(f".//{core.F}title-info/{core.F}annotation")
+            ann_txt = " ".join("".join(ann.itertext()).split())[:500] if ann is not None else ""
+            body = bc.FB2RepairEngineV2._body_sample(root, 1500)
+            return (f"Аннотация: {ann_txt}\n\n" if ann_txt else "") + body
+        except Exception:
+            return ""
+
+    def _build_meta_proposal(self, item: dict, root, *, ai_res: dict | None = None, ai_used: bool = False,
+                             ai_failed: bool = False, model: str = "") -> dict:
+        """Строит и запоминает на книге серверное предложение (клиент его не присылает)."""
+        cur = fb2_meta.read_title_info(root)
+        prop = mfix.build_proposal(
+            current_title=cur["title"], current_author=cur["author"], stem=self._item_stem(item), ai=ai_res
+        )
+        state = {
+            "token": "mp_" + uuid.uuid4().hex[:16],
+            "built_at": time.time(),
+            "state": "open",
+            "proposal": None,
+            "sources": {},
+            "method": "",
+            "confidence": 0.0,
+            "notes": [],
+            "ai_used": bool(ai_used),
+            "ai_failed": bool(ai_failed),
+            "model": str(model or ""),
+        }
+        if prop is not None:
+            state.update(
+                proposal={"title": prop.title, "author": prop.author, "series": prop.series,
+                          "series_no": prop.series_no},
+                sources=dict(prop.sources),
+                method=prop.method,
+                confidence=round(float(prop.confidence or 0.0), 2),
+                notes=list(prop.notes),
+            )
+        item["_meta_proposal"] = state
+        return state
+
+    def _prepare_meta_proposal_ai(self, item: dict, ai: dict) -> None:
+        """Конец пайплайна: запрос к ИИ только для книг, которым нужна проверка названия/автора."""
+        root = self._editor_root(item)
+        if root is None:
+            return
+        cur = fb2_meta.read_title_info(root)
+        stem = self._item_stem(item)
+        if not (mfix.is_suspect(cur["title"], cur["author"], stem) or self._item_ai_meta_fields(item)):
+            return
+        engine = None
+        ai_res = None
+        failed = False
+        try:
+            engine = bc.FB2RepairEngineV2(usage_sink=self._make_ledger_sink(item))
+            engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
+            client = engine.make_client(
+                ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"], provider_id=ai["provider_id"]
+            )
+            sample = self._meta_sample_from_root(root)
+            raw = engine.suggest_book_metadata(
+                client, ai["model"], filename=Path(str(item.get("path") or "")).name,
+                title=cur["title"], author=cur["author"], sample=sample, fast_no_think=ai["fast_no_think"],
+            )
+            ai_res = mfix.validate_ai_result(raw, sample=sample, filename_text=stem + " " + cur["title"])
+        except Exception as exc:
+            failed = True
+            _log.warning("Запрос метаданных к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
+        finally:
+            try:
+                if engine is not None:
+                    engine._close_active_http_client()
+            except Exception:
+                pass
+        self._build_meta_proposal(item, root, ai_res=ai_res, ai_used=True, ai_failed=failed, model=ai["model"])
+
+    def get_metadata_proposal(self, item_id: str) -> dict:
+        """Нужен ли диалог метаданных для «Сохранить» и что в нём показать."""
+        item_id = str(item_id or "")
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "code": "not_found", "message": "Эта книга уже не в очереди."}
+        blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
+        if blocked:
+            return {**blocked, "code": "processing"}
+        setting = "off" if self._settings.get("metadata_review_on_save") == "off" else "ask"
+        base = {"ok": True, "item_id": item_id, "setting": setting, "needs_review": False}
+        if setting == "off":
+            return {**base, "reason": "off"}
+        reason = self._meta_review_state_block(item)
+        if reason:
+            return {**base, "reason": reason}
+        if item.get("_meta_review_resolved"):
+            return {**base, "reason": "resolved"}
+        with self._book_save_lock:
+            self._materialize_pending_xml_decisions(item)
+            self._ensure_item_loaded(item)
+            root = self._editor_root(item)
+            if root is None:
+                return {**base, "reason": "invalid_xml"}
+            cur = fb2_meta.read_title_info(root)
+            state = item.get("_meta_proposal")
+            if not isinstance(state, dict):
+                # После перезапуска или открытия из библиотеки: только локальная очистка, без ИИ
+                state = self._build_meta_proposal(item, root)
+            proposal = state.get("proposal") if isinstance(state.get("proposal"), dict) else None
+            sources = dict(state.get("sources") or {})
+            if proposal is not None and not any(
+                (proposal.get(k) not in (None, "") and proposal.get(k) != cur.get(k))
+                for k in ("title", "author", "series", "series_no")
+            ):
+                proposal = None  # уже совпадает с книгой
+            ai_fields = self._item_ai_meta_fields(item)
+            stem = self._item_stem(item)
+            mprop = None
+            if proposal is not None:
+                mprop = mfix.Proposal(title=str(proposal.get("title") or ""))
+            need, why = mfix.needs_review(
+                {"title": cur["title"], "author": cur["author"]}, mprop, stem, ai_meta_edits=bool(ai_fields)
+            )
+            if not need:
+                return {**base, "reason": "none"}
+            fields = {}
+            shown = dict(cur)
+            if mfix.blank_author(cur["author"]):
+                shown["author"] = ""  # заглушка Unknown Unknown показывается как «без автора»
+            for key in ("title", "author", "series", "series_no"):
+                prop_v = proposal.get(key) if proposal else None
+                has_prop = prop_v not in (None, "") and prop_v != cur.get(key)
+                fields[key] = {
+                    "current": shown.get(key),
+                    "proposed": prop_v if has_prop else shown.get(key),
+                    "changed": bool(has_prop),
+                    "source": (sources.get("series" if key == "series_no" else key)
+                               or ("filename" if key == "series_no" else "ai")) if has_prop else "",
+                    "current_source": "pipeline_ai" if key in ai_fields else "",
+                }
+            target = Path(str(item.get("save_target") or ""))
+            return {
+                **base,
+                "needs_review": True,
+                "reason": why,
+                "token": state["token"],
+                "fields": fields,
+                "ai": {"used": bool(state.get("ai_used")), "failed": bool(state.get("ai_failed")),
+                       "model": str(state.get("model") or "")},
+                "method": str(state.get("method") or ""),
+                "confidence": float(state.get("confidence") or 0.0),
+                "notes": list(state.get("notes") or []),
+                "target": {"file_name": target.name if str(item.get("save_target") or "") else "",
+                           "exists": bool(str(item.get("save_target") or "") and target.is_file())},
+                "writes_file": True,
+            }
+
+    def confirm_metadata_and_save(self, item_id: str, token: str = "", values: dict | None = None,
+                                  save_mode: str = "sidecar") -> dict:
+        """«Подтвердить и сохранить»: значения пользователя в title-info и обычное сохранение одной записью.
+
+        Состояние книги меняется только после успешной атомарной записи файла; тело книги и binary
+        сверяются по c14n до и после. Копия для отката — «Сохранить без изменений» этого же момента.
+        """
+        item_id = str(item_id or "")
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "code": "not_found", "message": "Файл не найден"}
+        blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
+        if blocked:
+            return {**blocked, "code": "processing"}
+        with self._book_save_lock:
+            state = item.get("_meta_proposal")
+            if not isinstance(state, dict) or not token or str(token) != str(state.get("token") or ""):
+                return {"ok": False, "code": "stale_proposal",
+                        "message": "Данные книги изменились. Откройте окно сохранения ещё раз."}
+            reason = self._meta_review_state_block(item)
+            if reason:
+                return {"ok": False, "code": reason, "message": "Обработка книги не завершена"}
+            self._cancel_lib_sync_timer(item_id)
+            self._materialize_pending_xml_decisions(item)
+            self._ensure_item_loaded(item)
+            editor0 = str(item.get("editor_xml") or "")
+            bin_map = dict(item.get("bin_map") or {})
+            root0 = self._editor_root(item)
+            if root0 is None:
+                return {"ok": False, "code": "invalid_xml", "message": "XML книги не разобран, сохранение отменено"}
+            cur = fb2_meta.read_title_info(root0)
+            vals, errors = mfix.sanitize_user_values(values, current_author=cur["author"])
+            if errors:
+                return {"ok": False, "code": "invalid_values", "errors": errors, "message": "Проверьте поля"}
+            author_parts = None
+            if vals["author"] and vals["author"] != cur["author"]:
+                author_parts = mfix.split_author(vals["author"])
+            root1 = copy.deepcopy(root0)
+            try:
+                changed = fb2_meta.set_title_info(
+                    root1, title=vals["title"], author=author_parts, series=vals["series"],
+                    series_no=vals["series_no"],
+                )
+            except ValueError as exc:
+                return {"ok": False, "code": "no_title_info", "message": str(exc)}
+            if fb2_meta.content_digest(root0) != fb2_meta.content_digest(root1):
+                return {"ok": False, "code": "content_changed",
+                        "message": "Правка метаданных затронула бы текст книги, сохранение отменено"}
+            if not changed:
+                out = self._save_item_edits_locked(item, item_id, None, save_mode)
+                if out.get("ok"):
+                    state["state"] = "confirmed"
+                    item["_meta_review_resolved"] = True
+                out["metadata"] = {"applied": False, "changed": False, "file_written": False}
+                return out
+
+            full0 = pv.restore_binaries_from_editor(editor0, bin_map)
+            full1 = pv.restore_binaries_from_editor(fbs._serialize_root(root1), bin_map)
+            valid0, text0, _e0, _f0, _a0 = fbs.validate_or_fix_xml(full0, fallback_title=cur["title"])
+            valid1, text1, errors1, _f1, _a1 = fbs.validate_or_fix_xml(full1, fallback_title=vals["title"])
+            if not valid1:
+                return {"ok": False, "code": "xsd_invalid",
+                        "message": "После правки метаданных книга не проходит проверку FB2, файл не изменён",
+                        "xsd_errors": list(errors1)[:20], "xsd_valid": False}
+            try:
+                d0 = fb2_meta.content_digest(fbs.parse_xml_text(text0))
+                d1 = fb2_meta.content_digest(fbs.parse_xml_text(text1))
+            except Exception:
+                d0, d1 = "a", "b"
+            if d0 != d1:
+                return {"ok": False, "code": "content_changed",
+                        "message": "Проверка структуры по-разному меняет текст книги, сохранение отменено"}
+
+            src = Path(item["path"])
+            entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
+            backup_path = self._meta_backup_path(entry_id)
+            try:
+                old_backup = backup_path.read_bytes() if backup_path.is_file() else None
+            except OSError:
+                old_backup = None
+            bk = fb2_meta.ensure_revert_backup(backup_path, text0.encode("utf-8"))
+            if not bk["ok"]:
+                _log.warning("Не удалось подготовить копию для отката метаданных")
+                return {"ok": False, "code": "backup_failed",
+                        "message": "Не удалось сохранить копию для отката, файл не изменён"}
+
+            def _rollback_backup() -> None:
+                try:
+                    if old_backup is None:
+                        backup_path.unlink(missing_ok=True)
+                    elif not bk["kept"]:
+                        fbs._atomic_write_bytes(backup_path, old_backup)
+                except OSError:
+                    pass
+
+            try:
+                target = self._resolve_save_target(item, save_mode, root1, pin_in_place=True)
+                save_result = fbs.write_fb2_file(full1, target, fallback_title=vals["title"])
+            except Exception as exc:
+                _rollback_backup()
+                _log.warning("Сохранение с метаданными не удалось: %s", type(exc).__name__)
+                return {"ok": False, "code": "write_failed", "message": "Не удалось записать файл книги"}
+            if not save_result.ok:
+                _rollback_backup()
+                return {**self._save_failure_payload(save_result), "code": "write_failed"}
+
+            saved_path = Path(save_result.path or target)
+            try:
+                sha_after = fb2_meta.file_sha256(saved_path)
+            except OSError:
+                sha_after = ""
+            prev_entry = self._library.get_entry(entry_id)
+            prev_fix = (prev_entry or {}).get("metadata_fix")
+            if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
+                original = dict(prev_fix.get("original") or {})  # первый оригинал
+            else:
+                base_meta = bk["original"] if isinstance(bk.get("original"), dict) else cur
+                original = {"title": str(base_meta.get("title") or ""), "author": str(base_meta.get("author") or ""),
+                            "series": str(base_meta.get("series") or ""), "series_no": base_meta.get("series_no")}
+            new_author = vals["author"] or cur["author"]
+            record = mfix.make_fix_record(
+                original=original,
+                applied={"title": vals["title"], "author": new_author, "series": vals["series"],
+                         "series_no": vals["series_no"]},
+                method="user", confidence=1.0, applied_at_ms=int(time.time() * 1000), file_written=True,
+                sha256_before=str(bk.get("sha256") or ""), sha256_after=sha_after,
+            )
+            record["session_patched"] = True
+            record["proposal_method"] = str(state.get("method") or "")
+            out = self._commit_saved_item(
+                item, save_result, target, full1,
+                library_extra={"title": vals["title"], "author": new_author, "series": vals["series"],
+                               "series_no": vals["series_no"], "metadata_fix": record},
+            )
+            state["state"] = "confirmed"
+            item["_meta_review_resolved"] = True
+            out["metadata"] = {"applied": True, "changed": True, "file_written": True}
+            return out
 
     def discard_item_checkpoint(self, item_id: str) -> dict:
         """Удаляет сохранённый прогресс книги («Начать заново»)."""
@@ -4803,6 +5273,9 @@ class WebBridge:
             it["logs"] = []
             it["log_entries"] = []
             it.pop("_orig_root_cache", None)
+            # Новый прогон: предложение метаданных и отметка «уже спрашивали» строятся заново
+            it.pop("_meta_proposal", None)
+            it.pop("_meta_review_resolved", None)
 
         self._clear_coalesced_events()
         self._push_event({
@@ -5255,6 +5728,24 @@ class WebBridge:
                             "detail": msg,
                             "error": msg_catalog.describe("library_save_failed")["message"],
                         })
+
+                # Предложение метаданных для диалога «Сохранить» (сам диалог не открывается):
+                # запрос к ИИ только при включённом этапе «Метаданные» и только для подозрительных книг.
+                if (
+                    item["status"] == "done"
+                    and "metadata" in enabled_stages
+                    and stats.get("used_ai")
+                    and not degraded_reason
+                    and not self._stop_event.is_set()
+                ):
+                    try:
+                        self._prepare_meta_proposal_ai(item, {
+                            "provider_id": provider_id, "model": model, "base_url": base_url,
+                            "api_key": api_key, "timeout": min(float(timeout), 60.0),
+                            "pricing": model_pricing, "fast_no_think": bool(fast_no_think),
+                        })
+                    except Exception:
+                        _log.warning("Не удалось подготовить предложение метаданных")
 
                 self._invalidate_checkpoint_cache(item)
                 serialized_item = self._serialize_queue_item(item)

@@ -56,7 +56,8 @@ studio_v2/
 │   │                    # library-settings, v23 (порядок каскада сохранён)
 │   ├── js/              # main.js, api.js (HTTP/SSE+fallback), state.js,
 │   │                    # utils.js, progress.js, review.js, settings.js, updater.js,
-│   │                    # usage.js (окно «Расходы»), metafix.js («Исправить названия»)
+│   │                    # usage.js (окно «Расходы»), metafix.js («Исправить названия»),
+│   │                    # metareview.js (окно «Данные книги» только по кнопке «Сохранить»)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
 ├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)
@@ -107,6 +108,14 @@ python studio_v2/build_v2_exe.py --name FB2RepairStudio_v2.3.6 --onedir
 - Установщик: `installer/setup.iss` (Inno Setup 6, per-user, `PrivilegesRequired=lowest`,
   постоянный `AppId`, выбор папки, очистка `{app}\_internal`). Сборка:
   `ISCC.exe /DAppVersion=X.Y.Z installer/setup.iss` → `release-assets\FB2-Repair-Studio-Setup-vX.Y.Z-win64.exe`.
+- Оформление мастера установки: `installer/shell.iss` (подключается из `setup.iss`; палитра из
+  `tokens.css`, свои плоские кнопки поверх штатных, тонкая линия прогресса, страницы
+  приветствия/папки/завершения; код выполняется только в интерактивном режиме, тихая
+  установка и OTA его не затрагивают). Картинки панели — `installer/assets/*.bmp`
+  (генерирует `installer/make_assets.py`, нужен Pillow). Блок «Что нового» на странице
+  завершения берётся из `CHANGELOG.md`: `python installer/make_whatsnew.py [--version X.Y.Z]`
+  пишет `installer/whatsnew.iss` (хранится в репозитории, `release.yml` пересоздаёт под тег;
+  тест `test_installer_shell.py` ловит устаревший файл).
 - Релиз: тег `vX.Y.Z`, совпадающий с `APP_VERSION` → `.github/workflows/release.yml`
   (тесты → onedir → CLR smoke с Mark of the Web → self-test → Setup.exe + ZIP +
   единый `sha256sums.txt` → GitHub Release).

@@ -32,7 +32,7 @@
           <span>Библиотека</span>
           <span id="header-lib-count" class="lib-count-pill">0</span>
         </button>
-        <button id="btn-return-processing" class="btn-running-return hidden" type="button" title="Вернуться к текущей обработке">● В работе · 0%</button>
+        <button id="btn-return-processing" class="btn-running-return hidden" type="button" title="Вернуться к текущей обработке"><span class="btn-running-label">В работе</span></button>
       </div>
 
       <div class="topbar-actions">
@@ -1027,6 +1027,16 @@
                   <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
                 </span>
               </label>
+              <label class="setting-row">
+                <div class="setting-row-text">
+                  <span class="setting-row-title">Проверять название и автора при сохранении</span>
+                  <span class="setting-row-desc">По кнопке «Сохранить» открывается окно с предложенными названием, автором и серией, если книге это нужно. Выбранные значения записываются в файл книги</span>
+                </div>
+                <span class="task-switch">
+                  <input id="set-meta-review" type="checkbox" checked>
+                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                </span>
+              </label>
             </div>
           </div>
 
@@ -1287,7 +1297,7 @@
           <button class="seg-btn is-active" data-guide-tab="modes" type="button" role="tab" aria-selected="true">Режимы</button>
           <button class="seg-btn" data-guide-tab="models" type="button" role="tab" aria-selected="false">Модели ИИ</button>
           <button class="seg-btn" data-guide-tab="settings" type="button" role="tab" aria-selected="false">Настройки</button>
-          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false">Пауза и сохранённый прогресс</button>
+          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false">Пауза и прогресс</button>
         </div>
       </div>
 
@@ -1472,6 +1482,31 @@
         <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span>Выбрать все</span></label>
         <span id="metafix-foot-info" class="metafix-foot-info"></span>
         <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" disabled>Применить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: данные книги перед сохранением (открывается только кнопкой «Сохранить») -->
+  <div id="modal-metareview" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metareview-title">
+    <div class="modal-card modal-metareview-card">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="metareview-title">Данные книги</h2>
+          <p id="metareview-sub" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-metareview" class="btn-icon" type="button" aria-label="Закрыть без сохранения"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div id="metareview-body" class="metareview-body"></div>
+      <div id="metareview-note" class="metareview-note"></div>
+      <div class="metareview-aux">
+        <button id="btn-metareview-noask" class="metareview-noask" type="button" aria-pressed="false">Не спрашивать при сохранении</button>
+      </div>
+      <div id="metareview-error" class="metareview-error hidden" role="alert"></div>
+      <div class="metareview-foot">
+        <span class="metareview-foot-gap"></span>
+        <button id="btn-metareview-cancel" class="btn btn-ghost btn-sm" type="button">Отмена</button>
+        <button id="btn-metareview-plain" class="btn btn-secondary btn-sm" type="button">Сохранить без изменений</button>
+        <button id="btn-metareview-confirm" class="btn btn-primary btn-sm" type="button">Подтвердить и сохранить</button>
       </div>
     </div>
   </div>

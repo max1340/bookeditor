@@ -5,13 +5,15 @@ import { $, state } from "./state.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
 import { TERMS, formatNumberRu } from "./messages.js";
-import { icon } from "./icons.js";
+import { icon, progressRing, setRingProgress } from "./icons.js";
+import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
 import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, revertMetaFix } from "./metafix.js";
+import { closeMetaReview, initMetaReviewUi, openMetaReview } from "./metareview.js";
 
 function debounce(fn, wait) {
   let timer = null;
@@ -184,6 +186,20 @@ function libCoverHtml(e, authorDisplay) {
   return `<div class="lib-cover" data-tone="${tone}" aria-hidden="true">${inner}</div>`;
 }
 
+// «Полка» свёрнутой группы: до 5 обложек выглядывают из-за передней панели (шапки автора),
+// со сдвигом и убывающей яркостью. Видна только у свёрнутой группы (CSS), для чтения экранными
+// программами скрыта — группу объявляет кнопка шапки.
+const LIB_PEEK_MAX = 5;
+function libPeekHtml(items) {
+  const picks = (items || []).slice(0, LIB_PEEK_MAX);
+  if (!picks.length) return "";
+  const covers = picks.map((e, i) => {
+    const inner = e.cover_url ? `<img src="${escapeHtml(e.cover_url)}" alt="" loading="lazy">` : "";
+    return `<span class="lib-peek-cover" data-tone="${libCoverTone(e)}" style="--i:${i}">${inner}</span>`;
+  }).join("");
+  return `<div class="lib-author-peek" aria-hidden="true"><div class="lib-peek-row"><div class="lib-peek-strip">${covers}</div></div></div>`;
+}
+
 const LIB_JUST_DONE_MS = 2600;
 
 export function renderLibraryCardHtml(e, opts = {}) {
@@ -210,39 +226,36 @@ export function renderLibraryCardHtml(e, opts = {}) {
   // Бейджи только для того, что требует внимания; нормальные состояния
   // («Готово», «Сохранено», «Копия», «Бесплатно», цена) не показываются.
   const badges = [];
+  const reviewLabel = () => statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: `Проверить: ${pendingN}` });
   if (isProcessing) {
-    badges.push(`<span class="lib-status-pill is-processing">В работе · ${procPct}%</span>`);
+    badges.push(statusLabelHtml({ cls: "is-running", lead: progressRing(procPct, { size: "sm" }), text: "В работе", pct: procPct }));
   } else if (e.status === "done") {
     const doneAt = state.libJustDone.get(e.id) || 0;
     const elapsed = Date.now() - doneAt;
     if (doneAt && elapsed >= 0 && elapsed < LIB_JUST_DONE_MS) {
-      // Единичная пульсация точки сразу после завершения обработки; затем плашка исчезает
-      badges.push(`<span class="lib-status-pill is-just-done" style="--el:-${Math.round(elapsed)}ms">Готово</span>`);
+      // Короткое «Готово» сразу после завершения обработки; затем метка плавно исчезает
+      badges.push(statusLabelHtml({ tone: "ok", cls: "is-just-done", lead: icon("check", "sm"), text: "Готово", style: `--el:-${Math.round(elapsed)}ms` }));
     }
-    if (pendingN > 0) {
-      badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
-    }
+    if (pendingN > 0) badges.push(reviewLabel());
   } else if (e.status === "error") {
-    badges.push('<span class="lib-status-pill is-err">Ошибка</span>');
-    if (pendingN > 0) {
-      badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
-    }
+    badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: "Ошибка" }));
+    if (pendingN > 0) badges.push(reviewLabel());
   } else {
-    badges.push(`<span class="lib-status-pill is-warn">На паузе · ${pct}%</span>`);
-    if (pendingN > 0) {
-      badges.push(`<span class="lib-status-pill is-review">Проверить: ${pendingN}</span>`);
-    }
+    badges.push(statusLabelHtml({ tone: "warn", cls: "is-paused", lead: progressRing(pct, { size: "sm", paused: true }), text: "На паузе", pct }));
+    if (pendingN > 0) badges.push(reviewLabel());
   }
   if (!savedCurrent && fileSaved && unsaved) {
-    badges.push('<span class="lib-status-pill is-unsaved" title="Есть решения, которых ещё нет в файле на диске">Не сохранено</span>');
+    badges.push(statusLabelHtml({ tone: "warn", cls: "is-unsaved", lead: icon("unsaved", "sm"), text: "Не сохранено", title: "Есть решения, которых ещё нет в файле на диске" }));
   }
+  if (e.missing_files) {
+    badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: "Файл не найден", title: "Книга не найдена по прежнему пути" }));
+  }
+  // «Исправлено» — не метка состояния, а карандаш после названия (подсказка «Было: …»)
+  let fixedMark = "";
   if (entryHasMetaFix(e)) {
     const o = (e.metadata_fix && e.metadata_fix.original) || {};
     const was = [o.title, o.author].filter(Boolean).join(" · ") || "без названия";
-    badges.push(`<span class="lib-status-pill is-fixed" title="${escapeHtml("Исправлено. Было: " + was)}">исправлено</span>`);
-  }
-  if (e.missing_files) {
-    badges.push('<span class="lib-status-pill is-err" title="Книга не найдена по прежнему пути">Файл не найден</span>');
+    fixedMark = fixedMarkHtml("Исправлено. Было: " + was);
   }
 
   // Главное действие — контурная кнопка. Вторичные («Правки» для книги на паузе и др.) — в меню «три точки».
@@ -279,7 +292,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
         ${progressHtml}
       </div>
       <div class="lib-tile-info">
-        <h3 class="lib-tile-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>
+        <div class="lib-titleline"><h3 class="lib-tile-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
         ${showSub ? `<div class="lib-tile-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
         <div class="lib-card-badges">${badges.join("")}</div>
       </div>
@@ -291,7 +304,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
     <article class="lib-card lib-row${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
       ${cover}
       <div class="lib-row-main">
-        <h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>
+        <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
         ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
       </div>
       <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
@@ -716,6 +729,7 @@ export function renderLibraryShelf() {
     const collapsed = state.collapsedLibAuthors.has(author);
     return `
       <div class="lib-author-group ${collapsed ? "is-collapsed" : ""}" data-lib-author="${escapeHtml(author)}">
+        ${libPeekHtml(groupItems)}
         <button class="lib-author-head" type="button" data-lib-toggle-author="${escapeHtml(author)}" aria-expanded="${String(!collapsed)}">
           <span class="lib-author-name">
             ${icon("chevron-down", "sm", "lib-author-chev")}
@@ -800,7 +814,14 @@ export function renderRunningReturnPill() {
   btn.classList.toggle("hidden", !show);
   if (!show) return;
   const pct = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
-  btn.textContent = `● В работе · ${pct}%`;
+  let ring = btn.querySelector(".ring");
+  if (!ring) {
+    btn.innerHTML = `${progressRing(pct)}<span class="btn-running-label">В работе</span><span class="btn-running-pct"></span>`;
+    ring = btn.querySelector(".ring");
+  }
+  setRingProgress(ring, pct);
+  const pctEl = btn.querySelector(".btn-running-pct");
+  if (pctEl) pctEl.textContent = `${pct}%`;
   btn.title = "Вернуться к текущей обработке и правкам по ходу";
 }
 
@@ -2054,11 +2075,18 @@ export function bindEvents() {
       closeBookStatsModal();
       closeUsageModal();
       closeMetaFixModal();
+      closeMetaReview();
       closePf();
       closeConfirmClear();
     }
   });
   initUsageUi();
+  initMetaReviewUi({
+    toast: (text, kind) => showToast(text, kind),
+    onSettings: (s) => {
+      if (s && typeof s === "object") state.settings = { ...state.settings, ...s };
+    },
+  });
   initMetaFixUi({
     toast: (text, kind) => showToast(text, kind),
     onLibrary: (lib) => {
@@ -2236,6 +2264,92 @@ export function bindEvents() {
     }
   });
 
+  const handleSaveResult = (res, idNow) => {
+    if (res && res.ok) {
+      if (res.preview) applyPreviewPayload(res.preview);
+      if (res.metadata && res.metadata.applied && res.preview) {
+        // Название и автор поменялись в файле — карточка очереди показывает новые
+        const q = state.queue.find((x) => x.id === idNow);
+        if (q) {
+          q.book_title = res.preview.book_title || q.book_title;
+          q.book_author = res.preview.book_author || "";
+          if (res.preview.book_author_display) q.book_author_display = res.preview.book_author_display;
+          renderQueue();
+        }
+      }
+      if (Array.isArray(res.library)) {
+        state.library = res.library;
+        renderLibraryShelf();
+      } else {
+        refreshLibraryQuiet();
+      }
+      showToast(res.message || "Сохранено", "ok", {
+        label: "Открыть папку",
+        onClick: () => api() && api().open_item_folder(idNow),
+      });
+    } else {
+      showToast((res && res.message) || "Не удалось сохранить", "warn");
+    }
+  };
+
+  // Только кнопка «Сохранить»: перед записью сервер говорит, нужна ли проверка названия/автора.
+  // Окно метаданных никогда не открывается само — только из этого обработчика.
+  let saveBookBusy = false;
+  const saveBookWithReview = async () => {
+    if (!api() || !state.activeId || saveBookBusy) return;
+    const reviewOn = !(state.settings && state.settings.metadata_review_on_save === "off");
+    if (!reviewOn || !api().get_metadata_proposal) {
+      await saveCurrent();
+      return;
+    }
+    saveBookBusy = true;
+    try {
+      const idNow = state.activeId;
+      if (!(await flushXmlBeforeSave(idNow))) return;
+      const prop = await api().get_metadata_proposal(idNow);
+      if (!prop || !prop.ok) {
+        showToast((prop && prop.message) || "Не удалось подготовить сохранение", "warn");
+        return;
+      }
+      if (!prop.needs_review) {
+        handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode), idNow);
+        return;
+      }
+      const choice = await openMetaReview(idNow, prop, { saveMode: state.saveMode });
+      if (choice.action === "confirmed") {
+        handleSaveResult(choice.res, idNow);
+      } else if (choice.action === "plain") {
+        handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode, choice.token), idNow);
+      } else if (choice.action === "stale") {
+        showToast(choice.message || "Данные книги изменились. Нажмите «Сохранить» ещё раз.", "warn");
+      }
+      // cancel: ничего не сохраняем
+    } finally {
+      saveBookBusy = false;
+    }
+  };
+
+  // Ручную правку XML сначала отправляем в backend; дальше всегда сохраняем
+  // актуальный XML книги (null), а не лениво пустой редактор скрытой вкладки.
+  const flushXmlBeforeSave = async (idNow) => {
+    if (state.xmlDebounce) {
+      clearTimeout(state.xmlDebounce);
+      state.xmlDebounce = null;
+    }
+    const xmlEd = $("xml-editor");
+    if (state.xmlUserEdited && xmlEd && xmlEd.value.trim()) {
+      const live = await api().live_edit_xml(idNow, xmlEd.value);
+      if (live && live.ok) {
+        state.xmlUserEdited = false;
+        applyPreviewPayload(live);
+      } else if (live) {
+        showToast(live.message || "Не удалось применить XML перед сохранением", "warn");
+        return false;
+      }
+    }
+    return true;
+  };
+
   const saveCurrent = async () => {
     if (!api() || !state.activeId) return;
     const idNow = state.activeId;
@@ -2257,23 +2371,10 @@ export function bindEvents() {
       }
     }
     const res = await api().save_item_edits(idNow, null, state.saveMode);
-    if (res && res.ok) {
-      if (res.preview) applyPreviewPayload(res.preview);
-      if (Array.isArray(res.library)) {
-        state.library = res.library;
-        renderLibraryShelf();
-      } else {
-        refreshLibraryQuiet();
-      }
-      showToast(res.message || "Сохранено", "ok", {
-        label: "Открыть папку",
-        onClick: () => api() && api().open_item_folder(idNow),
-      });
-    } else {
-      showToast((res && res.message) || "Не удалось сохранить", "warn");
-    }
+    handleSaveResult(res, idNow);
   };
-  $("btn-save-book").addEventListener("click", saveCurrent);
+  $("btn-save-book").addEventListener("click", saveBookWithReview);
+  // «Сохранить сейчас» и «Сохранить XML» — как раньше, без окна метаданных
   if ($("btn-save-now")) $("btn-save-now").addEventListener("click", saveCurrent);
   $("btn-xml-save").addEventListener("click", saveCurrent);
   $("btn-open-folder").addEventListener("click", async () => {

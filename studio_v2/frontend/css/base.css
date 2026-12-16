@@ -298,6 +298,72 @@
 .ic-lg { width: var(--icon-lg, 20px); height: var(--icon-lg, 20px); }
 .ic-xl { width: var(--icon-xl, 48px); height: var(--icon-xl, 48px); }
 
+/* Кольцо прогресса — единый индикатор «в работе» (icons.js: progressRing).
+   Тонкая дуга без заливки; плавная смена через stroke-dashoffset. */
+.ring {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ring-sm {
+  width: 14px;
+  height: 14px;
+}
+.ring circle {
+  fill: none;
+  stroke-width: 1.5;
+}
+.ring-track {
+  stroke: var(--border-hover);
+}
+.ring-arc {
+  stroke: var(--ink);
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  transition: stroke-dashoffset var(--dur-2) var(--ease-out);
+}
+.ring.is-paused .ring-arc {
+  stroke: var(--warn);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ring-arc { transition: none; }
+}
+
+/* Метка состояния: иконка/кольцо 14px + текст цветом по смыслу, без заливки, рамки и точки.
+   Сама метка не переносится по словам; перенос — между метками (flex-wrap у родителя). */
+.status-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+.status-label .ic {
+  flex: none;
+}
+.status-label-pct {
+  font-weight: var(--fw-regular);
+  color: var(--ink-3);
+}
+.status-label.is-warn { color: var(--warn); }
+.status-label.is-err { color: var(--err); }
+.status-label.is-review { color: var(--review); }
+.status-label.is-ok { color: var(--ok); }
+.status-label.is-warn .status-label-pct { color: inherit; }
+/* «Исправлено»: карандаш после названия, подсказка «Было: …» */
+.fixed-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--ink-3);
+  cursor: help;
+}
+
 .btn-icon {
   width: 30px;
   height: 30px;

@@ -9,6 +9,7 @@ import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
 import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
 import { pickProviderTag } from "./provider_utils.js";
+import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithHidden, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
 
 export const FALLBACK_PROVIDER_DEFS = [
   {
@@ -344,39 +345,301 @@ export async function copyPlainText(txt) {
   }
 }
 
-export function buildModelRowsHtml(list, pdef, selectedId, attrName) {
+// Действия над строкой модели: закрепить/открепить, скрыть/вернуть в рекомендуемые.
+function buildModelRowActionsHtml(m) {
+  const id = escapeHtml(m.id);
+  const pinned = Boolean(m.pinned);
+  const parts = [];
+  if (m.rec_key && !pinned) {
+    parts.push(m.rec_hidden
+      ? `<button class="qm-act" type="button" data-model-act="unhide" data-model-id="${id}" title="Вернуть в рекомендуемые" aria-label="Вернуть в рекомендуемые">${icon("eye", "sm")}</button>`
+      : `<button class="qm-act" type="button" data-model-act="hide" data-model-id="${id}" title="Скрыть из рекомендуемых" aria-label="Скрыть из рекомендуемых">${icon("eye-off", "sm")}</button>`);
+  }
+  const pinLabel = pinned ? "Открепить" : "Закрепить";
+  parts.push(`<button class="qm-act qm-act-pin ${pinned ? "is-on" : ""}" type="button" data-model-act="${pinned ? "unpin" : "pin"}" data-model-id="${id}" aria-pressed="${String(pinned)}" title="${pinLabel}" aria-label="${pinLabel}">${icon("star", "sm")}</button>`);
+  return `<span class="qm-row-actions">${parts.join("")}</span>`;
+}
+
+export function buildModelRowsHtml(list, pdef, selectedId, attrName, opts = {}) {
+  const withActions = opts.actions !== false;
   return list.map((m) => {
     const selected = Boolean(selectedId) && m.id === selectedId;
     const price = formatCompactPriceTag(m, pdef.is_local);
+    // Метаданные одной строкой обычного текста: «Универсальная · 1,05M контекст»
     const subParts = [];
+    if (m.custom) subParts.push("Своя");
+    if (m.rec_label) subParts.push(m.rec_label);
     if (!m.rec_key && m.name && m.name !== m.id) subParts.push(m.name);
     if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
-    const role = m.rec_label ? `<span class="qm-role">${escapeHtml(m.rec_label)}</span>` : "";
-    return `<button class="qm-item ${selected ? "is-selected" : ""} ${m.rec_key ? "is-recommended" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
+    const priceCols = !price.free && price.text.includes(" / ") ? price.text.split(" / ") : null;
+    const priceHtml = !price.text ? ""
+      : priceCols
+        ? `<span class="qm-price"><span class="qm-price-in" title="Вход, за 1M токенов">${escapeHtml(priceCols[0])}</span><span class="qm-price-out" title="Выход, за 1M токенов">${escapeHtml(priceCols[1])}</span></span>`
+        : `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>`;
+    const recShown = Boolean(m.rec_key) && !m.rec_hidden;
+    const itemHtml = `<button class="qm-item ${selected ? "is-selected" : ""} ${recShown ? "is-recommended" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
       <span class="qm-item-main">
         <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
-        ${role || subParts.length ? `<span class="qm-item-sub">${role}${escapeHtml(subParts.join(" · "))}</span>` : ""}
+        ${subParts.length ? `<span class="qm-item-sub">${escapeHtml(subParts.join(" · "))}</span>` : ""}
       </span>
-      ${price.text ? `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>` : ""}
+      ${priceHtml}
+      ${selected ? icon("check", "sm", "qm-check") : '<span class="qm-check" aria-hidden="true"></span>'}
     </button>`;
+    if (!withActions) return itemHtml;
+    return `<div class="qm-row ${m.pinned ? "is-pinned" : ""} ${m.custom ? "is-custom" : ""}" role="presentation">${itemHtml}${buildModelRowActionsHtml(m)}</div>`;
   }).join("");
 }
 
-export function buildModelListHtml(list, pdef, selectedId, attrName, query, cap) {
+// Состояние формы «Добавить модель…» для двух списков: быстрый выбор в шапке и настройки.
+const modelAddForm = {
+  quick: { open: false, value: "" },
+  settings: { open: false, value: "" },
+};
+
+function buildModelToolsHtml(listKind, hasPrefs) {
+  const form = modelAddForm[listKind] || { open: false, value: "" };
+  const resetHtml = hasPrefs
+    ? `<button class="qm-tool-btn" type="button" data-model-act="reset" title="Убрать закреплённые и вернуть скрытые модели">Сбросить к рекомендованным</button>`
+    : "";
+  if (!form.open) {
+    return `<div class="qm-tools"><button class="qm-tool-btn" type="button" data-model-act="add-open">${icon("plus", "xs")}<span>Добавить модель…</span></button>${resetHtml}</div>`;
+  }
+  return `<div class="qm-tools is-adding">
+      <div class="qm-add-row">
+        <input class="qm-add-input" type="text" maxlength="${MAX_MODEL_ID_LEN}" value="${escapeHtml(form.value)}" placeholder="id модели, например vendor/model" aria-label="Id модели" spellcheck="false" autocomplete="off">
+        <button class="btn btn-secondary btn-xs" type="button" data-model-act="add-confirm">Добавить</button>
+        <button class="qm-act" type="button" data-model-act="add-cancel" title="Отмена" aria-label="Отмена">${icon("close", "sm")}</button>
+      </div>
+      <div class="qm-add-hint" aria-live="polite"></div>
+    </div>`;
+}
+
+function buildModelSectionHtml(title, rowsHtml) {
+  return `<div class="qm-section-head">${escapeHtml(title)}</div>${rowsHtml}`;
+}
+
+/**
+ * Список моделей с группами «Закреплённые» / «Рекомендуемые» / «Все модели».
+ * list — каталог провайдера (без фильтрации), prefs — { pinned, hidden } этого провайдера.
+ * opts.listKind ("quick" | "settings") включает действия на строках и строку инструментов.
+ */
+export function buildModelListHtml(list, pdef, selectedId, attrName, query, cap, prefs = null, opts = {}) {
   const items = Array.isArray(list) ? list : [];
+  const listKind = opts.listKind || "";
+  const rowOpts = { actions: Boolean(listKind) };
+  const groups = applyModelPrefs(items, prefs, query, Boolean(pdef && pdef.is_local));
+  const hasPrefs = !isEmptyProviderPrefs(sanitizeProviderPrefs(prefs));
+  const toolsHtml = listKind && !query ? buildModelToolsHtml(listKind, hasPrefs) : "";
   if (query) {
-    return buildModelRowsHtml(items.slice(0, cap), pdef, selectedId, attrName);
+    return buildModelRowsHtml(groups.all.slice(0, cap), pdef, selectedId, attrName, rowOpts);
   }
-  const rec = items.filter((m) => m.rec_key).sort((a, b) => Number(a.rec_order || 0) - Number(b.rec_order || 0));
-  const rest = items.filter((m) => !m.rec_key);
-  if (!rec.length) {
-    return buildModelRowsHtml(rest.slice(0, cap), pdef, selectedId, attrName);
+  const sections = [];
+  if (groups.pinned.length) {
+    sections.push(buildModelSectionHtml("Закреплённые", buildModelRowsHtml(groups.pinned, pdef, selectedId, attrName, rowOpts)));
   }
-  return `<div class="qm-section-head">Рекомендуемые</div>`
-    + buildModelRowsHtml(rec, pdef, selectedId, attrName)
-    + `<div class="qm-section-divider" role="separator"></div>`
-    + `<div class="qm-section-head">Все модели</div>`
-    + buildModelRowsHtml(rest.slice(0, cap), pdef, selectedId, attrName);
+  if (groups.recommended.length) {
+    sections.push(buildModelSectionHtml("Рекомендуемые", buildModelRowsHtml(groups.recommended, pdef, selectedId, attrName, rowOpts)));
+  }
+  const restHtml = buildModelRowsHtml(groups.all.slice(0, cap), pdef, selectedId, attrName, rowOpts);
+  if (!sections.length) {
+    return toolsHtml + restHtml;
+  }
+  if (groups.all.length) sections.push(buildModelSectionHtml("Все модели", restHtml));
+  return toolsHtml + sections.join(`<div class="qm-section-divider" role="separator"></div>`);
+}
+
+/** Есть ли что показать: каталог или закреплённые «свои» модели. */
+function modelListHasRows(items, prefs, query, isLocal) {
+  const g = applyModelPrefs(items, prefs, query, isLocal);
+  return g.pinned.length + g.recommended.length + g.all.length > 0;
+}
+
+function modelListContext(listKind) {
+  if (listKind === "settings") {
+    const pid = String(state.editingProvider || "local").toLowerCase();
+    const d = getEditingProviderDraft(pid);
+    return {
+      pid,
+      items: Array.isArray(d.models_cache) ? d.models_cache : [],
+      rerender: renderSettingsModelOptions,
+      rawQuery: String(state.settingsModelQuery || "").trim(),
+    };
+  }
+  const pid = String(state.quickProvider || (state.settings && state.settings.active_provider) || "local").toLowerCase();
+  const slot = getProviderSlot(pid);
+  return {
+    pid,
+    items: Array.isArray(slot.models_cache) ? slot.models_cache : [],
+    rerender: renderModelSwitcher,
+    rawQuery: String(state.quickModelQuery || "").trim(),
+  };
+}
+
+function rerenderModelLists() {
+  if (state.quickSwitcherOpen) renderModelSwitcher();
+  if (state.settingsModelDropdownOpen) renderSettingsModelOptions();
+}
+
+// Сохраняет выбор пользователя по одному провайдеру (сразу, без кнопки «Сохранить»).
+async function persistModelPrefs(pid, nextPrefs) {
+  const clean = sanitizeProviderPrefs(nextPrefs);
+  const empty = isEmptyProviderPrefs(clean);
+  const prev = (state.settings && state.settings.model_prefs) || {};
+  const all = { ...prev };
+  if (empty) delete all[pid];
+  else all[pid] = clean;
+  if (state.settings) state.settings.model_prefs = all;
+  rerenderModelLists();
+  if (!api() || !api().save_settings) return;
+  const res = await api().save_settings({ model_prefs: { [pid]: empty ? null : clean } });
+  if (res && res.ok && res.settings) {
+    state.settings.model_prefs = res.settings.model_prefs || {};
+  } else {
+    state.settings.model_prefs = prev;
+    showToast((res && res.message) || "Не удалось сохранить список моделей", "warn");
+  }
+  rerenderModelLists();
+}
+
+async function resetModelPrefs(pid) {
+  const prev = (state.settings && state.settings.model_prefs) || {};
+  if (state.settings) {
+    const all = { ...prev };
+    delete all[pid];
+    state.settings.model_prefs = all;
+  }
+  rerenderModelLists();
+  if (!api()) return;
+  const res = api().reset_model_prefs
+    ? await api().reset_model_prefs(pid)
+    : await api().save_settings({ model_prefs: { [pid]: null } });
+  if (res && res.ok && res.settings) {
+    state.settings.model_prefs = res.settings.model_prefs || {};
+    showToast("Список моделей сброшен к рекомендованным", "ok");
+  } else {
+    state.settings.model_prefs = prev;
+    showToast((res && res.message) || "Не удалось сбросить список моделей", "warn");
+  }
+  rerenderModelLists();
+}
+
+function updateModelAddHint(root, listKind) {
+  const ctx = modelListContext(listKind);
+  const input = root.querySelector(".qm-add-input");
+  const hint = root.querySelector(".qm-add-hint");
+  if (!input || !hint) return null;
+  const check = validateCustomModelId(input.value, ctx.items, getProviderPrefs(state.settings, ctx.pid));
+  hint.textContent = check.message || "";
+  hint.classList.toggle("is-warn", check.level === "warn");
+  hint.classList.toggle("is-error", check.level === "error");
+  return check;
+}
+
+function focusModelAddInput(listEl) {
+  setTimeout(() => {
+    const input = listEl && listEl.querySelector(".qm-add-input");
+    if (input) {
+      input.focus();
+      const len = input.value.length;
+      try { input.setSelectionRange(len, len); } catch (_e) { /* не текстовое поле */ }
+    }
+  }, 0);
+}
+
+function confirmModelAdd(listEl, listKind) {
+  const ctx = modelListContext(listKind);
+  const form = modelAddForm[listKind];
+  const input = listEl.querySelector(".qm-add-input");
+  if (input) form.value = input.value;
+  const prefs = getProviderPrefs(state.settings, ctx.pid);
+  const check = validateCustomModelId(form.value, ctx.items, prefs);
+  if (!check.ok) {
+    updateModelAddHint(listEl, listKind);
+    if (input) input.focus();
+    return;
+  }
+  form.open = false;
+  form.value = "";
+  persistModelPrefs(ctx.pid, prefsWithPinned(prefs, check.id, true));
+  showToast(check.level === "warn" ? `Модель добавлена: ${check.id}. Её нет в списке провайдера` : `Модель закреплена: ${check.id}`, check.level === "warn" ? "warn" : "ok");
+}
+
+function handleModelPrefsAction(listEl, listKind, btn) {
+  const act = btn.dataset.modelAct || "";
+  const mid = btn.dataset.modelId || "";
+  const ctx = modelListContext(listKind);
+  const prefs = getProviderPrefs(state.settings, ctx.pid);
+  const form = modelAddForm[listKind];
+  if (act === "pin") {
+    if (prefs.pinned.length >= MAX_IDS_PER_PROVIDER) {
+      showToast(`Закрепить можно не более ${MAX_IDS_PER_PROVIDER} моделей`, "warn");
+      return;
+    }
+    persistModelPrefs(ctx.pid, prefsWithPinned(prefs, mid, true));
+  } else if (act === "unpin") {
+    persistModelPrefs(ctx.pid, prefsWithPinned(prefs, mid, false));
+  } else if (act === "hide") {
+    persistModelPrefs(ctx.pid, prefsWithHidden(prefs, mid, true));
+  } else if (act === "unhide") {
+    persistModelPrefs(ctx.pid, prefsWithHidden(prefs, mid, false));
+  } else if (act === "reset") {
+    resetModelPrefs(ctx.pid);
+  } else if (act === "add-open" || act === "add-query") {
+    form.open = true;
+    form.value = act === "add-query" ? ctx.rawQuery : "";
+    if (act === "add-query") {
+      if (listKind === "settings") state.settingsModelQuery = "";
+      else state.quickModelQuery = "";
+      const searchEl = $(listKind === "settings" ? "set-model-search" : "quick-model-search");
+      if (searchEl) searchEl.value = "";
+    }
+    ctx.rerender();
+    updateModelAddHint(listEl, listKind);
+    focusModelAddInput(listEl);
+  } else if (act === "add-cancel") {
+    form.open = false;
+    form.value = "";
+    ctx.rerender();
+  } else if (act === "add-confirm") {
+    confirmModelAdd(listEl, listKind);
+  }
+}
+
+// Делегированные обработчики на контейнере списка (вешаются один раз на элемент).
+function ensureModelPrefsBinding(listEl, listKind) {
+  if (!listEl || listEl.dataset.modelPrefsBound === "1") return;
+  listEl.dataset.modelPrefsBound = "1";
+  listEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-model-act]");
+    if (!btn || !listEl.contains(btn)) return;
+    e.preventDefault();
+    handleModelPrefsAction(listEl, listKind, btn);
+  });
+  listEl.addEventListener("input", (e) => {
+    if (!e.target.classList || !e.target.classList.contains("qm-add-input")) return;
+    modelAddForm[listKind].value = e.target.value;
+    updateModelAddHint(listEl, listKind);
+  });
+  listEl.addEventListener("keydown", (e) => {
+    if (!e.target.classList || !e.target.classList.contains("qm-add-input")) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      confirmModelAdd(listEl, listKind);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      modelAddForm[listKind].open = false;
+      modelAddForm[listKind].value = "";
+      modelListContext(listKind).rerender();
+    }
+  });
+}
+
+function buildModelEmptyHtml(message, rawQuery) {
+  const addHtml = rawQuery && rawQuery.length <= MAX_MODEL_ID_LEN
+    ? `<button class="qm-tool-btn qm-empty-add" type="button" data-model-act="add-query">${icon("plus", "xs")}<span>Добавить «${escapeHtml(rawQuery)}» как свою модель</span></button>`
+    : "";
+  return `<div class="qm-empty">${escapeHtml(message)}${addHtml}</div>`;
 }
 
 export function renderModelSwitcher() {
@@ -407,29 +670,32 @@ export function renderModelSwitcher() {
   const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
   const activeModel = activePid === curQ ? (state.settings.model || slot.model || "") : (slot.model || "");
   const rawModels = Array.isArray(slot.models_cache) ? slot.models_cache : [];
-  const query = String(state.quickModelQuery || "").trim().toLowerCase();
-  const filtered = query
-    ? rawModels.filter((m) => (`${m.id || ""} ${m.name || ""}`).toLowerCase().includes(query))
-    : rawModels;
+  const rawQuery = String(state.quickModelQuery || "").trim();
+  const query = rawQuery.toLowerCase();
+  const prefs = getProviderPrefs(state.settings, curQ);
+  ensureModelPrefsBinding(listEl, "quick");
 
-  if (!filtered.length) {
+  if (!modelListHasRows(rawModels, prefs, query, Boolean(pdef.is_local))) {
     let emptyMsg = "Список моделей пока пуст. Нажмите «Обновить» выше.";
     if (!rawModels.length && pdef.requires_key && !slot.api_key) {
       emptyMsg = `Сначала добавьте API-ключ для «${pdef.title}» в настройках.`;
-    } else if (rawModels.length && query) {
+    } else if (query) {
       emptyMsg = "По запросу ничего не найдено.";
     }
-    listEl.innerHTML = `<div class="qm-empty">${escapeHtml(emptyMsg)}</div>`;
+    const toolsHtml = query ? "" : buildModelToolsHtml("quick", !isEmptyProviderPrefs(prefs));
+    listEl.innerHTML = toolsHtml + buildModelEmptyHtml(emptyMsg, query ? rawQuery : "");
     return;
   }
 
   listEl.innerHTML = buildModelListHtml(
-    filtered,
+    rawModels,
     pdef,
     activePid === curQ ? activeModel : "",
     "data-qm-model",
     query,
-    100
+    100,
+    prefs,
+    { listKind: "quick" }
   );
 }
 
@@ -443,6 +709,7 @@ export function toggleModelSwitcher(forceOpen = null) {
   pill.setAttribute("aria-expanded", String(next));
   if (next) {
     state.quickProvider = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+    modelAddForm.quick = { open: false, value: "" };
     renderModelSwitcher();
     if ($("quick-model-search")) {
       setTimeout(() => $("quick-model-search") && $("quick-model-search").focus(), 20);
@@ -839,6 +1106,7 @@ export function toggleSettingsModelDropdown(forceOpen = null) {
   dd.classList.toggle("hidden", !next);
   trig.setAttribute("aria-expanded", String(next));
   if (next) {
+    modelAddForm.settings = { open: false, value: "" };
     renderSettingsModelOptions();
     positionSettingsModelDropdown();
     if ($("set-model-search")) {
@@ -868,27 +1136,35 @@ export function renderSettingsModelOptions() {
   const pid = String(state.editingProvider || "local").toLowerCase();
   const d = getEditingProviderDraft(pid);
   const cache = Array.isArray(d.models_cache) ? d.models_cache : [];
-  const query = String(state.settingsModelQuery || "").trim().toLowerCase();
+  const rawQuery = String(state.settingsModelQuery || "").trim();
+  const query = rawQuery.toLowerCase();
+  const prefs = getProviderPrefs(state.settings, pid);
+  const pdef = getProviderDef(pid);
   let list = cache.slice();
   if (query) {
     list = list.filter((m) => (`${m.id || ""} ${m.name || ""}`).toLowerCase().includes(query));
   }
   const selectedId = d.model || "";
-  if (selectedId && !query && !list.some((m) => m.id === selectedId)) {
+  // Выбранная «своя» закреплённая модель уже есть в группе «Закреплённые» — не дублируем.
+  const selectedPinned = Boolean(selectedId) && prefs.pinned.includes(selectedId);
+  if (selectedId && !query && !selectedPinned && !list.some((m) => m.id === selectedId)) {
     list.unshift({ id: selectedId, name: selectedId });
   }
-  const effSel = (selectedId && list.some((m) => m.id === selectedId))
+  const effSel = (selectedId && (selectedPinned || list.some((m) => m.id === selectedId)))
     ? selectedId
-    : (list[0] ? list[0].id : (selectedId || ""));
+    : (list[0] ? list[0].id : (prefs.pinned[0] || selectedId || ""));
   if (sel) sel.value = effSel;
 
   if (listEl) {
-    if (!list.length) {
+    ensureModelPrefsBinding(listEl, "settings");
+    // Поиск выполняет buildModelListHtml (вместе со «своими» закреплёнными моделями).
+    const source = query ? cache : list;
+    if (!modelListHasRows(source, prefs, query, Boolean(pdef.is_local))) {
       const msg = query ? "По запросу модели не найдены." : "Список пуст — нажмите кнопку обновления справа.";
-      listEl.innerHTML = `<div class="qm-empty">${escapeHtml(msg)}</div>`;
+      const toolsHtml = query ? "" : buildModelToolsHtml("settings", !isEmptyProviderPrefs(prefs));
+      listEl.innerHTML = toolsHtml + buildModelEmptyHtml(msg, query ? rawQuery : "");
     } else {
-      const pdef = getProviderDef(pid);
-      listEl.innerHTML = buildModelListHtml(list, pdef, effSel, "data-set-model", query, 300);
+      listEl.innerHTML = buildModelListHtml(source, pdef, effSel, "data-set-model", query, 300, prefs, { listKind: "settings" });
     }
   }
   renderSettingsModelPrice();
@@ -1078,6 +1354,7 @@ export function populateSettingsModal() {
   if ($("set-ai-arbiter")) $("set-ai-arbiter").checked = s.ai_arbiter_enabled !== false;
   if ($("set-check-updates")) $("set-check-updates").checked = s.check_updates_on_start !== false;
   if ($("set-meta-write")) $("set-meta-write").checked = Boolean(s.metadata_write_to_file);
+  if ($("set-meta-review")) $("set-meta-review").checked = s.metadata_review_on_save !== "off";
   renderSettingsUpdateBlock();
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
   if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
@@ -1170,6 +1447,9 @@ export function setGuideTab(tabId) {
     const active = btn.dataset.guideTab === clean;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-selected", String(active));
+    if (active && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   });
   ["modes", "models", "settings", "resume"].forEach((id) => {
     const panel = $(`guide-panel-${id}`);
@@ -1531,6 +1811,9 @@ export async function saveSettingsFromModal() {
     ai_arbiter_enabled: $("set-ai-arbiter") ? $("set-ai-arbiter").checked : true,
     check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
     metadata_write_to_file: $("set-meta-write") ? $("set-meta-write").checked : Boolean(state.settings.metadata_write_to_file),
+    metadata_review_on_save: $("set-meta-review")
+      ? ($("set-meta-review").checked ? "ask" : "off")
+      : (state.settings.metadata_review_on_save === "off" ? "off" : "ask"),
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
     save_mode: state.saveMode,
     use_ai: Boolean(state.settings.use_ai),

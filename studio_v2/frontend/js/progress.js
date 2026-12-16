@@ -1,6 +1,7 @@
 /* Модуль progress.js — выделен из прежнего app.js без изменения поведения (no build step). */
 "use strict";
 
+import { updateQueueRunningPct } from "./status.js";
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
 import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
@@ -363,7 +364,7 @@ export function renderProcTelemetry() {
   renderRunningReturnPill();
 }
 
-export function renderCoverTileHtml(item) {
+export function renderCoverTileHtml(item, opts = {}) {
   if (!item) return "";
   if (item.cover_url) {
     return `<img class="book-cover-thumb" src="${escapeHtml(item.cover_url)}" alt="">`;
@@ -373,7 +374,7 @@ export function renderCoverTileHtml(item) {
   return `
     <div class="book-cover-fallback">
       <span class="book-cover-initials">${escapeHtml(initials)}</span>
-      ${ext ? `<span class="book-cover-ext-tag">${escapeHtml(ext)}</span>` : ""}
+      ${ext && opts.ext !== false ? `<span class="book-cover-ext-tag">${escapeHtml(ext)}</span>` : ""}
     </div>`;
 }
 
@@ -1638,8 +1639,7 @@ export async function pollEvents() {
             state.lastPct = roundPct;
             $("btn-run-fill").style.width = `${state.lastPct}%`;
             $("btn-run-label").textContent = `Обработка · ${state.lastPct}%`;
-            const qRunTxt = document.querySelector(".q-status.is-running span:last-child");
-            if (qRunTxt && state.lastPct > 0) qRunTxt.textContent = `Обработка · ${state.lastPct}%`;
+            updateQueueRunningPct(state.lastPct);
           }
           const phrase = $("proc-human-phrase").dataset.phrase || "Обработка";
           const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct);
@@ -1699,8 +1699,7 @@ export async function pollEvents() {
       $("proc-human-phrase").textContent = `${phrase} · ${pctStr}`;
       $("btn-run-fill").style.width = `${state.lastPct}%`;
       $("btn-run-label").textContent = `Обработка · ${state.lastPct}%`;
-      const qRunTxt = document.querySelector(".q-status.is-running span:last-child");
-      if (qRunTxt && state.lastPct > 0) qRunTxt.textContent = `Обработка · ${state.lastPct}%`;
+      updateQueueRunningPct(state.lastPct);
     } else if (ev.type === "edit") {
       if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
       const t = state.procTelemetry;

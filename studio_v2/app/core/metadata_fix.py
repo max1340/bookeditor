@@ -58,6 +58,8 @@ class Proposal:
     method: str = "clean"  # clean | ai
     garbage_original: bool = False
     notes: list[str] = field(default_factory=list)
+    # Где подтверждено поле: title/author/series -> "text" | "filename" | "ai" | "clean" | ""
+    sources: dict = field(default_factory=dict)
 
     @property
     def author(self) -> str:
@@ -252,16 +254,22 @@ def build_proposal(
     prop = Proposal(garbage_original=garbage, series_no=cleaned.series_no)
     prop.title = cleaned.title
     prop.confidence = CLEAN_ONLY_CONFIDENCE
+    if cleaned.changed:
+        prop.sources["title"] = "filename"
     if ai:
         prop.method = "ai"
         prop.confidence = float(ai.get("confidence") or 0.0)
         if ai.get("title"):
             prop.title = str(ai["title"])
+            prop.sources["title"] = str(ai.get("title_source") or "ai")
         if blank_author(current_author):
             prop.first_name = str(ai.get("first_name") or "")
             prop.last_name = str(ai.get("last_name") or "")
+            if prop.first_name or prop.last_name:
+                prop.sources["author"] = str(ai.get("author_source") or "ai")
         if ai.get("series"):
             prop.series = str(ai["series"])
+            prop.sources["series"] = "ai"
             if ai.get("series_no"):
                 prop.series_no = int(ai["series_no"])
         if ai.get("dropped"):
@@ -274,6 +282,91 @@ def build_proposal(
     if not prop.title:
         prop.title = str(current_title or "").strip()
     return prop
+
+
+# -- Диалог метаданных при сохранении (этап F): ввод пользователя ---------------------------------
+
+USER_FIELD_MAX = 300
+USER_SERIES_NO_MAX = 9999
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏ -‮⁦-⁩﻿]")
+
+
+def clean_user_text(value, limit: int = USER_FIELD_MAX) -> tuple[str, bool]:
+    """Очищает строку пользователя: управляющие и невидимые символы, лишние пробелы.
+
+    Возвращает ``(текст, слишком_длинно)``; текст не обрезается молча.
+    """
+    if value is None:
+        return "", False
+    s = _CTRL_RE.sub(" ", str(value))
+    s = _SPACES_RE.sub(" ", s).strip()
+    return s, len(s) > limit
+
+
+def split_author(display: str) -> tuple[str, str, str]:
+    """«Имя Фамилия» → (имя, отчество, фамилия): первое слово — имя, последнее — фамилия."""
+    parts = [p for p in str(display or "").split(" ") if p]
+    if not parts:
+        return "", "", ""
+    if len(parts) == 1:
+        return "", "", parts[0]
+    return parts[0], " ".join(parts[1:-1]), parts[-1]
+
+
+def sanitize_user_values(raw, *, current_author: str = "") -> tuple[dict | None, dict]:
+    """Проверяет четыре поля диалога. Возвращает ``(values, errors)``; при ошибках ``values`` = None.
+
+    values: ``title``, ``author`` (строка «Имя Фамилия», пустая — автора не менять),
+    ``series`` (пустая — серии нет), ``series_no`` (int 1..9999 или None).
+    Автор из одного слова допустим, только если он совпадает с текущим (тогда он не меняется).
+    """
+    src = raw if isinstance(raw, dict) else {}
+    errors: dict[str, str] = {}
+    out: dict = {}
+    for key in ("title", "author", "series"):
+        text, too_long = clean_user_text(src.get(key))
+        if too_long:
+            errors[key] = f"Не длиннее {USER_FIELD_MAX} символов"
+        out[key] = text
+    if not out["title"] and "title" not in errors:
+        errors["title"] = "Название не может быть пустым"
+    cur_author = clean_user_text(current_author)[0]
+    if (out["author"] and "author" not in errors and out["author"] != cur_author
+            and len(out["author"].split(" ")) < 2):
+        errors["author"] = "Укажите имя и фамилию через пробел"
+    no_raw = src.get("series_no")
+    series_no = None
+    if no_raw not in (None, ""):
+        if isinstance(no_raw, bool):
+            errors["series_no"] = "Номер — целое число от 1 до 9999"
+        else:
+            try:
+                f = float(str(no_raw).strip())
+                if f != int(f):
+                    raise ValueError
+                series_no = int(f)
+            except (TypeError, ValueError, OverflowError):
+                errors["series_no"] = "Номер — целое число от 1 до 9999"
+            else:
+                if not 1 <= series_no <= USER_SERIES_NO_MAX:
+                    errors["series_no"] = "Номер — целое число от 1 до 9999"
+        if series_no is not None and not out["series"] and "series_no" not in errors:
+            errors["series_no"] = "Номер указывается только вместе с серией"
+    out["series_no"] = series_no if "series_no" not in errors else None
+    if errors:
+        return None, errors
+    return out, {}
+
+
+def needs_review(current: dict, prop: Proposal | None, stem: str = "", *, ai_meta_edits: bool = False) -> tuple[bool, str]:
+    """Нужен ли диалог при сохранении: есть предложение, данные подозрительны или их без проверки дал ИИ."""
+    if prop is not None:
+        return True, "proposal"
+    if is_suspect(str(current.get("title") or ""), str(current.get("author") or ""), stem):
+        return True, "suspect"
+    if ai_meta_edits:
+        return True, "pipeline_ai"
+    return False, "none"
 
 
 def is_auto_applicable(prop: Proposal) -> bool:

@@ -479,6 +479,47 @@ class OTAUpdaterTests(unittest.TestCase):
             # иначе UI «залипает» на проверке суммы.
             self.assertEqual([e for e in events if e.get("type") == "update_progress"], [])
 
+    def test_bridge_download_retry_then_recovery_returns_to_downloading(self):
+        """Обрыв → «повторяем» → данные снова идут: сервер шлёт update_status со сброшенным повтором."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, downloaded = self._prepare_ready_update(tmp)
+            observed = {}
+
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+                on_progress(1, 3, 33)
+                on_phase("retrying:2:3")
+                observed["retrying"] = bridge.get_update_state()
+                observed["before_recovery_events"] = bridge.poll_events()
+                on_progress(2, 3, 66)
+                observed["recovered"] = bridge.get_update_state()
+                observed["recovery_events"] = bridge.poll_events()
+                on_phase("preparing")
+                return downloaded
+
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "make_temp_update_dir", return_value=Path(tmp)), \
+                mock.patch.object(updater, "download_update_asset", side_effect=fake_download), \
+                mock.patch.object(updater, "apply_windows_update"):
+                res = bridge.start_update_download()
+                self.assertTrue(res["ok"], res)
+                bridge._update_thread.join(timeout=5)
+            retrying = observed["retrying"]
+            self.assertEqual(retrying["phase"], "downloading")
+            self.assertEqual(retrying["retry_attempt"], 2)
+            self.assertEqual(retrying["speed_bps"], 0)
+            recovered = observed["recovered"]
+            self.assertEqual(recovered["phase"], "downloading")
+            self.assertEqual(recovered["retry_attempt"], 0)
+            self.assertEqual(recovered["retry_max"], 0)
+            self.assertEqual(recovered["downloaded_bytes"], 2)
+            statuses = [e for e in observed["recovery_events"] if e.get("type") == "update_status"]
+            self.assertTrue(statuses, "после восстановления должен прийти update_status")
+            self.assertEqual(statuses[-1]["retry_attempt"], 0)
+            self.assertEqual(statuses[-1]["phase"], "downloading")
+            progress = [e for e in observed["recovery_events"] if e.get("type") == "update_progress"]
+            for ev in progress:
+                self.assertEqual(ev.get("retry_attempt"), 0)
+
     def test_bridge_download_without_manifest_reaches_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
             bridge, downloaded = self._prepare_ready_update(tmp)

@@ -46,6 +46,7 @@ export const state = {
     library_dir: "",
     library_view: "list",
     backup_source: true,
+    metadata_review_on_save: "ask",
     openrouter_provider: "",
     openrouter_provider_name: "",
     openrouter_allow_fallbacks: false,

@@ -1131,10 +1131,14 @@ class FrontendV24ContractTests(unittest.TestCase):
         layout_css = self._read("frontend/css/layout.css")
         lib_css = self._read("frontend/css/library-settings.css")
         self.assertIn("Проверить: ${pendingN}", main_js)
-        self.assertIn("is-review", main_js)
-        self.assertIn("is-review", review_js)
+        self.assertIn('tone: "review"', main_js)
+        self.assertIn("queueStatusHtml", review_js)
         self.assertIn("syncActiveQueueReviewCount", review_js)
-        self.assertIn(".q-status.is-review", layout_css)
+        base_css = self._read("frontend/css/base.css")
+        self.assertIn(".status-label.is-review", base_css)
+        self.assertIn(".ring-arc", base_css)
+        self.assertNotIn(".q-status", layout_css)
+        self.assertNotIn("lib-status-pill", lib_css)
         self.assertIn("border: 1.5px solid var(--accent)", layout_css)
         self.assertIn(".q-card.is-selected::before", layout_css)
         self.assertIn("content: none", layout_css)
@@ -1142,6 +1146,55 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertNotIn("hero-compact-line", self._read("frontend/index.html"))
         self.assertIn("lib-card-more svg", lib_css)
         self.assertIn('data-menu-action="remove"', main_js)
+
+    def test_unified_status_language_contract(self):
+        """Этап B: одно кольцо прогресса и одна «метка состояния» вместо капсул и точек."""
+        icons_js = self._read("frontend/js/icons.js")
+        status_js = self._read("frontend/js/status.js")
+        main_js = self._read("frontend/js/main.js")
+        review_js = self._read("frontend/js/review.js")
+        html = self._read("frontend/index.html")
+        base_css = self._read("frontend/css/base.css")
+        self.assertIn("export function progressRing", icons_js)
+        self.assertIn("stroke-dashoffset", icons_js)
+        self.assertIn("export function statusLabelHtml", status_js)
+        self.assertIn("export function queueStatusHtml", status_js)
+        self.assertIn("export function fixedMarkHtml", status_js)
+        # без текстовых глифов в шапке и без точек-кружков в метках
+        self.assertNotIn("●", html)
+        self.assertNotIn("● В работе", main_js)
+        self.assertNotIn("q-status-dot", review_js)
+        self.assertNotIn("is-fixed", main_js)
+        self.assertIn("renderCoverTileHtml(it, { ext: false })", review_js)
+        # дуга меняется плавно, при «уменьшении движения» — без перехода
+        self.assertIn("transition: stroke-dashoffset var(--dur-2)", base_css)
+        self.assertIn("prefers-reduced-motion: reduce", base_css)
+        # метки переносятся целиком, а не режутся
+        lib_css = self._read("frontend/css/library-settings.css")
+        start = lib_css.index(".lib-card-badges {\n  display: flex;")
+        block = lib_css[start: lib_css.index("}", start)]
+        self.assertIn("flex-wrap: wrap", block)
+        self.assertNotIn("nowrap", block)
+
+    def test_library_shelf_depth_contract(self):
+        """Этап C: токены теней, «полка» свёрнутой группы, обложка-плитка без дубля названия."""
+        tokens = self._read("frontend/css/tokens.css")
+        lib_css = self._read("frontend/css/library-settings.css")
+        main_js = self._read("frontend/js/main.js")
+        for token in ("--shadow-1:", "--shadow-2:", "--shadow-inset:"):
+            self.assertIn(token, tokens)
+        self.assertIn("function libPeekHtml", main_js)
+        self.assertIn("${libPeekHtml(groupItems)}", main_js)
+        self.assertIn(".lib-author-group.is-collapsed .lib-peek-cover", lib_css)
+        self.assertIn("var(--shadow-inset)", lib_css)
+        # анимация полки без выхода за transform/opacity/grid-rows и с отключением при reduced-motion
+        self.assertIn("grid-template-rows var(--dur-2)", lib_css)
+        self.assertIn("prefers-reduced-motion: reduce", lib_css)
+        # на плитке — монограмма, название только под обложкой
+        tile_title = lib_css[lib_css.index(".lib-tile .lib-cover-title {"):]
+        self.assertIn("display: none", tile_title[: tile_title.index("}")])
+        # узкая колонка: метки переезжают под название
+        self.assertIn("@container lib (max-width: 520px)", lib_css)
 
     def test_processing_library_navigation_and_cards_contract(self):
         html = self._read("frontend/index.html")
@@ -1172,7 +1225,7 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertIn("disabled", main_js)
         for marker in (
             ".btn-running-return",
-            ".lib-status-pill.is-processing",
+            ".btn-running-pct",
             ".lib-card-actions.is-paused",
             ".lib-menu-item:disabled",
         ):

@@ -164,6 +164,10 @@
   --shadow-xs: 0 1px 2px rgba(17, 18, 20, 0.04);
   --shadow-sm: 0 2px 6px rgba(17, 18, 20, 0.05);
   --shadow-md: 0 8px 24px rgba(17, 18, 20, 0.08);
+  /* Глубина «полки» и обложек (монохромные, на чёрном с малой непрозрачностью) */
+  --shadow-1: 0 1px 2px rgba(17, 18, 20, 0.08), 0 1px 1px rgba(17, 18, 20, 0.04);
+  --shadow-2: 0 -3px 8px rgba(17, 18, 20, 0.07), 0 1px 3px rgba(17, 18, 20, 0.06);
+  --shadow-inset: inset 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 -14px 16px -14px rgba(0, 0, 0, 0.45), inset 0 12px 14px -14px rgba(255, 255, 255, 0.12);
 
   /* Анимации 150–200мс ease-out */
   --dur-fast: 150ms;

@@ -12,9 +12,10 @@ from pathlib import Path
 
 from . import library as lib_store
 from .providers import catalog as aip
+from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -54,6 +55,11 @@ DEFAULT_SETTINGS_V2 = {
     "ai_arbiter_enabled": True,
     "library_view": "list",   # вид библиотеки: "list" (плотный список) | "grid" (сетка обложек)
     "metadata_write_to_file": False,  # записывать исправленные название/автора/серию в готовый FB2
+    # Диалог метаданных по кнопке «Сохранить»: "ask" — показывать, если есть что проверить; "off" — сохранять сразу.
+    "metadata_review_on_save": "ask",
+    # Выбор пользователя в списке моделей: {"<provider_id>": {"pinned": [ids], "hidden": [ids]}}.
+    # Пусто = список как в каталоге (рекомендуемые по умолчанию).
+    "model_prefs": {},
     "settings_version": CURRENT_SETTINGS_VERSION,
 }
 
@@ -241,6 +247,11 @@ class SettingsStoreV2:
             out["library_view"] = lv if lv in ("list", "grid") else "list"
         if "metadata_write_to_file" in raw:
             out["metadata_write_to_file"] = bool(raw.get("metadata_write_to_file"))
+        if "metadata_review_on_save" in raw:
+            mr = str(raw.get("metadata_review_on_save") or "").strip().lower()
+            out["metadata_review_on_save"] = "off" if mr == "off" else "ask"
+        if "model_prefs" in raw:
+            out["model_prefs"] = mprefs.sanitize_model_prefs(raw.get("model_prefs"))
         migrating_v1 = _raw_settings_version(raw) < 2
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))
@@ -322,6 +333,20 @@ class SettingsStoreV2:
                     cur_provs[pid] = updated
             merged["providers"] = cur_provs
             p.pop("providers", None)
+
+        # model_prefs сливается по провайдерам: {"<pid>": {...}} заменяет запись
+        # провайдера, {"<pid>": None} сбрасывает её; остальные провайдеры не трогаются.
+        if "model_prefs" in p:
+            raw_prefs = p.pop("model_prefs")
+            if isinstance(raw_prefs, dict):
+                cur_prefs = dict(merged.get("model_prefs") or {})
+                for pid, pval in raw_prefs.items():
+                    key = str(pid or "").strip().lower()
+                    if pval is None:
+                        cur_prefs.pop(key, None)
+                    elif isinstance(pval, dict):
+                        cur_prefs[key] = pval
+                merged["model_prefs"] = cur_prefs
 
         merged.update(p)
 

@@ -169,6 +169,9 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.version }}"
+          # «Что нового» на странице завершения: из раздела этой версии в CHANGELOG.md
+          python installer/make_whatsnew.py --version $version
+          if ($LASTEXITCODE -ne 0) { throw "В CHANGELOG.md нет пунктов для версии $version (make_whatsnew.py, код $LASTEXITCODE)" }
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) {
             $candidates = @(

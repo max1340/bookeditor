@@ -1,0 +1,72 @@
+/* Модуль status.js — единый язык статусов: «метка состояния» и кольцо прогресса.
+   Метка = иконка/кольцо 14px + текст цветом по смыслу; без заливки, рамки и точек. */
+"use strict";
+
+import { icon, progressRing, setRingProgress } from "./icons.js";
+import { escapeHtml } from "./utils.js";
+import { state } from "./state.js";
+
+/**
+ * Разметка метки состояния.
+ * @param {{tone?: ""|"warn"|"err"|"review"|"ok", lead?: string, text: string, pct?: number|null, title?: string, cls?: string, style?: string}} o
+ */
+export function statusLabelHtml(o) {
+  const tone = o.tone ? ` is-${o.tone}` : "";
+  const extra = o.cls ? ` ${o.cls}` : "";
+  const title = o.title ? ` title="${escapeHtml(o.title)}"` : "";
+  const pct = o.pct == null ? "" : `<span class="status-label-pct">${Math.round(o.pct)}%</span>`;
+  const style = o.style ? ` style="${escapeHtml(o.style)}"` : "";
+  return `<span class="status-label${tone}${extra}"${title}${style}>${o.lead || ""}<span class="status-label-text">${escapeHtml(o.text)}</span>${pct}</span>`;
+}
+
+/** Значок «исправлено» после названия: карандаш с подсказкой «Исправлено. Было: …». */
+export function fixedMarkHtml(title) {
+  return `<span class="fixed-mark" role="img" aria-label="Исправлено" title="${escapeHtml(title)}">${icon("pencil", "sm")}</span>`;
+}
+
+/** Метка книги в очереди слева направо: статус обработки → кольцо/иконка + текст. */
+export function queueStatusHtml(it, pendingOverride = null) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(it.checkpoint_pct || 0))));
+  const rev = it.status === "done"
+    ? (pendingOverride != null ? Number(pendingOverride) : Number(it.pending_review_count || 0))
+    : 0;
+  if (it.status === "running") {
+    const live = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
+    return live > 0
+      ? statusLabelHtml({ cls: "is-running", lead: progressRing(live, { size: "sm" }), text: "Обработка", pct: live })
+      : statusLabelHtml({ cls: "is-running", lead: progressRing(0, { size: "sm" }), text: "В работе" });
+  }
+  if (it.status === "stopped") {
+    return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: "Приостановлено", pct: pct > 0 ? pct : null });
+  }
+  if (it.status === "done") {
+    return rev > 0
+      ? statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: `Проверить: ${rev}` })
+      : statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: "Готово" });
+  }
+  if (it.status === "error") {
+    return statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: "Ошибка" });
+  }
+  if (it.has_checkpoint) {
+    return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: "Можно продолжить", pct: pct > 0 ? pct : null });
+  }
+  return statusLabelHtml({ text: "В очереди" });
+}
+
+/** Живое обновление процента у карточки в очереди (без перерисовки списка). */
+export function updateQueueRunningPct(pct) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  if (p <= 0) return;
+  const el = document.querySelector("#queue-list .status-label.is-running");
+  if (!el) return;
+  const text = el.querySelector(".status-label-text");
+  if (text) text.textContent = "Обработка";
+  let pctEl = el.querySelector(".status-label-pct");
+  if (!pctEl) {
+    pctEl = document.createElement("span");
+    pctEl.className = "status-label-pct";
+    el.appendChild(pctEl);
+  }
+  pctEl.textContent = `${p}%`;
+  setRingProgress(el, p);
+}

@@ -1,9 +1,9 @@
-; FB2 Repair Studio — per-user installer for the PyInstaller --onedir build.
+﻿; FB2 Repair Studio — per-user installer for the PyInstaller --onedir build.
 ; Build: ISCC.exe /DAppVersion=2.7.0 installer/setup.iss
 ; AppId is permanent: never change it between releases.
 
 #ifndef AppVersion
-  #define AppVersion "2.7.0"
+  #define AppVersion "2.8.0"
 #endif
 
 #define AppName "FB2 Repair Studio"
@@ -14,7 +14,19 @@
 #endif
 
 [Setup]
+#ifdef Spike
+; Throw-away build for looking at the wizard: its own AppId, nothing registered, no compression.
+AppId={{0F6B5A71-5B63-4F7B-9A53-5E1E2B7C9D10}
+Uninstallable=no
+CreateUninstallRegKey=no
+Compression=none
+OutputDir={#SpikeOutDir}
+#else
+; AppId is permanent: never change it between releases.
 AppId={{322E8A4C-48BC-4959-A112-C6F508C8BFB0}
+Compression=lzma2/max
+OutputDir=..\release-assets
+#endif
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=FB2 Repair Studio
@@ -23,13 +35,16 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 ; Always show the destination folder page so the user can choose where to install.
 DisableDirPage=no
+; Welcome page is off by default in Inno Setup; our own hero page needs it.
+DisableWelcomePage=no
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-Compression=lzma2/max
 SolidCompression=yes
+; Own shell (see shell.iss): light palette from the app tokens. Plain "modern" on purpose:
+; "modern dynamic" would switch the stock controls to dark mode under our light colours.
 WizardStyle=modern
-OutputDir=..\release-assets
+WizardImageFile=assets\hero-100.bmp,assets\hero-125.bmp,assets\hero-150.bmp,assets\hero-200.bmp
 OutputBaseFilename=FB2-Repair-Studio-Setup-v{#AppVersion}-win64
 UninstallDisplayIcon={app}\{#AppExeName}
 CloseApplications=yes
@@ -60,6 +75,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,FB2 Repair Studio}"; Flags: nowait postinstall skipifsilent
 ; Silent OTA: no postinstall checkbox, launch only when explicitly requested.
 Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: ShouldAutoStart
+
+; Own wizard look (colours, covers, thin progress line); cosmetic only.
+#include "shell.iss"
 
 [Code]
 const

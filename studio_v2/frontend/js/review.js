@@ -1,8 +1,9 @@
 /* Модуль review.js — выделен из прежнего app.js без изменения поведения (no build step). */
 "use strict";
 
-import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHECK_XS, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
+import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
 import { icon } from "./icons.js";
+import { queueStatusHtml } from "./status.js";
 import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
 import { api } from "./api.js";
 import { cancelScheduledRenders, renderCoverTileHtml, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
@@ -98,30 +99,6 @@ export function renderQueue() {
 
   list.innerHTML = state.queue.map((it) => {
     const sel = it.id === state.activeId ? "is-selected" : "";
-    const doneRev = it.status === "done" ? Number(it.pending_review_count || 0) : 0;
-    const stCls = it.status === "running" ? "is-running"
-      : it.status === "done" ? (doneRev > 0 ? "is-review" : "is-done")
-      : it.status === "error" ? "is-error"
-      : (it.status === "stopped" || it.has_checkpoint) ? "is-stopped" : "";
-    const statusIcon = (it.status === "done" && doneRev === 0)
-      ? SVG_CHECK_XS
-      : '<span class="q-status-dot" aria-hidden="true"></span>';
-
-    const pct = Number(it.checkpoint_pct || 0);
-    let shortStatus = "В очереди";
-    if (it.status === "running") {
-      shortStatus = state.lastPct > 0 ? `Обработка · ${state.lastPct}%` : "В работе";
-    } else if (it.status === "stopped") {
-      shortStatus = pct > 0 ? `Приостановлено · ${pct}%` : "Приостановлено";
-    } else if (it.status === "done") {
-      const rev = Number(it.pending_review_count || 0);
-      shortStatus = rev > 0 ? `Проверить: ${rev}` : "Готово";
-    } else if (it.status === "error") {
-      shortStatus = "Ошибка";
-    } else if (it.has_checkpoint) {
-      shortStatus = pct > 0 ? `Можно продолжить · ${pct}%` : "Можно продолжить";
-    }
-
     const sizeStr = formatFileSize(it.size_bytes);
     const displayTitle = it.book_title || it.name;
     const authorDisplay = normalizeAuthorDisplay(
@@ -153,7 +130,7 @@ export function renderQueue() {
       : "";
     return `
       <div class="q-card ${sel}" data-id="${escapeHtml(it.id)}">
-        <div class="q-cover-slot" aria-hidden="true">${renderCoverTileHtml(it)}</div>
+        <div class="q-cover-slot" aria-hidden="true">${renderCoverTileHtml(it, { ext: false })}</div>
         <div class="q-card-body">
           <div class="q-top">
             <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
@@ -162,7 +139,7 @@ export function renderQueue() {
           ${errorLineHtml}
           <div class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</div>
           <div class="q-meta-row">
-            <span class="q-status ${stCls}">${statusIcon}<span>${escapeHtml(shortStatus)}</span></span>
+            ${queueStatusHtml(it)}
           </div>
         </div>
         ${checkpointHtml}
@@ -373,31 +350,9 @@ function updateQueueCardReviewCount(it, pending) {
     if (c.dataset && c.dataset.id === it.id) { card = c; break; }
   }
   if (!card) return false;
-  const statusEl = card.querySelector(".q-status");
-  if (!statusEl) return false;
-  const doneRev = it.status === "done" ? pending : 0;
-  const stCls = it.status === "running" ? "is-running"
-    : it.status === "done" ? (doneRev > 0 ? "is-review" : "is-done")
-    : it.status === "error" ? "is-error"
-    : (it.status === "stopped" || it.has_checkpoint) ? "is-stopped" : "";
-  statusEl.className = `q-status ${stCls}`.trim();
-  const pct = Number(it.checkpoint_pct || 0);
-  let shortStatus = "В очереди";
-  if (it.status === "running") {
-    shortStatus = state.lastPct > 0 ? `Обработка · ${state.lastPct}%` : "В работе";
-  } else if (it.status === "stopped") {
-    shortStatus = pct > 0 ? `Приостановлено · ${pct}%` : "Приостановлено";
-  } else if (it.status === "done") {
-    shortStatus = doneRev > 0 ? `Проверить: ${doneRev}` : "Готово";
-  } else if (it.status === "error") {
-    shortStatus = "Ошибка";
-  } else if (it.has_checkpoint) {
-    shortStatus = pct > 0 ? `Можно продолжить · ${pct}%` : "Можно продолжить";
-  }
-  const iconHtml = (it.status === "done" && doneRev === 0)
-    ? SVG_CHECK_XS
-    : '<span class="q-status-dot" aria-hidden="true"></span>';
-  statusEl.innerHTML = `${iconHtml}<span>${escapeHtml(shortStatus)}</span>`;
+  const metaRow = card.querySelector(".q-meta-row");
+  if (!metaRow) return false;
+  metaRow.innerHTML = queueStatusHtml(it, pending);
   return true;
 }
 

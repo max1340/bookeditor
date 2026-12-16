@@ -291,7 +291,7 @@ class FrontendV25ContractTests(unittest.TestCase):
         self.assertIn("syncActiveBookHeader", review_js)
         # Нормальные состояния («Сохранено», «Готово») на карточке не показываются
         self.assertNotIn("lib-status-pill is-saved", main_js)
-        self.assertIn(".lib-status-pill.is-unsaved", lib_css)
+        self.assertIn(".status-label.is-warn", self._read("frontend/css/base.css"))
 
     def test_library_filter_counts_sync_contract(self):
         main_js = self._read("frontend/js/main.js")

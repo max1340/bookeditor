@@ -81,26 +81,28 @@
 .btn-running-return {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hover);
+  background: var(--bg-surface);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--text-xs);
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .btn-running-return:hover {
-  background: var(--bg-surface);
-  border-color: var(--border-hover);
+  background: var(--bg-subtle);
 }
-
+.btn-running-pct {
+  font-weight: var(--fw-regular);
+  color: var(--ink-3);
+}
 .save-mode-block {
   margin-top: auto;
   display: flex;
@@ -320,14 +322,76 @@
   display: flex;
   flex-direction: column;
 }
+/* «Полка»: у свёрнутой группы обложки выглядывают из-за передней панели (шапки автора) */
+.lib-author-peek {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-2) var(--ease-out);
+  pointer-events: none;
+}
+.lib-author-group.is-collapsed .lib-author-peek {
+  grid-template-rows: 1fr;
+}
+.lib-peek-row {
+  min-height: 0;
+  overflow: hidden;
+}
+.lib-peek-strip {
+  height: 26px;
+  display: flex;
+  align-items: flex-start;
+  padding: 0 var(--sp-4);
+}
+.lib-peek-cover {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 58px;
+  margin-left: -26px;
+  border-radius: 4px 4px 0 0;
+  background: var(--cover-tone-0);
+  box-shadow: var(--shadow-1), var(--shadow-inset);
+  overflow: hidden;
+  z-index: calc(10 - var(--i, 0));
+  filter: brightness(calc(1 + var(--i, 0) * 0.14));
+  opacity: 0;
+  transform: translateY(10px);
+  transition: transform var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 30ms);
+}
+.lib-peek-cover:first-child {
+  margin-left: 0;
+}
+.lib-peek-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.lib-peek-cover[data-tone="0"] { background: var(--cover-tone-0); }
+.lib-peek-cover[data-tone="1"] { background: var(--cover-tone-1); }
+.lib-peek-cover[data-tone="2"] { background: var(--cover-tone-2); }
+.lib-peek-cover[data-tone="3"] { background: var(--cover-tone-3); }
+.lib-peek-cover[data-tone="4"] { background: var(--cover-tone-4); }
+.lib-peek-cover[data-tone="5"] { background: var(--cover-tone-5); }
+.lib-peek-cover[data-tone="6"] { background: var(--cover-tone-6); }
+.lib-peek-cover[data-tone="7"] { background: var(--cover-tone-7); }
+.lib-author-group.is-collapsed .lib-peek-cover {
+  opacity: 1;
+  transform: translateY(0);
+}
 .lib-author-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 8px 8px;
-  border: none;
+  position: relative;
+  z-index: 11;
+  padding: 7px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
   background: transparent;
+  transition: background var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
   color: var(--ink);
   font-family: var(--font-ui);
   cursor: pointer;
@@ -335,6 +399,20 @@
 }
 .lib-author-head:hover .lib-author-name {
   color: var(--ink-2);
+}
+.lib-author-group.is-collapsed .lib-author-head {
+  background: var(--bg-surface);
+  border-color: var(--border);
+  box-shadow: var(--shadow-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lib-author-peek,
+  .lib-peek-cover,
+  .lib-author-head,
+  .lib-author-body,
+  .lib-author-chev {
+    transition: none;
+  }
 }
 .lib-author-name {
   display: inline-flex;
@@ -362,6 +440,19 @@
 }
 .lib-author-group.is-collapsed .lib-author-body {
   grid-template-rows: 0fr;
+}
+/* Вертикальные отступы сетки обложек тоже схлопываются, иначе из свёрнутой группы торчат полоски плиток */
+.lib-author-body > .lib-cards-grid.is-covers {
+  transition: padding var(--dur-2) var(--ease-out);
+}
+.lib-author-group.is-collapsed .lib-author-body > .lib-cards-grid.is-covers {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lib-author-body > .lib-cards-grid.is-covers {
+    transition: none;
+  }
 }.lib-author-count {
   font-size: var(--text-xs);
   font-weight: var(--fw-semibold);
@@ -409,6 +500,15 @@
   color: var(--accent-ink);
   font-family: var(--font-ui);
   font-weight: var(--fw-bold);
+}
+/* Тонкая внутренняя тень по краям; у картинок — виньетка */
+.lib-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--shadow-inset);
+  pointer-events: none;
 }
 .lib-cover[data-tone="0"] { background: var(--cover-tone-0); }
 .lib-cover[data-tone="1"] { background: var(--cover-tone-1); }
@@ -517,10 +617,18 @@
   min-width: 0;
 }
 .lib-card-actions .btn-xs {
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
   flex-shrink: 0;
   white-space: nowrap;
+}
+/* «⋯» в строке списка: без отрицательных отступов плитки, по центру кнопки действия */
+.lib-card-actions .lib-card-more {
+  margin: 0;
+  padding: 0;
+  align-self: center;
+  width: 30px;
+  min-width: 30px;
 }
 .lib-card-actions.is-paused {
   flex-wrap: nowrap;
@@ -553,6 +661,35 @@
   }
   .lib-row-edits {
     display: none;
+  }
+}
+/* Узкая колонка (окно ~800px и меньше): метки состояния переезжают под название,
+   чтобы название не сжималось до нескольких букв */
+@container lib (max-width: 520px) {
+  .lib-row {
+    grid-template-columns: 44px minmax(0, 1fr) 156px;
+    grid-template-rows: auto auto;
+    column-gap: 12px;
+  }
+  .lib-row > .lib-cover {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+  .lib-row-main {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+  }
+  .lib-row-status {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: start;
+  }
+  .lib-row > .lib-card-actions {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+    align-self: center;
   }
 }
 /* Линия прогресса 2px у обрабатываемой книги (transform, без спиннера) */
@@ -589,17 +726,20 @@
   width: 100%;
   aspect-ratio: 2 / 3;
   border-radius: var(--radius-sm);
-  align-items: flex-start;
-  justify-content: flex-start;
+  align-items: center;
+  justify-content: center;
   padding: 10px;
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-1);
   transition: transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
+/* На обложке-плитке — монограмма; название стоит под обложкой и не дублируется на ней */
 .lib-tile .lib-cover-mono {
-  display: none;
+  display: block;
+  font-size: var(--text-xl);
+  letter-spacing: 0.04em;
 }
 .lib-tile .lib-cover-title {
-  display: -webkit-box;
+  display: none;
 }
 .lib-tile .lib-cover img {
   position: absolute;
@@ -690,16 +830,10 @@
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
-/* Единичная пульсация точки при завершении обработки */
-.lib-status-pill.is-just-done {
-  color: var(--ok);
+/* «Готово» сразу после завершения обработки: метка держится и плавно исчезает (только opacity) */
+.status-label.is-just-done {
   animation: libJustDone 2.6s var(--ease-out) var(--el, 0ms) forwards;
 }
-.lib-status-pill.is-just-done::before {
-  background: var(--ok-dot);
-  animation: libDotPulse var(--dur-3) var(--ease-out) var(--el, 0ms) 1;
-}
-
 /* Переход «Библиотека» ↔ «Очередь/обработка»: мягкое проявление нового экрана */
 #workspace-empty-hero:not(.hidden),
 #workspace-active:not(.hidden),
@@ -711,77 +845,38 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@keyframes libDotPulse {
-  0% { transform: scale(1); }
-  45% { transform: scale(1.9); }
-  100% { transform: scale(1); }
-}
 @keyframes libJustDone {
   0%, 70% { opacity: 1; }
   100% { opacity: 0; }
 }
 
-/* Бейджи показывают только то, что требует внимания; формат «точка + слово», без рамки и заливки.
-   Один ряд без переноса; резерв высоты, чтобы карточки в ряду и между рядами были одной высоты. */
+/* Метки состояния книги (.status-label из base.css): только то, что требует внимания.
+   Метки переносятся целиком (flex-wrap), сама метка не режется; резерв высоты — чтобы карточки в ряду были ровными. */
 .lib-card-badges {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  gap: 2px 12px;
   min-width: 0;
   min-height: 18px;
   margin-top: 2px;
-  overflow: hidden;
 }
-.lib-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  padding: 0;
+.lib-card-badges .status-label {
   font-size: var(--text-xs);
-  font-weight: var(--fw-semibold);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--ink-2);
 }
-.lib-status-pill::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ink-3);
-  flex-shrink: 0;
+/* Название + карандаш «исправлено» */
+.lib-titleline {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
 }
-.lib-status-pill.is-review {
-  color: var(--review);
+.lib-titleline > :first-child {
+  min-width: 0;
 }
-.lib-status-pill.is-review::before {
-  background: var(--review-dot);
-}
-.lib-status-pill.is-warn,
-.lib-status-pill.is-unsaved {
-  color: var(--warn);
-}
-.lib-status-pill.is-warn::before,
-.lib-status-pill.is-unsaved::before {
-  background: var(--warn-dot);
-}
-.lib-status-pill.is-err {
-  color: var(--err);
-}
-.lib-status-pill.is-err::before {
-  background: var(--err-dot);
-}
-
-.lib-status-pill.is-processing {
-  color: var(--ink);
-}
-.lib-status-pill.is-processing::before {
-  background: var(--ink);
-  animation: pulseDot 1.4s ease-in-out infinite;
-}
-/* Кнопка «⋯» — единственное место вторичных действий книги (меню .lib-menu) */
+.lib-titleline .fixed-mark {
+  margin-top: 3px;
+}/* Кнопка «⋯» — единственное место вторичных действий книги (меню .lib-menu) */
 .lib-card-more {
   width: 30px;
   min-width: 30px;
@@ -1123,7 +1218,7 @@
 .qm-search-input:focus-visible {
   outline: none !important;
   box-shadow: none !important;
-  border-color: var(--border-strong);
+  border-color: var(--ink-3);
   background: var(--bg-surface);
 }
 .qm-search-input::-webkit-search-decoration,
@@ -1137,31 +1232,45 @@
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
 }
+/* Плоские строки: тонкий разделитель, без рамок-карточек и капсул */
 .qm-item {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  gap: 10px;
+  padding: 8px 9px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease);
+}
+.qm-item:last-child {
+  border-bottom-color: transparent;
 }
 .qm-item:hover {
   background: var(--bg-subtle);
 }
 .qm-item.is-selected {
-  background: var(--bg-subtle);
-  border-color: var(--border-hover);
+  background: transparent;
   font-weight: var(--fw-semibold);
+}
+.qm-item.is-selected:hover {
+  background: var(--bg-subtle);
+}
+.qm-check {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--ink);
 }
 .qm-item-main {
   min-width: 0;
@@ -1184,22 +1293,29 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Цена: обычный текст, две колонки «вход / выход» с tabular-nums, без капсулы */
 .qm-price {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  padding: 2px 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--ink-2);
+  font-weight: var(--fw-regular);
+  color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.qm-price-in,
+.qm-price-out {
+  min-width: 38px;
+  text-align: right;
+}
+.qm-price-in {
+  color: var(--ink-2);
+}
 .qm-price.is-free {
-  background: var(--ok-bg);
-  border-color: var(--ok-border);
   color: var(--ok);
+  font-weight: var(--fw-semibold);
 }
 .qm-empty {
   padding: 18px 12px;
@@ -1554,11 +1670,12 @@
 }
 /* Список моделей: рекомендуемые сверху */
 .qm-section-head {
-  padding: 6px 10px 3px;
+  padding: 8px 10px 4px;
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
   color: var(--ink-3);
-  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  letter-spacing: var(--label-caps-tracking);
 }
 .qm-section-divider {
   height: 1px;
@@ -1566,20 +1683,187 @@
   background: var(--border);
 }
 .qm-role {
-  display: inline-block;
-  margin-right: 6px;
-  padding: 0 6px;
+  display: inline;
   font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  line-height: 1.5;
-  color: var(--ink-2);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
+  font-weight: var(--fw-regular);
+  color: var(--ink-3);
   white-space: nowrap;
 }
 .qm-item.is-recommended .qm-item-id {
   font-weight: var(--fw-semibold);
+}
+/* Строка модели с действиями «закрепить» / «скрыть»: видны при наведении, на тач — всегда */
+.qm-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  transition: background var(--dur-fast) var(--ease);
+}
+.qm-row:last-child {
+  border-bottom-color: transparent;
+}
+.qm-row > .qm-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-bottom: none;
+}
+.qm-row:hover,
+.qm-row:focus-within {
+  background: var(--bg-subtle);
+}
+.qm-row:hover > .qm-item,
+.qm-row:focus-within > .qm-item {
+  background: transparent;
+}
+.qm-row-actions {
+  position: absolute;
+  top: 50%;
+  right: 28px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  background: var(--bg-subtle);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.qm-row:hover .qm-row-actions,
+.qm-row:focus-within .qm-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Действия встают на место цены: цена на время наведения скрывается целиком */
+@media (hover: hover) and (pointer: fine) {
+  .qm-row:hover .qm-price,
+  .qm-row:focus-within .qm-price {
+    visibility: hidden;
+  }
+}
+.qm-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.qm-act:hover {
+  color: var(--ink);
+  background: var(--bg-muted);
+}
+.qm-act:focus-visible {
+  outline: 1px solid var(--border-hover);
+  outline-offset: 0;
+}
+.qm-act-pin.is-on {
+  color: var(--ink);
+}
+.qm-act-pin.is-on svg {
+  fill: currentColor;
+}
+@media (hover: none), (pointer: coarse) {
+  .qm-row-actions {
+    position: static;
+    transform: none;
+    padding: 0 4px 0 0;
+    background: transparent;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* Инструменты списка: «Добавить модель…» и «Сбросить к рекомендованным» */
+.qm-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+.qm-tools.is-adding {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.qm-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.qm-tool-btn:hover {
+  color: var(--ink);
+  background: var(--bg-subtle);
+}
+.qm-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.qm-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+}
+.qm-add-input:focus,
+.qm-add-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: var(--ink-3);
+  background: var(--bg-surface);
+}
+.qm-add-hint {
+  padding: 0 2px;
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+}
+.qm-add-hint:empty {
+  display: none;
+}
+.qm-add-hint.is-warn {
+  color: var(--warn);
+}
+.qm-add-hint.is-error {
+  color: var(--err);
+}
+.qm-empty-add {
+  display: flex;
+  max-width: 100%;
+  margin: 8px auto 0;
+  white-space: normal;
+  text-align: left;
+}
+.qm-empty-add span {
+  overflow-wrap: anywhere;
 }
 
 
@@ -2204,6 +2488,8 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Полоса прокрутки резервирует место всегда: ширина и график не «прыгают» при смене вкладки */
+  scrollbar-gutter: stable;
   padding: var(--sp-4) 20px var(--sp-6);
   display: flex;
   flex-direction: column;
@@ -2293,7 +2579,9 @@
   color: var(--ink);
 }
 .usage-chart {
+  height: 150px;
   min-height: 150px;
+  flex: 0 0 auto;
   position: relative;
 }
 .usage-empty {
@@ -2396,6 +2684,8 @@
 }
 .usage-table-wrap {
   min-width: 0;
+  min-height: 240px;
+  flex: 0 0 auto;
 }
 .usage-table {
   width: 100%;
@@ -2492,11 +2782,6 @@
   text-align: center;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
-}
-.lib-status-pill.is-fixed {
-  color: var(--ink-3);
-  font-weight: var(--fw-medium);
-  cursor: help;
 }
 .modal-metafix-card {
   width: min(880px, 92vw);

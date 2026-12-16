@@ -9,9 +9,9 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
-import shutil
 from pathlib import Path
 
 from lxml import etree
@@ -152,6 +152,187 @@ def _content_digest(root) -> str:
     return h.hexdigest()
 
 
+content_digest = _content_digest
+
+
+def _title_info(root):
+    desc = _child(root, "description")
+    return _child(desc, "title-info") if desc is not None else None
+
+
+def read_title_info(root) -> dict:
+    """Четыре поля диалога метаданных из ``title-info``: название, первый автор, первая серия и номер."""
+    out = {"title": "", "first_name": "", "middle_name": "", "last_name": "", "nickname": "",
+           "author": "", "series": "", "series_no": None}
+    ti = _title_info(root) if root is not None else None
+    if ti is None:
+        return out
+    bt = _child(ti, "book-title")
+    if bt is not None:
+        out["title"] = " ".join("".join(bt.itertext()).split())
+    for a in ti:
+        if _name(a) != "author":
+            continue
+        for tag, key in (("first-name", "first_name"), ("middle-name", "middle_name"),
+                         ("last-name", "last_name"), ("nickname", "nickname")):
+            out[key] = xsd._text_of(_child(a, tag))
+        break
+    full = " ".join(p for p in (out["first_name"], out["middle_name"], out["last_name"]) if p).strip()
+    out["author"] = full or out["nickname"]
+    seq = _child(ti, "sequence")
+    if seq is not None:
+        out["series"] = " ".join(str(seq.get("name") or "").split())
+        try:
+            n = int(str(seq.get("number") or "").strip())
+            out["series_no"] = n if n > 0 else None
+        except ValueError:
+            out["series_no"] = None
+    return out
+
+
+def set_title_info(root, *, title: str, author: tuple[str, str, str] | None = None,
+                   series: str = "", series_no: int | None = None) -> bool:
+    """Выставляет значения, подтверждённые пользователем, ровно как переданы (диалог «Сохранить»).
+
+    ``author`` — ``(first, middle, last)`` или ``None`` (автора не трогать). Меняется только первый
+    автор: имя, отчество и фамилия; псевдоним, сайт и почта остаются. Пустая серия убирает первую
+    ``sequence``, пустой номер убирает атрибут ``number``. Возвращает True, если дерево изменилось.
+    """
+    if xsd._local_name(root.tag) != "fictionbook":
+        raise ValueError("Корневой элемент не FictionBook")
+    ns = xsd._namespace(root.tag) if hasattr(xsd, "_namespace") else NS_FB
+    ti = _title_info(root)
+    if ti is None:
+        raise ValueError("В книге нет description/title-info")
+    changed = False
+    t = str(title or "").strip()
+    if t:
+        bt = _child(ti, "book-title")
+        if bt is None:
+            bt = _mk(ti, "book-title", ns)
+        if (bt.text or "") != t or len(bt):
+            for sub in list(bt):
+                bt.remove(sub)
+            bt.text = t
+            changed = True
+
+    if author is not None:
+        first, middle, last = (str(x or "").strip() for x in author)
+        authors = [c for c in ti if _name(c) == "author"]
+        a = authors[0] if authors else _mk(ti, "author", ns)
+        for tag, val in (("first-name", first), ("middle-name", middle), ("last-name", last)):
+            ch = _child(a, tag)
+            if val:
+                if ch is None:
+                    ch = _mk(a, tag, ns)
+                    changed = True
+                if (ch.text or "") != val or len(ch):
+                    for sub in list(ch):
+                        ch.remove(sub)
+                    ch.text = val
+                    changed = True
+            elif ch is not None:
+                a.remove(ch)
+                changed = True
+        xsd._sort_children(a, xsd._ORDER_AUTHOR)
+
+    s = str(series or "").strip()
+    seq = _child(ti, "sequence")
+    if s:
+        if seq is None:
+            seq = _mk(ti, "sequence", ns)
+            changed = True
+        if seq.get("name") != s:
+            seq.set("name", s)
+            changed = True
+        if series_no:
+            if seq.get("number") != str(int(series_no)):
+                seq.set("number", str(int(series_no)))
+                changed = True
+        elif seq.get("number") is not None:
+            del seq.attrib["number"]
+            changed = True
+    elif seq is not None:
+        ti.remove(seq)
+        changed = True
+
+    if changed:
+        xsd._sort_children(ti, xsd._ORDER_TITLE_INFO)
+    return changed
+
+
+def transplant_title_info(dst_root, src_root) -> bool:
+    """Заменяет ``title-info`` в ``dst_root`` копией из ``src_root`` (точные исходные метаданные)."""
+    src_ti = _title_info(src_root)
+    dst_desc = _child(dst_root, "description")
+    dst_ti = _child(dst_desc, "title-info") if dst_desc is not None else None
+    if src_ti is None or dst_ti is None:
+        return False
+    if etree.tostring(src_ti, method="c14n") == etree.tostring(dst_ti, method="c14n"):
+        return False
+    new_ti = copy.deepcopy(src_ti)
+    new_ti.tail = dst_ti.tail
+    dst_desc.replace(dst_ti, new_ti)
+    return True
+
+
+def _atomic_copy_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def ensure_revert_backup(backup_path: Path, pre_bytes: bytes) -> dict:
+    """Готовит копию для отката метаданных перед новой записью.
+
+    Правило: копия хранит «книгу с первыми исходными метаданными и ТЕКУЩИМ содержимым».
+    - копии нет — пишется ``pre_bytes`` (то, что лежало бы в файле без правки метаданных);
+    - копия есть и тело/binary совпадают — копия не меняется (первый оригинал, откат байт в байт);
+    - копия есть, но книга с тех пор менялась (повторная обработка, сохранение с правками) — копия
+      собирается заново: ``pre_bytes`` с пересаженным ``title-info`` старой копии; если это не
+      удалось, копией становится ``pre_bytes``.
+
+    Возвращает ``{"ok", "kept", "rebuilt", "original": dict|None, "sha256", "message"}``;
+    ``original`` — метаданные, которые вернёт откат (``None`` — текущие из ``pre_bytes``).
+    """
+    backup_path = Path(backup_path)
+    res = {"ok": False, "kept": False, "rebuilt": False, "original": None, "sha256": "", "message": ""}
+    try:
+        pre_root = xsd._parse_xml_bytes(pre_bytes)
+    except Exception as exc:
+        res["message"] = f"Не удалось разобрать книгу для копии: {exc}"
+        return res
+    data = pre_bytes
+    if backup_path.is_file():
+        try:
+            old_bytes = backup_path.read_bytes()
+            old_root = xsd._parse_xml_bytes(old_bytes)
+        except Exception:
+            old_root = None
+        if old_root is not None and _content_digest(old_root) == _content_digest(pre_root):
+            res.update(ok=True, kept=True, original=read_title_info(old_root),
+                       sha256=hashlib.sha256(old_bytes).hexdigest())
+            return res
+        if old_root is not None:
+            try:
+                cand = copy.deepcopy(pre_root)
+                transplant_title_info(cand, old_root)
+                if not xsd._schema_errors(cand) and _content_digest(cand) == _content_digest(pre_root):
+                    data = etree.tostring(cand.getroottree(), encoding="utf-8", xml_declaration=True)
+                    res["original"] = read_title_info(old_root)
+                    res["rebuilt"] = True
+            except Exception:
+                data = pre_bytes
+    try:
+        _atomic_copy_bytes(backup_path, data)
+    except OSError as exc:
+        res["message"] = f"Не удалось сохранить копию: {exc}"
+        return res
+    res.update(ok=True, sha256=hashlib.sha256(data).hexdigest())
+    return res
+
+
 def write_metadata_only(
     path: Path,
     *,
@@ -213,29 +394,73 @@ def write_metadata_only(
         res["message"] = "Содержимое книги изменилось при сериализации, файл не изменён"
         return res
 
-    backup_path = Path(backup_path)
+    # Копия для отката: первый оригинал, но с содержимым, актуальным для этой записи
+    # (после повторной обработки старая копия вернула бы старый текст книги).
+    bk = ensure_revert_backup(Path(backup_path), raw)
+    if not bk["ok"]:
+        res["message"] = bk["message"] or "Не удалось сохранить копию файла"
+        return res
     try:
-        if not backup_path.exists():
-            backup_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_b = backup_path.with_name(backup_path.name + ".tmp")
-            shutil.copyfile(path, tmp_b)
-            os.replace(tmp_b, backup_path)
         xsd._atomic_write_bytes(path, out_bytes)
     except OSError as exc:
         res["message"] = f"Не удалось записать файл: {exc}"
         return res
     res.update(ok=True, changed=True, message="Метаданные записаны в файл", sha256_after=hashlib.sha256(out_bytes).hexdigest())
+    res["backup_original"] = bk["original"]
     return res
 
 
-def restore_from_backup(path: Path, backup_path: Path, *, expect_sha256: str) -> tuple[bool, str]:
-    """Возвращает файл к копии, только если он не менялся после нашей записи (совпадает sha256)."""
+def _same_content(a: Path, b: Path) -> bool:
+    try:
+        return _content_digest(xsd._parse_xml_bytes(Path(a).read_bytes())) == _content_digest(
+            xsd._parse_xml_bytes(Path(b).read_bytes())
+        )
+    except Exception:
+        return False
+
+
+def restore_title_info_from(path: Path, donor_path: Path) -> tuple[bool, str]:
+    """Возвращает в файл ``title-info`` из копии, не трогая тело и binary (откат без потери правок)."""
+    path, donor_path = Path(path), Path(donor_path)
+    try:
+        raw = path.read_bytes()
+        root = xsd._parse_xml_bytes(raw)
+        donor = xsd._parse_xml_bytes(donor_path.read_bytes())
+    except Exception:
+        return False, "Не удалось прочитать файл книги или копию"
+    try:
+        if xsd._schema_errors(root):
+            return False, "Книга не проходит XSD FictionBook, метаданные в файле не изменены"
+        digest = _content_digest(root)
+        if not transplant_title_info(root, donor):
+            return True, "Метаданные в файле уже исходные"
+        out = etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
+        check = xsd._parse_xml_bytes(out)
+        if xsd._schema_errors(check) or _content_digest(check) != digest:
+            return False, "Не удалось вернуть метаданные без изменения книги, файл не изменён"
+        xsd._atomic_write_bytes(path, out)
+    except OSError as exc:
+        return False, f"Не удалось вернуть файл: {exc}"
+    except Exception:
+        return False, "Не удалось вернуть метаданные в файле"
+    return True, "В файл возвращены исходные метаданные, текст книги не изменён"
+
+
+def restore_from_backup(path: Path, backup_path: Path, *, expect_sha256: str,
+                        require_same_content: bool = False) -> tuple[bool, str]:
+    """Возвращает файл к копии, только если он не менялся после нашей записи (совпадает sha256).
+
+    ``require_same_content``: дополнительно требуется совпадение тела и binary с копией; иначе
+    побайтовый откат унёс бы правки текста, сделанные после копии.
+    """
     path, backup_path = Path(path), Path(backup_path)
     if not backup_path.is_file():
         return False, "Резервная копия файла не найдена"
     try:
         if file_sha256(path) != expect_sha256:
             return False, "Файл изменён после исправления, в нём оставлены новые метаданные"
+        if require_same_content and not _same_content(path, backup_path):
+            return False, "Текст книги менялся после копии, побайтовый откат не выполнен"
         xsd._atomic_write_bytes(path, backup_path.read_bytes())
     except OSError as exc:
         return False, f"Не удалось вернуть файл: {exc}"

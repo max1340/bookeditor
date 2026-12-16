@@ -117,6 +117,12 @@ def _save_settings(service, p, body, q):
     return service.save_settings(b.get("patch", b))
 
 
+@route("POST", r"/api/settings/model-prefs/reset")
+def _reset_model_prefs(service, p, body, q):
+    b = _body_dict(body)
+    return service.reset_model_prefs(str(b.get("provider_id") or ""))
+
+
 @route("POST", r"/api/providers/(?P<provider_id>[^/]+)/config")
 def _provider_config(service, p, body, q):
     b = _body_dict(body)
@@ -230,9 +236,34 @@ def _refresh_preview(service, p, body, q):
 def _save_item(service, p, body, q):
     b = _body_dict(body)
     editor_xml = b.get("editor_xml")
+    extra = {}
+    dismiss = str(b.get("metadata_dismiss_token") or "").strip()
+    if dismiss:
+        # «Сохранить без изменений» из диалога метаданных: больше не спрашивать для этой книги
+        extra["dismiss_token"] = dismiss
     return service.save_item_edits(
         p["item_id"],
         None if editor_xml is None else str(editor_xml),
+        str(b.get("save_mode") or "sidecar"),
+        **extra,
+    )
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/metadata-proposal")
+def _metadata_proposal(service, p, body, q):
+    return service.get_metadata_proposal(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/metadata-confirm")
+def _metadata_confirm(service, p, body, q):
+    b = _body_dict(body)
+    raw = b.get("values") if isinstance(b.get("values"), dict) else {}
+    # Только то, что ввёл пользователь: четыре поля, остальные ключи отбрасываются
+    values = {k: raw.get(k) for k in ("title", "author", "series", "series_no")}
+    return service.confirm_metadata_and_save(
+        p["item_id"],
+        str(b.get("token") or ""),
+        values,
         str(b.get("save_mode") or "sidecar"),
     )
 

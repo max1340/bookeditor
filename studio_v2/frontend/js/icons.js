@@ -19,6 +19,11 @@ const ICON_PATHS = {
   spinner: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
   book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
   stats: '<path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  unsaved: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.85 6.75 19.6l1-5.8L3.5 9.7l5.9-.9z"/>',
+  "eye-off": '<path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-10-8-10-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M2 2l20 20"/>',
 };
 
 const ICON_SIZES = new Set(["xs", "sm", "md", "lg", "xl"]);
@@ -37,4 +42,27 @@ export function icon(name, size = "sm", extraClass = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }
 
-export const ICON_NAMES = Object.freeze(Object.keys(ICON_PATHS));
+/**
+ * Кольцо прогресса — единый индикатор «в работе» (шапка, очередь, библиотека).
+ * Тонкая дуга без заливки; подложка и цвета — в .ring (base.css). Дуга задаётся
+ * через stroke-dashoffset при pathLength=100, поэтому меняется плавно.
+ * @param {number} pct — 0..100
+ * @param {{size?: "sm"|"md", paused?: boolean, extraClass?: string}} opts — md=16px, sm=14px
+ */
+export function progressRing(pct = 0, opts = {}) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const size = opts.size === "sm" ? "sm" : "md";
+  const cls = `ring ring-${size}${opts.paused ? " is-paused" : ""}${opts.extraClass ? " " + opts.extraClass : ""}`;
+  return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><circle class="ring-track" cx="8" cy="8" r="6.25"/><circle class="ring-arc" cx="8" cy="8" r="6.25" pathLength="100" stroke-dashoffset="${100 - p}" transform="rotate(-90 8 8)"/></svg>`;
+}
+
+/** Обновляет дугу уже нарисованного кольца без перерисовки (чтобы работал transition). */
+export function setRingProgress(root, pct) {
+  if (!root) return;
+  const arc = root.matches && root.matches(".ring") ? root.querySelector(".ring-arc") : root.querySelector(".ring .ring-arc");
+  if (!arc) return;
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  arc.style.strokeDashoffset = String(100 - p);
+}
+
+export const ICON_NAMES =Object.freeze(Object.keys(ICON_PATHS));

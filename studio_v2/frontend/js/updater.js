@@ -499,6 +499,7 @@ export function renderUpdateModal() {
     const retrying = phase === "downloading" && Number(i.retry_attempt) > 0;
     const stageLabel = isError ? (UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось")
       : retrying ? "Связь прервалась — повторяем"
+      : (phase === "downloading" && updateUi.recoveredAt && Date.now() - updateUi.recoveredAt < RECOVERED_NOTICE_MS) ? "Связь восстановлена"
       : phase === "preparing" ? "Проверка SHA-256"
       : phase === "stopping" ? "Пауза обработки и сохранение прогресса"
       : phase === "installing" ? "Тихая установка и перезапуск"
@@ -520,7 +521,7 @@ export function renderUpdateModal() {
       : phase === "downloading"
       ? [
           total ? `${downloaded || "0 МБ"} из ${total}` : (downloaded ? `Скачано ${downloaded}` : "Получаем размер файла…"),
-          formatSpeed(i.speed_bps),
+          formatSpeed(i.speed_bps) || (Number(i.downloaded_bytes) > 0 ? "считаем скорость…" : ""),
           formatEta(i.eta_sec) ? `осталось ${formatEta(i.eta_sec)}` : "",
         ].filter(Boolean).join(" · ")
       : phase === "preparing" ? "Сверяем контрольную сумму"
@@ -585,6 +586,7 @@ export function renderUpdateModal() {
 // update_progress коалесцируется и может прийти ПОСЛЕ update_status «ready_to_install».
 // Поэтому он обновляет только счётчики байтов, но никогда не меняет фазу и флаги готовности.
 const PROGRESS_ONLY_FIELDS = ["downloaded_bytes", "total_bytes", "progress_pct"];
+const RECOVERED_NOTICE_MS = 2000;
 
 export function handleUpdateEvent(ev) {
   updateUi.lastEventAt = Date.now();
@@ -592,7 +594,18 @@ export function handleUpdateEvent(ev) {
     const cur = updatePhase(updateUi.info);
     if (cur === "downloading" || cur === "idle" || cur === "checking") {
       const patch = {};
-      for (const key of PROGRESS_ONLY_FIELDS.concat(["speed_bps", "eta_sec"])) if (key in ev) patch[key] = ev[key];
+      for (const key of PROGRESS_ONLY_FIELDS.concat(["speed_bps", "eta_sec", "retry_attempt", "retry_max"])) if (key in ev) patch[key] = ev[key];
+      // Данные снова идут, а клиент ещё показывает «повторяем»: считаем это восстановлением связи
+      // (на случай, если update_status со сбросом повтора пришёл позже или потерялся).
+      if (cur === "downloading" && Number(updateUi.info.retry_attempt) > 0
+        && Number(ev.downloaded_bytes) > Number(updateUi.info.downloaded_bytes || 0)) {
+        patch.retry_attempt = 0;
+        patch.retry_max = 0;
+      }
+      if (Number(updateUi.info.retry_attempt) > 0 && "retry_attempt" in patch && Number(patch.retry_attempt) === 0) {
+        updateUi.recoveredAt = Date.now();
+        setTimeout(() => renderUpdateModal(), RECOVERED_NOTICE_MS + 50);
+      }
       if (cur !== "downloading") { patch.phase = "downloading"; patch.downloading = true; }
       mergeUpdateInfo(patch);
     }

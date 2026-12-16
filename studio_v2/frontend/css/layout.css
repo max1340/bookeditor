@@ -119,10 +119,6 @@
 .q-cover-slot .book-cover-initials {
   font-size: var(--text-sm);
 }
-.q-cover-slot .book-cover-ext-tag {
-  font-size: var(--text-2xs);
-  margin-top: 1px;
-}
 .q-card-body {
   min-width: 0;
   display: flex;
@@ -193,47 +189,9 @@
   gap: 6px;
   margin-top: 2px;
 }
-.q-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  color: var(--ink-2);
-  flex-shrink: 0;
-}
-.q-status-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.q-status.is-running {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-.q-status.is-running .q-status-dot {
-  animation: pulseDot 1.1s ease-in-out infinite;
-}
-.q-status.is-done {
-  background: var(--ok-bg);
-  color: var(--ok);
-}
-.q-status.is-review {
-  background: var(--review-bg);
-  color: var(--review);
-  border: 1px solid var(--review-border);
-}
-.q-status.is-error {
-  background: var(--err-bg);
-  color: var(--err);
-}
-.q-status.is-stopped {
-  background: var(--warn-bg);
-  color: var(--warn);
+/* Статус книги в очереди — общая .status-label (base.css): кольцо/иконка + цветной текст, без капсулы */
+.q-meta-row .status-label {
+  flex-shrink: 1;
 }
 .q-size {
   font-size: var(--text-2xs);

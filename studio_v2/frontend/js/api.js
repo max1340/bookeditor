@@ -325,6 +325,7 @@ const httpFacade = {
     return eventQueue.splice(0, eventQueue.length);
   },
   save_settings: (patch) => post("/api/settings", { patch: patch || {} }),
+  reset_model_prefs: (provider_id) => post("/api/settings/model-prefs/reset", { provider_id: provider_id || "" }),
   fetch_openrouter_endpoints: fetchOpenRouterEndpointsRequest,
   fetchOpenRouterEndpoints: fetchOpenRouterEndpointsRequest,
   save_provider_config: (provider_id, patch) => post(`/api/providers/${encodeURIComponent(provider_id)}/config`, { patch: patch || {} }),
@@ -356,7 +357,9 @@ const httpFacade = {
   live_edit_xml: (item_id, editor_xml) => post(`/api/items/${encodeURIComponent(item_id)}/live-xml`, { editor_xml: editor_xml || "" }),
   apply_metadata: (item_id, title, first_name, last_name) => post(`/api/items/${encodeURIComponent(item_id)}/metadata`, { title, first_name, last_name }),
   edit_paragraph: (item_id, p_idx, new_text) => post(`/api/items/${encodeURIComponent(item_id)}/edit-paragraph`, { p_idx, new_text }),
-  save_item_edits: (item_id, editor_xml, save_mode) => post(`/api/items/${encodeURIComponent(item_id)}/save`, { editor_xml: editor_xml === undefined ? null : editor_xml, save_mode: save_mode || "sidecar" }),
+  save_item_edits: (item_id, editor_xml, save_mode, metadata_dismiss_token) => post(`/api/items/${encodeURIComponent(item_id)}/save`, { editor_xml: editor_xml === undefined ? null : editor_xml, save_mode: save_mode || "sidecar", metadata_dismiss_token: metadata_dismiss_token || "" }),
+  get_metadata_proposal: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/metadata-proposal`, {}),
+  confirm_metadata_and_save: (item_id, token, values, save_mode) => post(`/api/items/${encodeURIComponent(item_id)}/metadata-confirm`, { token: token || "", values: values || {}, save_mode: save_mode || "sidecar" }),
   revert_item_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/revert`, {}),
   discard_item_checkpoint: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/checkpoint/discard`, {}),
   set_edit_decision: (item_id, edit_id, decision) => post(`/api/items/${encodeURIComponent(item_id)}/edits/decision`, { edit_id, decision }),

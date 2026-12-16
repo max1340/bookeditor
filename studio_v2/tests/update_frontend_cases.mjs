@@ -76,6 +76,9 @@ assert.ok(!/border-radius\s*:\s*999px/.test(badgeRule), "badge must not be a pil
 // Устаревший update_progress не меняет фазу (иначе UI залипает на «проверке»).
 const evBlock = block(updater, "export function handleUpdateEvent", "export async function handleCheckUpdates");
 assert.ok(evBlock.includes('ev.type === "update_progress"'), "update_progress handled separately");
+// Восстановление после обрыва: update_progress снимает «повторяем», когда байты снова растут.
+assert.ok(evBlock.includes('"retry_attempt"') && evBlock.includes("recoveredAt"), "progress event clears retry state");
+assert.ok(updater.includes("Связь восстановлена") && updater.includes("считаем скорость"), "recovery notice and speed placeholder");
 const topbarActionsRule = cssRule(baseCss, ".topbar-actions");
 assert.ok(/min-width\s*:\s*0/.test(topbarActionsRule), "topbar actions must allow shrinking");
 assert.ok(/flex\s*:\s*0\s+1\s+auto/.test(topbarActionsRule), "topbar actions must shrink with viewport");
