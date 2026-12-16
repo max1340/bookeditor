@@ -10,8 +10,12 @@
 from __future__ import annotations
 
 import difflib
+import json
 import re
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
+from typing import Iterable
 
 from app.core import library
 
@@ -271,20 +275,77 @@ def _inflect_nomn(p, gender: str | None) -> str | None:
     return p.normal_form
 
 
+def _inflect_middle_nomn(middle: str, gender: str | None) -> str:
+    morph = _get_morph()
+    if morph is None or not middle:
+        return middle
+    parts = [p for p in str(middle).split() if p]
+    out: list[str] = []
+    for part in parts:
+        if not _is_cyr_word(part):
+            out.append(part)
+            continue
+        parses = morph.parse(part)
+        # Если уже есть именительный падеж подходящего рода — не трогаем
+        has_nomn = any(
+            "nomn" in p.tag and "sing" in p.tag and (gender is None or p.tag.gender == gender or "Fixd" in p.tag)
+            for p in parses if p.score >= 0.05
+        )
+        if has_nomn:
+            out.append(part)
+            continue
+        cands = [
+            p for p in parses
+            if ("Patr" in p.tag or p.tag.POS == "NOUN")
+            and "sing" in p.tag
+            and p.tag.case in _OBLIQUE_CASES
+            and (gender is None or p.tag.gender == gender)
+        ]
+        if not cands:
+            out.append(part)
+            continue
+        best = max(cands, key=lambda p: p.score)
+        inf = _inflect_nomn(best, gender)
+        out.append(_match_case(part, inf) if inf else part)
+    return " ".join(out)
+
+
 def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, str]:
     """Приводит русское имя/фамилию из косвенного падежа («Николая Грошев», «Анны Грошевой»)
     в именительный, не ломая корректные имена («Илья», «Никита», «Александра Маринина»,
     «Анна Грошева», «Ник Перумов», «Макс Фрай», «Александр Дюма»).
     """
-    fn = str(first_name or "").strip()
+    fn_raw = str(first_name or "").strip()
     ln = str(last_name or "").strip()
+    fn_parts = [p for p in fn_raw.split() if p]
+    if len(fn_parts) > 1:
+        fn = fn_parts[0]
+        middle = " ".join(fn_parts[1:])
+    else:
+        fn = fn_raw
+        middle = ""
+
+    def _ret(new_fn: str, new_ln: str) -> tuple[str, str]:
+        if not middle:
+            return new_fn, new_ln
+        morph_loc = _get_morph()
+        det_gender: str | None = None
+        if morph_loc is not None and _is_cyr_word(new_fn):
+            g_set = _first_nomn_genders(morph_loc.parse(new_fn))
+            if "masc" in g_set and "femn" not in g_set:
+                det_gender = "masc"
+            elif "femn" in g_set and "masc" not in g_set:
+                det_gender = "femn"
+        new_mid = _inflect_middle_nomn(middle, det_gender)
+        return f"{new_fn} {new_mid}".strip(), new_ln
+
     morph = _get_morph()
     if morph is None:
-        return fn, ln
+        return _ret(fn, ln)
     fn_ok = _is_cyr_word(fn)
     ln_ok = _is_cyr_word(ln)
     if not fn_ok and not ln_ok:
-        return fn, ln
+        return _ret(fn, ln)
 
     f_parses = morph.parse(fn) if fn_ok else []
     l_parses = morph.parse(ln) if ln_ok else []
@@ -293,7 +354,7 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
 
     if fn_ok and ln_ok:
         if _genders_compatible(f_nomn, l_nomn):
-            return fn, ln
+            return _ret(fn, ln)
 
         if not f_nomn:
             obl_f = None
@@ -305,7 +366,7 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
             if obl_f is None:
                 obl_f = _best_oblique_first(f_parses)
             if obl_f is None:
-                return fn, ln
+                return _ret(fn, ln)
             g = obl_f.tag.gender if obl_f.tag.gender in ("masc", "femn") else None
             new_fn_raw = _inflect_nomn(obl_f, g)
             new_fn = _match_case(fn, new_fn_raw) if new_fn_raw else fn
@@ -315,7 +376,7 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
                 new_ln_raw = _inflect_nomn(obl_l, g)
                 if new_ln_raw:
                     new_ln = _match_case(ln, new_ln_raw)
-            return new_fn, new_ln
+            return _ret(new_fn, new_ln)
 
         # Имя допускает именительный падеж, но по роду не согласуется с фамилией:
         # 1) «Александра Пушкин» -> имя в косвенном падеже муж. рода, фамилия уже в nomn masc.
@@ -325,7 +386,7 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
                 if obl_f is not None and "Name" in obl_f.tag:
                     new_fn_raw = _inflect_nomn(obl_f, g)
                     if new_fn_raw:
-                        return _match_case(fn, new_fn_raw), ln
+                        return _ret(_match_case(fn, new_fn_raw), ln)
 
         # 2) «Николай Грошева» / «Анна Грошевой» -> имя в nomn, правим фамилию под род имени.
         for g in ("masc", "femn"):
@@ -334,7 +395,7 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
                 if obl_l is not None:
                     new_ln_raw = _inflect_nomn(obl_l, g)
                     if new_ln_raw:
-                        return fn, _match_case(ln, new_ln_raw)
+                        return _ret(fn, _match_case(ln, new_ln_raw))
 
         # 3) Фамилия вообще не имеет nomn («Александра Глуховского», «Георгия Глуховского»):
         #    ищем общий косвенный (падеж, род) для имени и фамилии.
@@ -354,11 +415,11 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
                 obl_f, obl_l, g = best_pair
                 new_fn_raw = _inflect_nomn(obl_f, g)
                 new_ln_raw = _inflect_nomn(obl_l, g)
-                return (
+                return _ret(
                     _match_case(fn, new_fn_raw) if new_fn_raw else fn,
                     _match_case(ln, new_ln_raw) if new_ln_raw else ln,
                 )
-        return fn, ln
+        return _ret(fn, ln)
 
     if fn_ok and not f_nomn:
         obl_f = _best_oblique_first(f_parses)
@@ -366,15 +427,42 @@ def normalize_author_nominative(first_name: str, last_name: str) -> tuple[str, s
             g = obl_f.tag.gender if obl_f.tag.gender in ("masc", "femn") else None
             new_fn_raw = _inflect_nomn(obl_f, g)
             if new_fn_raw:
-                return _match_case(fn, new_fn_raw), ln
+                return _ret(_match_case(fn, new_fn_raw), ln)
     if ln_ok and not l_nomn:
         obl_l = _best_oblique_last(l_parses)
         if obl_l is not None and "Surn" in obl_l.tag:
             g = obl_l.tag.gender if obl_l.tag.gender in ("masc", "femn") else None
             new_ln_raw = _inflect_nomn(obl_l, g)
             if new_ln_raw:
-                return fn, _match_case(ln, new_ln_raw)
-    return fn, ln
+                return _ret(fn, _match_case(ln, new_ln_raw))
+    return _ret(fn, ln)
+
+
+def normalize_name_words(words: list[str]) -> list[str]:
+    """Нормализует список полных слов имени автора (в любом порядке: Имя Фамилия или Фамилия Имя)."""
+    if len(words) < 2 or any(len(w) <= 1 for w in words):
+        return list(words)
+    if len(words) == 2:
+        a, b = words[0], words[1]
+        morph = _get_morph()
+        if morph is not None and _is_cyr_word(a) and _is_cyr_word(b):
+            pa = morph.parse(a)
+            pb = morph.parse(b)
+            a_is_surn = any("Surn" in p.tag and p.score >= 0.005 for p in pa) and not any(
+                "Name" in p.tag and p.score >= 0.05 for p in pa
+            )
+            b_is_name = any("Name" in p.tag and p.score >= 0.05 for p in pb)
+            if a_is_surn and b_is_name:
+                nb, na = normalize_author_nominative(b, a)
+                return [na, nb]
+        na, nb = normalize_author_nominative(a, b)
+        return [na, nb]
+    if len(words) == 3:
+        na, nb = normalize_author_nominative(f"{words[0]} {words[1]}", words[2])
+        parts = na.split()
+        if len(parts) == 2:
+            return [parts[0], parts[1], nb]
+    return list(words)
 
 
 def has_oblique_author(author) -> bool:
@@ -453,8 +541,14 @@ def title_source(title: str, sample: str, filename_text: str) -> str:
     return ""
 
 
-def author_source(first_name: str, last_name: str, sample: str, filename_text: str) -> str:
-    """Подтверждена ли фамилия автора текстом книги или именем файла."""
+def author_source(
+    first_name: str,
+    last_name: str,
+    sample: str,
+    filename_text: str,
+    extra_authors: Iterable[str] = (),
+) -> str:
+    """Подтверждена ли фамилия автора текстом книги, именем файла или внешним источником."""
     last = _norm(last_name)
     if not last:
         return ""
@@ -467,6 +561,15 @@ def author_source(first_name: str, last_name: str, sample: str, filename_text: s
     lt = translit(last)
     if lt and _fuzzy_in(lt, file_toks, ratio=0.75):
         return "filename"
+    first = _norm(first_name)
+    for ext in extra_authors or ():
+        ext_s = str(ext or "").strip()
+        if not ext_s or blank_author(ext_s):
+            continue
+        ext_toks = _tokens(ext_s)
+        if _prefix_in(stem, ext_toks):
+            if not first or not ext_toks or any(t.startswith(first[0]) for t in ext_toks):
+                return "external"
     return ""
 
 
@@ -487,7 +590,13 @@ def _clean_str(value, limit: int = 200) -> str:
     return s[:limit]
 
 
-def validate_ai_result(data, *, sample: str, filename_text: str) -> dict | None:
+def validate_ai_result(
+    data,
+    *,
+    sample: str,
+    filename_text: str,
+    extra_authors: Iterable[str] = (),
+) -> dict | None:
     """Жёсткая проверка JSON модели. Неподтверждённые поля отбрасываются; ``None``, если пользы нет."""
     if not isinstance(data, dict):
         return None
@@ -511,7 +620,9 @@ def validate_ai_result(data, *, sample: str, filename_text: str) -> dict | None:
         out["first_name"], out["last_name"] = normalize_author_nominative(
             out["first_name"], out["last_name"]
         )
-        out["author_source"] = author_source(out["first_name"], out["last_name"], sample, filename_text)
+        out["author_source"] = author_source(
+            out["first_name"], out["last_name"], sample, filename_text, extra_authors=extra_authors
+        )
         if not out["author_source"]:
             out["dropped"].append("author")
             out["first_name"] = out["last_name"] = ""
@@ -573,8 +684,9 @@ def build_proposal(
     stem: str,
     ai: dict | None = None,
     library_author: str = "",
+    web_author: str = "",
 ) -> Proposal | None:
-    """Собирает предложение из очистки, библиотеки и (необязательно) проверенного ответа ИИ.
+    """Собирает предложение из очистки, библиотеки, веб-поиска и (необязательно) проверенного ответа ИИ.
 
     ``None`` — менять нечего. Автор предлагается, когда текущего нет, он записан с инициалами
     («Грошев Н.Г.») или в косвенном падеже («Николая Грошев»).
@@ -635,6 +747,18 @@ def build_proposal(
                 prop.last_name = l_ln
                 prop.sources["author"] = "library"
 
+    if not prop.author and can_fix_author and str(web_author or "").strip():
+        web_raw = str(web_author).strip()
+        if _author_compatible(cur_author_s, web_raw):
+            w_fn, w_mn, w_ln = split_author(web_raw)
+            w_fn, w_ln = normalize_author_nominative(w_fn, w_ln)
+            first_part = f"{w_fn} {w_mn}".strip() if w_mn else w_fn
+            web_norm = f"{first_part} {w_ln}".strip()
+            if web_norm and web_norm != cur_author_s:
+                prop.first_name = first_part
+                prop.last_name = w_ln
+                prop.sources["author"] = "web"
+
     if not prop.author and has_oblique_author(cur_author_s):
         c_fn, c_mn, c_ln = split_author(cur_author_s)
         n_fn, n_ln = normalize_author_nominative(c_fn, c_ln)
@@ -651,6 +775,200 @@ def build_proposal(
     if not prop.title:
         prop.title = str(current_title or "").strip()
     return prop
+
+
+_PART_TAIL_RE = re.compile(
+    r"(?:[.,:;\s-]+(?:часть|ч\.?|книга|кн\.?|том|т\.?|chast|kniga|tom|part|book|vol\.?)\s*\d+|[\s._-]+\(\s*\d+\s*\)|[\s._-]+\d{1,3})\s*$",
+    re.I,
+)
+_DIGITS_RE = re.compile(r"\d+")
+_WEB_USER_AGENT = "FB2RepairStudio/2.10 (+https://github.com)"
+
+
+def _title_series_base(text: str) -> str:
+    """База названия без номера части/тома («Новый вектор. Часть 2» -> «новый вектор»)."""
+    s = clean_title(text).title
+    for _ in range(2):
+        stripped = _PART_TAIL_RE.sub("", s).strip(" .-–—:,;")
+        if not stripped or stripped == s:
+            break
+        s = stripped
+    return _norm(s)
+
+
+def find_library_author_for_book(
+    entries: Iterable[dict],
+    *,
+    title: str = "",
+    series: str = "",
+    stem: str = "",
+    exclude_id: str = "",
+) -> str:
+    """Ищет однозначного автора в библиотеке по совпадению серии или основы названия («Новый вектор. Часть 1/2»)."""
+    series_norm = _norm(series)
+    series_tl = translit(series_norm) if series_norm else ""
+    bases: set[str] = set()
+    for raw_t in (title, stem):
+        b = _title_series_base(raw_t)
+        if b and (len(b.split()) >= 2 or len(b) >= 6):
+            bases.add(b)
+            tl = translit(b)
+            if tl:
+                bases.add(tl)
+    if not series_norm and not bases:
+        return ""
+
+    matched: set[str] = set()
+    for e in entries or ():
+        if not isinstance(e, dict):
+            continue
+        eid = str(e.get("id") or "")
+        if exclude_id and eid == exclude_id:
+            continue
+        raw_author = str(e.get("author") or e.get("author_display") or "").strip()
+        if blank_author(raw_author) or is_abbreviated_author(raw_author):
+            continue
+        e_series = _norm(str(e.get("series") or ""))
+        e_series_tl = translit(e_series) if e_series else ""
+        e_base = _title_series_base(str(e.get("title") or ""))
+        e_base_tl = translit(e_base) if e_base else ""
+
+        hit = False
+        if series_norm and e_series and (series_norm == e_series or (series_tl and series_tl == e_series_tl)):
+            hit = True
+        elif bases and ((e_base and e_base in bases) or (e_base_tl and e_base_tl in bases) or (e_series and e_series in bases) or (e_series_tl and e_series_tl in bases)):
+            hit = True
+        if hit:
+            fn, mn, ln = split_author(raw_author)
+            n_fn, n_ln = normalize_author_nominative(f"{fn} {mn}".strip() if mn else fn, ln)
+            norm_auth = f"{n_fn} {n_ln}".strip()
+            if norm_auth and not blank_author(norm_auth):
+                matched.add(norm_auth)
+    return next(iter(matched)) if len(matched) == 1 else ""
+
+
+def _web_title_matches(query_title: str, cand_title: str) -> bool:
+    nq = _norm(query_title)
+    nc = _norm(cand_title)
+    if not nq or not nc:
+        return False
+    if nq == nc:
+        return True
+    q_nums = _DIGITS_RE.findall(nq)
+    c_nums = _DIGITS_RE.findall(nc)
+    if q_nums and c_nums and q_nums != c_nums:
+        return False
+    if len(nq) >= 5 and len(nc) >= 5:
+        ratio = difflib.SequenceMatcher(None, nq, nc).ratio()
+        if ratio >= 0.88:
+            return True
+    return False
+
+
+def _fetch_json(url: str, *, timeout: float = 2.5) -> dict | list | None:
+    req = urllib.request.Request(url, headers={"User-Agent": _WEB_USER_AGENT, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read().decode("utf-8", errors="replace")
+    return json.loads(data)
+
+
+def _normalize_web_author(raw_author: str) -> tuple[str, str, str]:
+    s = _clean_str(raw_author, 120)
+    if not s or blank_author(s):
+        return "", "", ""
+    fn, mn, ln = split_author(s)
+    if not ln:
+        return "", "", ""
+    n_fn, n_ln = normalize_author_nominative(f"{fn} {mn}".strip() if mn else fn, ln)
+    full = f"{n_fn} {n_ln}".strip()
+    if blank_author(full) or is_abbreviated_author(full):
+        return "", "", ""
+    return full, n_fn, n_ln
+
+
+def lookup_book_web(title: str, *, timeout: float = 2.5) -> list[dict]:
+    """Ищет книгу по названию в публичных каталогах (FantLab, OpenLibrary, Google Books).
+
+    Безопасный офлайн-фоллбэк: при любой сетевой ошибке возвращает пустой список.
+    """
+    q = _clean_str(title, 160)
+    if len(_norm(q)) < 3:
+        return []
+    encoded = urllib.parse.quote(q)
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(cand_title: str, raw_author: str, source: str) -> None:
+        if not _web_title_matches(q, cand_title):
+            return
+        full, fn, ln = _normalize_web_author(raw_author)
+        if not full:
+            return
+        key = (_norm(cand_title), _norm(full))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"title": cand_title.strip(), "author": full, "first_name": fn, "last_name": ln, "source": source})
+
+    # 1. FantLab (русская фантастика и современная проза)
+    try:
+        data = _fetch_json(f"https://api.fantlab.ru/search-works.json?q={encoded}", timeout=timeout)
+        for m in (data.get("matches") or [])[:10] if isinstance(data, dict) else ():
+            if not isinstance(m, dict):
+                continue
+            ct = str(m.get("rusname") or m.get("name") or "").strip()
+            au = str(m.get("autor_rusname") or m.get("autor1_rusname") or m.get("all_autor_name") or "").strip()
+            if ct and au:
+                _add(ct, au, "fantlab")
+    except Exception:
+        pass
+
+    # 2. OpenLibrary
+    try:
+        data = _fetch_json(f"https://openlibrary.org/search.json?title={encoded}&limit=5", timeout=timeout)
+        for doc in (data.get("docs") or [])[:5] if isinstance(data, dict) else ():
+            if not isinstance(doc, dict):
+                continue
+            ct = str(doc.get("title") or "").strip()
+            authors = doc.get("author_name") or []
+            if ct and isinstance(authors, list) and authors:
+                _add(ct, str(authors[0] or ""), "openlibrary")
+    except Exception:
+        pass
+
+    # 3. Google Books (резерв, если первые два не дали результата)
+    if not out:
+        try:
+            q_intitle = urllib.parse.quote(f"intitle:{q}")
+            data = _fetch_json(f"https://www.googleapis.com/books/v1/volumes?q={q_intitle}&maxResults=5", timeout=timeout)
+            for item in (data.get("items") or [])[:5] if isinstance(data, dict) else ():
+                vi = item.get("volumeInfo") if isinstance(item, dict) else None
+                if not isinstance(vi, dict):
+                    continue
+                ct = str(vi.get("title") or "").strip()
+                authors = vi.get("authors") or []
+                if ct and isinstance(authors, list) and authors:
+                    _add(ct, str(authors[0] or ""), "google_books")
+        except Exception:
+            pass
+
+    return out
+
+
+def best_web_author(title: str, *, timeout: float = 2.5) -> tuple[str, str]:
+    """Возвращает ``(first_name, last_name)`` из веб-поиска, если автор найден однозначно."""
+    hits = lookup_book_web(title, timeout=timeout)
+    if not hits:
+        return "", ""
+    authors = {(h["first_name"], h["last_name"]) for h in hits if h.get("last_name")}
+    if len(authors) == 1:
+        return next(iter(authors))
+    # Если есть точное совпадение названия — берём его, если все точные согласны
+    nq = _norm(title)
+    exact = {(h["first_name"], h["last_name"]) for h in hits if _norm(h["title"]) == nq and h.get("last_name")}
+    if len(exact) == 1:
+        return next(iter(exact))
+    return "", ""
 
 
 # -- Диалог метаданных при сохранении (этап F): ввод пользователя ---------------------------------

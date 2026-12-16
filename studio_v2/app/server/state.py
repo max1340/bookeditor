@@ -3964,6 +3964,10 @@ class WebBridge:
         engine = None
         client = None
         try:
+            try:
+                lib_entries = self._library.list_entries()
+            except Exception:
+                lib_entries = []
             for entry in candidates:
                 with self._meta_lock:
                     if self._meta_scan.get("seq") != seq:
@@ -3971,8 +3975,16 @@ class WebBridge:
                 eid = str(entry.get("id") or "")
                 title = str(entry.get("title") or "")
                 author = str(entry.get("author") or "")
+                series = str(entry.get("series") or "")
                 stem = Path(str(entry.get("source_path") or "")).stem
+                library_author = self._find_library_author_match(author)
+                if not library_author and (mfix.blank_author(author) or mfix.has_oblique_author(author)):
+                    library_author = mfix.find_library_author_for_book(
+                        lib_entries, title=title, series=series, stem=stem, exclude_id=eid
+                    )
                 ai_res = None
+                raw = None
+                sample = ""
                 ai_failed = False
                 if ai:
                     try:
@@ -3991,11 +4003,26 @@ class WebBridge:
                             client, ai["model"], filename=Path(str(entry.get("source_path") or "")).name,
                             title=title, author=author, sample=sample, fast_no_think=ai["fast_no_think"],
                         )
-                        ai_res = mfix.validate_ai_result(raw, sample=sample, filename_text=stem + " " + title)
+                        extra = [library_author] if library_author else ()
+                        ai_res = mfix.validate_ai_result(
+                            raw, sample=sample, filename_text=stem + " " + title, extra_authors=extra
+                        )
                     except Exception as exc:
                         ai_failed = True
                         _log.warning("Запрос метаданных к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
-                prop = mfix.build_proposal(current_title=title, current_author=author, stem=stem, ai=ai_res)
+                web_author = ""
+                if mfix.blank_author(author) and not library_author and not (ai_res and ai_res.get("last_name")):
+                    effective_title = (ai_res or {}).get("title") or mfix.clean_title(title or stem).title
+                    w_fn, w_ln = mfix.best_web_author(effective_title)
+                    web_author = f"{w_fn} {w_ln}".strip()
+                    if web_author and raw is not None and (ai_res is None or "author" in (ai_res.get("dropped") or [])):
+                        ai_res = mfix.validate_ai_result(
+                            raw, sample=sample, filename_text=stem + " " + title, extra_authors=[web_author]
+                        )
+                prop = mfix.build_proposal(
+                    current_title=title, current_author=author, stem=stem, ai=ai_res,
+                    library_author=library_author, web_author=web_author,
+                )
                 if prop is not None:
                     result = {
                         **self._meta_view(entry),
@@ -4789,16 +4816,34 @@ class WebBridge:
                              ai_failed: bool = False, model: str = "") -> dict:
         """Строит и запоминает на книге серверное предложение (клиент его не присылает)."""
         cur = fb2_meta.read_title_info(root)
+        stem = self._item_stem(item)
         lib_author = self._find_library_author_match(cur["author"])
+        if not lib_author and (mfix.blank_author(cur["author"]) or mfix.has_oblique_author(cur["author"])):
+            try:
+                lib_entries = self._library.list_entries()
+            except Exception:
+                lib_entries = []
+            lib_author = mfix.find_library_author_for_book(
+                lib_entries, title=cur["title"], series=str(cur.get("series") or ""), stem=stem,
+                exclude_id=str(item.get("library_id") or ""),
+            )
+        web_author = ""
+        if mfix.blank_author(cur["author"]) and not lib_author and not (ai_res and ai_res.get("last_name")):
+            effective_title = (ai_res or {}).get("title") or mfix.clean_title(cur["title"] or stem).title
+            w_fn, w_ln = mfix.best_web_author(effective_title)
+            web_author = f"{w_fn} {w_ln}".strip()
         build_kwargs: dict = {
             "current_title": cur["title"],
             "current_author": cur["author"],
-            "stem": self._item_stem(item),
+            "stem": stem,
             "ai": ai_res,
         }
         try:
-            if "library_author" in inspect.signature(mfix.build_proposal).parameters:
+            sig = inspect.signature(mfix.build_proposal).parameters
+            if "library_author" in sig:
                 build_kwargs["library_author"] = lib_author
+            if "web_author" in sig:
+                build_kwargs["web_author"] = web_author
         except (TypeError, ValueError):
             pass
         prop = mfix.build_proposal(**build_kwargs)
