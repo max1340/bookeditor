@@ -16,7 +16,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.13.0"
+APP_VERSION = "2.14.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -65,6 +65,7 @@ DEFAULT_SETTINGS_V2 = {
     # Выбор пользователя в списке моделей: {"<provider_id>": {"pinned": [ids], "hidden": [ids]}}.
     # Пусто = список как в каталоге (рекомендуемые по умолчанию).
     "model_prefs": {},
+    "ui_lang": "ru",
     "settings_version": CURRENT_SETTINGS_VERSION,
 }
 
@@ -261,6 +262,9 @@ class SettingsStoreV2:
             out["metadata_review_on_save"] = "off" if mr == "off" else "ask"
         if "model_prefs" in raw:
             out["model_prefs"] = mprefs.sanitize_model_prefs(raw.get("model_prefs"))
+        if "ui_lang" in raw:
+            raw_lang = str(raw.get("ui_lang") or "").strip().lower()
+            out["ui_lang"] = "en" if raw_lang.startswith("en") else "ru"
         migrating_v1 = _raw_settings_version(raw) < 2
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))

@@ -286,7 +286,9 @@ class FrontendUxContractTests(unittest.TestCase):
 
     def test_progress_labels_are_human_readable(self):
         _html, js, _css = self._assets()
-        self.assertIn("отсечено защитой", js)
+        ru_js = (STUDIO_DIR / "frontend" / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
+        self.assertIn('tr("proc.detGuard"', js)
+        self.assertIn("отсечено защитой", ru_js)
         self.assertIn("formatSpacedInt(t.tokPerSec)", js)
         self.assertNotIn("toFixed(1)} ток/с", js)
 
@@ -309,14 +311,17 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertIn("normalizeAuthorDisplay", settings_js)
         self.assertIn("item.author_display || item.author", main_js)
         self.assertIn("e.author_display || e.author", main_js)
-        self.assertIn('mainLabel = "Продолжить"', main_js)
+        ru_js = (STUDIO_DIR / "frontend" / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
+        self.assertIn('mainLabel = t("lib.resumeBook")', main_js)
+        self.assertIn('"lib.resumeBook": "Продолжить"', ru_js)
         self.assertNotIn("Продолжить · ${pct}%", main_js)
         # Этап 1-2 UI-обновления: вторичные действия («Правки») живут в меню «⋯», а не в строке.
         self.assertNotIn('secondaryLabel = "Правки"', main_js)
         self.assertIn('class="lib-card-actions"', main_js)
         self.assertIn('data-lib-action="menu"', main_js)
         self.assertIn('data-menu-action="remove"', main_js)
-        self.assertIn("Удалить из библиотеки…", main_js)
+        self.assertIn('t("lib.menuRemove")', main_js)
+        self.assertIn("из библиотеки…", ru_js)
 
     def test_paused_checkpoint_actions_fill_row_without_left_gap(self):
         v23_css = (STUDIO_DIR / "frontend" / "css" / "layout.css").read_text(encoding="utf-8")
@@ -350,10 +355,13 @@ class FrontendUxContractTests(unittest.TestCase):
         self.assertRegex(btn, r"text-overflow\s*:\s*ellipsis")
         self.assertRegex(btn, r"padding\s*:\s*0\s+[0-8]px\b", "уменьшенный horizontal padding")
 
+        ru_js = (STUDIO_DIR / "frontend" / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
         self.assertIn("data-ckpt-resume=", review_js)
-        self.assertIn(">Продолжить</button>", review_js)
+        self.assertIn('t("rev.resumeBtn")', review_js)
+        self.assertIn('"rev.resumeBtn": "Продолжить"', ru_js)
         self.assertIn("data-ckpt-restart=", review_js)
-        self.assertIn(">Начать заново</button>", review_js)
+        self.assertIn('t("rev.restartBtn")', review_js)
+        self.assertIn('"rev.restartBtn": "Начать заново"', ru_js)
 
     def test_help_modal_fixed_size_and_current_copy(self):
         html, _js, css = self._assets()
@@ -619,13 +627,15 @@ class RunDoneBookPctContractTests(unittest.TestCase):
 
     def test_pause_title_and_toast_use_book_percentage(self):
         branch = self._run_done_branch()
+        ru_js = (STUDIO_DIR / "frontend" / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
         self.assertGreaterEqual(
-            branch.count("Приостановлено на ${pctNow}%"),
+            branch.count('tr("res.pausedToast", { pct: pctNow })'),
             2,
             "заголовок и toast паузы должны использовать pctNow",
         )
+        self.assertIn("Приостановлено на {pct}%", ru_js)
         self.assertIn('$("tel-title").textContent', branch)
-        self.assertIn('showToast(`Приостановлено на ${pctNow}%`', branch)
+        self.assertIn('showToast(tr("res.pausedToast", { pct: pctNow })', branch)
 
     def test_stopped_branch_updates_queue_item_pct(self):
         branch = self._run_done_branch()
@@ -664,13 +674,13 @@ class AuthorPlaceholderNormalizationTests(unittest.TestCase):
         self.assertIn("AUTHOR_PLACEHOLDER_TOKENS", self.utils_js)
         for token in ('"unknown"', '"неизвестен"', '"n/a"', '"none"', '"без автора"'):
             self.assertIn(token, self.utils_js)
-        fn_start = self.utils_js.find("export function normalizeAuthorDisplay")
+        fn_start = self.utils_js.find("export function isPlaceholderAuthor")
         self.assertGreater(fn_start, 0)
         fn = self.utils_js[fn_start:fn_start + 1400]
         self.assertIn("replace(/\\s+/g", fn)
         self.assertIn("AUTHOR_PLACEHOLDER_TOKENS.has", fn)
         self.assertRegex(fn, r"tokens\.every\s*\(")
-        self.assertIn('return "Без автора"', fn)
+        self.assertIn('t("lib.unknownAuthor")', fn)
         self.assertIn("return clean;", fn)
 
     @unittest.skipUnless(NODE, "Node.js недоступен — JS-проверка автора пропущена")

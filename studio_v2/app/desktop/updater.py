@@ -26,6 +26,7 @@ from typing import Any, Callable
 from app.core import diagnostics as diag
 from app.core import messages as msg_catalog
 from app.core.config import APP_VERSION, GITHUB_REPO
+from app.core.i18n import normalize_lang, tr
 
 _log = logging.getLogger(diag.LOGGER_NAME)
 
@@ -45,9 +46,9 @@ class UpdateVerificationError(ValueError):
         self.failed_step = str(failed_step)
 
 
-def update_failure(code: str, *, detail: str = "", failed_step: str = "", **extra: Any) -> dict[str, Any]:
+def update_failure(code: str, *, detail: str = "", failed_step: str = "", lang: str = "ru", **extra: Any) -> dict[str, Any]:
     """Результат-ошибка OTA: человеческий текст из каталога + техническая деталь отдельно."""
-    described = msg_catalog.describe(code)
+    described = msg_catalog.describe(code, lang=lang)
     out: dict[str, Any] = {
         "ok": False,
         "code": described["code"],
@@ -61,13 +62,13 @@ def update_failure(code: str, *, detail: str = "", failed_step: str = "", **extr
     return out
 
 
-def _verification_failure(exc: BaseException) -> dict[str, Any]:
+def _verification_failure(exc: BaseException, *, lang: str = "ru") -> dict[str, Any]:
     """Превращает исключение проверки пакета в результат OTA (код, шаг, деталь для журнала)."""
     code = str(getattr(exc, "code", "") or "update_package_corrupt")
     step = str(getattr(exc, "failed_step", "") or "verify")
     detail = str(getattr(exc, "detail", "") or exc)
     _log.warning("OTA: пакет обновления не прошёл проверку (%s): %s", code, diag.mask_secrets(detail))
-    return update_failure(code, detail=detail, failed_step=step)
+    return update_failure(code, detail=detail, failed_step=step, lang=lang)
 
 _SEMVER_RE = re.compile(
     r"^\s*[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$"
@@ -324,6 +325,7 @@ def check_for_update(
     api_url: str | None = None,
     install_mode: str | None = None,
     executable: Path | None = None,
+    lang: str = "ru",
 ) -> dict[str, Any]:
     """Проверяет GitHub Releases и выбирает пакет для текущего способа установки."""
     clean_repo = str(repo or GITHUB_REPO).strip().strip("/")
@@ -355,12 +357,13 @@ def check_for_update(
         if exc.code == 404:
             base_res["ok"] = True
             base_res["no_releases"] = True
-            base_res["message"] = "Опубликованных релизов пока нет"
+            base_res["message"] = tr("updater.no_releases", lang)
             return base_res
         base_res.update(update_failure(
             "update_check_failed",
             detail=f"HTTP {exc.code}: {exc.reason}",
             failed_step="",
+            lang=lang,
         ))
         base_res["error"] = base_res["message"]
         return base_res
@@ -369,6 +372,7 @@ def check_for_update(
             "update_check_failed",
             detail=f"{type(exc).__name__}: {exc}",
             failed_step="",
+            lang=lang,
         ))
         base_res["error"] = base_res["message"]
         return base_res
@@ -378,13 +382,14 @@ def check_for_update(
             "update_check_failed",
             detail="Некорректный формат ответа GitHub API",
             failed_step="",
+            lang=lang,
         ))
         base_res["error"] = base_res["message"]
         return base_res
 
     if data.get("draft"):
         base_res["ok"] = True
-        base_res["message"] = "Установлена актуальная версия"
+        base_res["message"] = tr("updater.up_to_date", lang)
         return base_res
 
     tag = str(data.get("tag_name") or "").strip()
@@ -405,9 +410,9 @@ def check_for_update(
         "published_at": str(data.get("published_at") or ""),
         "asset": asset,
         "message": (
-            f"Доступна новая версия v{latest_clean}"
+            tr("updater.new_available", lang, version=latest_clean)
             if newer
-            else f"Установлена актуальная версия v{base_res['current_version']}"
+            else tr("updater.up_to_date_ver", lang, version=base_res["current_version"])
         ),
     })
     return base_res
@@ -1116,20 +1121,26 @@ def apply_windows_update(
     pid: int | None = None,
     dry_run: bool = False,
     relaunch: bool = True,
+    lang: str = "ru",
 ) -> dict[str, Any]:
     """Запускает Inno Setup для installed или безопасный ZIP-установщик для portable."""
+    clean_lang = normalize_lang(lang)
     is_frozen = bool(getattr(sys, "frozen", False))
     if not is_frozen and not dry_run:
         return {
             "ok": False,
             "dev_mode": True,
-            "message": "В режиме запуска из исходников автообновление отключено — откройте страницу релиза на GitHub.",
+            "message": (
+                "Auto-update is disabled when running from source — open the GitHub release page."
+                if clean_lang == "en"
+                else "В режиме запуска из исходников автообновление отключено — откройте страницу релиза на GitHub."
+            ),
         }
 
     src = Path(downloaded_path)
     if not src.is_file():
         return update_failure(
-            "update_download_failed", detail=f"Скачанный файл не найден: {src}", failed_step="download",
+            "update_download_failed", detail=f"Скачанный файл не найден: {src}", failed_step="download", lang=clean_lang,
         )
 
     target_exe = Path(current_exe) if current_exe is not None else Path(sys.executable).resolve()
@@ -1141,12 +1152,16 @@ def apply_windows_update(
         if src.suffix.lower() != ".exe" or not _SETUP_ASSET_RE.fullmatch(src.name):
             return {
                 "ok": False,
-                "message": "Для установленной версии нужен FB2-Repair-Studio-Setup-v*-win64.exe. Откройте страницу релиза.",
+                "message": (
+                    "The installed version requires FB2-Repair-Studio-Setup-v*-win64.exe. Open the release page."
+                    if clean_lang == "en"
+                    else "Для установленной версии нужен FB2-Repair-Studio-Setup-v*-win64.exe. Откройте страницу релиза."
+                ),
             }
         try:
             validate_windows_pe(src)
         except ValueError as exc:
-            return _verification_failure(exc)
+            return _verification_failure(exc, lang=clean_lang)
         command = build_inno_setup_command(src, pid=target_pid, relaunch=relaunch)
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if dry_run:

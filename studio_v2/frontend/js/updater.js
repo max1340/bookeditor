@@ -5,6 +5,8 @@ import { api } from "./api.js";
 import { $ } from "./state.js";
 import { showToast } from "./main.js";
 import { parseReleaseNotes } from "./release_notes.js";
+import { t, getLang } from "./i18n.js";
+import { formatBytes as fmtBytes, formatDuration as fmtDur } from "./messages.js";
 
 export const updateUi = { info: {}, version: "" };
 
@@ -66,27 +68,27 @@ export function renderUpdateBadge() {
     return;
   }
   let label = "";
-  let title = "Открыть окно обновления";
+  let title = t("upd.openTitle");
   if (phase === "downloading") {
-    label = `Обновление · ${pct}%`;
-    title = "Обновление загружается в фоне — нажмите, чтобы открыть подробности";
+    label = t("upd.badgeDlLabel", { pct });
+    title = t("upd.badgeDlTitle");
   } else if (phase === "preparing") {
-    label = "Обновление · проверка";
-    title = "Проверяем контрольную сумму обновления";
+    label = t("upd.badgeVerifyLabel");
+    title = t("upd.badgeVerifyTitle");
   } else if (phase === "stopping") {
-    label = "Обновление · пауза";
-    title = "Останавливаем обработку книги перед установкой";
+    label = t("upd.badgePauseLabel");
+    title = t("upd.badgePauseTitle");
   } else if (phase === "installing") {
-    label = "Обновление · установка";
-    title = "Устанавливаем обновление";
+    label = t("upd.badgeInstLabel");
+    title = t("upd.badgeInstTitle");
   } else if (isError) {
-    label = "Обновление · ошибка";
-    title = "Не удалось подготовить обновление — нажмите, чтобы открыть подробности";
+    label = t("upd.badgeErrLabel");
+    title = t("upd.badgeErrTitle");
   } else if (ready) {
-    label = `Установить v${tag || ""}`.trim();
-    title = "Обновление скачано и проверено — нажмите для подтверждения установки";
+    label = tag ? t("upd.badgeInstallVer", { ver: tag }) : t("upd.badgeInstallGeneric");
+    title = t("upd.badgeReadyTitle");
   } else {
-    label = `Доступно обновление v${tag}`;
+    label = t("upd.badgeAvailVer", { ver: tag });
   }
   b.classList.toggle("is-indeterminate", busy && phase !== "downloading");
   b.textContent = "";
@@ -110,7 +112,7 @@ function ensureFloatingUpdateBadge() {
   root.id = "floating-update-badge";
   root.className = "floating-update-badge hidden";
   root.setAttribute("role", "region");
-  root.setAttribute("aria-label", "Уведомление об обновлении");
+  root.setAttribute("aria-label", t("upd.floatAria"));
 
   const mainBtn = document.createElement("button");
   mainBtn.type = "button";
@@ -140,8 +142,8 @@ function ensureFloatingUpdateBadge() {
   p1.setAttribute("d", "M4 4l8 8M12 4l-8 8");
   closeSvg.appendChild(p1);
   closeBtn.appendChild(closeSvg);
-  closeBtn.title = "Скрыть уведомление";
-  closeBtn.setAttribute("aria-label", "Скрыть уведомление об обновлении");
+  closeBtn.title = t("upd.floatCloseTitle");
+  closeBtn.setAttribute("aria-label", t("upd.floatCloseAria"));
   closeBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     floatingBadgeDismissedTag = currentTag();
@@ -173,16 +175,16 @@ export function renderFloatingUpdateBadge() {
   if (!show) return;
 
   let text = "";
-  let title = "Открыть окно обновления";
+  let title = t("upd.openTitle");
   if (isError) {
-    text = "Ошибка обновления";
-    title = "Не удалось подготовить обновление — нажмите, чтобы открыть подробности";
+    text = t("upd.floatErr");
+    title = t("upd.badgeErrTitle");
   } else if (ready) {
-    text = `Установить v${tag || ""}`.trim();
-    title = "Обновление скачано и проверено — нажмите для подтверждения установки";
+    text = tag ? t("upd.badgeInstallVer", { ver: tag }) : t("upd.badgeInstallGeneric");
+    title = t("upd.badgeReadyTitle");
   } else {
-    text = `Доступно обновление v${tag}`;
-    title = `Доступна новая версия v${tag} — нажмите, чтобы открыть окно обновления`;
+    text = t("upd.badgeAvailVer", { ver: tag });
+    title = t("upd.badgeAvailTitle", { ver: tag });
   }
 
   const mainBtn = root.querySelector(".fub-main");
@@ -229,32 +231,33 @@ export function renderSettingsUpdateBlock() {
   const busy = updateBusy(i) || phase === "checking";
   if (v) v.textContent = updateUi.version || "—";
   if (s) {
-    s.textContent = phase === "checking" ? "проверяем…"
-      : phase === "downloading" ? "загружаем…"
-      : phase === "preparing" ? "проверяем обновление…"
-      : phase === "stopping" ? "останавливаем обработку…"
-      : phase === "installing" ? "устанавливаем…"
-      : phase === "error" ? "ошибка обновления"
-      : phase === "ready" && i.ready_to_install ? "готово к установке"
-      : i.update_available ? `доступна v${i.latest_version}`
-      : i.error ? "нет связи с GitHub"
-      : i.latest_version ? "у вас последняя версия" : "не проверялось";
+    s.textContent = phase === "checking" ? t("upd.setChecking")
+      : phase === "downloading" ? t("upd.setDownloading")
+      : phase === "preparing" ? t("upd.setPreparing")
+      : phase === "stopping" ? t("upd.setStopping")
+      : phase === "installing" ? t("upd.setInstalling")
+      : phase === "error" ? t("upd.setError")
+      : phase === "ready" && i.ready_to_install ? t("upd.setReady")
+      : i.update_available ? t("upd.setAvail", { ver: i.latest_version })
+      : i.error ? t("upd.setOffline")
+      : i.latest_version ? t("upd.setLatest") : t("upd.setNotChecked");
   }
   if (action) {
     const show = Boolean((i.update_available && i.latest_version) || (phase === "error" && i.latest_version));
     action.classList.toggle("hidden", !show);
-    action.textContent = phase === "downloading" ? "Загрузка…"
-      : phase === "preparing" ? "Проверка…"
-      : phase === "stopping" ? "Остановка…"
-      : phase === "installing" ? "Установка…"
-      : phase === "error" ? "Повторить"
-      : phase === "ready" && i.ready_to_install ? `Установить v${i.latest_version || ""}`.trim()
-      : i.latest_version ? `Обновить до v${i.latest_version}` : "Обновить";
+    action.textContent = phase === "downloading" ? t("upd.btnLoading")
+      : phase === "preparing" ? t("upd.btnChecking")
+      : phase === "stopping" ? t("upd.btnStopShort")
+      : phase === "installing" ? t("upd.btnInstalling")
+      : phase === "error" ? t("upd.btnRetry")
+      : phase === "ready" && i.ready_to_install
+        ? (i.latest_version ? t("upd.badgeInstallVer", { ver: i.latest_version }) : t("upd.badgeInstallGeneric"))
+      : i.latest_version ? t("upd.btnUpdateTo", { ver: i.latest_version }) : t("upd.btnUpdateGeneric");
     action.disabled = busy;
   }
   if (settingsMessage) {
     const isError = phase === "error" || Boolean(i.error);
-    settingsMessage.textContent = isError ? (i.message || i.error || "Не удалось подготовить обновление") : "";
+    settingsMessage.textContent = isError ? (i.message || i.error || t("upd.errDefault")) : "";
     settingsMessage.classList.toggle("is-error", isError);
   }
 }
@@ -291,7 +294,7 @@ function notifyReadyWhileAway(tag) {
   if (!document.title.startsWith("● ")) document.title = `● ${document.title}`;
   if (readyNotifiedTag === tag) return;
   readyNotifiedTag = tag;
-  showToast(`Обновление v${tag} скачано и проверено — можно устанавливать`, "info");
+  showToast(t("upd.readyToast", { ver: tag }), "info");
 }
 
 function clearReadyAttention() {
@@ -356,9 +359,9 @@ function appendInline(target, parts) {
         if (!opener) return;
         try {
           const res = await opener(part.url);
-          if (res && res.ok === false) showToast(res.message || "Не удалось открыть ссылку", "warn");
+          if (res && res.ok === false) showToast(res.message || t("upd.openLinkFail"), "warn");
         } catch (_e) {
-          showToast("Не удалось открыть ссылку", "warn");
+          showToast(t("upd.openLinkFail"), "warn");
         }
       });
       target.append(el);
@@ -419,44 +422,39 @@ function renderReleaseNotes() {
     const hasMore = notesHaveMore();
     if (hasMore && !notesView.expanded) box.classList.add("is-collapsed");
     toggle.classList.toggle("hidden", !hasMore);
-    toggle.textContent = notesView.expanded ? "Свернуть" : "Показать все изменения";
+    toggle.textContent = notesView.expanded ? t("upd.hideAllChanges") : t("upd.showAllChanges");
   }
 }
 
 function formatBytes(bytes) {
   const value = Number(bytes) || 0;
   if (value <= 0) return "";
-  const mb = value / (1024 * 1024);
-  if (mb >= 0.1) {
-    return `${mb.toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} МБ`;
-  }
-  return `${Math.max(1, Math.round(value / 1024))} КБ`;
+  return fmtBytes(value);
 }
 
 function formatSpeed(bps) {
   const v = Number(bps) || 0;
   if (v < 1024) return "";
+  const loc = getLang() === "en" ? "en-US" : "ru-RU";
   const mb = v / (1024 * 1024);
   return mb >= 1
-    ? `${mb.toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} МБ/с`
-    : `${Math.round(v / 1024)} КБ/с`;
+    ? t("upd.speedMbps", { val: mb.toLocaleString(loc, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })
+    : t("upd.speedKbps", { val: Math.round(v / 1024) });
 }
 
 function formatEta(sec) {
   const s = Math.round(Number(sec) || 0);
   if (s <= 0) return "";
-  if (s < 60) return `~${s} с`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `~${m} мин ${String(s % 60).padStart(2, "0")} с`;
-  return `~${Math.floor(m / 60)} ч ${m % 60} мин`;
+  return `~${fmtDur(s)}`;
 }
 
 // Заголовки фазы ошибки по шагу, на котором она случилась (failed_step: download | verify | install).
-const UPDATE_ERROR_TITLES = {
-  download: "Загрузка не удалась",
-  verify: "Проверка не пройдена",
-  install: "Установка не удалась",
-};
+function getUpdateErrorTitle(step) {
+  if (step === "download") return t("upd.errDownload");
+  if (step === "verify") return t("upd.errVerify");
+  if (step === "install") return t("upd.errInstall");
+  return t("upd.titleError");
+}
 const UPDATE_STEP_ORDER = ["download", "verify", "install"];
 
 function failedStepOf(info) {
@@ -501,15 +499,15 @@ export function renderUpdateModal() {
   const latestVersion = i.latest_version || "";
 
   const titles = {
-    downloading: "Загружаем обновление",
-    preparing: "Проверяем обновление",
-    stopping: "Останавливаем обработку",
-    installing: "Устанавливаем обновление",
-    ready: "Обновление готово к установке",
-    cancelling: "Отменяем загрузку",
-    error: UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось",
+    downloading: t("upd.titleDownloading"),
+    preparing: t("upd.titlePreparing"),
+    stopping: t("upd.titleStopping"),
+    installing: t("upd.titleInstalled"),
+    ready: t("upd.titleReady"),
+    cancelling: t("upd.titleCancelling"),
+    error: getUpdateErrorTitle(failedStep),
   };
-  $("update-title").textContent = titles[phase] || "Доступно обновление";
+  $("update-title").textContent = titles[phase] || t("upd.title");
   if (currentVersion && latestVersion) {
     ver.textContent = `v${currentVersion} → v${latestVersion}`;
     ver.classList.remove("hidden");
@@ -542,9 +540,9 @@ export function renderUpdateModal() {
             const res = proxy.open_release_page
               ? await proxy.open_release_page(i.release_url)
               : await proxy.open_external_url(i.release_url);
-            if (res && res.ok === false) showToast(res.message || "Не удалось открыть страницу релиза", "warn");
+            if (res && res.ok === false) showToast(res.message || t("upd.openReleaseFail"), "warn");
           } catch (_e) {
-            showToast("Не удалось открыть страницу релиза", "warn");
+            showToast(t("upd.openReleaseFail"), "warn");
           }
         }
       : null;
@@ -560,15 +558,15 @@ export function renderUpdateModal() {
       // message уже содержит подсказку (message = человеческий текст + hint); hint добавляем, только если message пуст.
       text = i.message
         ? String(i.message)
-        : [i.error || "Не удалось подготовить обновление", i.hint].filter((part) => part && String(part).trim()).join(" ");
+        : [i.error || t("upd.errDefault"), i.hint].filter((part) => part && String(part).trim()).join(" ");
     } else if (phase === "ready" && i.install_on_exit) {
-      text = "Обновление установится, когда вы закроете приложение. Перезапуска не будет.";
+      text = t("upd.onExitMsg");
     } else if (phase === "ready") {
       text = i.processing_active
-        ? "Сейчас обрабатывается книга. Перед установкой обработка будет аккуратно приостановлена с сохранением прогресса."
+        ? t("upd.stoppingConfirm")
         : "";
     } else if (phase === "stopping") {
-      text = i.message || "Аккуратно останавливаем обработку книги и сохраняем прогресс…";
+      text = i.message || t("upd.stoppingMsg");
     }
     msg.textContent = text;
     msg.classList.toggle("is-error", isError);
@@ -597,15 +595,15 @@ export function renderUpdateModal() {
     setUpdateStep(phase, failedStep);
     const isError = phase === "error";
     const retrying = phase === "downloading" && Number(i.retry_attempt) > 0;
-    const stageLabel = isError ? (UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось")
-      : retrying ? "Связь прервалась — повторяем"
-      : (phase === "downloading" && updateUi.recoveredAt && Date.now() - updateUi.recoveredAt < RECOVERED_NOTICE_MS) ? "Связь восстановлена"
-      : phase === "preparing" ? "Проверка SHA-256"
-      : phase === "stopping" ? "Пауза обработки и сохранение прогресса"
-      : phase === "installing" ? "Тихая установка и перезапуск"
-      : phase === "ready" ? "Пакет проверен"
-      : phase === "cancelling" ? "Останавливаем загрузку"
-      : "Загрузка обновления";
+    const stageLabel = isError ? getUpdateErrorTitle(failedStep)
+      : retrying ? t("upd.stageRetrying")
+      : (phase === "downloading" && updateUi.recoveredAt && Date.now() - updateUi.recoveredAt < RECOVERED_NOTICE_MS) ? t("upd.stageRecovered")
+      : phase === "preparing" ? t("upd.stageVerify")
+      : phase === "stopping" ? t("upd.stageStopping")
+      : phase === "installing" ? t("upd.stageInstalling")
+      : phase === "ready" ? t("upd.stageReady")
+      : phase === "cancelling" ? t("upd.stageCancelling")
+      : t("upd.stageDownload");
     $("update-stage-label").textContent = stageLabel;
     $("update-progress-text").textContent = isError ? "—" : indeterminate ? "…" : `${Math.round(pct)}%`;
     $("update-progress-bar").style.width = isError ? "0%" : `${pct}%`;
@@ -613,21 +611,21 @@ export function renderUpdateModal() {
     const downloaded = formatBytes(i.downloaded_bytes);
     const total = formatBytes(i.total_bytes);
     $("update-progress-bytes").textContent = isError
-      ? "Пакет не готов к установке"
+      ? t("upd.bytesNotReady")
       : phase === "cancelling"
-      ? "Останавливаем загрузку…"
+      ? t("upd.bytesCancelling")
       : phase === "downloading" && Number(i.retry_attempt) > 0
-      ? `Попытка ${i.retry_attempt} из ${i.retry_max || 3}. Уже скачанное не пропадёт`
+      ? t("upd.bytesRetry", { attempt: i.retry_attempt, max: i.retry_max || 3 })
       : phase === "downloading"
       ? [
-          total ? `${downloaded || "0 МБ"} из ${total}` : (downloaded ? `Скачано ${downloaded}` : "Получаем размер файла…"),
-          formatSpeed(i.speed_bps) || (Number(i.downloaded_bytes) > 0 ? "считаем скорость…" : ""),
-          formatEta(i.eta_sec) ? `осталось ${formatEta(i.eta_sec)}` : "",
+          total ? t("upd.bytesOfTotal", { dl: downloaded || "0", total }) : (downloaded ? t("upd.bytesDownloaded", { dl: downloaded }) : t("upd.bytesFetchingSize")),
+          formatSpeed(i.speed_bps) || (Number(i.downloaded_bytes) > 0 ? t("upd.speedCalc") : ""),
+          formatEta(i.eta_sec) ? t("upd.etaLeft", { eta: formatEta(i.eta_sec) }) : "",
         ].filter(Boolean).join(" · ")
-      : phase === "preparing" ? "Сверяем контрольную сумму"
-      : phase === "stopping" ? "Книга вернётся к месту остановки после перезапуска"
-      : phase === "installing" ? "Приложение закроется и откроется заново"
-      : "Можно установить сейчас";
+      : phase === "preparing" ? t("upd.etaVerify")
+      : phase === "stopping" ? t("upd.etaStopping")
+      : phase === "installing" ? t("upd.etaInstalling")
+      : t("upd.etaReady");
   }
 
   modal.querySelector(".modal-card")?.setAttribute("aria-busy", busy ? "true" : "false");
@@ -640,21 +638,21 @@ export function renderUpdateModal() {
 
   const primary = $("btn-update-primary");
   if (primary) {
-    let label = "Обновить сейчас";
+    let label = t("upd.installNow");
     let hide = false;
     if (!frozen || !hasAsset) {
-      label = "Открыть страницу релиза";
+      label = t("upd.btnReleasePage");
     } else if (canBackground) {
       // В downloading/preparing главная активная кнопка — «Свернуть в фон».
       hide = true;
     } else if (phase === "stopping") {
-      label = "Останавливаем обработку…";
+      label = t("upd.btnStopping");
     } else if (phase === "installing") {
-      label = "Установка…";
+      label = t("upd.btnInstalling");
     } else if (phase === "error") {
-      label = hasAsset ? "Повторить" : "Открыть страницу релиза";
+      label = hasAsset ? t("upd.btnRetry") : t("upd.btnReleasePage");
     } else if (readyToInstall) {
-      label = "Перезапустить и установить";
+      label = t("upd.btnRestartInstall");
     }
     primary.textContent = label;
     primary.classList.toggle("hidden", hide);
@@ -663,21 +661,21 @@ export function renderUpdateModal() {
 
   const laterBtn = $("btn-update-later");
   if (laterBtn) {
-    laterBtn.textContent = canBackground ? "Свернуть в фон"
-      : phase === "error" ? "Закрыть"
-      : "Позже";
+    laterBtn.textContent = canBackground ? t("upd.btnBackground")
+      : phase === "error" ? t("upd.btnClose")
+      : t("upd.later");
     laterBtn.classList.toggle("is-primary-action", canBackground);
     laterBtn.disabled = phase === "stopping" || phase === "installing";
   }
   const onExitBtn = $("btn-update-on-exit");
   if (onExitBtn) {
     onExitBtn.classList.toggle("hidden", !readyToInstall);
-    onExitBtn.textContent = i.install_on_exit ? "Установка при закрытии: включена" : "Установить при закрытии";
+    onExitBtn.textContent = i.install_on_exit ? t("upd.btnOnExitOn") : t("upd.installOnExit");
     onExitBtn.setAttribute("aria-pressed", i.install_on_exit ? "true" : "false");
   }
   const cancelBtn = $("btn-update-cancel-download");
   if (cancelBtn) {
-    cancelBtn.textContent = phase === "cancelling" ? "Отмена…" : "Отменить загрузку";
+    cancelBtn.textContent = phase === "cancelling" ? t("upd.btnCancelling") : t("upd.cancelDownload");
     cancelBtn.classList.toggle("hidden", !canCancel);
     cancelBtn.disabled = phase === "cancelling";
   }
@@ -713,7 +711,7 @@ export function handleUpdateEvent(ev) {
   }
   mergeUpdateInfo(ev);
   if (ev.type === "update_status" && ev.phase === "cancelled") {
-    showToast("Загрузка обновления отменена", "info");
+    showToast(t("upd.cancelledToast"), "info");
     return;
   }
   if (ev.manual && ev.type === "update_status" && !ev.checking) {
@@ -724,8 +722,8 @@ export function handleUpdateEvent(ev) {
     }
     if (ev.phase !== "ready_to_install" && ev.phase !== "installing" && ev.phase !== "stopping_processing"
       && ev.phase !== "verification_failed") {
-      showToast(ev.update_available ? `Доступна версия v${ev.latest_version}`
-        : (ev.error ? (ev.message || "Не удалось проверить обновления") : "Установлена последняя версия"), "info");
+      showToast(ev.update_available ? t("upd.checkToastAvail", { ver: ev.latest_version })
+        : (ev.error ? (ev.message || t("upd.errCheck")) : t("upd.checkToastLatest")), "info");
     }
   }
 }
@@ -748,8 +746,8 @@ export async function handleCheckUpdates() {
   } catch (_e) {
     updateUi.info.checking = false;
     updateUi.info.phase = "error";
-    updateUi.info.error = "Не удалось проверить обновления";
-    updateUi.info.message = "Не удалось проверить обновления. Проверьте соединение и попробуйте ещё раз.";
+    updateUi.info.error = t("upd.errCheck");
+    updateUi.info.message = t("upd.checkFailMsg");
     mergeUpdateInfo(updateUi.info);
     showToast(updateUi.info.message, "warn");
   }
@@ -810,8 +808,8 @@ export async function handleUpdatePrimaryAction() {
     }
   } catch (_e) {
     updateUi.info.phase = "error";
-    updateUi.info.error = "Не удалось запустить обновление";
-    updateUi.info.message = "Не удалось запустить обновление. Попробуйте ещё раз или откройте страницу релиза.";
+    updateUi.info.error = t("upd.startFail");
+    updateUi.info.message = t("upd.startFailMsg");
     updateUi.info.downloading = false;
     updateUi.info.installing = false;
     mergeUpdateInfo(updateUi.info);
@@ -864,9 +862,10 @@ async function maybeShowWhatsNew() {
     box.textContent = "";
     renderNoteBlocks(box, parsed.blocks);
     const title = $("whats-new-title");
-    if (title) title.textContent = `Что нового в v${res.version}`;
+    if (title) title.textContent = t("wn.titleVer", { ver: res.version });
     const sub = $("whats-new-sub");
-    if (sub) sub.textContent = res.from_version ? `Обновление с v${res.from_version}` : "";
+    if (sub) sub.textContent = res.from_version ? t("wn.fromVer", { ver: res.from_version }) : "";
+    updateUi.whatsNewMeta = { version: res.version, from_version: res.from_version || "" };
     modal.classList.remove("hidden");
     const ok = $("btn-whats-new-close");
     if (ok) setTimeout(() => ok.focus(), 30);
@@ -913,10 +912,10 @@ export function initUpdateUi() {
     const want = !updateUi.info.install_on_exit;
     try {
       const res = await api().set_install_on_exit(want);
-      if (res && res.ok === false) showToast(res.message || "Не удалось запланировать установку", "warn");
+      if (res && res.ok === false) showToast(res.message || t("upd.onExitFail"), "warn");
       else if (res) mergeUpdateInfo({ install_on_exit: Boolean(res.install_on_exit) });
     } catch (_e) {
-      showToast("Не удалось запланировать установку", "warn");
+      showToast(t("upd.onExitFail"), "warn");
     }
   });
 
@@ -986,4 +985,21 @@ export function initUpdateUi() {
     } catch (_e) { /* офлайн: молча */ }
   }, 1500);
   setTimeout(maybeShowWhatsNew, 2500);
+}
+
+export function rerenderUpdateIfOpen() {
+  renderUpdateBadge();
+  renderFloatingUpdateBadge();
+  renderSettingsUpdateBlock();
+  const modal = $("modal-update");
+  if (modal && !modal.classList.contains("hidden")) {
+    renderUpdateModal();
+  }
+  const wn = $("modal-whats-new");
+  if (wn && !wn.classList.contains("hidden") && updateUi.whatsNewMeta) {
+    const title = $("whats-new-title");
+    if (title) title.textContent = t("wn.titleVer", { ver: updateUi.whatsNewMeta.version });
+    const sub = $("whats-new-sub");
+    if (sub) sub.textContent = updateUi.whatsNewMeta.from_version ? t("wn.fromVer", { ver: updateUi.whatsNewMeta.from_version }) : "";
+  }
 }

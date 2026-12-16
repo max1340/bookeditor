@@ -1108,7 +1108,8 @@ class FrontendV24ContractTests(unittest.TestCase):
         ):
             self.assertIn(marker, html)
         self.assertIn("fetchOpenRouterEndpoints", api)
-        self.assertIn("Загружаю провайдеров…", js)
+        self.assertIn('t("set.orLoadingOpt")', js)
+        self.assertIn("Загружаю провайдеров…", self._read("frontend/js/locales/ru.js"))
         for marker in (
             "loadOpenRouterEndpoints",
             "formatProviderOptionLabel",
@@ -1130,7 +1131,8 @@ class FrontendV24ContractTests(unittest.TestCase):
         review_js = self._read("frontend/js/review.js")
         layout_css = self._read("frontend/css/layout.css")
         lib_css = self._read("frontend/css/library-settings.css")
-        self.assertIn("Проверить: ${pendingN}", main_js)
+        self.assertIn('t("lib.statusReview"', main_js)
+        self.assertIn("Проверить: {count}", self._read("frontend/js/locales/ru.js"))
         self.assertIn('tone: "review"', main_js)
         self.assertIn("queueStatusHtml", review_js)
         self.assertIn("syncActiveQueueReviewCount", review_js)
@@ -1219,10 +1221,13 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertNotIn('if (state.running) {\n        showToast("Дождитесь завершения обработки", "info");', main_js)
         self.assertIn("normalizeAuthorDisplay", main_js)
         self.assertNotIn("normalizeLibraryAuthor", main_js)
-        self.assertIn('mainLabel = "Продолжить"', main_js)
+        ru_js = self._read("frontend/js/locales/ru.js")
+        self.assertIn('mainLabel = t("lib.resumeBook")', main_js)
+        self.assertIn('"lib.resumeBook": "Продолжить"', ru_js)
         self.assertIn('mainAction = "resume"', main_js)
         self.assertNotIn('secondaryAction = "open"', main_js)  # «Правки» — в меню «⋯»
-        self.assertIn("Нельзя удалить книгу, пока она обрабатывается", main_js)
+        self.assertIn('t("lib.menuRemoveDisabled")', main_js)
+        self.assertIn("Нельзя удалить книгу, пока она обрабатывается", ru_js)
         self.assertIn("is_processing", main_js)
         self.assertIn("is-processing", main_js)
         self.assertIn("disabled", main_js)

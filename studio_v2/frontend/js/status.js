@@ -5,6 +5,7 @@
 import { icon, progressRing, setRingProgress } from "./icons.js";
 import { escapeHtml } from "./utils.js";
 import { state } from "./state.js";
+import { t } from "./i18n.js";
 
 /**
  * Разметка метки состояния.
@@ -21,7 +22,7 @@ export function statusLabelHtml(o) {
 
 /** Значок «исправлено» после названия: карандаш с подсказкой «Исправлено. Было: …». */
 export function fixedMarkHtml(title) {
-  return `<span class="fixed-mark" role="img" aria-label="Исправлено" title="${escapeHtml(title)}">${icon("pencil", "sm")}</span>`;
+  return `<span class="fixed-mark" role="img" aria-label="${escapeHtml(t("lib.fixedBadge"))}" title="${escapeHtml(title)}">${icon("pencil", "sm")}</span>`;
 }
 
 /** Метка книги в очереди слева направо: статус обработки → кольцо/иконка + текст. */
@@ -33,24 +34,24 @@ export function queueStatusHtml(it, pendingOverride = null) {
   if (it.status === "running") {
     const live = Math.max(0, Math.min(100, Math.round(Number(it.item_pct ?? it.progress_pct ?? 0))));
     return live > 0
-      ? statusLabelHtml({ cls: "is-running", lead: progressRing(live, { size: "sm" }), text: "Обработка", pct: live })
-      : statusLabelHtml({ cls: "is-running", lead: progressRing(0, { size: "sm" }), text: "В работе" });
+      ? statusLabelHtml({ cls: "is-running", lead: progressRing(live, { size: "sm" }), text: t("status.running"), pct: live })
+      : statusLabelHtml({ cls: "is-running", lead: progressRing(0, { size: "sm" }), text: t("status.working") });
   }
   if (it.status === "stopped") {
-    return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: "Приостановлено", pct: pct > 0 ? pct : null });
+    return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: t("status.stopped"), pct: pct > 0 ? pct : null });
   }
   if (it.status === "done") {
     return rev > 0
-      ? statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: `Проверить: ${rev}` })
-      : statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: "Готово" });
+      ? statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: t("status.reviewCount", { count: rev }) })
+      : statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: t("status.done") });
   }
   if (it.status === "error") {
-    return statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: "Ошибка" });
+    return statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("status.error") });
   }
   if (it.has_checkpoint) {
-    return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: "Можно продолжить", pct: pct > 0 ? pct : null });
+    return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: t("status.canResume"), pct: pct > 0 ? pct : null });
   }
-  return statusLabelHtml({ text: "В очереди" });
+  return statusLabelHtml({ text: t("status.pending") });
 }
 
 /** Живое обновление процента у карточки в очереди (без перерисовки списка). */
@@ -70,7 +71,7 @@ export function updateQueueRunningPct(pct, itemId = "") {
   if (!el) el = document.querySelector("#queue-list .status-label.is-running");
   if (!el) return;
   const text = el.querySelector(".status-label-text");
-  if (text) text.textContent = "Обработка";
+  if (text) text.textContent = t("status.running");
   let pctEl = el.querySelector(".status-label-pct");
   if (!pctEl) {
     pctEl = document.createElement("span");

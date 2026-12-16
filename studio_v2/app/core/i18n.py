@@ -1,0 +1,276 @@
+# -*- coding: utf-8 -*-
+"""Backend internationalization (ru / en) for FB2 Repair Studio v2.
+
+Pure stdlib module: no webview/clr/tkinter/HTTP or app.server/app.desktop imports.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+SUPPORTED_LANGS: tuple[str, ...] = ("ru", "en")
+DEFAULT_LANG: str = "ru"
+
+
+def normalize_lang(lang: str | None) -> str:
+    """Normalize language code to ``'ru'`` or ``'en'`` (default ``'ru'``)."""
+    raw = str(lang or "").strip().lower()
+    if raw.startswith("en"):
+        return "en"
+    return DEFAULT_LANG
+
+
+def plural_ru(n: int, one: str, few: str, many: str) -> str:
+    abs_n = abs(int(n))
+    m10, m100 = abs_n % 10, abs_n % 100
+    if 11 <= m100 <= 14:
+        return many
+    if m10 == 1:
+        return one
+    if 2 <= m10 <= 4:
+        return few
+    return many
+
+
+def plural_en(n: int, one: str, other: str) -> str:
+    return one if abs(int(n)) == 1 else other
+
+
+def books_count_label(n: int, lang: str = "ru") -> str:
+    clean = normalize_lang(lang)
+    count = int(n)
+    if clean == "en":
+        return f"{count} {plural_en(count, 'book', 'books')}"
+    return f"{count} {plural_ru(count, 'книга', 'книги', 'книг')}"
+
+
+_STRINGS: dict[str, dict[str, str]] = {
+    "ru": {
+        # --- ETA ---
+        "eta.calculating": "расчёт…",
+        "eta.finishing": "завершается…",
+        "eta.under_5s": "~менее 5 сек",
+        "eta.sec": "~{sec} сек",
+        "eta.min_sec": "~{mins} мин {rem_s:02d} сек",
+        "eta.hr_min": "~{hrs} ч {rem_m:02d} мин",
+        # --- Providers ---
+        "provider.local.label": "Локальный",
+        "provider.local.title": "Локальный сервер",
+        "provider.local.key_placeholder": "Ключ (если включён в Atomic Chat / LM Studio)",
+        "provider.local.key_hint": "Для локального запуска ключ обычно не нужен (бесплатно).",
+        "provider.local.description": "LM Studio, Ollama, Atomic Chat на вашем ПК",
+        "provider.openrouter.label": "OpenRouter",
+        "provider.openrouter.title": "OpenRouter",
+        "provider.openrouter.key_placeholder": "sk-or-v1-...",
+        "provider.openrouter.key_hint": "Ключ API с openrouter.ai/keys. Цены подтягиваются автоматически.",
+        "provider.openrouter.description": "Единый ключ для Qwen, DeepSeek, Claude и др.",
+        "provider.google.label": "Google Gemini",
+        "provider.google.title": "Google Gemini API",
+        "provider.google.key_placeholder": "AIza...",
+        "provider.google.key_hint": "Ключ из Google AI Studio (aistudio.google.com/apikey).",
+        "provider.google.description": "Прямой API Google AI Studio",
+        "provider.custom.label": "Свой API",
+        "provider.custom.title": "Свой OpenAI-совместимый API",
+        "provider.custom.key_placeholder": "sk-...",
+        "provider.custom.key_hint": "Любой OpenAI-совместимый endpoint (OpenAI, DeepSeek, Groq, Together и др.).",
+        "provider.custom.description": "Любой OpenAI-совместимый сервер",
+        # --- Output formats ---
+        "format.fb2.hint": "родной формат приложения",
+        "format.epub.hint": "для большинства читалок и приложений",
+        "format.azw3.hint": "для Kindle",
+        # --- Native file dialog ---
+        "dialog.all_books": "Все книги ({exts})",
+        "dialog.fictionbook": "FictionBook (*.fb2;*.zip)",
+        "dialog.all_files": "Все файлы (*.*)",
+        # --- Metadata validation ---
+        "meta.err.too_long": "Не длиннее {max_len} символов",
+        "meta.err.title_empty": "Название не может быть пустым",
+        "meta.err.author_full": "Укажите имя и фамилию через пробел",
+        "meta.err.series_no_range": "Номер — целое число от 1 до 9999",
+        "meta.err.series_no_needs_series": "Номер указывается только вместе с серией",
+        # --- Routes / API ---
+        "route.not_found": "Маршрут не найден",
+        "route.no_model": "Не указана модель.",
+        # --- Server state common ---
+        "state.conn_not_checked": "Не проверено",
+        "state.chapter_general": "Общее",
+        "state.unit_proofread": "абз.",
+        "state.unit_ocr": "пар",
+        "state.unit_headings": "кандидатов",
+        "state.xml_valid": "XML валиден (XSD)",
+        "state.xml_invalid": "XML читается, но структура не прошла проверку FB2",
+        "state.unknown_provider": "Неизвестный провайдер: {provider_id}",
+        "state.unknown_provider_short": "Неизвестный провайдер",
+        "state.server_no_models": "Сервер ответил, но не вернул моделей",
+        "state.server_no_models_long": "Сервер ответил, но не вернул ни одной модели",
+        "state.term_missing": "Термин не указан",
+        "state.folder_not_found": "Папка не найдена или недоступна",
+        "state.cannot_remove_running": "Эту книгу нельзя удалить, пока она обрабатывается",
+        "state.cannot_clear_running": "Нельзя очистить очередь во время обработки",
+        "state.item_not_in_queue": "Эта книга уже не в очереди.",
+        "state.file_not_found": "Файл не найден",
+        "state.cannot_edit_running": "Нельзя править книгу во время её обработки",
+        "state.book_not_in_library": "Книги нет в библиотеке",
+        "state.book_not_in_library_deleted": "Книги нет в библиотеке — возможно, её удалили.",
+        "state.wait_processing_finish": "Дождитесь завершения текущей обработки",
+        "state.unknown_format": "Неизвестный формат",
+        "state.cannot_remove_lib_running": "Нельзя удалить книгу из библиотеки, пока она обрабатывается",
+        "state.cannot_clear_lib_running": "Нельзя очистить библиотеку, пока идёт обработка книги",
+        "state.saved_to": "Сохранено в {name}",
+        "state.link_blocked": "Эта ссылка не может быть открыта из приложения.",
+        "state.processing_not_running": "Обработка не запущена",
+        "state.processing_already_running": "Обработка уже идёт",
+        "state.queue_empty_title": "Очередь пуста",
+        "state.queue_empty_msg": "Добавьте хотя бы одну книгу в очередь.",
+        "state.no_selected_books_msg": "Отметьте хотя бы одну книгу для обработки.",
+        "state.ai_not_connected_title": "ИИ не подключён",
+        "state.ai_not_connected_msg": "Подключите ИИ-сервер в Настройках или запустите только типографику (без ИИ).",
+        "state.update_not_downloading": "Загрузка обновления сейчас не идёт",
+        "state.update_already_running": "Обновление уже выполняется",
+        "state.update_checking": "Проверяем обновления на GitHub…",
+        "state.update_installing_msg": "Приложение сейчас закроется, установит новую версию и откроется снова…",
+        "state.update_stopping_msg": "Аккуратно останавливаем обработку книги и сохраняем прогресс…",
+        "state.update_not_ready": "Обновление ещё не скачано и не проверено",
+        "state.update_wait_download": "Дождитесь завершения загрузки обновления",
+        # --- Updater ---
+        "updater.no_releases": "Опубликованных релизов пока нет",
+        "updater.up_to_date": "Установлена актуальная версия",
+        "updater.up_to_date_ver": "Установлена актуальная версия v{version}",
+        "updater.new_available": "Доступна новая версия v{version}",
+        # --- Pipeline stages & reasons ---
+        "stage.encoding": "Символы",
+        "stage.structure": "Разметка",
+        "stage.ocr": "Переносы",
+        "stage.headings": "Главы",
+        "stage.metadata": "О книге",
+        "stage.proofread": "Вычитка",
+        "stage.save": "Готово",
+    },
+    "en": {
+        # --- ETA ---
+        "eta.calculating": "calculating…",
+        "eta.finishing": "finishing…",
+        "eta.under_5s": "~under 5s",
+        "eta.sec": "~{sec}s",
+        "eta.min_sec": "~{mins}m {rem_s:02d}s",
+        "eta.hr_min": "~{hrs}h {rem_m:02d}m",
+        # --- Providers ---
+        "provider.local.label": "Local",
+        "provider.local.title": "Local server",
+        "provider.local.key_placeholder": "Key (if enabled in Atomic Chat / LM Studio)",
+        "provider.local.key_hint": "No API key is usually needed for local servers (free).",
+        "provider.local.description": "LM Studio, Ollama, Atomic Chat on your PC",
+        "provider.openrouter.label": "OpenRouter",
+        "provider.openrouter.title": "OpenRouter",
+        "provider.openrouter.key_placeholder": "sk-or-v1-...",
+        "provider.openrouter.key_hint": "API key from openrouter.ai/keys. Pricing loads automatically.",
+        "provider.openrouter.description": "One key for Qwen, DeepSeek, Claude, and more.",
+        "provider.google.label": "Google Gemini",
+        "provider.google.title": "Google Gemini API",
+        "provider.google.key_placeholder": "AIza...",
+        "provider.google.key_hint": "Key from Google AI Studio (aistudio.google.com/apikey).",
+        "provider.google.description": "Direct Google AI Studio API",
+        "provider.custom.label": "Custom API",
+        "provider.custom.title": "Custom OpenAI-compatible API",
+        "provider.custom.key_placeholder": "sk-...",
+        "provider.custom.key_hint": "Any OpenAI-compatible endpoint (OpenAI, DeepSeek, Groq, Together, etc.).",
+        "provider.custom.description": "Any OpenAI-compatible server",
+        # --- Output formats ---
+        "format.fb2.hint": "native app format",
+        "format.epub.hint": "for most e-readers and apps",
+        "format.azw3.hint": "for Kindle",
+        # --- Native file dialog ---
+        "dialog.all_books": "All books ({exts})",
+        "dialog.fictionbook": "FictionBook (*.fb2;*.zip)",
+        "dialog.all_files": "All files (*.*)",
+        # --- Metadata validation ---
+        "meta.err.too_long": "No more than {max_len} characters",
+        "meta.err.title_empty": "Title cannot be empty",
+        "meta.err.author_full": "Enter first and last name separated by a space",
+        "meta.err.series_no_range": "Number must be an integer from 1 to 9999",
+        "meta.err.series_no_needs_series": "Series number requires a series name",
+        # --- Routes / API ---
+        "route.not_found": "Route not found",
+        "route.no_model": "Model is not specified.",
+        # --- Server state common ---
+        "state.conn_not_checked": "Not checked",
+        "state.chapter_general": "General",
+        "state.unit_proofread": "paras",
+        "state.unit_ocr": "pairs",
+        "state.unit_headings": "candidates",
+        "state.xml_valid": "XML valid (XSD)",
+        "state.xml_invalid": "XML is readable, but failed FB2 schema validation",
+        "state.unknown_provider": "Unknown provider: {provider_id}",
+        "state.unknown_provider_short": "Unknown provider",
+        "state.server_no_models": "Server responded, but returned no models",
+        "state.server_no_models_long": "Server responded, but returned no models",
+        "state.term_missing": "Term is not specified",
+        "state.folder_not_found": "Folder not found or unavailable",
+        "state.cannot_remove_running": "Cannot remove this book while it is processing",
+        "state.cannot_clear_running": "Cannot clear the queue while processing",
+        "state.item_not_in_queue": "This book is no longer in the queue.",
+        "state.file_not_found": "File not found",
+        "state.cannot_edit_running": "Cannot edit a book while it is processing",
+        "state.book_not_in_library": "Book is not in the library",
+        "state.book_not_in_library_deleted": "Book is not in the library — it may have been deleted.",
+        "state.wait_processing_finish": "Wait for the current processing to finish",
+        "state.unknown_format": "Unknown format",
+        "state.cannot_remove_lib_running": "Cannot remove a book from the library while it is processing",
+        "state.cannot_clear_lib_running": "Cannot clear the library while a book is processing",
+        "state.saved_to": "Saved to {name}",
+        "state.link_blocked": "This link cannot be opened from the app.",
+        "state.processing_not_running": "Processing is not running",
+        "state.processing_already_running": "Processing is already running",
+        "state.queue_empty_title": "Queue is empty",
+        "state.queue_empty_msg": "Add at least one book to the queue.",
+        "state.no_selected_books_msg": "Select at least one book to process.",
+        "state.ai_not_connected_title": "AI not connected",
+        "state.ai_not_connected_msg": "Connect an AI server in Settings or run Typography only (no AI).",
+        "state.update_not_downloading": "No update download is currently in progress",
+        "state.update_already_running": "Update is already in progress",
+        "state.update_checking": "Checking for updates on GitHub…",
+        "state.update_installing_msg": "The app will now close, install the new version, and reopen…",
+        "state.update_stopping_msg": "Stopping book processing and saving progress…",
+        "state.update_not_ready": "Update has not been downloaded and verified yet",
+        "state.update_wait_download": "Wait for the update download to finish",
+        # --- Updater ---
+        "updater.no_releases": "No published releases yet",
+        "updater.up_to_date": "You are on the latest version",
+        "updater.up_to_date_ver": "Latest version v{version} is installed",
+        "updater.new_available": "New version v{version} available",
+        # --- Pipeline stages & reasons ---
+        "stage.encoding": "Encoding",
+        "stage.structure": "Markup",
+        "stage.ocr": "Line breaks",
+        "stage.headings": "Chapters",
+        "stage.metadata": "Metadata",
+        "stage.proofread": "Proofread",
+        "stage.save": "Done",
+    },
+}
+
+
+def tr(key: str, lang: str = DEFAULT_LANG, **params: Any) -> str:
+    """Translate ``key`` to ``lang`` with optional ``str.format`` parameters."""
+    clean = normalize_lang(lang)
+    table = _STRINGS.get(clean, _STRINGS[DEFAULT_LANG])
+    text = table.get(key)
+    if text is None:
+        text = _STRINGS[DEFAULT_LANG].get(key, key)
+    if params:
+        try:
+            return text.format(**params)
+        except (KeyError, IndexError, ValueError):
+            return text
+    return text
+
+
+__all__ = [
+    "SUPPORTED_LANGS",
+    "DEFAULT_LANG",
+    "normalize_lang",
+    "plural_ru",
+    "plural_en",
+    "books_count_label",
+    "tr",
+]

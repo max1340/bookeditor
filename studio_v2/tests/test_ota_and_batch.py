@@ -838,8 +838,10 @@ class OTAUpdaterTests(unittest.TestCase):
         # Видимый вход в обновление из настроек (фикс «механизма нет»):
         self.assertIn('id="btn-settings-update-action"', html)
         self.assertIn('id="settings-update-message"', html)
+        ru_js = (STUDIO_DIR / "frontend" / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
         self.assertIn("openUpdateModal", app_js)
-        self.assertIn("Обновить до v", app_js)
+        self.assertIn('t("upd.btnUpdateTo"', app_js)
+        self.assertIn("Обновить до v", ru_js)
         self.assertIn("btn-settings-update-action", app_js)
         # Ручная проверка при доступном обновлении открывает окно:
         self.assertIn("res.update_available && res.latest_version", updater_js)
@@ -848,8 +850,10 @@ class OTAUpdaterTests(unittest.TestCase):
         self.assertIn("autoPromptedTag", updater_js)
         self.assertIn("readyPromptedTag", updater_js)
         # Ошибки не оставляют вечное busy-состояние:
-        self.assertIn("Не удалось проверить обновления", app_js)
-        self.assertIn("Не удалось запустить обновление", app_js)
+        self.assertIn('t("upd.errCheck")', app_js)
+        self.assertIn('t("upd.startFail")', app_js)
+        self.assertIn("Не удалось проверить обновления", ru_js)
+        self.assertIn("Не удалось запустить обновление", ru_js)
         # Новое окно: структурная вёрстка вместо сырого <pre> с Markdown.
         self.assertNotIn('<pre id="update-notes"', html)
         for needle in (
@@ -869,17 +873,23 @@ class OTAUpdaterTests(unittest.TestCase):
         ):
             self.assertIn(needle, html)
         self.assertNotIn('class="update-safe"', html)
-        self.assertIn("Свернуть в фон", updater_js)
-        self.assertIn("Отменить загрузку", updater_js)
-        self.assertIn("Перезапустить и установить", updater_js)
-        self.assertIn("Обновить сейчас", updater_js)
-        self.assertIn("Обновление готово к установке", updater_js)
-        self.assertIn("Сейчас обрабатывается книга", updater_js)
+        ru_js = (STUDIO_DIR / "frontend" / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
+        for key, text in (
+            ("upd.btnBackground", "Свернуть в фон"),
+            ("upd.cancelDownload", "Отменить загрузку"),
+            ("upd.btnRestartInstall", "Перезапустить и установить"),
+            ("upd.installNow", "Обновить сейчас"),
+            ("upd.titleReady", "Обновление готово к установке"),
+            ("upd.stoppingConfirm", "Сейчас обрабатывается книга"),
+        ):
+            self.assertIn(f't("{key}")', updater_js)
+            self.assertIn(text, ru_js)
         self.assertIn("ready_to_install", updater_js)
         self.assertIn('import { parseReleaseNotes } from "./release_notes.js"', app_js)
         self.assertIn("parseReleaseNotes", app_js)
         self.assertIn("closeUpdateModal", app_js)
-        self.assertIn("Показать все изменения", app_js)
+        self.assertIn('t("upd.showAllChanges")', app_js)
+        self.assertIn("Показать все изменения", ru_js)
         # Changelog собирается только через DOM API, без innerHTML.
         self.assertNotIn("innerHTML", notes_js)
         self.assertNotIn("innerHTML", updater_js)

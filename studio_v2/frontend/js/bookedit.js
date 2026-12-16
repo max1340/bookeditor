@@ -7,15 +7,16 @@
 import { $ } from "./state.js";
 import { api } from "./api.js";
 import { escapeHtml } from "./utils.js";
+import { t } from "./i18n.js";
 
 const MAX_LEN = 300;
 const MAX_NO = 9999;
 
-const FIELDS = [
-  { key: "title", label: "Название", placeholder: "Название книги" },
-  { key: "author", label: "Автор", placeholder: "Имя Фамилия" },
-  { key: "series", label: "Серия", placeholder: "Без серии" },
-  { key: "series_no", label: "Номер в серии", placeholder: "—", numeric: true },
+const FIELD_KEYS = [
+  { key: "title", labelKey: "mrev.fieldTitle", phKey: "mrev.fieldTitlePh" },
+  { key: "author", labelKey: "mrev.fieldAuthor", phKey: "mrev.fieldAuthorPh" },
+  { key: "series", labelKey: "mrev.fieldSeries", phKey: "mrev.fieldSeriesPh" },
+  { key: "series_no", labelKey: "mrev.fieldSeriesNo", phKey: "", numeric: true },
 ];
 
 const view = {
@@ -44,18 +45,19 @@ function normalize(s) {
 function rowHtml(def) {
   const cur = currentOf(def.key);
   const id = inputId(def.key);
-  const curText = cur || (def.key === "author" ? "без автора" : def.key === "series" ? "без серии" : "пусто");
+  const curText = cur || (def.key === "author" ? t("mrev.noAuthorVal") : def.key === "series" ? t("bedit.noSeriesVal") : t("mrev.emptyVal"));
+  const ph = def.phKey ? t(def.phKey) : "—";
   return `<div class="metareview-row" data-bookedit-key="${def.key}">
-    <label class="metareview-label" for="${id}">${escapeHtml(def.label)}</label>
+    <label class="metareview-label" for="${id}">${escapeHtml(t(def.labelKey))}</label>
     <div class="metareview-field">
       <div class="metareview-input-line">
         <input id="${id}" class="input metareview-input${def.numeric ? " is-numeric" : ""}" type="text"
           ${def.numeric ? 'inputmode="numeric" autocomplete="off"' : 'autocomplete="off"'}
           maxlength="${def.numeric ? 4 : MAX_LEN + 20}" spellcheck="false"
-          placeholder="${escapeHtml(def.placeholder)}" value="${escapeHtml(cur)}" data-bookedit-input="${def.key}">
-        <button class="btn btn-ghost btn-xs metareview-undo hidden" type="button" data-bookedit-undo="${def.key}" title="Вернуть значение, которое сейчас в библиотеке">Как было</button>
+          placeholder="${escapeHtml(ph)}" value="${escapeHtml(cur)}" data-bookedit-input="${def.key}">
+        <button class="btn btn-ghost btn-xs metareview-undo hidden" type="button" data-bookedit-undo="${def.key}" title="${escapeHtml(t("bedit.undoTitle"))}">${escapeHtml(t("mrev.undoBtn"))}</button>
       </div>
-      <div class="metareview-meta"><span class="metareview-current">Сейчас: ${escapeHtml(curText)}</span></div>
+      <div class="metareview-meta"><span class="metareview-current">${escapeHtml(t("mrev.nowPrefix", { val: curText }))}</span></div>
       <div class="metareview-err hidden" data-bookedit-err="${def.key}" role="alert"></div>
     </div>
   </div>`;
@@ -63,7 +65,7 @@ function rowHtml(def) {
 
 function readValues() {
   const out = {};
-  for (const def of FIELDS) {
+  for (const def of FIELD_KEYS) {
     const el = $(inputId(def.key));
     out[def.key] = el ? el.value : "";
   }
@@ -76,26 +78,26 @@ function localErrors(v) {
   const title = normalize(v.title);
   const author = normalize(v.author);
   const series = normalize(v.series);
-  if (!title) errors.title = "Название не может быть пустым";
+  if (!title) errors.title = t("mrev.errTitleEmpty");
   for (const k of ["title", "author", "series"]) {
-    if (normalize(v[k]).length > MAX_LEN) errors[k] = `Не длиннее ${MAX_LEN} символов`;
+    if (normalize(v[k]).length > MAX_LEN) errors[k] = t("mrev.errTooLong", { max: MAX_LEN });
   }
   if (author && author !== normalize(currentOf("author")) && author.split(" ").length < 2 && !errors.author) {
-    errors.author = "Укажите имя и фамилию через пробел";
+    errors.author = t("mrev.errAuthorFull");
   }
   const no = String(v.series_no || "").trim();
   if (no) {
     if (!/^\d+$/.test(no) || Number(no) < 1 || Number(no) > MAX_NO) {
-      errors.series_no = "Номер — целое число от 1 до 9999";
+      errors.series_no = t("mrev.errSeriesNoRange");
     } else if (!series) {
-      errors.series_no = "Номер указывается только вместе с серией";
+      errors.series_no = t("mrev.errSeriesNoNeedsSeries");
     }
   }
   return errors;
 }
 
 function showErrors(errors) {
-  for (const def of FIELDS) {
+  for (const def of FIELD_KEYS) {
     const box = document.querySelector(`[data-bookedit-err="${def.key}"]`);
     const input = $(inputId(def.key));
     const msg = errors && errors[def.key] ? String(errors[def.key]) : "";
@@ -108,7 +110,7 @@ function showErrors(errors) {
 }
 
 function syncUndo() {
-  for (const def of FIELDS) {
+  for (const def of FIELD_KEYS) {
     const btn = document.querySelector(`[data-bookedit-undo="${def.key}"]`);
     const el = $(inputId(def.key));
     if (!btn || !el) continue;
@@ -123,7 +125,7 @@ function setBusy(busy) {
     if (b) b.disabled = busy;
   }
   const s = $("btn-bookedit-save");
-  if (s) s.textContent = busy ? "Сохраняю…" : "Сохранить";
+  if (s) s.textContent = busy ? t("bedit.saving") : t("bedit.save");
 }
 
 function setFootError(text) {
@@ -136,21 +138,21 @@ function setFootError(text) {
 function render() {
   const body = $("bookedit-body");
   if (!body) return;
-  body.innerHTML = FIELDS.map(rowHtml).join("");
+  body.innerHTML = FIELD_KEYS.map(rowHtml).join("");
   const sub = $("bookedit-sub");
-  if (sub) sub.textContent = "Изменить название, автора и серию";
+  if (sub) sub.textContent = t("bedit.sub");
   const note = $("bookedit-note");
   if (note) {
     const toFile = Boolean(view.hooks.writeToFile());
-    note.innerHTML = `<p>${escapeHtml(
-      toFile
-        ? "Изменения попадут в библиотеку и в файл книги; текст и картинки не меняются."
-        : "Изменения попадут в библиотеку; файл книги не меняется (запись в файл включается в настройках)."
-    )} Вернуть исходные данные можно в меню книги.</p>`;
+    note.innerHTML = `<p>${escapeHtml(toFile ? t("bedit.noteFile") : t("bedit.noteLib"))}</p>`;
   }
   showErrors({});
   setFootError("");
   syncUndo();
+}
+
+export function rerenderBookEditIfOpen() {
+  if (isBookEditOpen() && view.current) render();
 }
 
 export function isBookEditOpen() {
@@ -194,7 +196,7 @@ async function save() {
   const values = readValues();
   const errors = localErrors(values);
   showErrors(errors);
-  const bad = FIELDS.find((f) => errors[f.key]);
+  const bad = FIELD_KEYS.find((f) => errors[f.key]);
   if (bad) {
     const el = $(inputId(bad.key));
     if (el) el.focus();
@@ -219,9 +221,9 @@ async function save() {
     closeBookEdit();
     if (Array.isArray(lib)) view.hooks.onLibrary(lib);
     if (res.changed === false) {
-      view.hooks.toast(res.message || "Данные не изменились", "info");
+      view.hooks.toast(res.message || t("bedit.unchangedToast"), "info");
     } else {
-      view.hooks.toast(res.message ? `Данные книги сохранены. ${res.message}` : "Данные книги сохранены", res.message ? "info" : "ok");
+      view.hooks.toast(res.message ? `${t("bedit.savedToast")}. ${res.message}` : t("bedit.savedToast"), res.message ? "info" : "ok");
     }
     return;
   }
@@ -229,7 +231,7 @@ async function save() {
     showErrors(res.errors || {});
     return;
   }
-  setFootError((res && res.message) || "Не удалось сохранить данные книги");
+  setFootError((res && res.message) || t("bedit.saveFail"));
 }
 
 export function initBookEditUi(hooks) {

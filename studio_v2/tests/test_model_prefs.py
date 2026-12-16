@@ -307,17 +307,18 @@ class ModelPrefsFrontendContractTests(unittest.TestCase):
         self.assertIn("service.reset_model_prefs(", routes_py)
         self.assertIn("star:", icons_js)
         self.assertIn('"eye-off":', icons_js)
+        ru_js = _read("frontend/js/locales/ru.js")
         for marker in (
             'from "./model_prefs.js"',
             "applyModelPrefs(items, prefs, query",
-            'buildModelSectionHtml("Закреплённые"',
-            'buildModelSectionHtml("Все модели"',
+            'buildModelSectionHtml(t("qm.pinned")',
+            'buildModelSectionHtml(t("qm.allModels")',
             'data-model-act="${pinned ? "unpin" : "pin"}"',
             'data-model-act="reset"',
             'data-model-act="add-open"',
-            "Сбросить закреплённые",
-            "Добавить модель…",
-            'subParts.push("Своя")',
+            't("qm.resetPinned")',
+            't("qm.addModel")',
+            'subParts.push(t("qm.customTag"))',
             "save_settings({ model_prefs: { [pid]:",
             'ensureModelPrefsBinding(listEl, "quick")',
             'ensureModelPrefsBinding(listEl, "settings")',
@@ -325,6 +326,8 @@ class ModelPrefsFrontendContractTests(unittest.TestCase):
             '{ listKind: "settings" }',
         ):
             self.assertIn(marker, settings_js, marker)
+        for text in ("Закреплённые", "Все модели", "Сбросить закреплённые", "Добавить модель…", "Своя"):
+            self.assertIn(text, ru_js, text)
         for marker in ("export function applyModelPrefs", "export function sanitizeProviderPrefs",
                        "export function validateCustomModelId", "MAX_IDS_PER_PROVIDER = 100",
                        "MAX_MODEL_ID_LEN = 200"):
@@ -335,7 +338,8 @@ class ModelPrefsFrontendContractTests(unittest.TestCase):
 
     def test_frontend_module_has_no_dom_dependencies(self):
         prefs_js = _read("frontend/js/model_prefs.js")
-        self.assertNotIn("import ", prefs_js)
+        import_lines = [line.strip() for line in prefs_js.splitlines() if line.strip().startswith("import ")]
+        self.assertEqual(import_lines, ['import { t } from "./i18n.js";'])
         self.assertNotIn("document.", prefs_js)
         self.assertNotIn("window.", prefs_js)
 

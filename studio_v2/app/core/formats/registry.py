@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..i18n import normalize_lang, tr
+
 FB2 = "fb2"
 EPUB = "epub"
 AZW3 = "azw3"
@@ -70,6 +72,14 @@ def output_ext(fmt) -> str:
 def output_label(fmt) -> str:
     """Подпись формата для интерфейса: ``epub`` → ``EPUB``."""
     return get_output_format(fmt).label
+
+
+def output_format_hint(fmt, lang: str = "ru") -> str:
+    """Локализованная короткая подсказка формата для интерфейса."""
+    fid = normalize_output_format(fmt)
+    if normalize_lang(lang) == "en":
+        return tr(f"format.{fid}.hint", "en")
+    return _FORMATS[fid].hint
 
 
 def source_format_of(path: Path | str) -> str:

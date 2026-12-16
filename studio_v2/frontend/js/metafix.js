@@ -6,18 +6,22 @@
 import { $, state } from "./state.js";
 import { api } from "./api.js";
 import { icon } from "./icons.js";
-import { escapeHtml, pluralRu } from "./utils.js";
+import { escapeHtml } from "./utils.js";
+import { t, tp } from "./i18n.js";
 
 const POLL_MS = 700;
 
-const SOURCE_LABELS = {
-  web: "из каталога",
-  library: "из серии в библиотеке",
-  text: "из текста книги",
-  filename: "из имени файла",
-  clean: "очистка имени",
-  ai: "ИИ",
-};
+function sourceLabel(key) {
+  const map = {
+    web: "mfix.srcWeb",
+    library: "mfix.srcLibrary",
+    text: "mfix.srcText",
+    filename: "mfix.srcFilename",
+    clean: "mfix.srcClean",
+    ai: "mfix.srcAi",
+  };
+  return map[key] ? t(map[key]) : "";
+}
 
 const view = {
   scan: null,
@@ -32,11 +36,11 @@ const view = {
 
 function confidenceText(r) {
   const p = r.proposal || {};
-  if (p.method !== "ai") return "по имени файла";
+  if (p.method !== "ai") return t("mfix.confFile");
   const c = Number(p.confidence || 0);
-  if (c >= 0.8) return "ИИ · уверенно";
-  if (c >= 0.6) return "ИИ · вероятно";
-  return "ИИ · неточно";
+  if (c >= 0.8) return t("mfix.confAiHigh");
+  if (c >= 0.6) return t("mfix.confAiMed");
+  return t("mfix.confAiLow");
 }
 
 function sourceBadgeText(r) {
@@ -45,19 +49,18 @@ function sourceBadgeText(r) {
   const aSrc = String(srcs.author || "").trim();
   const tSrc = String(srcs.title || "").trim();
   if (aSrc === "web" || aSrc === "library") {
-    return `автор: ${SOURCE_LABELS[aSrc]}`;
+    return t("mfix.srcAuthorPrefix", { src: sourceLabel(aSrc) });
   }
   const primary = tSrc || aSrc;
-  if (primary && SOURCE_LABELS[primary]) {
-    return SOURCE_LABELS[primary];
-  }
+  const lbl = primary ? sourceLabel(primary) : "";
+  if (lbl) return lbl;
   const notes = Array.isArray(p.notes) ? p.notes : [];
   return notes.length ? String(notes[0] || "") : "";
 }
 
 function authorText(a) {
   const s = String(a || "").trim();
-  return s || "без автора";
+  return s || t("mrev.noAuthorVal");
 }
 
 function seriesText(p) {
@@ -70,23 +73,23 @@ function rowHtml(r) {
   const edited = view.edits.get(r.id);
   const propTitle = edited ? edited.title : (p.title || r.title);
   const propAuthor = edited ? edited.author : (p.author || r.author);
-  const was = `<div class="metafix-was"><span class="metafix-title">${escapeHtml(r.title || "Без названия")}</span>`
+  const was = `<div class="metafix-was"><span class="metafix-title">${escapeHtml(r.title || t("lib.untitled"))}</span>`
     + `<span class="metafix-author">${escapeHtml(authorText(r.author))}</span></div>`;
   const authorChanged = propAuthor && propAuthor !== r.author;
   const seriesLine = seriesText(p);
   let will;
   if (view.editingId === r.id) {
     will = `<div class="metafix-will metafix-inline-edit" data-metafix-editor="${escapeHtml(r.id)}">`
-      + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="title" value="${escapeHtml(propTitle)}" placeholder="Название">`
+      + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="title" value="${escapeHtml(propTitle)}" placeholder="${escapeHtml(t("mfix.fieldTitlePh"))}">`
       + `<div class="metafix-inline-row">`
-      + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="author" value="${escapeHtml(propAuthor || "")}" placeholder="Автор">`
-      + `<button type="button" class="btn btn-primary btn-xs" data-metafix-edit-save="${escapeHtml(r.id)}" title="Сохранить правку" aria-label="Сохранить правку">${icon("check", "xs")}</button>`
-      + `<button type="button" class="btn btn-ghost btn-xs" data-metafix-edit-cancel="${escapeHtml(r.id)}" title="Отмена" aria-label="Отмена">${icon("close", "xs")}</button>`
+      + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="author" value="${escapeHtml(propAuthor || "")}" placeholder="${escapeHtml(t("mfix.fieldAuthorPh"))}">`
+      + `<button type="button" class="btn btn-primary btn-xs" data-metafix-edit-save="${escapeHtml(r.id)}" title="${escapeHtml(t("mfix.editSaveTitle"))}" aria-label="${escapeHtml(t("mfix.editSaveTitle"))}">${icon("check", "xs")}</button>`
+      + `<button type="button" class="btn btn-ghost btn-xs" data-metafix-edit-cancel="${escapeHtml(r.id)}" title="${escapeHtml(t("mfix.editCancelTitle"))}" aria-label="${escapeHtml(t("mfix.editCancelTitle"))}">${icon("close", "xs")}</button>`
       + `</div></div>`;
   } else {
     will = `<div class="metafix-will">`
       + `<div class="metafix-will-head"><span class="metafix-title">${escapeHtml(propTitle)}</span>`
-      + `<button type="button" class="btn-icon btn-xs metafix-edit-btn" data-metafix-edit="${escapeHtml(r.id)}" title="Подправить вручную" aria-label="Подправить вручную">${icon("pencil", "xs")}</button></div>`
+      + `<button type="button" class="btn-icon btn-xs metafix-edit-btn" data-metafix-edit="${escapeHtml(r.id)}" title="${escapeHtml(t("mfix.editManualTitle"))}" aria-label="${escapeHtml(t("mfix.editManualTitle"))}">${icon("pencil", "xs")}</button></div>`
       + `<span class="metafix-author${authorChanged ? " is-new" : ""}">${escapeHtml(authorText(authorChanged ? propAuthor : (propAuthor || r.author)))}</span>`
       + (seriesLine ? `<span class="metafix-series">${escapeHtml(seriesLine)}</span>` : "")
       + `</div>`;
@@ -115,34 +118,36 @@ function render() {
 
   let subText = "";
   if (s.running) {
-    subText = s.total ? `Проверено ${s.done} из ${s.total}` : "Ищу книги для проверки…";
+    subText = s.total ? t("mfix.checkedProgress", { done: s.done, total: s.total }) : t("mfix.searchingBooks");
   } else if (results.length) {
-    subText = `Найдено ${results.length} ${pluralRu(results.length, "предложение", "предложения", "предложений")}`;
+    subText = t("mfix.foundProposals", { proposals: tp("plural.proposals", results.length) });
   }
   if (subText && view.wizardMode && Number(state.authorSuggestions || 0) > 0) {
-    subText = `Шаг 1 из 2 · ${subText}`;
+    subText = `${t("mfix.step1")}${subText}`;
   }
   sub.textContent = subText;
 
   const notes = [];
   if (!s.running || results.length) {
-    if (!s.ai_used) notes.push("ИИ не настроен: предлагаются только очистки имён файлов, автора определить нельзя.");
-    else if (s.model) notes.push(`Проверка с моделью ${s.model}. Названия и авторы сверяются с текстом книги, серией в библиотеке и каталогами.`);
-    notes.push(s.write_to_file
-      ? "Название, автор и серия будут записаны в готовый FB2; исходный файл сохранится в копии."
-      : "Меняется только показ в библиотеке, файлы книг не изменяются. Запись в файл включается в настройках.");
+    if (!s.ai_used) notes.push(t("mfix.noAiNote"));
+    else if (s.model) notes.push(t("mfix.aiModelNote", { model: s.model }));
+    notes.push(s.write_to_file ? t("mfix.writeNoteOn") : t("mfix.writeNoteOff"));
   }
-  note.innerHTML = notes.map((t) => `<p>${escapeHtml(t)}</p>`).join("");
+  note.innerHTML = notes.map((txt) => `<p>${escapeHtml(txt)}</p>`).join("");
   note.classList.toggle("hidden", !notes.length);
 
   if (!results.length) {
     body.innerHTML = s.running
-      ? '<div class="metafix-empty"><span class="metafix-spinner" aria-hidden="true"></span><span>Читаю начало книг и сверяю данные…</span></div>'
-      : `<div class="metafix-empty">${s.error ? "Проверка прервана. Попробуйте ещё раз позже." : "Все названия и авторы выглядят нормально, исправлять нечего."}</div>`;
+      ? `<div class="metafix-empty"><span class="metafix-spinner" aria-hidden="true"></span><span>${escapeHtml(t("mfix.readingHead"))}</span></div>`
+      : `<div class="metafix-empty">${escapeHtml(s.error ? t("mfix.scanInterrupted") : t("mfix.nothingToFix"))}</div>`;
   } else {
     body.innerHTML = results.map(rowHtml).join("");
   }
   syncFooter();
+}
+
+export function rerenderMetaFixIfOpen() {
+  if (isMetaFixOpen()) render();
 }
 
 function syncFooter() {
@@ -151,19 +156,19 @@ function syncFooter() {
   const n = results.filter((r) => view.checked.has(r.id)).length;
   const btn = $("btn-metafix-apply");
   btn.disabled = !n || view.applying;
-  btn.textContent = n ? `Применить выбранные (${n})` : "Применить";
+  btn.textContent = n ? t("mfix.applyCount", { count: n }) : t("mfix.apply");
   const all = $("metafix-select-all");
   all.disabled = !results.length;
   all.checked = Boolean(results.length) && n === results.length;
   all.indeterminate = n > 0 && n < results.length;
   const weak = results.filter((r) => !r.auto).length;
-  $("metafix-foot-info").textContent = weak ? `Без отметки по умолчанию: ${weak} — проверьте вручную` : "";
+  $("metafix-foot-info").textContent = weak ? t("mfix.weakNote", { count: weak }) : "";
   const nextAuth = $("btn-metafix-next-authors");
   if (nextAuth) {
     const dupN = Number(state.authorSuggestions || 0);
     nextAuth.classList.toggle("hidden", Boolean(s.running) || dupN <= 0);
     const lbl = nextAuth.querySelector("[data-metafix-next-label]");
-    if (lbl) lbl.textContent = dupN > 0 ? `Объединить похожих авторов (${dupN})` : "Объединить похожих авторов";
+    if (lbl) lbl.textContent = dupN > 0 ? t("mfix.nextAuthorsCount", { count: dupN }) : t("mfix.nextAuthors");
   }
 }
 
@@ -242,10 +247,10 @@ async function applySelected() {
       const notes = (res.applied || []).map((a) => a.message).filter(Boolean);
       const dupN = Number(state.authorSuggestions || 0);
       if (view.wizardMode && dupN > 0 && done > 0) {
-        view.hooks.toast(`Исправлено: ${done}. Переходим к дублям авторов`, "ok");
+        view.hooks.toast(t("mfix.fixedNextAuthors", { count: done }), "ok");
       } else {
         view.hooks.toast(
-          done ? `Исправлено: ${done}. Вернуть можно в меню книги.` : "Ничего не изменено",
+          done ? t("mfix.fixedToast", { count: done }) : t("mfix.nothingChanged"),
           done ? "ok" : "warn"
         );
       }
@@ -264,7 +269,7 @@ async function applySelected() {
         }
       }
     } else {
-      view.hooks.toast("Не удалось применить исправления", "warn");
+      view.hooks.toast(t("mfix.applyError"), "warn");
     }
   } finally {
     view.applying = false;
@@ -276,9 +281,9 @@ export async function revertMetaFix(entryId) {
   const res = await api().revert_metadata_fix(entryId);
   if (res && res.ok) {
     if (Array.isArray(res.library)) view.hooks.onLibrary(res.library);
-    view.hooks.toast(res.message ? `Показ возвращён. ${res.message}` : "Исходные название и автор возвращены", res.message ? "warn" : "ok");
+    view.hooks.toast(res.message ? t("mfix.revertedPrefix", { msg: res.message }) : t("mfix.revertedOk"), res.message ? "warn" : "ok");
   } else {
-    view.hooks.toast((res && res.message) || "Не удалось вернуть исходные данные", "warn");
+    view.hooks.toast((res && res.message) || t("mfix.revertFail"), "warn");
   }
 }
 
@@ -304,7 +309,7 @@ export function initMetaFixUi(hooks) {
       const title = String((tEl && tEl.value) || "").trim();
       const author = String((aEl && aEl.value) || "").trim();
       if (!title) {
-        view.hooks.toast("Название не может быть пустым", "warn");
+        view.hooks.toast(t("mrev.errTitleEmpty"), "warn");
         return;
       }
       view.edits.set(id, { title, author });

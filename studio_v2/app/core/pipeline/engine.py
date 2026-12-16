@@ -583,9 +583,10 @@ def network_retry_delay(exc: BaseException, attempt_index: int) -> float:
 class FB2RepairEngineV2(core.FB2RepairEngine):
     """Надстройка над FB2RepairEngine: no-think, json_schema, устойчивый парсинг и учёт токенов/стоимости."""
 
-    def __init__(self, *args, language_profile=None, usage_sink=None, **kwargs):
+    def __init__(self, *args, language_profile=None, usage_sink=None, ui_lang: str = "ru", **kwargs):
         super().__init__(*args, **kwargs)
         self._language_profile = language_profile or RussianLanguageProfile()
+        self._ui_lang: str = "en" if str(ui_lang or "").strip().lower().startswith("en") else "ru"
         # Необязательный приёмник приростов расходов (журнал расходов); вызывается на каждый запрос к модели.
         self._usage_sink = usage_sink
         self._no_think_supported: bool = True
@@ -613,6 +614,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._init_checkpoint_runtime()
 
     # -- Resume / чекпоинты v4 -------------------------------------------------
+
+    def _ui_t(self, ru_text: str, en_text: str) -> str:
+        return en_text if getattr(self, "_ui_lang", "ru") == "en" else ru_text
 
     def _init_checkpoint_runtime(self) -> None:
         """Сбрасывает внутреннее состояние Resume/чекпоинтов перед запуском."""
@@ -2519,7 +2523,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self._emit_event({
                 "type": "batch",
                 "stage_id": "headings",
-                "stage_label": "Поиск глав",
+                "stage_label": self._ui_t("Поиск глав", "Finding chapters"),
                 "batch_idx": b_idx,
                 "batch_total": total_batches,
                 "detail": f"Анализ {len(batch)} абзацев…",
@@ -2546,7 +2550,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 model,
                 system,
                 json.dumps(payload, ensure_ascii=False),
-                stage_label=f"Главы ({b_idx}/{total_batches})",
+                stage_label=self._ui_t(f"Главы ({b_idx}/{total_batches})", f"Chapters ({b_idx}/{total_batches})"),
                 no_think=fast_no_think,
                 stage_effort=_STAGE_REASONING_EFFORT["headings"],
                 max_tokens=1024 if fast_no_think else 3072,
@@ -2810,7 +2814,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._emit_event({
                     "type": "batch",
                     "stage_id": "ocr",
-                    "stage_label": "Склейка переносов",
+                    "stage_label": self._ui_t("Склейка переносов", "Line-break merge"),
                     "batch_idx": b_idx,
                     "batch_total": total_batches,
                     "detail": f"Проверка {len(batch_pairs)} спорных стыков…",
@@ -2823,7 +2827,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     model,
                     system,
                     json.dumps(batch, ensure_ascii=False),
-                    stage_label=f"Переносы ({b_idx}/{total_batches})",
+                    stage_label=self._ui_t(f"Переносы ({b_idx}/{total_batches})", f"Line breaks ({b_idx}/{total_batches})"),
                     no_think=fast_no_think,
                     stage_effort=_STAGE_REASONING_EFFORT["ocr"],
                     max_tokens=1024 if fast_no_think else 3072,
@@ -2966,7 +2970,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             model,
             system,
             user,
-            stage_label="Метаданные",
+            stage_label=self._ui_t("Метаданные", "Metadata"),
             no_think=fast_no_think,
             stage_effort=_STAGE_REASONING_EFFORT["metadata"],
             max_tokens=1024 if fast_no_think else 3072,
@@ -3019,7 +3023,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             u_cached,
             u_reason,
             estimated=(u_p == 0 or u_c == 0),
-            stage_label="Поиск автора",
+            stage_label=self._ui_t("Поиск автора", "Finding author"),
             api_cost_usd=self._extract_usage_cost(getattr(resp, "usage", None)),
         )
         sources: list[dict] = []
@@ -3081,7 +3085,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             model,
             system,
             user,
-            stage_label="Метаданные",
+            stage_label=self._ui_t("Метаданные", "Metadata"),
             no_think=fast_no_think,
             stage_effort=_STAGE_REASONING_EFFORT["metadata"],
             max_tokens=2048 if fast_no_think else 4096,
@@ -3125,7 +3129,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             model,
             system,
             user,
-            stage_label="Метаданные",
+            stage_label=self._ui_t("Метаданные", "Metadata"),
             no_think=fast_no_think,
             stage_effort=_STAGE_REASONING_EFFORT["metadata"],
             max_tokens=1024 if fast_no_think else 3072,
@@ -3438,7 +3442,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             model,
             system,
             user,
-            stage_label="Проверка правки",
+            stage_label=self._ui_t("Проверка правки", "Verify edit"),
             no_think=no_think,
             stage_effort=_STAGE_REASONING_EFFORT["verify"],
             json_schema=pg.PROOFREAD_VERIFY_JSON_SCHEMA,
@@ -3499,7 +3503,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 model,
                 system,
                 "\n".join(rows),
-                stage_label=f"Проверка правок ({len(chunk_items)})",
+                stage_label=self._ui_t(f"Проверка правок ({len(chunk_items)})", f"Verify edits ({len(chunk_items)})"),
                 no_think=no_think,
                 stage_effort=_STAGE_REASONING_EFFORT["verify"],
                 json_schema=pg.PROOFREAD_VERIFY_BATCH_JSON_SCHEMA,
@@ -3627,7 +3631,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 model,
                 system,
                 "\n".join(rows),
-                stage_label=f"ИИ-арбитр ({start + 1}–{end}/{total})",
+                stage_label=self._ui_t(f"ИИ-арбитр ({start + 1}–{end}/{total})", f"AI arbiter ({start + 1}–{end}/{total})"),
                 no_think=bool(no_think),
                 stage_effort=_STAGE_REASONING_EFFORT["arbiter"],
                 json_schema=pg.PROOFREAD_ARBITER_JSON_SCHEMA,
@@ -4320,7 +4324,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._emit_event({
                     "type": "batch",
                     "stage_id": "proofread",
-                    "stage_label": "Корректура текста",
+                    "stage_label": self._ui_t("Корректура текста", "Proofreading"),
                     "batch_idx": b0,
                     "batch_total": total_batches,
                     "paragraphs_done": paras_before_batch.get(b0, 0),
@@ -4339,7 +4343,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         model,
                         system,
                         batch0,
-                        stage_label=f"Корректура ({b0}/{total_batches})",
+                        stage_label=self._ui_t(f"Корректура ({b0}/{total_batches})", f"Proofreading ({b0}/{total_batches})"),
                         no_think=fast_no_think,
                         protected_names=book_proper_nouns,
                     )
@@ -4358,7 +4362,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._emit_event({
                     "type": "batch",
                     "stage_id": "proofread",
-                    "stage_label": "Корректура текста",
+                    "stage_label": self._ui_t("Корректура текста", "Proofreading"),
                     "batch_idx": chunk_ids[0],
                     "batch_total": total_batches,
                     "paragraphs_done": paras_before_batch.get(chunk_ids[0], 0),
@@ -4380,7 +4384,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             model,
                             system,
                             batches[b_i - 1],
-                            stage_label=f"Корректура ({b_i}/{total_batches})",
+                            stage_label=self._ui_t(f"Корректура ({b_i}/{total_batches})", f"Proofreading ({b_i}/{total_batches})"),
                             no_think=fast_no_think,
                             protected_names=book_proper_nouns,
                         )

@@ -14,6 +14,8 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from ..i18n import normalize_lang, tr
+
 PROVIDER_ORDER = ("local", "openrouter", "google", "custom")
 
 PROVIDER_DEFS: dict[str, dict] = {
@@ -120,6 +122,26 @@ class ProviderHTTPError(Exception):
 
 def list_provider_defs() -> list[dict]:
     return [dict(PROVIDER_DEFS[pid]) for pid in PROVIDER_ORDER]
+
+
+def localize_provider_def(pdef: dict, lang: str = "ru") -> dict:
+    """Return a copy of provider definition with UI strings localized to ``lang``."""
+    out = dict(pdef)
+    clean = normalize_lang(lang)
+    if clean == "ru":
+        return out
+    pid = str(out.get("id") or "local").strip().lower()
+    for field in ("label", "title", "key_placeholder", "key_hint", "description"):
+        key = f"provider.{pid}.{field}"
+        translated = tr(key, clean)
+        if translated != key:
+            out[field] = translated
+    return out
+
+
+def get_provider_defs_localized(lang: str = "ru") -> list[dict]:
+    """List provider definitions localized to ``lang``."""
+    return [localize_provider_def(PROVIDER_DEFS[pid], lang) for pid in PROVIDER_ORDER]
 
 
 def get_provider_def(provider_id: str) -> dict:
@@ -688,6 +710,7 @@ def estimate_run_cost(
     metadata_items: int | None = None,
     verify_paragraphs: int | None = None,
     arbiter_paragraphs: int | None = None,
+    lang: str = "ru",
 ) -> dict:
     """Ориентировочная смета книги до запуска. mode: offline | fast | full | light.
 
@@ -714,8 +737,13 @@ def estimate_run_cost(
         "expensive": False,
         "warning": "",
     }
+    clean_lang = normalize_lang(lang)
     if mode_clean not in ESTIMATE_SHARE or paras == 0:
-        base["text"] = "Бесплатно, без ИИ · работает офлайн"
+        base["text"] = (
+            "Free, no AI · runs offline"
+            if clean_lang == "en"
+            else "Бесплатно, без ИИ · работает офлайн"
+        )
         return base
 
     # При отсутствии явного provider/model выводим тип из прайса (обратная совместимость).
@@ -898,7 +926,11 @@ def estimate_run_cost(
     if pr.get("is_local"):
         base.update({
             "free": True,
-            "text": f"Бесплатно · локально · ~{mid_batches} порций",
+            "text": (
+                f"Free · local · ~{mid_batches} batches"
+                if clean_lang == "en"
+                else f"Бесплатно · локально · ~{mid_batches} порций"
+            ),
             "cost_low": 0.0,
             "cost_high": 0.0,
             "cost_mid": 0.0,
@@ -908,11 +940,25 @@ def estimate_run_cost(
     in_rate = pr.get("input_per_1m")
     out_rate = pr.get("output_per_1m")
     if not isinstance(in_rate, (int, float)) or not isinstance(out_rate, (int, float)):
-        base.update({"free": False, "text": f"Оценка: тариф неизвестен · ~{mid_batches} порций"})
+        base.update({
+            "free": False,
+            "text": (
+                f"Estimate: rate unknown · ~{mid_batches} batches"
+                if clean_lang == "en"
+                else f"Оценка: тариф неизвестен · ~{mid_batches} порций"
+            ),
+        })
         return base
 
     if float(in_rate) == 0 and float(out_rate) == 0:
-        base.update({"free": True, "text": f"Бесплатно по тарифу провайдера · ~{mid_batches} порций"})
+        base.update({
+            "free": True,
+            "text": (
+                f"Free by provider rate · ~{mid_batches} batches"
+                if clean_lang == "en"
+                else f"Бесплатно по тарифу провайдера · ~{mid_batches} порций"
+            ),
+        })
         return base
 
     exact_cache_rate = pr.get("cache_read_per_1m")
@@ -937,14 +983,25 @@ def estimate_run_cost(
     hi_txt = _fmt_usd(cost_high)
     rng = lo_txt if lo_txt == hi_txt else f"{lo_txt}–{hi_txt}"
     expensive = float(in_rate) >= EXPENSIVE_INPUT_RATE or cost_mid > EXPENSIVE_BOOK_USD
+    warn_txt = ""
+    if expensive:
+        warn_txt = (
+            f"Expensive model: ~${cost_mid:.2f} for the whole book. Use “Fast” or a cheaper model."
+            if clean_lang == "en"
+            else EXPENSIVE_WARNING_TEXT.format(mid=cost_mid)
+        )
     base.update({
         "free": False,
         "cost_low": cost_low,
         "cost_high": cost_high,
         "cost_mid": cost_mid,
         "expensive": expensive,
-        "text": f"Оценка: ~{rng} · ~{mid_batches} порций",
-        "warning": EXPENSIVE_WARNING_TEXT.format(mid=cost_mid) if expensive else "",
+        "text": (
+            f"Estimate: ~{rng} · ~{mid_batches} batches"
+            if clean_lang == "en"
+            else f"Оценка: ~{rng} · ~{mid_batches} порций"
+        ),
+        "warning": warn_txt,
     })
     return base
 

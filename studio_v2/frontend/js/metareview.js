@@ -7,24 +7,28 @@
 import { $ } from "./state.js";
 import { api } from "./api.js";
 import { escapeHtml } from "./utils.js";
+import { t } from "./i18n.js";
 
 const MAX_LEN = 300;
 const MAX_NO = 9999;
 
-const FIELDS = [
-  { key: "title", label: "Название", placeholder: "Название книги" },
-  { key: "author", label: "Автор", placeholder: "Имя Фамилия" },
-  { key: "series", label: "Серия", placeholder: "Без серии" },
-  { key: "series_no", label: "Номер в серии", placeholder: "—", numeric: true },
+const FIELD_KEYS = [
+  { key: "title", labelKey: "mrev.fieldTitle", phKey: "mrev.fieldTitlePh" },
+  { key: "author", labelKey: "mrev.fieldAuthor", phKey: "mrev.fieldAuthorPh" },
+  { key: "series", labelKey: "mrev.fieldSeries", phKey: "mrev.fieldSeriesPh" },
+  { key: "series_no", labelKey: "mrev.fieldSeriesNo", phKey: "", numeric: true },
 ];
 
-const SOURCE_TEXT = {
-  text: "по тексту книги",
-  filename: "по имени файла",
-  clean: "очистка имени файла",
-  ai: "предложено ИИ",
-  library: "по библиотеке",
-};
+function sourceLabel(src) {
+  const map = {
+    text: "mrev.srcText",
+    filename: "mrev.srcFilename",
+    clean: "mrev.srcClean",
+    ai: "mrev.srcAi",
+    library: "mrev.srcLibrary",
+  };
+  return map[src] ? t(map[src]) : src;
+}
 
 const view = {
   itemId: "",
@@ -51,8 +55,8 @@ function currentOf(key) {
 
 function sourceNote(f) {
   const parts = [];
-  if (f.changed && f.source) parts.push(`Предложено: ${SOURCE_TEXT[f.source] || f.source}`);
-  if (f.current_source === "pipeline_ai") parts.push("сейчас заполнено ИИ при обработке, не проверено");
+  if (f.changed && f.source) parts.push(t("mrev.proposed", { source: sourceLabel(f.source) }));
+  if (f.current_source === "pipeline_ai") parts.push(t("mrev.pipelineAiNote"));
   return parts.join(" · ");
 }
 
@@ -60,21 +64,22 @@ function rowHtml(def) {
   const f = (view.data && view.data.fields && view.data.fields[def.key]) || {};
   const cur = asText(f.current);
   const val = asText(f.proposed !== undefined ? f.proposed : f.current);
-  const curText = cur || (def.key === "author" ? "без автора" : "пусто");
+  const curText = cur || (def.key === "author" ? t("mrev.noAuthorVal") : t("mrev.emptyVal"));
   const note = sourceNote(f);
   const id = inputId(def.key);
+  const ph = def.phKey ? t(def.phKey) : "—";
   return `<div class="metareview-row${f.changed ? " is-proposed" : ""}" data-metareview-key="${def.key}">
-    <label class="metareview-label" for="${id}">${escapeHtml(def.label)}</label>
+    <label class="metareview-label" for="${id}">${escapeHtml(t(def.labelKey))}</label>
     <div class="metareview-field">
       <div class="metareview-input-line">
         <input id="${id}" class="input metareview-input${def.numeric ? " is-numeric" : ""}" type="text"
           ${def.numeric ? 'inputmode="numeric" autocomplete="off"' : 'autocomplete="off"'}
           maxlength="${def.numeric ? 4 : MAX_LEN + 20}" spellcheck="false"
-          placeholder="${escapeHtml(def.placeholder)}" value="${escapeHtml(val)}" data-metareview-input="${def.key}">
-        <button class="btn btn-ghost btn-xs metareview-undo hidden" type="button" data-metareview-undo="${def.key}" title="Вернуть значение, которое сейчас в книге">Как было</button>
+          placeholder="${escapeHtml(ph)}" value="${escapeHtml(val)}" data-metareview-input="${def.key}">
+        <button class="btn btn-ghost btn-xs metareview-undo hidden" type="button" data-metareview-undo="${def.key}" title="${escapeHtml(t("mrev.undoTitle"))}">${escapeHtml(t("mrev.undoBtn"))}</button>
       </div>
       <div class="metareview-meta">
-        <span class="metareview-current">Сейчас: ${escapeHtml(curText)}</span>
+        <span class="metareview-current">${escapeHtml(t("mrev.nowPrefix", { val: curText }))}</span>
         ${note ? `<span class="metareview-source">${escapeHtml(note)}</span>` : ""}
       </div>
       <div class="metareview-err hidden" data-metareview-err="${def.key}" role="alert"></div>
@@ -84,7 +89,7 @@ function rowHtml(def) {
 
 function readValues() {
   const out = {};
-  for (const def of FIELDS) {
+  for (const def of FIELD_KEYS) {
     const el = $(inputId(def.key));
     const raw = el ? el.value : "";
     out[def.key] = def.numeric ? raw.trim() : raw;
@@ -99,26 +104,26 @@ function localErrors(v) {
   const title = clean(v.title);
   const author = clean(v.author);
   const series = clean(v.series);
-  if (!title) errors.title = "Название не может быть пустым";
+  if (!title) errors.title = t("mrev.errTitleEmpty");
   for (const k of ["title", "author", "series"]) {
-    if (clean(v[k]).length > MAX_LEN) errors[k] = `Не длиннее ${MAX_LEN} символов`;
+    if (clean(v[k]).length > MAX_LEN) errors[k] = t("mrev.errTooLong", { max: MAX_LEN });
   }
   if (author && author !== clean(currentOf("author")) && author.split(" ").length < 2 && !errors.author) {
-    errors.author = "Укажите имя и фамилию через пробел";
+    errors.author = t("mrev.errAuthorFull");
   }
   const no = String(v.series_no || "").trim();
   if (no) {
     if (!/^\d+$/.test(no) || Number(no) < 1 || Number(no) > MAX_NO) {
-      errors.series_no = "Номер — целое число от 1 до 9999";
+      errors.series_no = t("mrev.errSeriesNoRange");
     } else if (!series) {
-      errors.series_no = "Номер указывается только вместе с серией";
+      errors.series_no = t("mrev.errSeriesNoNeedsSeries");
     }
   }
   return errors;
 }
 
 function showErrors(errors) {
-  for (const def of FIELDS) {
+  for (const def of FIELD_KEYS) {
     const box = document.querySelector(`[data-metareview-err="${def.key}"]`);
     const input = $(inputId(def.key));
     const msg = errors && errors[def.key] ? String(errors[def.key]) : "";
@@ -131,7 +136,7 @@ function showErrors(errors) {
 }
 
 function syncUndo() {
-  for (const def of FIELDS) {
+  for (const def of FIELD_KEYS) {
     const btn = document.querySelector(`[data-metareview-undo="${def.key}"]`);
     const el = $(inputId(def.key));
     if (!btn || !el) continue;
@@ -147,7 +152,7 @@ function setBusy(busy) {
     if (b) b.disabled = busy;
   }
   const c = $("btn-metareview-confirm");
-  if (c) c.textContent = busy ? "Сохраняю…" : "Подтвердить и сохранить";
+  if (c) c.textContent = busy ? t("mrev.saving") : t("mrev.confirm");
 }
 
 function setFootError(text) {
@@ -160,7 +165,7 @@ function setFootError(text) {
 function syncNoAsk() {
   const link = $("btn-metareview-noask");
   if (link) {
-    link.textContent = view.noAsk ? "Снова спрашивать при сохранении" : "Не спрашивать при сохранении";
+    link.textContent = view.noAsk ? t("mrev.askAgain") : t("mrev.noAsk");
     link.setAttribute("aria-pressed", String(view.noAsk));
   }
 }
@@ -169,25 +174,29 @@ function render() {
   const d = view.data || {};
   const body = $("metareview-body");
   if (!body) return;
-  body.innerHTML = FIELDS.map(rowHtml).join("");
+  body.innerHTML = FIELD_KEYS.map(rowHtml).join("");
   const sub = $("metareview-sub");
   if (sub) {
     sub.textContent = d.reason === "suspect" || d.reason === "pipeline_ai"
-      ? "Проверьте название и автора: они похожи на имя файла или не подтверждены"
-      : "Проверьте предложенные данные перед записью файла";
+      ? t("mrev.subSuspect")
+      : t("mrev.subDefault");
   }
   const notes = [];
-  const fileName = d.target && d.target.file_name ? `«${d.target.file_name}»` : "книги";
-  notes.push(`Название, автор и серия будут записаны в файл ${fileName}; текст книги и картинки не меняются. Вернуть исходные данные можно в меню книги в библиотеке.`);
-  if (d.ai && d.ai.used && d.ai.failed) notes.push("ИИ не ответил — предложение составлено по имени файла.");
-  else if (d.ai && d.ai.used) notes.push("Значения ИИ приняты, только если подтверждаются текстом книги или именем файла.");
+  const fileName = d.target && d.target.file_name ? `«${d.target.file_name}»` : t("mrev.noteFileFallback");
+  notes.push(t("mrev.noteFile", { file: fileName }));
+  if (d.ai && d.ai.used && d.ai.failed) notes.push(t("mrev.noteAiFailed"));
+  else if (d.ai && d.ai.used) notes.push(t("mrev.noteAiOk"));
   for (const n of d.notes || []) notes.push(String(n));
   const note = $("metareview-note");
-  if (note) note.innerHTML = notes.map((t) => `<p>${escapeHtml(t)}</p>`).join("");
+  if (note) note.innerHTML = notes.map((txt) => `<p>${escapeHtml(txt)}</p>`).join("");
   showErrors({});
   setFootError("");
   syncUndo();
   syncNoAsk();
+}
+
+export function rerenderMetaReviewIfOpen() {
+  if (isMetaReviewOpen() && view.data) render();
 }
 
 export function isMetaReviewOpen() {
@@ -238,7 +247,7 @@ async function confirmSave() {
   const errors = localErrors(values);
   showErrors(errors);
   if (Object.keys(errors).length) {
-    const firstKey = FIELDS.find((f) => errors[f.key]);
+    const firstKey = FIELD_KEYS.find((f) => errors[f.key]);
     if (firstKey && $(inputId(firstKey.key))) $(inputId(firstKey.key)).focus();
     return;
   }
@@ -268,7 +277,7 @@ async function confirmSave() {
     finish({ action: "stale", message: res.message });
     return;
   }
-  setFootError((res && res.message) || "Не удалось сохранить книгу");
+  setFootError((res && res.message) || t("mrev.saveFailed"));
 }
 
 function saveWithoutChanges() {
@@ -285,7 +294,7 @@ async function toggleNoAsk() {
     syncNoAsk();
     view.hooks.onSettings(res.settings);
     view.hooks.toast(
-      next ? "Окно больше не появится при сохранении. Включить снова можно в настройках." : "Окно снова будет появляться при сохранении",
+      next ? t("mrev.noAskOnToast") : t("mrev.noAskOffToast"),
       "info"
     );
   }

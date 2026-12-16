@@ -3,6 +3,7 @@
 
 import { createEmptyProcTelemetry, state } from "./state.js";
 import { TERMS, formatBytesRu, formatDurationRu } from "./messages.js";
+import { getLang, t } from "./i18n.js";
 
 export const STAGE_ORDER = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"];
 
@@ -51,32 +52,40 @@ export function formatTimer(sec) {
 }
 
 export function formatEtaRu(seconds) {
-  if (seconds == null || !Number.isFinite(Number(seconds))) return "расчёт…";
+  if (seconds == null || !Number.isFinite(Number(seconds))) return t("proc.etaCalc");
   const sec = Math.max(0, Math.round(Number(seconds)));
-  if (sec < 5) return "~менее 5 сек";
-  if (sec < 60) return `~${sec} сек`;
+  const isEn = getLang() === "en";
+  if (sec < 5) return isEn ? "~under 5s" : "~менее 5 сек";
+  if (sec < 60) return isEn ? `~${sec}s` : `~${sec} сек`;
   const mins = Math.floor(sec / 60);
   const remS = sec % 60;
-  if (mins < 60) return `~${mins} мин ${String(remS).padStart(2, "0")} сек`;
+  if (mins < 60) {
+    return isEn
+      ? `~${mins}m ${String(remS).padStart(2, "0")}s`
+      : `~${mins} мин ${String(remS).padStart(2, "0")} сек`;
+  }
   const hrs = Math.floor(mins / 60);
   const remM = mins % 60;
-  return `~${hrs} ч ${String(remM).padStart(2, "0")} мин`;
+  return isEn
+    ? `~${hrs}h ${String(remM).padStart(2, "0")}m`
+    : `~${hrs} ч ${String(remM).padStart(2, "0")} мин`;
 }
 
 export function formatSpacedInt(n) {
   const v = Math.max(0, Math.round(Number(n) || 0));
-  return v.toLocaleString("ru-RU");
+  return v.toLocaleString(getLang() === "en" ? "en-US" : "ru-RU");
 }
 
 export function formatTokensCompact(n) {
   const v = Math.max(0, Math.round(Number(n) || 0));
+  const sep = getLang() === "en" ? "." : ",";
   if (v < 1000) return String(v);
   if (v < 1000000) {
     const k = v / 1000;
-    const s = v >= 10000 ? k.toFixed(0) : k.toFixed(1).replace(/\.0$/, "").replace(".", ",");
+    const s = v >= 10000 ? k.toFixed(0) : k.toFixed(1).replace(/\.0$/, "").replace(".", sep);
     return `${s}k`;
   }
-  return `${(v / 1000000).toFixed(2).replace(/\.?0+$/, "").replace(".", ",")}M`;
+  return `${(v / 1000000).toFixed(2).replace(/\.?0+$/, "").replace(".", sep)}M`;
 }
 
 export function formatCostUsdShort(costUsd, isLocal = false) {
@@ -99,39 +108,40 @@ export function formatRateNumber(val) {
 }
 
 export function formatPriceRateRu(pricing) {
-  if (!pricing) return "Тариф не определён — после запуска покажем расход токенов";
-  if (pricing.is_local) return "Локально · бесплатно ($0.00 / 1M)";
+  if (!pricing) return t("fmt.rateUndefined");
+  if (pricing.is_local) return t("fmt.rateLocal");
   const inR = pricing.input_per_1m;
   const outR = pricing.output_per_1m;
-  if (inR == null || outR == null) return "Тариф неизвестен — покажем расход токенов";
-  if (Number(inR) === 0 && Number(outR) === 0) return "Бесплатный тариф · $0.00 / 1M";
-  return `Тариф: $${formatRateNumber(inR)} вход / $${formatRateNumber(outR)} выход за 1M токенов`;
+  if (inR == null || outR == null) return t("fmt.rateUnknown");
+  if (Number(inR) === 0 && Number(outR) === 0) return t("fmt.rateFree");
+  return t("fmt.ratePaid", { inRate: formatRateNumber(inR), outRate: formatRateNumber(outR) });
 }
 
 export function formatUsageInline(u) {
   if (!u || !Number(u.total_tokens || 0)) return "";
   const tokStr = formatTokensCompact(u.total_tokens);
+  const tokUnit = t("fmt.tokShort");
   const costStr = formatCostUsdShort(u.cost_usd, Boolean(u.is_local));
-  if (!costStr) return `${tokStr} ток`;
+  if (!costStr) return `${tokStr} ${tokUnit}`;
   const prefix = u.estimated && !u.is_local ? "~" : "";
-  return `${tokStr} ток · ${prefix}${costStr}`;
+  return `${tokStr} ${tokUnit} · ${prefix}${costStr}`;
 }
 
 export function formatUsageDetailedRu(u) {
-  if (!u || !Number(u.total_tokens || 0)) return "Ожидание первого ответа…";
+  if (!u || !Number(u.total_tokens || 0)) return t("fmt.usageWaiting");
   const parts = [
-    `Вход ${formatTokensCompact(u.prompt_tokens || 0)}`,
-    `Выход ${formatTokensCompact(u.completion_tokens || 0)}`,
+    t("fmt.usageIn", { n: formatTokensCompact(u.prompt_tokens || 0) }),
+    t("fmt.usageOut", { n: formatTokensCompact(u.completion_tokens || 0) }),
   ];
   if (Number(u.cached_tokens || 0) > 0) {
-    parts.push(`Кэш ${formatTokensCompact(u.cached_tokens)}`);
+    parts.push(t("fmt.usageCache", { n: formatTokensCompact(u.cached_tokens) }));
   }
   if (Number(u.reasoning_tokens || 0) > 0) {
-    parts.push(`Рассуждения ${formatTokensCompact(u.reasoning_tokens)}`);
+    parts.push(t("fmt.usageReasoning", { n: formatTokensCompact(u.reasoning_tokens) }));
   }
   const costStr = u.is_local
-    ? "$0.00 (локально)"
-    : (formatCostUsdShort(u.cost_usd, false) || "тариф неизвестен");
+    ? t("fmt.usageLocal")
+    : (formatCostUsdShort(u.cost_usd, false) || t("fmt.usageRateUnknown"));
   const prefix = u.estimated && !u.is_local && u.cost_usd != null ? "~" : "";
   parts.push(`${prefix}${costStr}`);
   return parts.join(" · ");
@@ -154,7 +164,7 @@ export function formatFileSize(bytes) {
 
 export function formatShortModelName(raw) {
   const s = String(raw || "").trim();
-  if (!s) return "Подключено";
+  if (!s) return t("ai.defaultConnected");
   let tail = s.includes("/") ? s.split("/").pop() : s;
   tail = tail
     .replace(/-(?:A\d+B|AD|IQ\d+\w*|Q\d+\w*|GGUF|Instruct|Chat|Preview|FP\d+|BF\d+)$/i, "")
@@ -175,6 +185,8 @@ export function formatShortModelName(raw) {
 
 const AUTHOR_PLACEHOLDER_PHRASES = new Set([
   "unknown",
+  "unknown author",
+  "no author",
   "неизвестен",
   "неизвестно",
   "неизвестный",
@@ -193,6 +205,8 @@ const AUTHOR_PLACEHOLDER_PHRASES = new Set([
 
 const AUTHOR_PLACEHOLDER_TOKENS = new Set([
   "unknown",
+  "author",
+  "no",
   "неизвестен",
   "неизвестно",
   "неизвестный",
@@ -210,17 +224,22 @@ const AUTHOR_PLACEHOLDER_TOKENS = new Set([
   "–",
 ]);
 
-export function normalizeAuthorDisplay(author) {
+export function isPlaceholderAuthor(author) {
   const clean = String(author == null ? "" : author).replace(/\s+/g, " ").trim();
-  if (!clean) return "Без автора";
+  if (!clean) return true;
   const lower = clean.toLowerCase();
-  if (AUTHOR_PLACEHOLDER_PHRASES.has(lower)) return "Без автора";
+  if (AUTHOR_PLACEHOLDER_PHRASES.has(lower)) return true;
   const tokens = lower
     .split(/[\s,;()"'«»]+/)
-    .map((t) => t.replace(/^[.:!?_\[\]{}]+|[.:!?_\[\]{}]+$/g, ""))
+    .map((x) => x.replace(/^[.:!?_\[\]{}]+|[.:!?_\[\]{}]+$/g, ""))
     .filter(Boolean);
-  if (!tokens.length) return "Без автора";
-  if (tokens.every((t) => AUTHOR_PLACEHOLDER_TOKENS.has(t))) return "Без автора";
+  if (!tokens.length) return true;
+  return tokens.every((tok) => AUTHOR_PLACEHOLDER_TOKENS.has(tok));
+}
+
+export function normalizeAuthorDisplay(author) {
+  const clean = String(author == null ? "" : author).replace(/\s+/g, " ").trim();
+  if (isPlaceholderAuthor(clean)) return t("lib.unknownAuthor");
   return clean;
 }
 
@@ -229,17 +248,18 @@ export function normalizeAuthorParts(first, last) {
 }
 
 export function normalizeAuthorField(value) {
-  if (normalizeAuthorDisplay(value) === "Без автора") return "";
+  if (isPlaceholderAuthor(value)) return "";
   return String(value).trim();
 }
 
 export function computeBookInitials(title, author, fallbackName) {
-  const src = String(title || author || fallbackName || "К").replace(/[«»"'()[\]._-]+/g, " ").trim();
+  const fallback = getLang() === "en" ? "B" : "К";
+  const src = String(title || author || fallbackName || fallback).replace(/[«»"'()[\]._-]+/g, " ").trim();
   const words = src.split(/\s+/).filter(Boolean);
   if (words.length >= 2) {
     return (words[0][0] + words[1][0]).toUpperCase();
   }
-  return (words[0] || "К").slice(0, 2).toUpperCase();
+  return (words[0] || fallback).slice(0, 2).toUpperCase();
 }
 
 export function pluralRu(n, one, few, many) {
@@ -273,7 +293,7 @@ export function formatLibDate(value) {
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const yyyy = d.getFullYear();
-  return `${dd}.${mm}.${yyyy}`;
+  return getLang() === "en" ? `${mm}/${dd}/${yyyy}` : `${dd}.${mm}.${yyyy}`;
 }
 
 export function ruPlural(n, one, few, many) {
@@ -307,15 +327,15 @@ export function formatDurationHuman(secVal) {
 
 // suffix — окончание файла «рядом»: "_fixed.fb2" по умолчанию, "_fixed.epub" для других форматов
 export function formatSaveModeRu(mode, suffix = "_fixed.fb2") {
-  if (mode === "library") return "Библиотека книг";
-  if (mode === "overwrite") return "Перезаписать (.bak)";
-  if (mode === "sidecar") return `Рядом (${suffix})`;
+  if (mode === "library") return t("fmt.saveLibrary");
+  if (mode === "overwrite") return t("fmt.saveOverwrite");
+  if (mode === "sidecar") return t("fmt.saveSidecar", { suffix });
   return mode || "—";
 }
 
 export function formatProofreadModeRu(mode, usedAi) {
   if (!usedAi) return TERMS.scenarioTypoOnlyNoAi;
-  if (mode === "full") return "Полная (все абзацы + двойная проверка)";
-  if (mode === "smart") return "Умная (предфильтр)";
-  return "Только структура / метаданные с ИИ";
+  if (mode === "full") return t("fmt.modeFull");
+  if (mode === "smart") return t("fmt.modeSmart");
+  return t("fmt.modeMetaOnly");
 }

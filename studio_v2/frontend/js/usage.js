@@ -5,9 +5,15 @@
 import { $ } from "./state.js";
 import { api } from "./api.js";
 import { escapeHtml, formatCostUsdShort, formatTokensCompact } from "./utils.js";
+import { getLang, t } from "./i18n.js";
 
-const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const MONTHS_RU = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+function monthsShort() {
+  return getLang() === "en" ? MONTHS_EN : MONTHS_RU;
+}
 
 const view = {
   period: "30d",
@@ -37,20 +43,20 @@ function tzOffsetMin() {
 function labelShort(label, bucket) {
   const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(label || ""));
   if (!m) return String(label || "");
-  const mon = MONTHS_SHORT[Number(m[2]) - 1] || m[2];
+  const mon = monthsShort()[Number(m[2]) - 1] || m[2];
   if (bucket === "month" || !m[3]) return `${mon} ${m[1]}`;
   return `${Number(m[3])} ${mon}`;
 }
 
 function labelLong(label, bucket) {
-  if (bucket === "week") return `Неделя с ${labelShort(label, "day")}`;
+  if (bucket === "week") return t("usage.weekFrom", { date: labelShort(label, "day") });
   return labelShort(label, bucket);
 }
 
 function fmtDate(ms) {
   if (!ms) return "";
   const d = new Date(ms);
-  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+  return `${d.getDate()} ${monthsShort()[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 function niceMax(v) {
@@ -89,7 +95,7 @@ function renderChart() {
   const data = view.data;
   if (!data) return;
   if (!data.total || !data.total.events) {
-    host.innerHTML = '<div class="usage-empty">За выбранный период расходов пока нет</div>';
+    host.innerHTML = `<div class="usage-empty">${escapeHtml(t("usage.empty"))}</div>`;
     return;
   }
   const series = Array.isArray(data.series) ? data.series : [];
@@ -195,21 +201,21 @@ function renderTotal() {
     subEl.textContent = "";
     return;
   }
-  const t = data.total || {};
-  valEl.textContent = fmtMoney(t.cost_usd);
+  const tData = data.total || {};
+  valEl.textContent = fmtMoney(tData.cost_usd);
   const parts = [];
-  if (t.requests) parts.push(`${fmtTokens((t.tokens_in || 0) + (t.tokens_out || 0))} токенов`);
-  if (t.requests) parts.push(`${t.requests} запросов`);
-  if (t.estimated_cost_usd > 0) parts.push(`в т. ч. ≈${fmtMoney(t.estimated_cost_usd)} восстановлено из старых данных`);
-  if (t.unknown_cost_events > 0) parts.push(`${t.unknown_cost_events} запросов без известного тарифа не учтены`);
+  if (tData.requests) parts.push(t("usage.tokensUnit", { tokens: fmtTokens((tData.tokens_in || 0) + (tData.tokens_out || 0)) }));
+  if (tData.requests) parts.push(t("usage.requestsUnit", { count: tData.requests }));
+  if (tData.estimated_cost_usd > 0) parts.push(t("usage.estimatedPart", { cost: fmtMoney(tData.estimated_cost_usd) }));
+  if (tData.unknown_cost_events > 0) parts.push(t("usage.unknownPart", { count: tData.unknown_cost_events }));
   subEl.textContent = parts.join(" · ");
 }
 
 function costCell(row) {
   const unknownOnly = !(row.cost_usd > 0) && row.unknown_cost_events > 0;
-  if (unknownOnly) return '<span class="usage-muted" title="Тариф модели неизвестен — сумма не посчитана">—</span>';
+  if (unknownOnly) return `<span class="usage-muted" title="${escapeHtml(t("usage.unknownCostTitle"))}">—</span>`;
   const est = row.has_estimate
-    ? ' <span class="usage-est" title="Оценка: восстановлено из прежних данных библиотеки (последний запуск книги)">оценка</span>'
+    ? ` <span class="usage-est" title="${escapeHtml(t("usage.estBadgeTitle"))}">${escapeHtml(t("usage.estBadge"))}</span>`
     : "";
   return `${escapeHtml(fmtMoney(row.cost_usd))}${est}`;
 }
@@ -235,7 +241,7 @@ function renderTable() {
       )
       .join("");
     host.innerHTML = `<table class="usage-table">
-      <thead><tr><th>Модель</th><th class="usage-num">Вход</th><th class="usage-num">Выход</th><th class="usage-num">Кэш</th><th class="usage-num">Сумма</th></tr></thead>
+      <thead><tr><th>${escapeHtml(t("usage.colModel"))}</th><th class="usage-num">${escapeHtml(t("usage.colIn"))}</th><th class="usage-num">${escapeHtml(t("usage.colOut"))}</th><th class="usage-num">${escapeHtml(t("usage.colCache"))}</th><th class="usage-num">${escapeHtml(t("usage.colSum"))}</th></tr></thead>
       <tbody>${rows}</tbody></table>`;
     return;
   }
@@ -243,8 +249,8 @@ function renderTable() {
   if (view.sort === "date") books.sort((a, b) => (b.last_ts || 0) - (a.last_ts || 0));
   const rows = books
     .map(
-      (r) => `<tr class="usage-row-book" data-usage-book="${escapeHtml(r.book_id)}" tabindex="0" title="Показать расходы только по этой книге">
-        <td class="usage-cell-main">${escapeHtml(r.title || "Без названия")}<span class="usage-sub">${escapeHtml(fmtDate(r.last_ts))}</span></td>
+      (r) => `<tr class="usage-row-book" data-usage-book="${escapeHtml(r.book_id)}" tabindex="0" title="${escapeHtml(t("usage.rowBookTitle"))}">
+        <td class="usage-cell-main">${escapeHtml(r.title || t("lib.untitled"))}<span class="usage-sub">${escapeHtml(fmtDate(r.last_ts))}</span></td>
         <td class="usage-num">${r.edits ? escapeHtml(String(r.edits)) : "—"}</td>
         <td class="usage-num">${escapeHtml(fmtTokens((r.tokens_in || 0) + (r.tokens_out || 0)))}</td>
         <td class="usage-num usage-cost">${costCell(r)}</td>
@@ -253,11 +259,11 @@ function renderTable() {
     .join("");
   host.innerHTML = `<table class="usage-table">
     <thead><tr>
-      <th>Книга</th>
-      <th class="usage-num">Правки</th>
-      <th class="usage-num">Токены</th>
-      <th class="usage-num"><button class="usage-sort${view.sort === "cost" ? " is-active" : ""}" type="button" data-usage-sort="cost">Сумма</button>
-        <button class="usage-sort${view.sort === "date" ? " is-active" : ""}" type="button" data-usage-sort="date" title="Сначала недавние">Дата</button></th>
+      <th>${escapeHtml(t("usage.colBook"))}</th>
+      <th class="usage-num">${escapeHtml(t("usage.colEdits"))}</th>
+      <th class="usage-num">${escapeHtml(t("usage.colTokens"))}</th>
+      <th class="usage-num"><button class="usage-sort${view.sort === "cost" ? " is-active" : ""}" type="button" data-usage-sort="cost">${escapeHtml(t("usage.colSum"))}</button>
+        <button class="usage-sort${view.sort === "date" ? " is-active" : ""}" type="button" data-usage-sort="date" title="${escapeHtml(t("usage.colDateTitle"))}">${escapeHtml(t("usage.colDate"))}</button></th>
     </tr></thead>
     <tbody>${rows}</tbody></table>`;
 }
@@ -268,7 +274,7 @@ function renderChip() {
   chip.classList.toggle("hidden", !view.bookId);
   if (view.bookId) {
     const title = view.data && view.data.book_title ? view.data.book_title : view.bookTitle;
-    $("usage-book-chip-text").textContent = `Книга: ${title || "—"}`;
+    $("usage-book-chip-text").textContent = t("usage.chipPrefix", { title: title || "—" });
   }
 }
 
@@ -303,12 +309,20 @@ async function loadUsage() {
   if (!res || !res.ok) {
     view.data = null;
     $("usage-total-value").textContent = "—";
-    $("usage-total-sub").textContent = (res && res.message) || "Не удалось прочитать журнал расходов";
+    $("usage-total-sub").textContent = (res && res.message) || t("usage.loadError");
     $("usage-chart").innerHTML = "";
     $("usage-table").innerHTML = "";
     return;
   }
   view.data = res;
+  renderChip();
+  renderTotal();
+  renderChart();
+  renderTable();
+}
+
+export function rerenderUsageIfOpen() {
+  if (!isUsageModalOpen() || !view.data) return;
   renderChip();
   renderTotal();
   renderChart();

@@ -56,6 +56,20 @@ class InstallerShellContractTests(unittest.TestCase):
         # [Run] со стандартным postinstall остаётся: запуск после «Готово» делает Inno
         self.assertIn("nowait postinstall skipifsilent", self.setup)
 
+    def test_os_language_autodetect_and_custom_messages_parity(self):
+        import re
+        self.assertIn("ShowLanguageDialog=no", self.setup)
+        self.assertIn("LanguageDetectionMethod=uilanguage", self.setup)
+        lang_sec = self.setup.split("[Languages]", 1)[1].split("[", 1)[0]
+        en_pos = lang_sec.index('Name: "english"')
+        ru_pos = lang_sec.index('Name: "russian"')
+        self.assertLess(en_pos, ru_pos, "english must be first so non-Russian OSes fall back to English")
+        cm_sec = self.shell.split("[CustomMessages]", 1)[1].split("[", 1)[0]
+        ru_keys = set(re.findall(r"^russian\.([^=]+)=", cm_sec, re.M))
+        en_keys = set(re.findall(r"^english\.([^=]+)=", cm_sec, re.M))
+        self.assertTrue(ru_keys)
+        self.assertEqual(ru_keys, en_keys)
+
     def test_release_workflow_regenerates_whatsnew_before_iscc(self):
         wf = (ROOT_DIR / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("make_whatsnew.py --version", wf)

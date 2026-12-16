@@ -113,6 +113,8 @@ def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
         "--hidden-import",
         "app.core.config",
         "--hidden-import",
+        "app.core.i18n",
+        "--hidden-import",
         "app.core.schemas",
         "--hidden-import",
         "app.core.formats.base",

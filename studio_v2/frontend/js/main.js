@@ -2,21 +2,22 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
+import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
+import { applyDomTranslations, getLang, initLangFromStorage, setLang, t, tp } from "./i18n.js";
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
 import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
-import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
-import { initUpdateUi } from "./updater.js";
+import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
+import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
-import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
-import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, revertMetaFix } from "./metafix.js";
-import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, syncAuthorsButton } from "./authors.js";
-import { closeMetaReview, initMetaReviewUi, openMetaReview } from "./metareview.js";
-import { closeBookEdit, initBookEditUi, openBookEdit } from "./bookedit.js";
+import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
+import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix } from "./metafix.js";
+import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, rerenderAuthorsIfOpen, syncAuthorsButton } from "./authors.js";
+import { closeMetaReview, initMetaReviewUi, openMetaReview, rerenderMetaReviewIfOpen } from "./metareview.js";
+import { closeBookEdit, initBookEditUi, openBookEdit, rerenderBookEditIfOpen } from "./bookedit.js";
 
 function debounce(fn, wait) {
   let timer = null;
@@ -42,10 +43,10 @@ const scheduleLibSearchRender = debounce(renderLibraryShelf, 150);
 
 // Одна строка под переключателем сценария: меняется вместе с выбором.
 const PRESET_DESCRIPTIONS = {
-  fast: "Символы, тире, кавычки и спорные места с ИИ",
-  full: "Вся книга целиком, главы, OCR и двойная проверка",
-  typo: "Только типографика: офлайн, без ключа и нейросети",
-  custom: "Свой набор задач — настроен в «Параметрах»",
+  get fast() { return t("sidebar.presetFastDesc"); },
+  get full() { return t("sidebar.presetFullDesc"); },
+  get typo() { return t("sidebar.presetTypoDesc"); },
+  get custom() { return t("sidebar.presetCustomDesc"); },
 };
 
 export function applyPreset(presetId, syncCheckboxes = true) {
@@ -106,10 +107,10 @@ export function updateRunButtonLabel() {
     const pct = Math.max(0, Math.min(99, Number(activeQ.checkpoint_pct || 0)));
     const failedItem = activeQ.status === "error";
     $("btn-run-label").textContent = failedItem
-      ? (pct > 0 ? `Повторить с ${pct}%` : "Повторить обработку")
-      : (pct > 0 ? `Продолжить с ${pct}%` : "Продолжить обработку");
+      ? (pct > 0 ? t("sidebar.runRestart") + ` (${pct}%)` : t("sidebar.runRestart"))
+      : (pct > 0 ? `${t("rev.resumeBtn")} (${pct}%)` : t("sidebar.runResume"));
   } else {
-    $("btn-run-label").textContent = "Запустить обработку";
+    $("btn-run-label").textContent = t("sidebar.runStart");
   }
 }
 
@@ -136,11 +137,11 @@ export function setSaveMode(mode, persist = false) {
   if (hintEl) {
     const fmt = defaultFormat();
     const hints = {
-      library: "Готовая книга сохранится в папку библиотеки (Автор / Название), оригинал скопируется в backup.",
-      sidecar: `Новый файл сохранится рядом с исходной книгой с суффиксом ${sidecarSuffix(fmt)}.`,
+      library: t("set.saveHintLib"),
+      sidecar: t("set.saveHintSidecar", { suffix: sidecarSuffix(fmt) }),
       overwrite: fmt === "fb2"
-        ? "Исходный файл будет обновлён на месте, а старая версия сохранится в копию .bak."
-        : `Исходный файл будет обновлён, только если он тоже ${formatLabel(fmt)}; иначе книга сохранится рядом с ним.`,
+        ? t("set.saveHintOverwrite")
+        : t("set.saveHintOverwrite"),
     };
     hintEl.textContent = hints[clean] || "";
   }
@@ -178,7 +179,7 @@ async function pickQueueFormat(anchorEl) {
     if (res && res.ok === false && res.message) showToast(res.message, "warn");
     if (res && Array.isArray(res.queue)) state.queue = res.queue;
     renderQueue();
-  }, `Формат для выбранных (${ids.length})`);
+  }, t("sidebar.formatForBooks", { count: ids.length }));
 }
 
 export function updateLibraryDirLabels() {
@@ -214,7 +215,7 @@ export async function pickLibraryDir() {
     else if (res.library_dir && state.settings) state.settings.library_dir = res.library_dir;
     updateLibraryDirLabels();
     await refreshLibraryQuiet();
-    showToast("Папка библиотеки обновлена", "ok");
+    showToast(t("lib.dirUpdated"), "ok");
   }
 }
 
@@ -229,11 +230,11 @@ function libCoverTone(e) {
 // Типографская обложка: инициалы берутся из названия книги (а не из имени файла) и автора
 function libCoverHtml(e, authorDisplay) {
   const tone = libCoverTone(e);
-  const hasAuthor = authorDisplay && authorDisplay !== "Без автора";
+  const hasAuthor = authorDisplay && !isPlaceholderAuthor(authorDisplay);
   const initials = computeBookInitials(e.title, hasAuthor ? authorDisplay : "", "");
   const inner = e.cover_url
     ? `<img src="${escapeHtml(e.cover_url)}" alt="" loading="lazy">`
-    : `<span class="lib-cover-mono">${escapeHtml(initials)}</span><span class="lib-cover-title">${escapeHtml(e.title || "Без названия")}</span>`;
+    : `<span class="lib-cover-mono">${escapeHtml(initials)}</span><span class="lib-cover-title">${escapeHtml(e.title || t("lib.untitled"))}</span>`;
   return `<div class="lib-cover" data-tone="${tone}" aria-hidden="true">${inner}</div>`;
 }
 
@@ -258,11 +259,11 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const showAuthor = opts.showAuthor !== false;
   const authorDisplay = normalizeAuthorDisplay(e.author_display || e.author);
   const acceptedN = Number(e.accepted_count || 0);
-  const editsText = acceptedN > 0 ? `${acceptedN} ${pluralRu(acceptedN, "правка", "правки", "правок")}` : "";
+  const editsText = acceptedN > 0 ? tp("plural.edits", acceptedN) : "";
   // Формат и размер — мелким шрифтом; цена и прочее — в меню «три точки»
   const fileMeta = [entryFormatLabel(e), formatFileSize(e.size_bytes)].filter(Boolean).join(" · ");
   const dateText = formatLibDate(e.updated_at);
-  const metaTitle = [dateText, e.backup_exists ? "Исходный файл сохранён в резервной копии" : ""]
+  const metaTitle = [dateText, e.backup_exists ? t("lib.backupTooltip") : ""]
     .filter(Boolean)
     .join(" · ");
   const pct = Math.max(0, Math.min(100, Math.round(Number(e.checkpoint_pct || 0))));
@@ -277,66 +278,66 @@ export function renderLibraryCardHtml(e, opts = {}) {
   // Бейджи только для того, что требует внимания; нормальные состояния
   // («Готово», «Сохранено», «Копия», «Бесплатно», цена) не показываются.
   const badges = [];
-  const reviewLabel = () => statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: `Проверить: ${pendingN}` });
+  const reviewLabel = () => statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: t("lib.statusReview", { count: pendingN }) });
   if (isProcessing) {
-    badges.push(statusLabelHtml({ cls: "is-running", lead: progressRing(procPct, { size: "sm" }), text: "В работе", pct: procPct }));
+    badges.push(statusLabelHtml({ cls: "is-running", lead: progressRing(procPct, { size: "sm" }), text: t("lib.statusRunning"), pct: procPct }));
   } else if (e.status === "done") {
     const doneAt = state.libJustDone.get(e.id) || 0;
     const elapsed = Date.now() - doneAt;
     if (doneAt && elapsed >= 0 && elapsed < LIB_JUST_DONE_MS) {
       // Короткое «Готово» сразу после завершения обработки; затем метка плавно исчезает
-      badges.push(statusLabelHtml({ tone: "ok", cls: "is-just-done", lead: icon("check", "sm"), text: "Готово", style: `--el:-${Math.round(elapsed)}ms` }));
+      badges.push(statusLabelHtml({ tone: "ok", cls: "is-just-done", lead: icon("check", "sm"), text: t("lib.statusDone"), style: `--el:-${Math.round(elapsed)}ms` }));
     }
     if (pendingN > 0) badges.push(reviewLabel());
   } else if (e.status === "error") {
-    badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: "Ошибка" }));
+    badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("lib.statusError") }));
     if (pendingN > 0) badges.push(reviewLabel());
   } else {
-    badges.push(statusLabelHtml({ tone: "warn", cls: "is-paused", lead: progressRing(pct, { size: "sm", paused: true }), text: "На паузе", pct }));
+    badges.push(statusLabelHtml({ tone: "warn", cls: "is-paused", lead: progressRing(pct, { size: "sm", paused: true }), text: t("lib.statusPaused"), pct }));
     if (pendingN > 0) badges.push(reviewLabel());
   }
   if (!savedCurrent && fileSaved && unsaved) {
-    badges.push(statusLabelHtml({ tone: "warn", cls: "is-unsaved", lead: icon("unsaved", "sm"), text: "Не сохранено", title: "Есть решения, которых ещё нет в файле на диске" }));
+    badges.push(statusLabelHtml({ tone: "warn", cls: "is-unsaved", lead: icon("unsaved", "sm"), text: t("lib.statusUnsaved"), title: t("lib.statusUnsavedTitle") }));
   }
   if (e.missing_files) {
-    badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: "Файл не найден", title: "Книга не найдена по прежнему пути" }));
+    badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("lib.statusMissing"), title: t("lib.statusMissingTitle") }));
   }
   // «Исправлено» — не метка состояния, а карандаш после названия (подсказка «Было: …»)
   let fixedMark = "";
   if (entryHasMetaFix(e)) {
     const o = (e.metadata_fix && e.metadata_fix.original) || {};
-    const was = [o.title, o.author].filter(Boolean).join(" · ") || "без названия";
-    fixedMark = fixedMarkHtml("Исправлено. Было: " + was);
+    const was = [o.title, o.author].filter(Boolean).join(" · ") || t("lib.untitled").toLowerCase();
+    fixedMark = fixedMarkHtml(t("lib.fixedMark", { was }));
   }
 
   // Главное действие — контурная кнопка. Вторичные («Правки» для книги на паузе и др.) — в меню «три точки».
   let mainAction = "open";
-  let mainLabel = pendingN > 0 ? `Проверить (${pendingN})` : "Открыть правки";
+  let mainLabel = pendingN > 0 ? t("lib.reviewBook", { count: pendingN }) : t("lib.openBook");
   if (isProcessing) {
     mainAction = "return";
-    mainLabel = "К ходу работы";
+    mainLabel = t("lib.btnToProgress");
   } else if (isPaused) {
     mainAction = "resume";
-    mainLabel = "Продолжить";
+    mainLabel = t("lib.resumeBook");
   }
   const mainBtnHtml = `<button class="btn btn-secondary btn-xs btn-lib-main" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}">${escapeHtml(mainLabel)}</button>`;
-  const moreBtnHtml = `<button class="btn btn-ghost btn-xs lib-card-more" type="button" data-lib-action="menu" aria-haspopup="menu" aria-expanded="false" aria-label="Действия с книгой" title="Действия с книгой">${icon("more", "md")}</button>`;
+  const moreBtnHtml = `<button class="btn btn-ghost btn-xs lib-card-more" type="button" data-lib-action="menu" aria-haspopup="menu" aria-expanded="false" aria-label="${escapeHtml(t("lib.moreMenu"))}" title="${escapeHtml(t("lib.moreMenu"))}">${icon("more", "md")}</button>`;
   const progressHtml = isProcessing
     ? `<span class="lib-progress" style="--p:${(procPct / 100).toFixed(2)}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${procPct}"></span>`
     : "";
   const cover = libCoverHtml(e, authorDisplay);
-  const titleText = e.title || "Без названия";
+  const titleText = e.title || t("lib.untitled");
   const seriesLabel = e.series ? (e.series_no ? `${e.series} · №${e.series_no}` : String(e.series)) : "";
   const subParts = [];
-  if (showAuthor && authorDisplay !== "Без автора") subParts.push(authorDisplay);
+  if (showAuthor && !isPlaceholderAuthor(authorDisplay)) subParts.push(authorDisplay);
   if (seriesLabel) subParts.push(seriesLabel);
   const subText = subParts.join(" · ");
   const showSub = Boolean(subText);
 
   if (view === "grid") {
     const tileLabel = pendingN > 0
-      ? `Проверить (${pendingN})`
-      : (isProcessing ? "Ход работы" : (isPaused ? "Продолжить" : "Правки"));
+      ? t("lib.reviewBook", { count: pendingN })
+      : (isProcessing ? t("lib.btnProgressShort") : (isPaused ? t("lib.resumeBook") : t("lib.btnEditsShort")));
     const tileBtnHtml = `<button class="btn btn-secondary btn-xs btn-lib-main lib-tile-open" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}" title="${escapeHtml(mainLabel)}">${escapeHtml(tileLabel)}</button>`;
     return `
     <article class="lib-card lib-tile${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
@@ -422,16 +423,16 @@ async function convertLibraryEntry(entryId, anchorEl) {
   const items = availableFormats().map((f) => ({ id: f.id, label: f.label, hint: f.hint, current: f.id === cur }));
   openFormatMenu(anchorEl, items, async (fmt) => {
     if (fmt === cur) return;
-    showToast(`Конвертирую в ${formatLabel(fmt)}…`, "info");
+    showToast(t("lib.converting", { fmt: formatLabel(fmt) }), "info");
     const res = await api().convert_library_entry(entryId, fmt);
     if (res && res.ok === false) {
-      showToast(res.message || "Не удалось конвертировать книгу", "warn");
+      showToast(res.message || t("lib.convertFailed"), "warn");
       return;
     }
     if (res && Array.isArray(res.library)) state.library = res.library;
     renderLibraryShelf();
-    showToast(`Готово: книга в формате ${formatLabel(fmt)}`, "ok");
-  }, "Формат готовой книги");
+    showToast(t("lib.convertedToast", { fmt: formatLabel(fmt) }), "ok");
+  }, t("lib.formatOutputTitle"));
 }
 
 export function openLibraryMenu(entryId, anchorEl, point = null) {
@@ -447,26 +448,26 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
   if (cost) {
     // Сумма из журнала расходов — за всю жизнь книги (все запуски, проверки названия и автора),
     // поэтому она больше, чем «Статистика обработки», где показан только последний запуск.
-    items.push(`<div class="lib-menu-info" role="presentation" title="Все запуски и проверки этой книги. В «Статистике обработки» — только последний запуск.">Всего на книгу · ${escapeHtml(cost)}</div>`);
+    items.push(`<div class="lib-menu-info" role="presentation" title="${escapeHtml(t("lib.menuUsageTitle"))}">${escapeHtml(t("lib.menuUsageTotal", { cost }))}</div>`);
   }
   if (entry.backup_exists) {
-    items.push('<div class="lib-menu-info" role="presentation">Есть копия исходного файла</div>');
+    items.push(`<div class="lib-menu-info" role="presentation">${escapeHtml(t("lib.menuBackupPresent"))}</div>`);
   }
   items.push(
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="open">Открыть правки</button>',
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder">Папка книги</button>',
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file">Показать файл</button>',
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">Статистика обработки</button>',
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">Расходы на книгу</button>',
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="open">${escapeHtml(t("lib.openBook"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder">${escapeHtml(t("rev.openFolder"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file">${escapeHtml(t("lib.menuOpenFile"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">${escapeHtml(t("lib.menuStats"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">${escapeHtml(t("lib.menuUsage"))}</button>`,
     ...(canConvertEntry(entry)
-      ? [`<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="convert"${isProcessing ? ' disabled title="Нельзя конвертировать, пока книга обрабатывается"' : ""}>Конвертировать в…</button>`]
+      ? [`<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="convert"${isProcessing ? ` disabled title="${escapeHtml(t("lib.menuConvertDisabled"))}"` : ""}>${escapeHtml(t("lib.menuConvert"))}</button>`]
       : []),
-    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="edit-meta"${isProcessing ? ' disabled title="Нельзя изменить данные, пока книга обрабатывается"' : ""}>Изменить данные книги</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="edit-meta"${isProcessing ? ` disabled title="${escapeHtml(t("lib.menuEditMetaDisabled"))}"` : ""}>${escapeHtml(t("lib.menuEditMeta"))}</button>`,
     ...(entryHasMetaFix(entry) && !isProcessing
-      ? ['<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="revert-meta">Вернуть исходные название и автора</button>']
+      ? [`<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="revert-meta">${escapeHtml(t("lib.menuRevertMeta"))}</button>`]
       : []),
     '<div class="lib-menu-sep" role="separator"></div>',
-    `<button class="lib-menu-item is-danger" type="button" role="menuitem" data-menu-action="remove"${isProcessing ? ' disabled title="Нельзя удалить книгу, пока она обрабатывается"' : ""}>Удалить из библиотеки…</button>`
+    `<button class="lib-menu-item is-danger" type="button" role="menuitem" data-menu-action="remove"${isProcessing ? ` disabled title="${escapeHtml(t("lib.menuRemoveDisabled"))}"` : ""}>${escapeHtml(t("lib.menuRemove"))}</button>`
   );
 
   mountLibraryMenu(items, entryId, anchorEl, point);
@@ -478,8 +479,8 @@ export function openLibraryAddMenu(anchorEl) {
   closeLibraryMenu();
   if (reopenSame) return;
   mountLibraryMenu([
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-files">Выбрать файлы…</button>',
-    '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-folder">Выбрать папку…</button>',
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-files">${escapeHtml(t("sidebar.files"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-folder">${escapeHtml(t("sidebar.folder"))}</button>`,
   ], LIB_ADD_MENU_KEY, anchorEl, null);
 }
 
@@ -591,23 +592,23 @@ function updateLibDeleteOkLabel() {
   const btn = $("btn-lib-delete-ok");
   if (!modal || !btn) return;
   const checked = modal.querySelector('input[name="lib-delete-mode"]:checked');
-  btn.textContent = checked && checked.value === "files" ? "Удалить с диска" : "Убрать из списка";
+  btn.textContent = checked && checked.value === "files" ? t("libDel.okFiles") : t("libDel.okList");
 }
 
 function openLibDeleteModal(entryId) {
   const entry = (state.library || []).find((x) => x.id === entryId);
   if (!entry) return;
   if (entry.is_processing) {
-    showToast("Нельзя удалить книгу, пока она обрабатывается", "warn");
+    showToast(t("lib.delProcessingToast"), "warn");
     return;
   }
   const modal = $("modal-lib-delete");
   if (!modal) return;
   pendingLibDeleteId = entryId;
-  const title = String(entry.title || entry.filename || "Книга").trim();
+  const title = String(entry.title || entry.filename || t("bstat.bookFallback")).trim();
   const author = String(entry.author_group || entry.author_display || "").trim();
   if ($("lib-delete-book-info")) {
-    $("lib-delete-book-info").textContent = author && author !== "Без автора" ? `${title} — ${author}` : title;
+    $("lib-delete-book-info").textContent = author && !isPlaceholderAuthor(author) ? `${title} — ${author}` : title;
   }
   const listRadio = modal.querySelector('input[name="lib-delete-mode"][value="list"]');
   if (listRadio) listRadio.checked = true;
@@ -617,7 +618,7 @@ function openLibDeleteModal(entryId) {
   if (note) {
     const folder = String(entry.book_dir || (state.settings && state.settings.library_dir) || "").trim();
     if (folder) {
-      note.innerHTML = `Папка книги в библиотеке: <code>${escapeHtml(folder)}</code>`;
+      note.innerHTML = `${escapeHtml(t("lib.delFolderNote", { folder: "" }))}<code>${escapeHtml(folder)}</code>`;
       note.classList.remove("hidden");
     } else {
       note.innerHTML = "";
@@ -638,12 +639,12 @@ async function executeLibDelete(entryId, deleteFiles) {
     updateWorkspaceVisibility();
     if (deleteFiles) {
       if (res.errors && res.errors.length) {
-        showToast("Книга удалена из списка, но часть файлов не удалось удалить", "warn");
+        showToast(t("lib.delPartialWarn"), "warn");
       } else {
-        showToast("Книга и её файлы в библиотеке удалены", "info");
+        showToast(t("lib.delFilesDone"), "info");
       }
     } else {
-      showToast("Книга убрана из списка библиотеки (файлы на диске сохранены)", "info");
+      showToast(t("lib.delListDone"), "info");
     }
   } else if (res && res.message) {
     showToast(res.message, "warn");
@@ -664,7 +665,7 @@ function showLibClearStep(step) {
 
 function openLibClearModal() {
   if (state.running) {
-    showToast("Нельзя очистить библиотеку, пока идёт обработка книги", "warn");
+    showToast(t("lib.clrProcessingToast"), "warn");
     return;
   }
   const count = Array.isArray(state.library) ? state.library.length : 0;
@@ -672,13 +673,13 @@ function openLibClearModal() {
   const modal = $("modal-lib-clear");
   if (!modal) return;
   if ($("lib-clear-sub")) {
-    $("lib-clear-sub").textContent = `Книг в библиотеке: ${count}`;
+    $("lib-clear-sub").textContent = t("lib.clrSubCount", { count });
   }
   const libDir = String((state.settings && state.settings.library_dir) || "").trim();
   const note = $("lib-clear-path-note");
   if (note) {
     if (libDir) {
-      note.innerHTML = `Папка библиотеки: <code>${escapeHtml(libDir)}</code>`;
+      note.innerHTML = `${escapeHtml(t("lib.clrFolderNote", { dir: "" }))}<code>${escapeHtml(libDir)}</code>`;
       note.classList.remove("hidden");
     } else {
       note.innerHTML = "";
@@ -702,12 +703,12 @@ async function executeLibClear(deleteFiles) {
     updateWorkspaceVisibility();
     if (deleteFiles) {
       if (res.errors && res.errors.length) {
-        showToast("Список очищен, но часть файлов не удалось удалить", "warn");
+        showToast(t("lib.clrPartialWarn"), "warn");
       } else {
-        showToast("Библиотека и файлы книг в папке библиотеки удалены", "info");
+        showToast(t("lib.clrFilesDone"), "info");
       }
     } else {
-      showToast("Список библиотеки очищен (файлы на диске сохранены)", "info");
+      showToast(t("lib.clrListDone"), "info");
     }
   } else if (res && res.message) {
     showToast(res.message, "warn");
@@ -788,11 +789,11 @@ export function renderLibraryShelf() {
   if (tidyBanner) tidyBanner.classList.toggle("hidden", !showTidy);
   if (showTidy && tidyMsg) {
     if (suspectN > 0 && dupN > 0) {
-      tidyMsg.textContent = `Найдены похожие авторы (${dupN}) и названия для уточнения (${suspectN})`;
+      tidyMsg.textContent = t("lib.tidyBoth", { dupN, suspectN });
     } else if (suspectN > 0) {
-      tidyMsg.textContent = `Найдены книги с названиями из имён файлов или без автора (${suspectN})`;
+      tidyMsg.textContent = t("lib.tidyMetaOnly", { suspectN });
     } else {
-      tidyMsg.textContent = `Найдены похожие имена авторов (${dupN})`;
+      tidyMsg.textContent = t("lib.tidyAuthorsOnly", { dupN });
     }
   }
   const hero = $("workspace-empty-hero");
@@ -827,7 +828,7 @@ export function renderLibraryShelf() {
     if (pending > 0) cntReview += 1;
   }
   const filterCounts = { all: items.length, done: cntDone, stopped: cntStopped, review: cntReview };
-  const filterNames = { all: "Все", done: "Готовые", stopped: "На паузе", review: "Проверить" };
+  const filterNames = { all: t("lib.filterAll"), done: t("lib.filterDone"), stopped: t("lib.filterStopped"), review: t("lib.filterReview") };
   // Вкладка с нулевым счётчиком скрыта (кроме «Все» и выбранной в данный момент)
   if (state.libFilter !== "all" && !filterCounts[state.libFilter]) state.libFilter = "all";
   if ($("lib-filters")) {
@@ -876,7 +877,7 @@ export function renderLibraryShelf() {
   grid.dataset.libViewKey = viewKey;
 
   if (!filtered.length) {
-    grid.innerHTML = '<div class="lib-empty-filtered">Книги не найдены. Измените фильтр или поисковый запрос.</div>';
+    grid.innerHTML = `<div class="lib-empty-filtered">${escapeHtml(t("lib.emptyFilter"))}</div>`;
     syncLibCollapseAll();
     return;
   }
@@ -899,13 +900,13 @@ export function renderLibraryShelf() {
   for (const item of items) {
     const a = normalizeAuthorDisplay(item.author_group || item.author_display || item.author);
     const s = String(item.series || "").trim().toLowerCase();
-    if (s && a !== "Без автора" && !authorBySeries.has(s)) authorBySeries.set(s, a);
+    if (s && !isPlaceholderAuthor(a) && !authorBySeries.has(s)) authorBySeries.set(s, a);
   }
   const groups = new Map();
   for (const item of filtered) {
     // author_group — имя автора на полке с учётом слияний («Грошев Н.Г.» → «Николай Грошев»)
     let author = normalizeAuthorDisplay(item.author_group || item.author_display || item.author);
-    if (author === "Без автора") {
+    if (isPlaceholderAuthor(author)) {
       const s = String(item.series || "").trim().toLowerCase();
       if (s && authorBySeries.has(s)) author = authorBySeries.get(s);
     }
@@ -923,8 +924,8 @@ export function renderLibraryShelf() {
     });
   }
   const authors = Array.from(groups.keys()).sort((a, b) => {
-    if (a === "Без автора") return 1;
-    if (b === "Без автора") return -1;
+    if (isPlaceholderAuthor(a)) return 1;
+    if (isPlaceholderAuthor(b)) return -1;
     return a.localeCompare(b, "ru");
   });
 
@@ -964,7 +965,7 @@ function syncLibCollapseAll() {
   const allCollapsed = groups.every((g) => g.classList.contains("is-collapsed"));
   const mode = allCollapsed ? "expand" : "collapse";
   btn.dataset.mode = mode;
-  const label = allCollapsed ? "Развернуть все группы" : "Свернуть все группы";
+  const label = allCollapsed ? t("lib.toggleAllExpand") : t("lib.toggleAllCollapse");
   btn.title = label;
   btn.setAttribute("aria-label", label);
 }
@@ -974,7 +975,7 @@ function toggleAllLibraryGroups() {
   if (!groups.length) return;
   const collapse = !groups.every((g) => g.classList.contains("is-collapsed"));
   for (const g of groups) {
-    const author = g.dataset.libAuthor || "Без автора";
+    const author = g.dataset.libAuthor || t("lib.unknownAuthor");
     if (collapse) state.collapsedLibAuthors.add(author);
     else state.collapsedLibAuthors.delete(author);
     g.classList.toggle("is-collapsed", collapse);
@@ -989,7 +990,7 @@ export async function openLibraryBook(entryId, options = {}) {
   const reviewOnly = Boolean(state.running && options.reviewOnly !== false);
   const res = await api().open_from_library(entryId, { review_only: reviewOnly });
   if (!res || !res.ok) {
-    showToast((res && res.message) || "Не удалось открыть книгу из библиотеки", "warn");
+    showToast((res && res.message) || t("lib.openFail"), "warn");
     await refreshLibraryQuiet();
     return;
   }
@@ -1035,8 +1036,8 @@ export async function openLibraryBook(entryId, options = {}) {
   syncActiveBookHeader();
   showToast(
     reviewOnly
-      ? "Открыта другая книга — обработка продолжается в фоне"
-      : (res.open_mode === "resume" ? "Книга открыта — можно продолжить" : "Открыто из библиотеки"),
+      ? t("lib.openedWhileRunning")
+      : (res.open_mode === "resume" ? t("lib.openedResume") : t("lib.openedOk")),
     "ok"
   );
   return res;
@@ -1054,13 +1055,13 @@ export function renderRunningReturnPill() {
   const pct = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
   let ring = btn.querySelector(".ring");
   if (!ring) {
-    btn.innerHTML = `${progressRing(pct)}<span class="btn-running-label">В работе</span><span class="btn-running-pct"></span>`;
+    btn.innerHTML = `${progressRing(pct)}<span class="btn-running-label">${escapeHtml(t("lib.statusRunning"))}</span><span class="btn-running-pct"></span>`;
     ring = btn.querySelector(".ring");
   }
   setRingProgress(ring, pct);
   const pctEl = btn.querySelector(".btn-running-pct");
   if (pctEl) pctEl.textContent = `${pct}%`;
-  btn.title = "Вернуться к текущей обработке и правкам по ходу";
+  btn.title = t("nav.returnProcTitle");
 }
 
 export async function returnToProcessing() {
@@ -1155,24 +1156,24 @@ export function syncActiveBookHeader() {
     }
     if (activeQRunning && activeQRunning.status === "pending") {
       $("tel-dot").className = "tel-dot";
-      $("tel-title").textContent = `${activeQRunning.book_title || activeQRunning.name} · В очереди`;
+      $("tel-title").textContent = t("proc.telQueued", { title: activeQRunning.book_title || activeQRunning.name });
       $("tel-pct").textContent = "0%";
       const sb = $("btn-save-book");
       if (sb) sb.disabled = true;
       return;
     }
     if (activeQRunning) {
-      const bookTitle = activeQRunning.book_title || activeQRunning.name || "Книга";
+      const bookTitle = activeQRunning.book_title || activeQRunning.name || t("bstat.bookFallback");
       if (activeQRunning.status === "done") {
         $("tel-dot").className = "tel-dot is-done";
-        $("tel-title").textContent = `${bookTitle} · Готово`;
+        $("tel-title").textContent = t("proc.telDone", { title: bookTitle });
         $("tel-pct").textContent = "100%";
       } else if (activeQRunning.status === "error") {
         $("tel-dot").className = "tel-dot is-error";
-        $("tel-title").textContent = `${bookTitle} · Ошибка`;
+        $("tel-title").textContent = t("proc.telErr", { title: bookTitle });
       } else {
         $("tel-dot").className = "tel-dot is-stopped";
-        $("tel-title").textContent = `${bookTitle} · На паузе`;
+        $("tel-title").textContent = t("proc.telPaused", { title: bookTitle });
       }
     }
   }
@@ -1211,11 +1212,11 @@ export function syncActiveBookHeader() {
   saveBtn.classList.toggle("btn-secondary", !unsaved && Boolean(pv));
   saveBtn.classList.toggle("is-dirty", unsaved);
   saveBtn.innerHTML = unsaved
-    ? "● Сохранить"
-    : (pv && canSave ? `Сохранено ${icon("check", "xs")}` : "Сохранить");
+    ? t("rev.saveDot")
+    : (pv && canSave ? `${t("rev.savedCheck")}${icon("check", "xs")}` : t("rev.save"));
   saveBtn.title = !canSave
-    ? "Сначала запустите обработку книги"
-    : (unsaved ? "Есть правки, которых ещё нет в файле" : "Все правки записаны в файл");
+    ? t("rev.saveNeedRunTitle")
+    : (unsaved ? t("rev.saveUnsavedTitle") : t("rev.saveAllWrittenTitle"));
   const saveNowBtn = $("btn-save-now");
   if (saveNowBtn) {
     const showSaveNow = Boolean(activeQ && pv && pendingCount > 0 && decidedCount > 0 && !isActiveBookProcessing());
@@ -1223,7 +1224,7 @@ export function syncActiveBookHeader() {
     saveNowBtn.disabled = !canSave || !activeQ || isActiveBookProcessing();
     saveNowBtn.setAttribute("aria-disabled", String(saveNowBtn.disabled));
     saveNowBtn.title = showSaveNow
-      ? "Записать уже принятые правки в итоговый файл, не дожидаясь разбора оставшихся спорных мест"
+      ? t("rev.saveNowTip")
       : "";
   }
   $("btn-tel-save").classList.add("hidden");
@@ -1234,8 +1235,8 @@ export function syncActiveBookHeader() {
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = "tel-dot is-stopped";
     $("tel-title").textContent = activeQ.status === "stopped"
-      ? (pct > 0 ? `Приостановлено на ${pct}%` : "Обработка приостановлена")
-      : (pct > 0 ? `Можно продолжить с ${pct}%` : "Можно продолжить обработку");
+      ? (pct > 0 ? t("proc.pausedAtPct", { pct }) : t("proc.pausedGeneric"))
+      : (pct > 0 ? t("proc.canResumePct", { pct }) : t("proc.canResumeGeneric"));
     $("btn-tel-stages").classList.remove("hidden");
     $("tel-pct").textContent = `${pct}%`;
     $("tel-progress-wrap").classList.toggle("hidden", pct <= 0);
@@ -1253,7 +1254,7 @@ export function syncActiveBookHeader() {
     const usedAi = Boolean(activeQ.stats && activeQ.stats.used_ai);
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = "tel-dot is-done";
-    $("tel-title").textContent = usedAi ? "Готово (обработано с ИИ)" : TERMS.scenarioTypoOnlyDone;
+    $("tel-title").textContent = usedAi ? t("res.doneWithAiLabel") : TERMS.scenarioTypoOnlyDone;
     $("btn-tel-stages").classList.remove("hidden");
     $("tel-pct").textContent = "100%";
     $("tel-progress-wrap").classList.add("hidden");
@@ -1264,7 +1265,7 @@ export function syncActiveBookHeader() {
   if (activeQ && activeQ.status === "error") {
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = "tel-dot is-stopped";
-    $("tel-title").textContent = activeQ.status_label || "Ошибка обработки";
+    $("tel-title").textContent = activeQ.status_label || t("proc.telErrDefault");
     $("btn-tel-stages").classList.add("hidden");
     $("tel-progress-wrap").classList.add("hidden");
     return;
@@ -1272,7 +1273,7 @@ export function syncActiveBookHeader() {
 
   $("telemetry-strip").classList.add("hidden");
   $("tel-dot").className = "tel-dot";
-  $("tel-title").textContent = "Книга готова к просмотру";
+  $("tel-title").textContent = t("proc.telReadyToView");
   $("tel-pct").textContent = "0%";
   $("tel-progress-bar").style.width = "0%";
   $("tel-progress-wrap").classList.add("hidden");
@@ -1288,7 +1289,7 @@ export function showToast(text, kind = "info", action = null) {
   const stack = $("toast-stack");
   const k = TOAST_KINDS.has(kind) ? kind : "info";
   // Пока виден баннер «Нет связи», тот же смысл тостом не дублируем.
-  if (isConnectionLost() && /^Нет связи с приложением/.test(String(text || ""))) return;
+  if (isConnectionLost() && (/^Нет связи с приложением/.test(String(text || "")) || /^Lost connection to the app/.test(String(text || "")))) return;
   const el = document.createElement("div");
   el.className = `toast is-${k}`;
   el.setAttribute("role", k === "error" ? "alert" : "status");
@@ -1317,7 +1318,7 @@ export function showToast(text, kind = "info", action = null) {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "toast-close";
-    close.setAttribute("aria-label", "Закрыть");
+    close.setAttribute("aria-label", t("upd.closeAria"));
     close.innerHTML = icon("close", "sm");
     close.addEventListener("click", dismiss);
     el.appendChild(close);
@@ -1429,7 +1430,7 @@ function importNotAdded(summary) {
 
 function importSummaryLine(summary) {
   const base = TERMS.importSummary(summary.added, importNotAdded(summary));
-  return summary.errors ? `${base} · ошибок: ${formatNumberRu(summary.errors)}` : base;
+  return summary.errors ? t("imp.errorsCount", { base, count: formatNumberRu(summary.errors) }) : base;
 }
 
 // Тост результата импорта: при M > 0 добавляется действие «Подробнее» (открывает отчёт).
@@ -1437,7 +1438,7 @@ function showImportResultToast(res, added, summary, kind = "ok") {
   const notAdded = importNotAdded(summary);
   const text = TERMS.importSummary(added, notAdded);
   if (notAdded > 0 && summary.issues.length) {
-    showToast(text, kind, { label: "Подробнее", onClick: () => renderImportReport(res) });
+    showToast(text, kind, { label: t("proc.importDetails"), onClick: () => renderImportReport(res) });
   } else {
     showToast(text, kind);
   }
@@ -1449,10 +1450,10 @@ function showImportResultToast(res, added, summary, kind = "ok") {
 // Тексты — человеческие: item.message / item.hint из каталога сервера; коды причин (reason)
 // в интерфейсе не выводятся. Технические данные (item.details.detail) — только в «Подробности».
 const IMPORT_GROUPS = [
-  ["rejected", "Не добавлено"],
-  ["skipped", "Уже есть"],
-  ["error", "Ошибка"],
-  ["warning", "Замечание"],
+  ["rejected", t("imp.kindRejected")],
+  ["skipped", t("imp.kindSkipped")],
+  ["error", t("imp.kindError")],
+  ["warning", t("imp.kindWarning")],
 ];
 
 function importGroupKey(item) {
@@ -1461,10 +1462,10 @@ function importGroupKey(item) {
 }
 
 function importItemFallback(kind) {
-  if (kind === "skipped") return "Книга уже есть.";
-  if (kind === "rejected") return "Файл не добавлен.";
-  if (kind === "warning") return "Есть замечание по файлу.";
-  return "Не удалось обработать файл.";
+  if (kind === "skipped") return t("imp.reasonSkipped");
+  if (kind === "rejected") return t("imp.reasonRejected");
+  if (kind === "warning") return t("imp.reasonWarning");
+  return t("imp.reasonError");
 }
 
 // Открывает библиотеку и подсвечивает карточку книги, которая уже там есть.
@@ -1501,7 +1502,7 @@ function buildImportReportItem(item, box) {
 
   const name = document.createElement("span");
   name.className = "import-report__name";
-  name.textContent = item.name || item.path || "Без названия";
+  name.textContent = item.name || item.path || t("lib.untitled");
   li.appendChild(name);
 
   const message = document.createElement("p");
@@ -1522,7 +1523,7 @@ function buildImportReportItem(item, box) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn btn-secondary btn-xs import-report__action";
-    btn.textContent = "Открыть в библиотеке";
+    btn.textContent = t("imp.openInLib");
     btn.addEventListener("click", () => openLibraryForImportItem(item, box));
     actions.appendChild(btn);
     li.appendChild(actions);
@@ -1534,7 +1535,7 @@ function buildImportReportItem(item, box) {
     details.className = "import-report__tech";
     const toggle = document.createElement("summary");
     toggle.className = "import-report__tech-toggle";
-    toggle.textContent = "Подробности";
+    toggle.textContent = t("proc.importDetails");
     const text = document.createElement("div");
     text.className = "import-report__tech-text";
     text.textContent = technical;
@@ -1560,12 +1561,12 @@ export function renderImportReport(result) {
   head.className = "import-report__head";
   const title = document.createElement("div");
   title.className = "import-report__title";
-  title.textContent = "Отчёт об импорте";
+  title.textContent = t("imp.title");
   const close = document.createElement("button");
   close.type = "button";
   close.className = "import-report__close";
   close.innerHTML = icon("close", "sm");
-  close.setAttribute("aria-label", "Закрыть отчёт");
+  close.setAttribute("aria-label", t("imp.closeAria"));
   close.addEventListener("click", () => box.remove());
   head.append(title, close);
 
@@ -1632,18 +1633,18 @@ export async function triggerPickFiles() {
   try {
     res = await api().pick_files();
   } catch (_e) {
-    showToast("Не удалось добавить книги", "warn");
+    showToast(t("proc.importAddFail"), "warn");
     return;
   }
   if (!res) {
-    showToast("Не удалось добавить книги", "warn");
+    showToast(t("proc.importAddFail"), "warn");
     return;
   }
   if (res.cancelled) return;
   if (res.ok === false) {
     const issues = collectImportIssues(res);
     if (issues.length) renderImportReport(res);
-    showToast(res.message || "Не удалось добавить книги", "warn");
+    showToast(res.message || t("proc.importAddFail"), "warn");
     return;
   }
   const summary = buildImportSummary(res);
@@ -1654,7 +1655,7 @@ export async function triggerPickFiles() {
     renderImportReport(res);
     showImportResultToast(res, 0, summary, "warn");
   } else {
-    showToast("Не удалось добавить книги", "warn");
+    showToast(t("proc.importAddFail"), "warn");
   }
 }
 
@@ -1664,11 +1665,11 @@ export async function triggerPickFolder() {
   try {
     res = await api().pick_folder();
   } catch (_e) {
-    showToast("Не удалось добавить книги из папки", "warn");
+    showToast(t("imp.folderAddFail"), "warn");
     return;
   }
   if (!res) {
-    showToast("Не удалось добавить книги из папки", "warn");
+    showToast(t("imp.folderAddFail"), "warn");
     return;
   }
   if (res.cancelled) return;
@@ -1676,7 +1677,7 @@ export async function triggerPickFolder() {
     // Ошибка сервера: не очищаем текущую очередь и не показываем ложное «не найдено».
     const issues = collectImportIssues(res);
     if (issues.length) renderImportReport(res);
-    showToast(res.message || "Не удалось прочитать папку", "warn");
+    showToast(res.message || t("imp.folderReadFail"), "warn");
     return;
   }
   const summary = buildImportSummary(res);
@@ -1702,9 +1703,9 @@ export async function triggerPickFolder() {
     showImportResultToast(res, added, summary, "ok");
   } else if (summary.issues.length) {
     renderImportReport(res);
-    showToast("Поддерживаемых книг не найдено", "info");
+    showToast(t("proc.importNoSupported"), "info");
   } else {
-    showToast("Поддерживаемых книг не найдено", "info");
+    showToast(t("proc.importNoSupported"), "info");
   }
 }
 
@@ -1722,12 +1723,12 @@ async function uploadDroppedFiles(files) {
       if (data.ok === undefined) data.ok = false;
       if (!data.message) {
         data.message = res.status >= 500
-          ? "Приложение не смогло выполнить действие. Подробности записаны в журнал."
-          : "Файлы не удалось загрузить. Попробуйте ещё раз.";
+          ? t("api.err500")
+          : t("imp.uploadFail");
       }
     }
   } catch (_e) {
-    showToast("Нет связи с приложением. Попробуйте ещё раз.", "warn");
+    showToast(t("api.offline"), "warn");
     return;
   }
   if (Array.isArray(data.upload_issues) && !Array.isArray(data.issues)) {
@@ -1737,7 +1738,7 @@ async function uploadDroppedFiles(files) {
   if (data.ok === false) {
     const issues = collectImportIssues(data);
     if (issues.length) renderImportReport(data);
-    showToast(data.message || "Не удалось добавить книги", "warn");
+    showToast(data.message || t("proc.importAddFail"), "warn");
     return;
   }
   const summary = buildImportSummary(data);
@@ -1748,7 +1749,7 @@ async function uploadDroppedFiles(files) {
     renderImportReport(data);
     showImportResultToast(data, 0, summary, "warn");
   } else {
-    showToast("Не удалось добавить книги", "warn");
+    showToast(t("proc.importAddFail"), "warn");
   }
 }
 
@@ -1768,10 +1769,10 @@ export async function retryItemSave(itemId, triggerBtn = null) {
       }
       renderQueue();
       renderLibraryShelf();
-      showToast(res.message || "Книга сохранена", "ok");
+      showToast(res.message || t("rev.savedToast"), "ok");
     } else {
       renderQueue();
-      showToast((res && res.message) || "Не удалось сохранить книгу", "warn");
+      showToast((res && res.message) || t("rev.saveFailToast"), "warn");
     }
   } finally {
     if (triggerBtn) triggerBtn.disabled = false;
@@ -1791,7 +1792,7 @@ export async function executeClearQueue() {
     clearPreview();
     updateCounters({});
     syncIdleStepper();
-    $("tel-title").textContent = "Книга готова к просмотру";
+    $("tel-title").textContent = t("proc.telReadyToView");
     $("tel-pct").textContent = "0%";
     $("tel-progress-bar").style.width = "0%";
   } else if (res.message) {
@@ -1839,13 +1840,13 @@ export function bindEvents() {
             if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
           }
           renderModelSwitcher();
-          showToast(`Список моделей обновлён (${(res.models || []).length})`, "ok");
+          showToast(t("qm.modelsLoaded", { count: (res.models || []).length }), "ok");
         } else {
-          showToast((res && res.message) || "Не удалось загрузить модели — проверьте ключ в настройках", "warn");
+          showToast((res && res.message) || t("qm.modelsLoadFailed"), "warn");
         }
       } finally {
         btn.disabled = false;
-        btn.textContent = "Обновить";
+        btn.textContent = t("qm.refresh");
       }
     });
   }
@@ -1869,7 +1870,7 @@ export function bindEvents() {
         if (pid === "openrouter" && modelId) loadOpenRouterEndpoints(modelId, false);
         toggleModelSwitcher(false);
         renderHeaderAiStatus();
-        showToast(`Выбрана модель: ${formatShortModelName(modelId)}`, "ok");
+        showToast(t("qm.modelSelected", { name: formatShortModelName(modelId) }), "ok");
       } else if (res && res.message) {
         showToast(res.message, "warn");
       }
@@ -1962,14 +1963,14 @@ export function bindEvents() {
       const msg = $("lib-clear-confirm-msg");
       if (msg) {
         if (deleteFiles) {
-          const where = libDir ? ` в «${libDir}»` : " в папке библиотеки";
-          msg.textContent = `Вы уверены? Это действие нельзя отменить: все ${count} книг, их резервные копии и папки авторов${where} будут удалены навсегда. Исходные файлы вне папки библиотеки не затрагиваются.`;
+          const where = libDir ? t("lib.clrConfirmWhere", { dir: libDir }) : t("lib.clrConfirmWhereDefault");
+          msg.textContent = t("lib.clrConfirmFiles", { count, where });
         } else {
-          msg.textContent = `Вы уверены? Список из ${count} книг в приложении будет очищен. Все файлы на диске останутся на месте.`;
+          msg.textContent = t("lib.clrConfirmList", { count });
         }
       }
       const okBtn = $("btn-lib-clear-ok");
-      if (okBtn) okBtn.textContent = deleteFiles ? "Да, удалить навсегда" : "Да, очистить список";
+      if (okBtn) okBtn.textContent = deleteFiles ? t("libClr.filesTitle") : t("libClr.listTitle");
       showLibClearStep(2);
     });
   }
@@ -2032,7 +2033,7 @@ export function bindEvents() {
     $("lib-grid").addEventListener("click", async (e) => {
       const toggleBtn = e.target.closest("[data-lib-toggle-author]");
       if (toggleBtn) {
-        const author = toggleBtn.dataset.libToggleAuthor || "Без автора";
+        const author = toggleBtn.dataset.libToggleAuthor || t("lib.unknownAuthor");
         // Без перерисовки: CSS плавно сворачивает группу (grid-template-rows 1fr → 0fr)
         const collapsedNow = !state.collapsedLibAuthors.has(author);
         if (collapsedNow) state.collapsedLibAuthors.add(author);
@@ -2054,7 +2055,7 @@ export function bindEvents() {
         await openLibraryBook(entryId);
       } else if (action === "resume") {
         if (isActiveBookProcessing()) {
-          showToast("Сейчас уже идёт обработка — вернитесь к ней в шапке", "info");
+          showToast(t("lib.busySwitchToast"), "info");
           return;
         }
         const opened = await openLibraryBook(entryId);
@@ -2233,16 +2234,16 @@ export function bindEvents() {
   $("btn-toggle-key").addEventListener("click", () => {
     state.keyVisible = !state.keyVisible;
     $("set-key").type = state.keyVisible ? "text" : "password";
-    $("btn-toggle-key").textContent = state.keyVisible ? "Скрыть" : "Показать";
+    $("btn-toggle-key").textContent = state.keyVisible ? t("set.hide") : t("set.show");
   });
   $("btn-paste-key").addEventListener("click", async () => {
     if (!api()) return;
     const res = await api().read_clipboard_text();
     if (res && res.ok && res.text) {
       $("set-key").value = res.text.replace(/[\r\n]/g, "").trim();
-      showToast("Ключ вставлен из буфера обмена", "ok");
+      showToast(t("set.keyPasted"), "ok");
     } else {
-      showToast("Буфер обмена пуст", "warn");
+      showToast(t("set.clipboardEmpty"), "warn");
     }
   });
 
@@ -2283,7 +2284,7 @@ export function bindEvents() {
   $("btn-open-logs").addEventListener("click", async () => {
     if (!api()) return;
     const res = await api().open_logs_folder();
-    if (!res || !res.ok) showToast((res && res.message) || "Не удалось открыть папку с логами", "warn");
+    if (!res || !res.ok) showToast((res && res.message) || t("set.logsOpenFail"), "warn");
   });
   $("btn-copy-sysinfo").addEventListener("click", async () => {
     if (!api()) return;
@@ -2385,7 +2386,7 @@ export function bindEvents() {
   $("btn-res-logs").addEventListener("click", async () => {
     if (!api()) return;
     const res = await api().open_logs_folder();
-    if (!res || !res.ok) showToast((res && res.message) || "Не удалось открыть папку с журналом", "warn");
+    if (!res || !res.ok) showToast((res && res.message) || t("set.journalOpenFail"), "warn");
   });
   $("btn-res-folder").addEventListener("click", async () => {
     const id = state.activeId || (state.queue[0] && state.queue[0].id);
@@ -2411,7 +2412,7 @@ export function bindEvents() {
   $("btn-clear-queue").addEventListener("click", async () => {
     if (!api() || state.running || !state.queue.length) return;
     if (state.queue.length >= 3) {
-      $("confirm-clear-msg").textContent = `Очистить очередь из ${state.queue.length} книг? Несохранённые правки в предпросмотре будут сброшены.`;
+      $("confirm-clear-msg").textContent = t("clearQ.confirmCount", { count: state.queue.length });
       $("modal-confirm-clear").classList.remove("hidden");
       return;
     }
@@ -2440,7 +2441,7 @@ export function bindEvents() {
     if (banner) banner.classList.toggle("hidden", !lost);
     document.body.classList.toggle("has-conn-banner", lost);
     if (!lost) {
-      showToast("Связь восстановлена", "ok");
+      showToast(t("conn.restoredToast"), "ok");
       retryFailedPreview();
     }
   });
@@ -2685,9 +2686,9 @@ export function bindEvents() {
   $("btn-copy-log").addEventListener("click", async () => {
     const f = state.logFilter || "all";
     const entries = getNormalizedLogEntries().filter((e) => f === "all" || e.lvl === f);
-    const text = entries.map((e) => e.detail ? `${e.tag}: ${e.text}\n  [Подробности] ${e.detail}` : `${e.tag}: ${e.text}`).join("\n");
+    const text = entries.map((e) => e.detail ? `${e.tag}: ${e.text}\n  ${t("log.detailTag")} ${e.detail}` : `${e.tag}: ${e.text}`).join("\n");
     if (!text) {
-      showToast("Журнал пуст — нечего копировать", "info");
+      showToast(t("log.emptyCopy"), "info");
       return;
     }
     try {
@@ -2696,7 +2697,7 @@ export function bindEvents() {
       } else {
         throw new Error("no clipboard");
       }
-      showToast("Отчёт скопирован в буфер обмена", "ok");
+      showToast(t("log.copiedToast"), "ok");
     } catch (_e) {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -2706,9 +2707,9 @@ export function bindEvents() {
       ta.select();
       try {
         document.execCommand("copy");
-        showToast("Отчёт скопирован в буфер обмена", "ok");
+        showToast(t("log.copiedToast"), "ok");
       } catch (_e2) {
-        showToast("Не удалось скопировать журнал", "warn");
+        showToast(t("log.copyFail"), "warn");
       }
       ta.remove();
     }
@@ -2726,7 +2727,7 @@ export function bindEvents() {
     if (res && res.ok) {
       applyPreviewPayload(res);
       refreshLibraryQuiet();
-      showToast("Метаданные применены в книгу", "ok");
+      showToast(t("reader.metaAppliedToast"), "ok");
     }
   });
 
@@ -2749,12 +2750,12 @@ export function bindEvents() {
       } else {
         refreshLibraryQuiet();
       }
-      showToast(res.message || "Сохранено", "ok", {
-        label: "Открыть папку",
+      showToast(res.message || t("rev.savedShort"), "ok", {
+        label: t("rev.openFolder"),
         onClick: () => api() && api().open_item_folder(idNow),
       });
     } else {
-      showToast((res && res.message) || "Не удалось сохранить", "warn");
+      showToast((res && res.message) || t("rev.saveShortFail"), "warn");
     }
   };
 
@@ -2774,7 +2775,7 @@ export function bindEvents() {
       if (!(await flushXmlBeforeSave(idNow))) return;
       const prop = await api().get_metadata_proposal(idNow);
       if (!prop || !prop.ok) {
-        showToast((prop && prop.message) || "Не удалось подготовить сохранение", "warn");
+        showToast((prop && prop.message) || t("rev.prepareSaveFail"), "warn");
         return;
       }
       if (!prop.needs_review) {
@@ -2787,7 +2788,7 @@ export function bindEvents() {
       } else if (choice.action === "plain") {
         handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode, choice.token), idNow);
       } else if (choice.action === "stale") {
-        showToast(choice.message || "Данные книги изменились. Нажмите «Сохранить» ещё раз.", "warn");
+        showToast(choice.message || t("rev.metaChangedRetry"), "warn");
       }
       // cancel: ничего не сохраняем
     } finally {
@@ -2809,7 +2810,7 @@ export function bindEvents() {
         state.xmlUserEdited = false;
         applyPreviewPayload(live);
       } else if (live) {
-        showToast(live.message || "Не удалось применить XML перед сохранением", "warn");
+        showToast(live.message || t("xml.applyBeforeSaveFail"), "warn");
         return false;
       }
     }
@@ -2832,7 +2833,7 @@ export function bindEvents() {
         state.xmlUserEdited = false;
         applyPreviewPayload(live);
       } else if (live) {
-        showToast(live.message || "Не удалось применить XML перед сохранением", "warn");
+        showToast(live.message || t("xml.applyBeforeSaveFail"), "warn");
         return;
       }
     }
@@ -2860,7 +2861,7 @@ export function bindEvents() {
     const res = await api().revert_item_edits(state.activeId);
     if (res && res.ok) {
       applyPreviewPayload(res);
-      showToast("Изменения XML сброшены", "info");
+      showToast(t("xml.revertedToast"), "info");
     }
   });
 
@@ -2889,7 +2890,7 @@ export function bindEvents() {
       const gap = e.target.closest(".cmp-gap");
       if (gap) {
         if (isActiveBookProcessing()) {
-          showToast("Полный текст книги откроется сразу после окончания этапа", "info");
+          showToast(t("proc.fullTextLaterToast"), "info");
           return;
         }
         if (state.activePreview && state.activePreview.compare_is_light && api() && state.activeId) {
@@ -2933,7 +2934,7 @@ export function bindEvents() {
       if (res && res.ok && !res.unchanged) {
         applyPreviewPayload(res);
         refreshLibraryQuiet();
-        showToast("Правка абзаца применена в книгу", "ok");
+        showToast(t("reader.paraAppliedToast"), "ok");
       } else if (res && !res.ok && res.message) {
         showToast(res.message, "warn");
       }
@@ -2997,7 +2998,7 @@ export function bindEvents() {
     document.body.classList.toggle("is-dragover", active);
     $("sidebar").classList.toggle("is-dragover", active);
     $("hero-dropzone").classList.toggle("is-dragover", active);
-    $("hero-drop-title").textContent = active ? "Отпустите, чтобы добавить" : "Перетащите книги сюда";
+    $("hero-drop-title").textContent = active ? t("hero.titleDrop") : t("hero.title");
     // Окно целиком — зона сброса: полноэкранная подсветка везде, кроме пустого приветствия (там своя зона)
     const hasBooks = state.queue.length > 0 || Boolean(state.activePreview)
       || (Array.isArray(state.library) && state.library.length > 0);
@@ -3040,7 +3041,18 @@ export let uiInitialized = false;
 export function initUiOnce() {
   if (uiInitialized) return;
   uiInitialized = true;
+  initLangFromStorage();
+  applyDomTranslations(document);
+  syncUiLangControl(getLang());
   bindEvents();
+  const langGroup = $("set-ui-lang");
+  if (langGroup) {
+    langGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ui-lang]");
+      if (!btn || !btn.dataset.uiLang) return;
+      setUiLanguage(btn.dataset.uiLang, true);
+    });
+  }
   updateSearchUI();
   updateEditFilterCounts([]);
   renderLogs();
@@ -3064,6 +3076,64 @@ export function initUiOnce() {
   }
 }
 
+export function rerenderForLanguage() {
+  applyDomTranslations(document);
+  syncUiLangControl(getLang());
+  renderHeaderAiStatus();
+  renderModelSwitcher();
+  renderFormatControls();
+  setSaveMode(state.saveMode || (state.settings && state.settings.save_mode) || "library", false);
+  updateLibraryDirLabels();
+  applyPreset(state.preset || "fast", false);
+  syncTaskControlsUI();
+  renderQueue();
+  renderLibraryShelf();
+  if (state.activePreview) {
+    applyPreviewPayload(state.activePreview);
+  } else {
+    renderEditsFeed();
+    renderLogs();
+  }
+  if (state.running) {
+    tickRunClock();
+    renderProcTelemetry();
+    if (state.procView === "live") renderProcLivePreview();
+  }
+  const resWs = $("workspace-result");
+  if (resWs && !resWs.classList.contains("hidden")) {
+    renderResultScreen();
+  }
+  syncActiveBookHeader();
+  updateTabIndicator(true);
+  rerenderSettingsIfOpen();
+  rerenderUpdateIfOpen();
+  rerenderUsageIfOpen();
+  rerenderAuthorsIfOpen();
+  rerenderMetaFixIfOpen();
+  rerenderMetaReviewIfOpen();
+  rerenderBookEditIfOpen();
+}
+
+export async function setUiLanguage(lang, persist = true) {
+  const next = setLang(lang);
+  if (state.settings) state.settings.ui_lang = next;
+  rerenderForLanguage();
+  if (persist && api() && api().save_settings) {
+    try {
+      const res = await api().save_settings({ ui_lang: next });
+      if (res && res.ok) {
+        if (res.settings) state.settings = res.settings;
+        if (Array.isArray(res.provider_defs) && res.provider_defs.length) state.providerDefs = res.provider_defs;
+        if (Array.isArray(res.output_formats) && res.output_formats.length) state.outputFormats = res.output_formats;
+        if (res.connection) state.connection = res.connection;
+        rerenderForLanguage();
+        refreshCostEstimate();
+      }
+    } catch (_e) { /* offline / test env */ }
+  }
+  return next;
+}
+
 export let backendConnected = false;
 
 export async function bootstrap() {
@@ -3073,6 +3143,11 @@ export async function bootstrap() {
 
   const init = await api().get_initial_state();
   state.settings = init.settings || state.settings;
+  if (state.settings && state.settings.ui_lang && state.settings.ui_lang !== getLang()) {
+    setLang(state.settings.ui_lang);
+    applyDomTranslations(document);
+    syncUiLangControl(getLang());
+  }
   state.presets = init.presets || [];
   state.providerDefs = init.provider_defs || state.providerDefs || [];
   state.models = init.models || [];
@@ -3233,5 +3308,7 @@ window.__FB2_STUDIO_TEST__ = {
   formatFileSize,
   formatEtaRu,
   tickRunClock,
+  setUiLanguage,
+  getLang,
   state,
 };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ruLocale from "../frontend/js/locales/ru.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontend = path.resolve(here, "../frontend");
@@ -54,8 +55,8 @@ assert.ok(updater.includes("openUpdateModal(null, { manual: true })"));
 assert.ok(updater.includes("closeSettingsBeforeUpdate"));
 
 // Капсула прогресса и готовность.
-assert.ok(updater.includes("Обновление · ${pct}%"));
-assert.ok(updater.includes("Установить v${tag"));
+assert.ok(updater.includes('t("upd.badgeDlLabel", { pct })') && ruLocale["upd.badgeDlLabel"] === "Обновление · {pct}%");
+assert.ok(updater.includes('t("upd.badgeInstallVer", { ver: tag })') && ruLocale["upd.badgeInstallVer"] === "Установить v{ver}");
 assert.ok(updater.includes("is-progress"));
 assert.ok(updater.includes("is-ready"));
 assert.ok(css.includes(".update-badge-btn.is-progress::after"));
@@ -78,7 +79,7 @@ const evBlock = block(updater, "export function handleUpdateEvent", "export asyn
 assert.ok(evBlock.includes('ev.type === "update_progress"'), "update_progress handled separately");
 // Восстановление после обрыва: update_progress снимает «повторяем», когда байты снова растут.
 assert.ok(evBlock.includes('"retry_attempt"') && evBlock.includes("recoveredAt"), "progress event clears retry state");
-assert.ok(updater.includes("Связь восстановлена") && updater.includes("считаем скорость"), "recovery notice and speed placeholder");
+assert.ok(updater.includes('t("upd.stageRecovered")') && ruLocale["upd.stageRecovered"] === "Связь восстановлена" && updater.includes('t("upd.speedCalc")') && ruLocale["upd.speedCalc"] === "считаем скорость…", "recovery notice and speed placeholder");
 const topbarActionsRule = cssRule(baseCss, ".topbar-actions");
 assert.ok(/min-width\s*:\s*0/.test(topbarActionsRule), "topbar actions must allow shrinking");
 assert.ok(/flex\s*:\s*0\s+1\s+auto/.test(topbarActionsRule), "topbar actions must shrink with viewport");
@@ -218,8 +219,8 @@ assert.ok(modalAfterStartIdx > idleStartIdx, "single progress modal opens only a
 // заблокированной чёрной «Загрузка…» нет.
 const modalBlock = block(updater, "export function renderUpdateModal", "export function handleUpdateEvent");
 assert.ok(modalBlock.includes("canBackground"), "background phase detection must exist");
-assert.ok(modalBlock.includes('"Свернуть в фон"'), "background action label must exist");
-assert.ok(modalBlock.includes('"Отменить загрузку"'), "cancel download label must exist");
+assert.ok(modalBlock.includes('t("upd.btnBackground")') && ruLocale["upd.btnBackground"] === "Свернуть в фон", "background action label must exist");
+assert.ok(modalBlock.includes('t("upd.cancelDownload")') && ruLocale["upd.cancelDownload"] === "Отменить загрузку", "cancel download label must exist");
 assert.ok(modalBlock.includes('primary.classList.toggle("hidden", hide)'), "primary button hidden during download");
 assert.ok(modalBlock.includes("else if (canBackground)"), "background phases hide primary action");
 assert.ok(!modalBlock.includes('"Загрузка…"'), "no disabled black «Загрузка…» button in modal");
@@ -227,7 +228,8 @@ assert.ok(!modalBlock.includes('"Проверка…"'), "no disabled black «П
 
 // «Перезапустить и установить» доступна только при ready_to_install.
 assert.ok(
-  /else if \(readyToInstall\)\s*\{\s*label = "Перезапустить и установить";/.test(modalBlock),
+  /else if \(readyToInstall\)\s*\{\s*label = t\("upd\.btnRestartInstall"\);/.test(modalBlock)
+    && ruLocale["upd.btnRestartInstall"] === "Перезапустить и установить",
   "install button label is gated by readyToInstall"
 );
 assert.ok(
@@ -253,7 +255,7 @@ assert.ok(
 );
 
 // Preparing отображается как проверка SHA-256.
-assert.ok(modalBlock.includes('phase === "preparing" ? "Проверка SHA-256"'), "preparing stage label is SHA-256 check");
+assert.ok(modalBlock.includes('phase === "preparing" ? t("upd.stageVerify")') && ruLocale["upd.stageVerify"] === "Проверка SHA-256", "preparing stage label is SHA-256 check");
 
 // Indeterminate-фазы (preparing/stopping/installing) не показывают 100%.
 assert.ok(
@@ -263,37 +265,44 @@ assert.ok(
 
 // Error-состояние показывает причину и позволяет повторить через primary-кнопку.
 assert.ok(modalBlock.includes('const isError = phase === "error"'), "error phase handled");
-assert.ok(modalBlock.includes('let label = "Обновить сейчас"'), "primary allows retry after error");
+assert.ok(modalBlock.includes('let label = t("upd.installNow")') && ruLocale["upd.installNow"] === "Обновить сейчас", "primary allows retry after error");
 assert.ok(
-  modalBlock.includes('error: UPDATE_ERROR_TITLES[failedStep] || "Обновление не удалось"'),
+  modalBlock.includes("error: getUpdateErrorTitle(failedStep)"),
   "error modal title must be chosen by failed_step with a neutral fallback"
 );
 assert.ok(
-  modalBlock.includes('i.error || "Не удалось подготовить обновление"'),
+  modalBlock.includes('i.error || t("upd.errDefault")') && ruLocale["upd.errDefault"] === "Не удалось подготовить обновление",
   "error reason text is shown"
 );
 assert.ok(
-  /isError\s*\?\s*\(UPDATE_ERROR_TITLES\[failedStep\]/.test(modalBlock),
+  /isError\s*\?\s*getUpdateErrorTitle\(failedStep\)/.test(modalBlock),
   "error stage label must follow failed_step, not claim package verified"
 );
 assert.ok(
-  /isError\s*\?\s*"Пакет не готов к установке"/.test(modalBlock),
+  /isError\s*\?\s*t\("upd\.bytesNotReady"\)/.test(modalBlock)
+    && ruLocale["upd.bytesNotReady"] === "Пакет не готов к установке",
   "error progress text must not claim package ready"
 );
 assert.ok(
-  /phase === "ready"\s*\?\s*"Пакет проверен"/.test(modalBlock),
+  /phase === "ready"\s*\?\s*t\("upd\.stageReady"\)/.test(modalBlock)
+    && ruLocale["upd.stageReady"] === "Пакет проверен",
   "«Пакет проверен» must be shown only in ready phase"
 );
 assert.ok(
-  /phase === "installing"\s*\?\s*"Приложение закроется и откроется заново"\s*:\s*"Можно установить сейчас"/.test(modalBlock),
+  /phase === "installing"\s*\?\s*t\("upd\.etaInstalling"\)\s*:\s*t\("upd\.etaReady"\)/.test(modalBlock)
+    && ruLocale["upd.etaInstalling"] === "Приложение закроется и откроется заново"
+    && ruLocale["upd.etaReady"] === "Можно установить сейчас",
   "«Можно установить сейчас» must be the non-error fallback only"
 );
 assert.ok(
-  modalBlock.includes('phase === "error" ? "Закрыть"'),
+  modalBlock.includes('phase === "error" ? t("upd.btnClose")')
+    && ruLocale["upd.btnClose"] === "Закрыть",
   "error modal must offer «Закрыть» button"
 );
 assert.ok(
-  modalBlock.includes('label = hasAsset ? "Повторить" : "Открыть страницу релиза"'),
+  modalBlock.includes('label = hasAsset ? t("upd.btnRetry") : t("upd.btnReleasePage")')
+    && ruLocale["upd.btnRetry"] === "Повторить"
+    && ruLocale["upd.btnReleasePage"] === "Открыть страницу релиза",
   "error modal must offer «Повторить» / release page button"
 );
 

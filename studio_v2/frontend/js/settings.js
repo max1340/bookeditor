@@ -2,6 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
+import { t, getLang } from "./i18n.js";
 import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
 import { defaultFormat, formatLabel, sidecarSuffix } from "./formats.js";
@@ -12,58 +13,63 @@ import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } fr
 import { pickProviderTag } from "./provider_utils.js";
 import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
 
-export const FALLBACK_PROVIDER_DEFS = [
-  {
-    id: "local",
-    label: "Локальный",
-    title: "Локальный сервер",
-    default_url: "http://127.0.0.1:1337/v1",
-    is_local: true,
-    requires_key: false,
-    key_hint: "Для локального запуска ключ обычно не нужен (бесплатно).",
-    description: "Atomic Chat, LM Studio, Ollama на вашем ПК.",
-  },
-  {
-    id: "openrouter",
-    label: "OpenRouter",
-    title: "OpenRouter",
-    default_url: "https://openrouter.ai/api/v1",
-    is_local: false,
-    requires_key: true,
-    key_hint: "Ключ API с openrouter.ai/keys. Цены подтягиваются автоматически.",
-    description: "Gemini, Claude, GPT, DeepSeek и бесплатные модели.",
-  },
-  {
-    id: "google",
-    label: "Google Gemini",
-    title: "Google Gemini API",
-    default_url: "https://generativelanguage.googleapis.com/v1beta/openai",
-    is_local: false,
-    requires_key: true,
-    key_hint: "Ключ из Google AI Studio (aistudio.google.com/apikey).",
-    description: "Прямой API Google AI Studio (Gemini Flash / Pro).",
-  },
-  {
-    id: "custom",
-    label: "Свой API",
-    title: "Свой OpenAI-совместимый API",
-    default_url: "https://api.openai.com/v1",
-    is_local: false,
-    requires_key: false,
-    key_hint: "API-ключ вашего OpenAI-совместимого провайдера.",
-    description: "OpenAI, DeepSeek, Groq, Together и другие API.",
-  },
-];
+export function getFallbackProviderDefs() {
+  return [
+    {
+      id: "local",
+      label: t("set.localShort"),
+      title: t("set.localServer"),
+      default_url: "http://127.0.0.1:1337/v1",
+      is_local: true,
+      requires_key: false,
+      key_hint: t("set.keyHintLocal"),
+      description: t("set.providerBlurbLocal"),
+    },
+    {
+      id: "openrouter",
+      label: "OpenRouter",
+      title: "OpenRouter",
+      default_url: "https://openrouter.ai/api/v1",
+      is_local: false,
+      requires_key: true,
+      key_hint: t("set.keyHintOpenrouter"),
+      description: t("set.providerBlurbOpenrouter"),
+    },
+    {
+      id: "google",
+      label: "Google Gemini",
+      title: "Google Gemini API",
+      default_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+      is_local: false,
+      requires_key: true,
+      key_hint: t("set.keyHintGoogle"),
+      description: t("set.providerBlurbGoogle"),
+    },
+    {
+      id: "custom",
+      label: t("set.customShort"),
+      title: t("set.customTitle"),
+      default_url: "https://api.openai.com/v1",
+      is_local: false,
+      requires_key: false,
+      key_hint: t("set.keyHintCustom"),
+      description: t("set.providerBlurbCustom"),
+    },
+  ];
+}
+
+export const FALLBACK_PROVIDER_DEFS = getFallbackProviderDefs();
 
 export function getProviderDefs() {
   return Array.isArray(state.providerDefs) && state.providerDefs.length
     ? state.providerDefs
-    : FALLBACK_PROVIDER_DEFS;
+    : getFallbackProviderDefs();
 }
 
 export function getProviderDef(pid) {
   const clean = String(pid || "local").toLowerCase();
-  return getProviderDefs().find((p) => p.id === clean) || FALLBACK_PROVIDER_DEFS[0];
+  const defs = getProviderDefs();
+  return defs.find((p) => p.id === clean) || defs[0];
 }
 
 export function getProviderSlot(pid) {
@@ -122,15 +128,15 @@ export function resolveClientPricing(pid, modelId) {
 }
 
 export function formatCompactPriceTag(item, isLocal = false) {
-  if (isLocal || (item && item.is_local)) return { text: "Локально", free: true };
+  if (isLocal || (item && item.is_local)) return { text: t("qm.localFree"), free: true };
   if (!item || item.input_per_1m == null || item.output_per_1m == null) {
     if (item && String(item.id || "").toLowerCase().endsWith(":free")) {
-      return { text: "Бесплатно", free: true };
+      return { text: t("qm.free"), free: true };
     }
     return { text: "", free: false };
   }
   if (Number(item.input_per_1m) === 0 && Number(item.output_per_1m) === 0) {
-    return { text: "Бесплатно", free: true };
+    return { text: t("qm.free"), free: true };
   }
   return {
     text: `$${formatRateNumber(item.input_per_1m)} / $${formatRateNumber(item.output_per_1m)}`,
@@ -197,8 +203,8 @@ export function renderHeaderAiStatus() {
 
   if (!useAi) {
     pill.classList.add("is-idle");
-    txt.textContent = "Без ИИ";
-    pill.title = "Выбран сценарий без нейросети. Нажмите, чтобы выбрать модель для сценариев с ИИ";
+    txt.textContent = t("ai.noAi");
+    pill.title = t("ai.noAiTitle");
     return;
   }
 
@@ -210,34 +216,34 @@ export function renderHeaderAiStatus() {
   const hostName = activePid === "openrouter"
     ? String((state.settings && state.settings.openrouter_provider_name) || "").trim()
     : "";
-  const hostHint = hostName ? ` · хост: ${hostName}` : "";
-  const lat = c.latency_ms != null ? `${c.latency_ms} мс` : "—";
+  const hostHint = hostName ? t("set.hostSuffix", { host: hostName }) : "";
+  const lat = c.latency_ms != null ? t("set.msUnit", { ms: c.latency_ms }) : "—";
   const pricing = resolveClientPricing(activePid, fullModel);
   const rateHint = formatPriceRateRu(pricing);
   const modelLine = fullModel ? `${pdef.title}: ${fullModel}${hostHint}` : pdef.title;
 
   if (c.connected && state.running) {
     pill.classList.add("is-busy");
-    txt.textContent = "ИИ работает";
-    pill.title = `${modelLine} · ${rateHint} · Нажмите для выбора модели`;
+    txt.textContent = t("ai.working");
+    pill.title = t("ai.pillWorkingTitle", { modelLine, rateHint });
   } else if (c.connected) {
     pill.classList.add("is-ok");
-    txt.textContent = "ИИ подключён";
-    pill.title = `Подключено (${modelLine}) · ${rateHint} · Отклик: ${lat}. Нажмите для выбора модели`;
+    txt.textContent = t("ai.connected");
+    pill.title = t("ai.pillConnectedTitle", { modelLine, rateHint, lat });
   } else if (c.kind === "auth") {
     pill.classList.add("is-err");
-    txt.textContent = "Ошибка ключа";
-    pill.title = `${c.message || "Неверный API-ключ"} (${modelLine}) — нажмите для смены модели или настройки`;
+    txt.textContent = t("ai.keyError");
+    pill.title = t("ai.pillAuthTitle", { msg: c.message || t("ai.invalidKeyFallback"), modelLine });
   } else if (c.kind === "offline" || c.kind === "connection") {
     pill.classList.add("is-warn");
-    txt.textContent = "Нет связи";
-    pill.title = `${c.message || "Сервер ИИ не отвечает"} (${modelLine}) — нажмите для смены модели`;
+    txt.textContent = t("ai.offline");
+    pill.title = t("ai.pillOfflineTitle", { msg: c.message || t("ai.serverUnreachableFallback"), modelLine });
   } else {
     pill.classList.add("is-warn");
-    txt.textContent = fullModel ? "Не проверено" : "Выбрать модель";
+    txt.textContent = fullModel ? t("ai.unverified") : t("ai.chooseModel");
     pill.title = fullModel
-      ? `${modelLine} · ${rateHint}. Нажмите для выбора модели`
-      : `${pref ? `${pref}: ` : ""}нажмите, чтобы быстро выбрать провайдера и модель`;
+      ? t("ai.pillUnverifiedTitle", { modelLine, rateHint })
+      : t("ai.pillChooseTitle", { pref: pref ? `${pref}: ` : "" });
   }
 }
 
@@ -276,44 +282,31 @@ export async function runCostEstimate() {
   box.classList.remove("hidden");
 }
 
-export const KEY_HELP = {
-  openrouter: {
-    steps: [
-      "Откройте страницу ключей OpenRouter и войдите в аккаунт.",
-      "Нажмите «Create Key», задайте имя и скопируйте ключ (он начинается с sk-or-).",
-      "Вставьте ключ в поле выше и нажмите «Проверить подключение».",
-    ],
-    link: "https://openrouter.ai/keys",
-    linkLabel: "Открыть openrouter.ai/keys",
-  },
-  google: {
-    steps: [
-      "Откройте Google AI Studio и войдите в свой аккаунт Google.",
-      "Нажмите «Create API key» и выберите проект.",
-      "Скопируйте ключ (он начинается с AIza) и вставьте его в поле выше.",
-    ],
-    link: "https://aistudio.google.com/apikey",
-    linkLabel: "Открыть Google AI Studio",
-  },
-  local: {
-    steps: [
-      "Установите LM Studio, Ollama или Atomic Chat на этот ПК.",
-      "Запустите сервер и загрузите модель.",
-      "Ключ обычно не нужен — нажмите «Проверить подключение».",
-    ],
-    link: "",
-    linkLabel: "",
-  },
-  custom: {
-    steps: [
-      "Получите ключ в кабинете вашего OpenAI-совместимого сервиса.",
-      "Укажите адрес сервера в «Расширенные → Адрес сервера».",
-      "Вставьте ключ в поле выше и проверьте подключение.",
-    ],
-    link: "",
-    linkLabel: "",
-  },
-};
+export function getKeyHelp(pid) {
+  const map = {
+    openrouter: {
+      steps: [t("set.keyHelpOpenrouter1"), t("set.keyHelpOpenrouter2"), t("set.keyHelpOpenrouter3")],
+      link: "https://openrouter.ai/keys",
+      linkLabel: t("set.keyHelpOpenrouterLink"),
+    },
+    google: {
+      steps: [t("set.keyHelpGoogle1"), t("set.keyHelpGoogle2"), t("set.keyHelpGoogle3")],
+      link: "https://aistudio.google.com/apikey",
+      linkLabel: t("set.keyHelpGoogleLink"),
+    },
+    local: {
+      steps: [t("set.keyHelpLocal1"), t("set.keyHelpLocal2"), t("set.keyHelpLocal3")],
+      link: "",
+      linkLabel: "",
+    },
+    custom: {
+      steps: [t("set.keyHelpCustom1"), t("set.keyHelpCustom2"), t("set.keyHelpCustom3")],
+      link: "",
+      linkLabel: "",
+    },
+  };
+  return map[pid] || map.custom;
+}
 
 export function toggleKeyHelp(forceOpen = null) {
   const pop = $("key-help-pop");
@@ -322,9 +315,9 @@ export function toggleKeyHelp(forceOpen = null) {
   const next = forceOpen !== null ? Boolean(forceOpen) : pop.classList.contains("hidden");
   if (next) {
     const pid = String(state.editingProvider || "local").toLowerCase();
-    const help = KEY_HELP[pid] || KEY_HELP.custom;
+    const help = getKeyHelp(pid);
     pop.innerHTML = `
-      <div class="key-help-title">Как получить ключ</div>
+      <div class="key-help-title">${escapeHtml(t("set.keyHelpTitle"))}</div>
       <ol class="key-help-steps">${help.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ol>
       ${help.link ? `<button class="btn btn-secondary btn-xs key-help-link" type="button">${escapeHtml(help.linkLabel)}</button>` : ""}`;
     const linkBtn = pop.querySelector(".key-help-link");
@@ -341,7 +334,7 @@ export function toggleKeyHelp(forceOpen = null) {
 export async function copyPlainText(txt) {
   try {
     await navigator.clipboard.writeText(txt);
-    showToast("Скопировано в буфер обмена", "ok");
+    showToast(t("set.copiedToast"), "ok");
   } catch (_) {
     const ta = document.createElement("textarea");
     ta.value = txt;
@@ -349,9 +342,9 @@ export async function copyPlainText(txt) {
     ta.select();
     try {
       document.execCommand("copy");
-      showToast("Скопировано в буфер обмена", "ok");
+      showToast(t("set.copiedToast"), "ok");
     } catch (__) {
-      showToast("Не удалось скопировать", "warn");
+      showToast(t("set.copyFailToast"), "warn");
     } finally {
       ta.remove();
     }
@@ -363,8 +356,8 @@ function buildModelRowActionsHtml(m) {
   const id = escapeHtml(m.id);
   const pinned = Boolean(m.pinned);
   const parts = [];
-  const pinLabel = pinned ? "Открепить" : "Закрепить";
-  parts.push(`<button class="qm-act qm-act-pin ${pinned ? "is-on" : ""}" type="button" data-model-act="${pinned ? "unpin" : "pin"}" data-model-id="${id}" aria-pressed="${String(pinned)}" title="${pinLabel}" aria-label="${pinLabel}">${icon("star", "sm")}</button>`);
+  const pinLabel = pinned ? t("qm.unpin") : t("qm.pin");
+  parts.push(`<button class="qm-act qm-act-pin ${pinned ? "is-on" : ""}" type="button" data-model-act="${pinned ? "unpin" : "pin"}" data-model-id="${id}" aria-pressed="${String(pinned)}" title="${escapeHtml(pinLabel)}" aria-label="${escapeHtml(pinLabel)}">${icon("star", "sm")}</button>`);
   return `<span class="qm-row-actions">${parts.join("")}</span>`;
 }
 
@@ -375,13 +368,13 @@ export function buildModelRowsHtml(list, pdef, selectedId, attrName, opts = {}) 
     const price = formatCompactPriceTag(m, pdef.is_local);
     // Метаданные одной строкой обычного текста: «Универсальная · 1,05M контекст»
     const subParts = [];
-    if (m.custom) subParts.push("Своя");
+    if (m.custom) subParts.push(t("qm.customTag"));
     if (m.name && m.name !== m.id) subParts.push(m.name);
-    if (m.context_length) subParts.push(`${formatTokensCompact(m.context_length)} контекст`);
+    if (m.context_length) subParts.push(t("qm.contextSuffix", { tokens: formatTokensCompact(m.context_length) }));
     const priceCols = !price.free && price.text.includes(" / ") ? price.text.split(" / ") : null;
     const priceHtml = !price.text ? ""
       : priceCols
-        ? `<span class="qm-price"><span class="qm-price-in" title="Вход, за 1M токенов">${escapeHtml(priceCols[0])}</span><span class="qm-price-out" title="Выход, за 1M токенов">${escapeHtml(priceCols[1])}</span></span>`
+        ? `<span class="qm-price"><span class="qm-price-in" title="${escapeHtml(t("qm.priceInTitle"))}">${escapeHtml(priceCols[0])}</span><span class="qm-price-out" title="${escapeHtml(t("qm.priceOutTitle"))}">${escapeHtml(priceCols[1])}</span></span>`
         : `<span class="qm-price ${price.free ? "is-free" : ""}">${escapeHtml(price.text)}</span>`;
     const itemHtml = `<button class="qm-item ${selected ? "is-selected" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
       <span class="qm-item-main">
@@ -405,16 +398,16 @@ const modelAddForm = {
 function buildModelToolsHtml(listKind, hasPrefs) {
   const form = modelAddForm[listKind] || { open: false, value: "" };
   const resetHtml = hasPrefs
-    ? `<button class="qm-tool-btn" type="button" data-model-act="reset" title="Открепить все закреплённые модели">Сбросить закреплённые</button>`
+    ? `<button class="qm-tool-btn" type="button" data-model-act="reset" title="${escapeHtml(t("qm.resetPinnedTitle"))}">${escapeHtml(t("qm.resetPinned"))}</button>`
     : "";
   if (!form.open) {
-    return `<div class="qm-tools"><button class="qm-tool-btn" type="button" data-model-act="add-open">${icon("plus", "xs")}<span>Добавить модель…</span></button>${resetHtml}</div>`;
+    return `<div class="qm-tools"><button class="qm-tool-btn" type="button" data-model-act="add-open">${icon("plus", "xs")}<span>${escapeHtml(t("qm.addModel"))}</span></button>${resetHtml}</div>`;
   }
   return `<div class="qm-tools is-adding">
       <div class="qm-add-row">
-        <input class="qm-add-input" type="text" maxlength="${MAX_MODEL_ID_LEN}" value="${escapeHtml(form.value)}" placeholder="id модели, например vendor/model" aria-label="Id модели" spellcheck="false" autocomplete="off">
-        <button class="btn btn-secondary btn-xs" type="button" data-model-act="add-confirm">Добавить</button>
-        <button class="qm-act" type="button" data-model-act="add-cancel" title="Отмена" aria-label="Отмена">${icon("close", "sm")}</button>
+        <input class="qm-add-input" type="text" maxlength="${MAX_MODEL_ID_LEN}" value="${escapeHtml(form.value)}" placeholder="${escapeHtml(t("qm.addPlaceholder"))}" aria-label="${escapeHtml(t("qm.addAria"))}" spellcheck="false" autocomplete="off">
+        <button class="btn btn-secondary btn-xs" type="button" data-model-act="add-confirm">${escapeHtml(t("qm.addConfirm"))}</button>
+        <button class="qm-act" type="button" data-model-act="add-cancel" title="${escapeHtml(t("set.cancel"))}" aria-label="${escapeHtml(t("set.cancel"))}">${icon("close", "sm")}</button>
       </div>
       <div class="qm-add-hint" aria-live="polite"></div>
     </div>`;
@@ -441,13 +434,13 @@ export function buildModelListHtml(list, pdef, selectedId, attrName, query, cap,
   }
   const sections = [];
   if (groups.pinned.length) {
-    sections.push(buildModelSectionHtml("Закреплённые", buildModelRowsHtml(groups.pinned, pdef, selectedId, attrName, rowOpts)));
+    sections.push(buildModelSectionHtml(t("qm.pinned"), buildModelRowsHtml(groups.pinned, pdef, selectedId, attrName, rowOpts)));
   }
   const restHtml = buildModelRowsHtml(groups.all.slice(0, cap), pdef, selectedId, attrName, rowOpts);
   if (!sections.length) {
     return toolsHtml + restHtml;
   }
-  if (groups.all.length) sections.push(buildModelSectionHtml("Все модели", restHtml));
+  if (groups.all.length) sections.push(buildModelSectionHtml(t("qm.allModels"), restHtml));
   return toolsHtml + sections.join(`<div class="qm-section-divider" role="separator"></div>`);
 }
 
@@ -499,7 +492,7 @@ async function persistModelPrefs(pid, nextPrefs) {
     state.settings.model_prefs = res.settings.model_prefs || {};
   } else {
     state.settings.model_prefs = prev;
-    showToast((res && res.message) || "Не удалось сохранить список моделей", "warn");
+    showToast((res && res.message) || t("qm.prefsSaveFailed"), "warn");
   }
   rerenderModelLists();
 }
@@ -518,10 +511,10 @@ async function resetModelPrefs(pid) {
     : await api().save_settings({ model_prefs: { [pid]: null } });
   if (res && res.ok && res.settings) {
     state.settings.model_prefs = res.settings.model_prefs || {};
-    showToast("Закреплённые модели сброшены", "ok");
+    showToast(t("qm.prefsResetOk"), "ok");
   } else {
     state.settings.model_prefs = prev;
-    showToast((res && res.message) || "Не удалось сбросить список моделей", "warn");
+    showToast((res && res.message) || t("qm.prefsResetFailed"), "warn");
   }
   rerenderModelLists();
 }
@@ -564,7 +557,10 @@ function confirmModelAdd(listEl, listKind) {
   form.open = false;
   form.value = "";
   persistModelPrefs(ctx.pid, prefsWithPinned(prefs, check.id, true));
-  showToast(check.level === "warn" ? `Модель добавлена: ${check.id}. Её нет в списке провайдера` : `Модель закреплена: ${check.id}`, check.level === "warn" ? "warn" : "ok");
+  showToast(
+    check.level === "warn" ? t("qm.modelAddedWarn", { id: check.id }) : t("qm.modelPinnedOk", { id: check.id }),
+    check.level === "warn" ? "warn" : "ok"
+  );
 }
 
 function handleModelPrefsAction(listEl, listKind, btn) {
@@ -575,7 +571,7 @@ function handleModelPrefsAction(listEl, listKind, btn) {
   const form = modelAddForm[listKind];
   if (act === "pin") {
     if (prefs.pinned.length >= MAX_IDS_PER_PROVIDER) {
-      showToast(`Закрепить можно не более ${MAX_IDS_PER_PROVIDER} моделей`, "warn");
+      showToast(t("qm.pinLimit", { max: MAX_IDS_PER_PROVIDER }), "warn");
       return;
     }
     persistModelPrefs(ctx.pid, prefsWithPinned(prefs, mid, true));
@@ -636,7 +632,7 @@ function ensureModelPrefsBinding(listEl, listKind) {
 
 function buildModelEmptyHtml(message, rawQuery) {
   const addHtml = rawQuery && rawQuery.length <= MAX_MODEL_ID_LEN
-    ? `<button class="qm-tool-btn qm-empty-add" type="button" data-model-act="add-query">${icon("plus", "xs")}<span>Добавить «${escapeHtml(rawQuery)}» как свою модель</span></button>`
+    ? `<button class="qm-tool-btn qm-empty-add" type="button" data-model-act="add-query">${icon("plus", "xs")}<span>${escapeHtml(t("qm.addCustomQuery", { query: rawQuery }))}</span></button>`
     : "";
   return `<div class="qm-empty">${escapeHtml(message)}${addHtml}</div>`;
 }
@@ -653,7 +649,7 @@ export function renderModelSwitcher() {
   tabsEl.innerHTML = defs.map((p) => {
     const slot = getProviderSlot(p.id);
     const ready = p.is_local ? (slot.models_cache || []).length > 0 : Boolean(slot.api_key);
-    const shortLbl = p.id === "google" ? "Google" : (p.id === "custom" ? "Свой" : p.label);
+    const shortLbl = p.id === "google" ? "Google" : (p.id === "custom" ? t("qm.providerCustomShort") : p.label);
     return `<button class="qm-prov-btn ${p.id === curQ ? "is-active" : ""} ${ready ? "has-creds" : ""}" type="button" data-qm-provider="${escapeHtml(p.id)}" title="${escapeHtml(p.title)}">
       <span class="qm-prov-dot" aria-hidden="true"></span>
       <span>${escapeHtml(shortLbl)}</span>
@@ -675,11 +671,11 @@ export function renderModelSwitcher() {
   ensureModelPrefsBinding(listEl, "quick");
 
   if (!modelListHasRows(rawModels, prefs, query, Boolean(pdef.is_local))) {
-    let emptyMsg = "Список моделей пока пуст. Нажмите «Обновить» выше.";
+    let emptyMsg = t("qm.emptyDefault");
     if (!rawModels.length && pdef.requires_key && !slot.api_key) {
-      emptyMsg = `Сначала добавьте API-ключ для «${pdef.title}» в настройках.`;
+      emptyMsg = t("qm.emptyNeedKey", { title: pdef.title });
     } else if (query) {
-      emptyMsg = "По запросу ничего не найдено.";
+      emptyMsg = t("qm.emptySearch");
     }
     const toolsHtml = query ? "" : buildModelToolsHtml("quick", !isEmptyProviderPrefs(prefs));
     listEl.innerHTML = toolsHtml + buildModelEmptyHtml(emptyMsg, query ? rawQuery : "");
@@ -778,18 +774,20 @@ export function getEditingProviderDraft(pid) {
 }
 
 // Короткие подписи карточек провайдеров и подсказки к ключу: одна строка, без перечислений.
-const PROVIDER_BLURB = {
-  local: "На вашем компьютере",
-  openrouter: "Один ключ, сотни моделей",
-  google: "Напрямую от Google",
-  custom: "Любой совместимый сервер",
-};
-const KEY_HINT_SHORT = {
-  local: "Для локального сервера ключ не нужен",
-  openrouter: "Ключ с openrouter.ai/keys",
-  google: "Ключ из aistudio.google.com/apikey",
-  custom: "Ключ вашего сервиса",
-};
+function getProviderBlurb(pid) {
+  if (pid === "local") return t("set.providerBlurbLocal");
+  if (pid === "openrouter") return t("set.providerBlurbOpenrouter");
+  if (pid === "google") return t("set.providerBlurbGoogle");
+  if (pid === "custom") return t("set.providerBlurbCustom");
+  return "";
+}
+function getKeyHintShort(pid) {
+  if (pid === "local") return t("set.keyHintLocal");
+  if (pid === "openrouter") return t("set.keyHintOpenrouter");
+  if (pid === "google") return t("set.keyHintGoogle");
+  if (pid === "custom") return t("set.keyHintCustom");
+  return "";
+}
 
 export function renderProviderSelector() {
   const host = $("provider-selector");
@@ -801,16 +799,16 @@ export function renderProviderSelector() {
     const isAct = p.id === activePid;
     const count = (d.models_cache || []).length;
     // Статус — только точка; расшифровка в подсказке, чтобы карточка не шумела.
-    let status = "Не настроен";
+    let status = t("set.provNotConfigured");
     let ready = false;
     if (p.is_local) {
-      status = count ? `Моделей: ${count}` : "Локальный сервер";
+      status = count ? t("set.provModelsCount", { count }) : t("set.provLocalServer");
       ready = count > 0;
     } else if (d.api_key) {
-      status = count ? `Готов · моделей: ${count}` : "Ключ задан";
+      status = count ? t("set.provReadyCount", { count }) : t("set.provKeySet");
       ready = true;
     }
-    const blurb = PROVIDER_BLURB[p.id] || p.description || "";
+    const blurb = getProviderBlurb(p.id) || p.description || "";
     return `
       <button class="provider-card ${isAct ? "is-active" : ""}" type="button" role="radio" aria-checked="${String(isAct)}" data-provider-id="${escapeHtml(p.id)}" title="${escapeHtml(`${p.label} · ${status}`)}">
         <span class="provider-card-top">
@@ -835,34 +833,34 @@ function formatEndpointRate(value) {
 
 export function formatProviderOptionLabel(ep) {
   if (!ep || typeof ep !== "object") return "";
-  const name = String(ep.provider_name || ep.tag || "Провайдер");
-  if (ep.is_free) return `${name} · Бесплатно`;
+  const name = String(ep.provider_name || ep.tag || t("set.orProvider"));
+  if (ep.is_free) return `${name} · ${t("set.orFree")}`;
   const pr = ep.pricing || {};
   const parts = [];
   const inRate = formatEndpointRate(pr.prompt_per_1m);
   const outRate = formatEndpointRate(pr.completion_per_1m);
-  if (inRate !== "") parts.push(`Вх $${inRate}`);
-  if (outRate !== "") parts.push(`Вых $${outRate}`);
+  if (inRate !== "") parts.push(t("set.orInShort", { rate: inRate }));
+  if (outRate !== "") parts.push(t("set.orOutShort", { rate: outRate }));
   const cacheRate = formatEndpointRate(pr.cache_read_per_1m);
   let line = parts.length ? `${name} · ${parts.join(" · ")}` : name;
-  if (cacheRate !== "") line += ` · Кэш $${cacheRate}`;
+  if (cacheRate !== "") line += ` · ${t("set.orCacheShort", { rate: cacheRate })}`;
   if (parts.length || cacheRate !== "") line += " / 1M";
   return line;
 }
 
 export function formatProviderSummary(ep) {
-  if (!ep || typeof ep !== "object") return "Тариф выбирает OpenRouter";
-  if (ep.is_free) return "Бесплатный тариф · $0.00 / 1M";
+  if (!ep || typeof ep !== "object") return t("set.orRateAuto");
+  if (ep.is_free) return t("set.orRateFree");
   const pr = ep.pricing || {};
   const parts = [];
   const inRate = formatEndpointRate(pr.prompt_per_1m);
   const outRate = formatEndpointRate(pr.completion_per_1m);
-  if (inRate !== "") parts.push(`вход $${inRate}`);
-  if (outRate !== "") parts.push(`выход $${outRate}`);
+  if (inRate !== "") parts.push(t("set.orRateIn", { rate: inRate }));
+  if (outRate !== "") parts.push(t("set.orRateOut", { rate: outRate }));
   const cacheRate = formatEndpointRate(pr.cache_read_per_1m);
-  if (cacheRate !== "") parts.push(`кэш $${cacheRate}`);
-  if (!parts.length) return "Тариф выбирает OpenRouter";
-  return `Тариф провайдера: ${parts.join(" · ")} за 1M токенов`;
+  if (cacheRate !== "") parts.push(t("set.orRateCache", { rate: cacheRate }));
+  if (!parts.length) return t("set.orRateAuto");
+  return t("set.orRatePer1m", { parts: parts.join(" · ") });
 }
 
 function getOpenRouterContext() {
@@ -919,9 +917,9 @@ export function renderOpenRouterProviderBlock() {
 
   if (select) {
     const current = String(state.openrouterProvider || "").trim().toLowerCase();
-    const options = ['<option value="">Авто (выбор OpenRouter)</option>'];
+    const options = [`<option value="">${escapeHtml(t("set.orAutoOpt"))}</option>`];
     if (loading) {
-      options.push('<option value="" disabled>Загружаю провайдеров…</option>');
+      options.push(`<option value="" disabled>${escapeHtml(t("set.orLoadingOpt"))}</option>`);
     } else {
       for (const ep of endpoints) {
         const tag = String(ep.tag || "").toLowerCase();
@@ -938,14 +936,14 @@ export function renderOpenRouterProviderBlock() {
     summary.classList.remove("is-muted", "hidden");
     summary.title = "";
     if (loading) {
-      summary.textContent = "Загружаю провайдеров…";
+      summary.textContent = t("set.orLoadingOpt");
       summary.classList.add("is-muted");
     } else if (state.openrouterEndpointsError && state.openrouterEndpointsModel === model) {
-      summary.textContent = "Не удалось загрузить провайдеров — выбран «Авто»";
+      summary.textContent = t("set.orLoadErr");
       summary.classList.add("is-muted");
       summary.title = state.openrouterEndpointsError;
     } else if (!state.openrouterProvider) {
-      summary.textContent = "Тариф выбирает OpenRouter";
+      summary.textContent = t("set.orRateAuto");
       summary.classList.add("is-muted");
     } else {
       const ep = endpoints.find((x) => String(x.tag || "").toLowerCase() === String(state.openrouterProvider).toLowerCase());
@@ -955,7 +953,7 @@ export function renderOpenRouterProviderBlock() {
         summary.title = formatProviderOptionLabel(ep);
         summary.classList.add("hidden");
       } else {
-        summary.textContent = "Тариф выбирает OpenRouter";
+        summary.textContent = t("set.orRateAuto");
         summary.classList.add("is-muted");
       }
     }
@@ -986,7 +984,7 @@ export async function persistOpenRouterSettings({ silent = false } = {}) {
     if (res && res.ok && res.settings) state.settings = res.settings;
     refreshCostEstimate();
   } catch (_e) {
-    if (!silent) showToast("Не удалось сохранить выбор провайдера", "warn");
+    if (!silent) showToast(t("set.orSaveFail"), "warn");
   }
 }
 
@@ -1035,7 +1033,7 @@ export async function loadOpenRouterEndpoints(modelId, forceRefresh = false) {
   try {
     res = await api().fetchOpenRouterEndpoints(model, Boolean(forceRefresh));
   } catch (_e) {
-    res = { ok: false, message: "Нет связи с приложением. Попробуйте ещё раз." };
+    res = { ok: false, message: t("api.offline") };
   }
   if (state.openrouterEndpointsModel !== model) return;
 
@@ -1049,7 +1047,7 @@ export async function loadOpenRouterEndpoints(modelId, forceRefresh = false) {
     if (reset) await persistOpenRouterSettings({ silent: true });
   } else {
     state.openrouterEndpoints = [];
-    state.openrouterEndpointsError = (res && res.message) || "Не удалось загрузить список провайдеров";
+    state.openrouterEndpointsError = (res && res.message) || t("set.orLoadFail");
     const reset = ensureOpenRouterProviderMatches(model, []);
     renderOpenRouterProviderBlock();
     if (reset) await persistOpenRouterSettings({ silent: true });
@@ -1076,7 +1074,7 @@ export function renderSettingsModelPrice() {
   const trigName = $("set-model-trigger-name");
   const trigRate = $("set-model-trigger-rate");
   if (trigName) {
-    trigName.textContent = mid || "— выберите или загрузите модель —";
+    trigName.textContent = mid || t("set.modelSelectOrLoad");
     trigName.title = mid;
   }
   if (trigRate) {
@@ -1094,7 +1092,7 @@ export function renderSettingsModelPrice() {
     return;
   }
   if (!mid) {
-    bar.textContent = "Загрузите список моделей, чтобы увидеть тариф";
+    bar.textContent = t("set.modelLoadHint");
     return;
   }
   const pricing = resolveClientPricing(pid, mid);
@@ -1187,7 +1185,7 @@ export function renderSettingsModelOptions() {
     // Поиск выполняет buildModelListHtml (вместе со «своими» закреплёнными моделями).
     const source = query ? cache : list;
     if (!modelListHasRows(source, prefs, query, Boolean(pdef.is_local))) {
-      const msg = query ? "По запросу модели не найдены." : "Список пуст — нажмите кнопку обновления справа.";
+      const msg = query ? t("set.modelEmptySearch") : t("set.modelEmptyList");
       const toolsHtml = query ? "" : buildModelToolsHtml("settings", !isEmptyProviderPrefs(prefs));
       listEl.innerHTML = toolsHtml + buildModelEmptyHtml(msg, query ? rawQuery : "");
     } else {
@@ -1212,13 +1210,13 @@ export function renderCustomDictTags() {
   if (clrBtn) clrBtn.classList.toggle("hidden", terms.length === 0);
   if (!box) return;
   if (!terms.length) {
-    box.innerHTML = '<span class="field-hint">Пока не добавлено ни одного слова.</span>';
+    box.innerHTML = `<span class="field-hint">${escapeHtml(t("set.dictEmpty"))}</span>`;
     return;
   }
   box.innerHTML = terms.map((w, idx) => `
     <span class="dict-tag">
       <span>${escapeHtml(w)}</span>
-      <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="Удалить слово ${escapeHtml(w)}" title="Удалить">${icon("close", "xs")}</button>
+      <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="${escapeHtml(t("set.dictRmAria", { word: w }))}" title="${escapeHtml(t("set.dictRmTitle"))}">${icon("close", "xs")}</button>
     </span>
   `).join("");
 }
@@ -1239,7 +1237,7 @@ export function addCustomDictTerms(rawStr) {
   state.settingsCustomDictTerms = cur;
   renderCustomDictTags();
   if ($("set-dict-add-input")) $("set-dict-add-input").value = "";
-  if (!added && pieces.length) showToast("Слово уже есть в словаре", "info");
+  if (!added && pieces.length) showToast(t("set.dictDupToast"), "info");
 }
 
 export function renderAutoDictPills() {
@@ -1263,17 +1261,17 @@ export function renderAutoDictPills() {
   if (resetBtn) resetBtn.classList.toggle("hidden", !q);
   if (!autoBox) return;
   if (!dedup.length) {
-    autoBox.innerHTML = '<span class="field-hint">Имена из открытой книги определяются автоматически после загрузки.</span>';
+    autoBox.innerHTML = `<span class="field-hint">${escapeHtml(t("set.dictAutoHint"))}</span>`;
     return;
   }
   if (!filtered.length) {
-    autoBox.innerHTML = '<span class="field-hint">По запросу совпадений нет.</span>';
+    autoBox.innerHTML = `<span class="field-hint">${escapeHtml(t("set.dictAutoNoMatch"))}</span>`;
     return;
   }
   autoBox.innerHTML = filtered
-    .map((n) => `<span class="dict-pill dict-pill-auto" title="Защищено автоматически по тексту книги">
+    .map((n) => `<span class="dict-pill dict-pill-auto" title="${escapeHtml(t("set.dictAutoTip"))}">
       <span class="dict-pill-text">${escapeHtml(n)}</span>
-      <button class="dict-pill-rm" type="button" data-auto-rm="${escapeHtml(n)}" aria-label="Убрать термин ${escapeHtml(n)}" title="Убрать термин из автословаря">${icon("close", "xs")}</button>
+      <button class="dict-pill-rm" type="button" data-auto-rm="${escapeHtml(n)}" aria-label="${escapeHtml(t("set.dictAutoRmAria", { term: n }))}" title="${escapeHtml(t("set.dictAutoRmTitle"))}">${icon("close", "xs")}</button>
     </span>`)
     .join("");
 }
@@ -1289,7 +1287,7 @@ export async function excludeAutoDictTerm(term) {
     res = null;
   }
   if (!res || !res.ok) {
-    showToast((res && res.message) || "Не удалось убрать термин", "warn");
+    showToast((res && res.message) || t("set.dictAutoRmFail"), "warn");
     return;
   }
   state.settingsDictAutoNames = Array.isArray(res.auto_names) ? res.auto_names : [];
@@ -1323,11 +1321,11 @@ export function selectSettingsProvider(pid, flushPrev = true) {
   }
   if ($("set-key")) {
     $("set-key").value = d.api_key || "";
-    $("set-key").placeholder = pdef.key_placeholder || "Вставьте ключ API";
+    $("set-key").placeholder = pdef.key_placeholder || t("set.keyPlaceholderFull");
     $("set-key").type = state.keyVisible ? "text" : "password";
   }
   if ($("set-key-hint")) {
-    $("set-key-hint").textContent = KEY_HINT_SHORT[clean] || pdef.key_hint || "Ключ хранится отдельно для каждого провайдера";
+    $("set-key-hint").textContent = getKeyHintShort(clean) || pdef.key_hint || t("set.keyHintDefault");
   }
   state.settingsModelQuery = "";
   if ($("set-model-search")) $("set-model-search").value = "";
@@ -1354,10 +1352,21 @@ export function selectSettingsProvider(pid, flushPrev = true) {
   if (clean === activePid) {
     renderModalConnStatus(state.connection);
   } else if (d.requires_key && !d.api_key) {
-    renderModalConnStatus({ connected: false, kind: "idle", message: "Нужен API-ключ" });
+    renderModalConnStatus({ connected: false, kind: "idle", message: t("set.keyNeedKey") });
   } else {
-    renderModalConnStatus({ connected: false, kind: "idle", message: "Не проверено" });
+    renderModalConnStatus({ connected: false, kind: "idle", message: t("ai.unverified") });
   }
+}
+
+export function syncUiLangControl(lang = getLang()) {
+  const host = $("set-ui-lang");
+  if (!host) return;
+  const clean = String(lang || "ru").toLowerCase().startsWith("en") ? "en" : "ru";
+  host.querySelectorAll("[data-ui-lang]").forEach((btn) => {
+    const active = btn.dataset.uiLang === clean;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
 }
 
 // Модалка настроек (фиксированный двухколоночный макет, 5 разделов)
@@ -1370,7 +1379,8 @@ export function populateSettingsModal() {
   state.openrouterProvider = String(s.openrouter_provider || "").trim().toLowerCase();
   state.openrouterProviderName = String(s.openrouter_provider_name || "");
   state.openrouterAllowFallbacks = Boolean(s.openrouter_allow_fallbacks);
-  $("btn-toggle-key").textContent = state.keyVisible ? "Скрыть" : "Показать";
+  $("btn-toggle-key").textContent = state.keyVisible ? t("set.hide") : t("set.show");
+  syncUiLangControl(getLang());
   $("set-timeout").value = String(s.timeout || 120);
   if ($("set-batch")) $("set-batch").value = String(sanitizeBatchSize(s.batch_size));
   if ($("set-char-budget")) $("set-char-budget").value = String(sanitizeBatchCharBudget(s.batch_char_budget));
@@ -1426,7 +1436,7 @@ export function renderModalConnStatus(c) {
     reason.classList.add("hidden");
   }
   if (!c) return;
-  const latStr = c.latency_ms != null ? ` (${c.latency_ms} мс)` : "";
+  const latStr = c.latency_ms != null ? t("set.msParen", { ms: c.latency_ms }) : "";
   box.title = (c.message || "") + latStr;
   const showReason = () => {
     if (reason && c.message) {
@@ -1436,20 +1446,20 @@ export function renderModalConnStatus(c) {
   };
   if (c.connected) {
     box.classList.add("is-ok");
-    txt.textContent = "Подключено";
+    txt.textContent = t("set.connConnected");
   } else if (c.kind === "auth") {
     box.classList.add("is-err");
-    txt.textContent = "Неверный API-ключ";
+    txt.textContent = t("set.connBadKey");
     showReason();
   } else if (c.kind === "empty" || c.kind === "connection" || c.kind === "offline") {
     box.classList.add("is-warn");
-    txt.textContent = "Не подключено";
+    txt.textContent = t("set.connDisconnected");
     showReason();
   } else if (c.kind === "idle") {
-    txt.textContent = c.message || "Не проверено";
+    txt.textContent = c.message || t("ai.unverified");
   } else {
     box.classList.add("is-err");
-    txt.textContent = "Не подключено";
+    txt.textContent = t("set.connDisconnected");
     showReason();
   }
 }
@@ -1501,9 +1511,9 @@ export function buildBookStatsFromLibraryEntry(e) {
   const pid = String(e.provider_id || (usedAi ? (e.ai_usage && e.ai_usage.provider_id) || "" : "")).toLowerCase();
   let provLabel = e.provider_label || "";
   if (!provLabel) {
-    if (!usedAi) provLabel = "Без ИИ (только типографика)";
+    if (!usedAi) provLabel = t("set.provNoAiTypo");
     else if (pid) provLabel = getProviderDef(pid).title || pid;
-    else provLabel = "ИИ";
+    else provLabel = t("set.provAiGeneric");
   }
   const acc = Number(e.accepted_count || 0);
   const pen = Number(e.pending_review_count || 0);
@@ -1511,7 +1521,7 @@ export function buildBookStatsFromLibraryEntry(e) {
   const totEd = Number(e.edits_total || (acc + pen + rej));
   const authorDisplay = normalizeAuthorDisplay(e.author_display || e.book_author_display || e.author || "");
   return {
-    book_title: e.title || "Книга",
+    book_title: e.title || t("bstat.bookFallback"),
     book_author: e.author || "",
     book_author_display: authorDisplay,
     author_display: authorDisplay,
@@ -1544,7 +1554,7 @@ export function getActiveBookStats() {
     const r = state.lastRunResult;
     const pid = String(r.providerId || "").toLowerCase();
     base = {
-      book_title: (activeQ && (activeQ.book_title || activeQ.name)) || r.bookName || "Книга",
+      book_title: (activeQ && (activeQ.book_title || activeQ.name)) || r.bookName || t("bstat.bookFallback"),
       book_author: (activeQ && activeQ.book_author) || r.bookAuthor || "",
       book_author_display: normalizeAuthorDisplay(
         (activeQ && (activeQ.book_author_display || activeQ.author_display || activeQ.book_author))
@@ -1555,7 +1565,7 @@ export function getActiveBookStats() {
       finished_at: 0,
       used_ai: Boolean(r.usedAi),
       provider_id: pid,
-      provider_label: r.usedAi ? (pid ? (getProviderDef(pid).title || pid) : "ИИ") : "Без ИИ (только типографика)",
+      provider_label: r.usedAi ? (pid ? (getProviderDef(pid).title || pid) : t("set.provAiGeneric")) : t("set.provNoAiTypo"),
       model: r.model || (r.aiUsage && r.aiUsage.model) || "",
       proofread_mode: "",
       fast_no_think: true,
@@ -1591,7 +1601,7 @@ export function renderBookStatsModal(s) {
   const authorDisplay = normalizeAuthorDisplay(
     s.book_author_display || s.author_display || s.book_author || s.author
   );
-  const subParts = [s.book_title || "Книга", authorDisplay];
+  const subParts = [s.book_title || t("bstat.bookFallback"), authorDisplay];
   if (s.finished_at) subParts.push(formatLibDate(s.finished_at));
   $("bstat-subtitle").textContent = subParts.filter(Boolean).join(" · ");
 
@@ -1603,26 +1613,28 @@ export function renderBookStatsModal(s) {
       ? "$0.00"
       : (u && u.cost_usd != null ? formatCostUsdShort(u.cost_usd, false) : "—");
   const costSub = !s.used_ai
-    ? "без ИИ"
+    ? t("bstat.subNoAi")
     : (u && u.is_local)
-      ? "локально"
+      ? t("bstat.subLocal")
       : (u && u.estimated
-        ? "оценка"
+        ? t("bstat.subEst")
         : (u && u.cost_source === "api_billing"
-          ? "за запуск · по факту API"
-          : (u && u.price_source === "api" ? "за запуск · по тарифу" : "за запуск")));
+          ? t("bstat.subApiFact")
+          : (u && u.price_source === "api" ? t("bstat.subApiRate") : t("bstat.subPerRun"))));
   const tokVal = hasTokens ? formatTokensCompact(u.total_tokens) : "—";
-  const tokSub = hasTokens && Number(u.requests || 0) > 0 ? `${u.requests} запр.` : (s.used_ai ? "0 запр." : "без ИИ");
+  const tokSub = hasTokens && Number(u.requests || 0) > 0
+    ? t("bstat.subReq", { count: u.requests })
+    : (s.used_ai ? t("bstat.subReq", { count: 0 }) : t("bstat.subNoAi"));
   const edTotal = Number(s.edits_total || 0);
   const edSub = edTotal > 0
-    ? `${TERMS.decisionsSummary(Number(s.accepted_count) || 0, Number(s.rejected_count) || 0)}${s.pending_count ? ` · на проверке: ${formatSpacedInt(s.pending_count)}` : ""}`
-    : "без правок";
+    ? `${TERMS.decisionsSummary(Number(s.accepted_count) || 0, Number(s.rejected_count) || 0)}${s.pending_count ? ` · ${t("bstat.subOnReview", { count: formatSpacedInt(s.pending_count) })}` : ""}`
+    : t("bstat.subNoEdits");
 
   $("bstat-kpi-grid").innerHTML = [
-    ["Время", durStr, s.status === "stopped" ? "на паузе" : "итого"],
-    ["Стоимость", costVal, costSub || "расход ИИ"],
-    ["Токены", tokVal, tokSub],
-    ["Правки", String(edTotal), edSub],
+    [t("bstat.kpiTime"), durStr, s.status === "stopped" ? t("bstat.subPaused") : t("bstat.subTotal")],
+    [t("bstat.kpiCost"), costVal, costSub || t("bstat.subAiSpend")],
+    [t("bstat.kpiTokens"), tokVal, tokSub],
+    [t("bstat.kpiEdits"), String(edTotal), edSub],
   ].map(([lbl, val, sub]) => `
     <div class="bstat-kpi">
       <span class="bstat-kpi-lbl">${escapeHtml(lbl)}</span>
@@ -1632,17 +1644,17 @@ export function renderBookStatsModal(s) {
   `).join("");
 
   const runRows = [
-    ["Провайдер", s.provider_label || "—"],
-    ["Модель", s.used_ai ? (s.model || "—") : "Не использовалась"],
-    ["Режим", formatProofreadModeRu(s.proofread_mode, s.used_ai)],
+    [t("bstat.rowProvider"), s.provider_label || "—"],
+    [t("bstat.rowModel"), s.used_ai ? (s.model || "—") : t("bstat.modelNotUsed")],
+    [t("bstat.rowMode"), formatProofreadModeRu(s.proofread_mode, s.used_ai)],
   ];
   if (s.used_ai) {
-    runRows.push(["Рассуждения", s.fast_no_think ? "Отключены (быстрый режим)" : "Включены"]);
+    runRows.push([t("bstat.rowReasoning"), s.fast_no_think ? t("bstat.reasoningOff") : t("bstat.reasoningOn")]);
   }
   if (s.save_mode) {
-    runRows.push(["Сохранение", formatSaveModeRu(s.save_mode, sidecarSuffix(s.out_format || defaultFormat()))]);
+    runRows.push([t("bstat.rowSave"), formatSaveModeRu(s.save_mode, sidecarSuffix(s.out_format || defaultFormat()))]);
     if (s.out_format || (state.outputFormats || []).length > 1) {
-      runRows.push(["Формат книги", formatLabel(s.out_format || defaultFormat())]);
+      runRows.push([t("bstat.rowFormat"), formatLabel(s.out_format || defaultFormat())]);
     }
   }
   $("bstat-run-kv").innerHTML = runRows.map(([k, v]) => `
@@ -1656,14 +1668,14 @@ export function renderBookStatsModal(s) {
   if (hasTokens) {
     tokSection.classList.remove("hidden");
     const tRows = [
-      ["Вход (prompt)", formatSpacedInt(u.prompt_tokens || 0)],
-      ["Кэш (cached)", formatSpacedInt(u.cached_tokens || 0)],
-      ["Выход (completion)", formatSpacedInt(u.completion_tokens || 0)],
+      [t("bstat.tokIn"), formatSpacedInt(u.prompt_tokens || 0)],
+      [t("bstat.tokCache"), formatSpacedInt(u.cached_tokens || 0)],
+      [t("bstat.tokOut"), formatSpacedInt(u.completion_tokens || 0)],
     ];
     if (Number(u.reasoning_tokens || 0) > 0) {
-      tRows.push(["Рассуждения (reasoning)", formatSpacedInt(u.reasoning_tokens)]);
+      tRows.push([t("bstat.tokReasoning"), formatSpacedInt(u.reasoning_tokens)]);
     }
-    tRows.push(["Тариф", u.is_local ? "$0.00 (локальный сервер)" : formatPriceRateRu(u)]);
+    tRows.push([t("bstat.tokRate"), u.is_local ? t("bstat.tokRateLocal") : formatPriceRateRu(u)]);
     $("bstat-tokens-kv").innerHTML = tRows.map(([k, v]) => `
       <div class="bstat-kv-row">
         <span class="bstat-kv-k">${escapeHtml(k)}</span>
@@ -1674,15 +1686,15 @@ export function renderBookStatsModal(s) {
     tokSection.classList.add("hidden");
   }
 
-  const t = s.totals || {};
+  const tTotals = s.totals || {};
   const catList = [
-    ["Типографика", Number(t.typography_fixed || 0)],
-    ["Корректура текста", Number(t.text_corrected || 0)],
-    ["Всего в абзацах", Number(t.paragraphs_fixed || 0)],
-    ["Главы", Number(t.headings_found || 0)],
-    ["OCR-склейки", Number(t.ocr_merged || 0)],
-    ["Битые ссылки", Number(t.broken_links_removed || 0)],
-    ["Метаданные", Number(t.metadata_restored || 0)],
+    [t("bstat.catTypo"), Number(tTotals.typography_fixed || 0)],
+    [t("bstat.catProofread"), Number(tTotals.text_corrected || 0)],
+    [t("bstat.catTotalParas"), Number(tTotals.paragraphs_fixed || 0)],
+    [t("bstat.catHeadings"), Number(tTotals.headings_found || 0)],
+    [t("bstat.catOcr"), Number(tTotals.ocr_merged || 0)],
+    [t("bstat.catLinks"), Number(tTotals.broken_links_removed || 0)],
+    [t("bstat.catMeta"), Number(tTotals.metadata_restored || 0)],
   ].filter(([, val]) => val > 0);
   const edSection = $("bstat-edits-section");
   if (catList.length) {
@@ -1695,25 +1707,33 @@ export function renderBookStatsModal(s) {
   }
 
   const lines = [
-    `Книга: ${s.book_title || "Книга"} (${authorDisplay})`,
-    `Время: ${durStr}`,
-    `Провайдер: ${s.provider_label || "—"}`,
-    `Модель: ${s.used_ai ? (s.model || "—") : "без ИИ"}`,
-    `Режим: ${formatProofreadModeRu(s.proofread_mode, s.used_ai)}`,
-    `Правки: всего ${edTotal} (принято ${s.accepted_count}, на проверке ${s.pending_count}, отклонено ${s.rejected_count})`,
+    t("bstat.reportBook", { title: s.book_title || t("bstat.bookFallback"), author: authorDisplay }),
+    t("bstat.reportTime", { dur: durStr }),
+    t("bstat.reportProvider", { provider: s.provider_label || "—" }),
+    t("bstat.reportModel", { model: s.used_ai ? (s.model || "—") : t("bstat.subNoAi") }),
+    t("bstat.reportMode", { mode: formatProofreadModeRu(s.proofread_mode, s.used_ai) }),
+    t("bstat.reportEdits", { total: edTotal, acc: s.accepted_count, pend: s.pending_count, rej: s.rejected_count }),
   ];
   if (hasTokens) {
-    lines.push(`Токены: ${u.total_tokens} (вход ${u.prompt_tokens || 0}, кэш ${u.cached_tokens || 0}, выход ${u.completion_tokens || 0}, рассуждения ${u.reasoning_tokens || 0}), запросов: ${u.requests || 0}`);
-    lines.push(`Стоимость: ${costVal}${costSub ? ` (${costSub})` : ""}`);
+    lines.push(t("bstat.reportTokens", {
+      total: u.total_tokens,
+      inTok: u.prompt_tokens || 0,
+      cacheTok: u.cached_tokens || 0,
+      outTok: u.completion_tokens || 0,
+      reasonTok: u.reasoning_tokens || 0,
+      req: u.requests || 0,
+    }));
+    lines.push(t("bstat.reportCost", { cost: costVal, sub: costSub ? ` (${costSub})` : "" }));
   }
   state._openedBookStatsText = lines.join("\n");
+  state._openedBookStats = s;
 }
 
 export function openBookStatsModal(customStats = null) {
   toggleModelSwitcher(false);
   const target = customStats || getActiveBookStats();
   if (!target) {
-    showToast("Статистика появится после обработки книги", "info");
+    showToast(t("bstat.noStatsToast"), "info");
     return;
   }
   state._statsFromLibrary = Boolean(customStats);
@@ -1724,6 +1744,7 @@ export function openBookStatsModal(customStats = null) {
 export function closeBookStatsModal() {
   $("modal-book-stats").classList.add("hidden");
   state._statsFromLibrary = false;
+  state._openedBookStats = null;
 }
 
 export async function copyBookStatsReport() {
@@ -1731,7 +1752,7 @@ export async function copyBookStatsReport() {
   if (!txt) return;
   try {
     await navigator.clipboard.writeText(txt);
-    showToast("Отчёт о статистике скопирован", "ok");
+    showToast(t("bstat.copiedToast"), "ok");
   } catch (_) {
     const ta = document.createElement("textarea");
     ta.value = txt;
@@ -1739,9 +1760,9 @@ export async function copyBookStatsReport() {
     ta.select();
     try {
       document.execCommand("copy");
-      showToast("Отчёт о статистике скопирован", "ok");
+      showToast(t("bstat.copiedToast"), "ok");
     } catch (__) {
-      showToast("Не удалось скопировать в буфер", "warn");
+      showToast(t("bstat.copyFailToast"), "warn");
     } finally {
       ta.remove();
     }
@@ -1760,7 +1781,7 @@ export async function testSettingsConnection() {
     refBtn.classList.add("is-spin");
   }
   if ($("settings-conn-status")) $("settings-conn-status").className = "conn-inline-status";
-  if ($("settings-conn-text")) $("settings-conn-text").textContent = "Проверка и загрузка моделей…";
+  if ($("settings-conn-text")) $("settings-conn-text").textContent = t("set.connChecking");
 
   const res = await api().test_connection(
     $("set-url").value.trim(),
@@ -1787,13 +1808,13 @@ export async function testSettingsConnection() {
     selectSettingsProvider(pid, false);
     renderModalConnStatus(res);
     renderModelSwitcher();
-    showToast(`Подключено (${getProviderDef(pid).label}): ${formatShortModelName(res.selected_model)}`, "ok");
+    showToast(t("set.connOkToast", { provider: getProviderDef(pid).label, model: formatShortModelName(res.selected_model) }), "ok");
   } else {
     renderModalConnStatus(res);
     // A3/F5: ручная проверка, которая не удалась, сообщает об этом тостом с причиной.
     // «warn», а не «error»: причина уже видна в модалке, а тост ошибки не закрывается сам
     // и оставался висеть поверх всех следующих экранов.
-    showToast(res.message || "Не удалось подключиться к ИИ. Проверьте адрес сервера.", "warn");
+    showToast(res.message || t("set.connFailToast"), "warn");
   }
   renderHeaderAiStatus();
 }
@@ -1854,6 +1875,7 @@ export async function saveSettingsFromModal() {
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
     save_mode: state.saveMode,
     use_ai: Boolean(state.settings.use_ai),
+    ui_lang: getLang(),
   };
   const res = await api().save_settings(patch);
   if (api().save_custom_dictionary) {
@@ -1876,7 +1898,40 @@ export async function saveSettingsFromModal() {
     renderHeaderAiStatus();
     renderModelSwitcher();
     closeSettingsModal();
-    showToast("Настройки сохранены", "ok");
+    showToast(t("set.savedToast"), "ok");
+  }
+}
+
+export function rerenderSettingsIfOpen() {
+  const modal = $("modal-settings");
+  if (modal && !modal.classList.contains("hidden")) {
+    syncUiLangControl(getLang());
+    const toggleKeyBtn = $("btn-toggle-key");
+    if (toggleKeyBtn) toggleKeyBtn.textContent = state.keyVisible ? t("set.hide") : t("set.show");
+    const pid = String(state.editingProvider || (state.settings && state.settings.active_provider) || "local").toLowerCase();
+    const pdef = getProviderDef(pid);
+    renderProviderSelector();
+    if ($("set-key")) $("set-key").placeholder = pdef.key_placeholder || t("set.keyPlaceholderFull");
+    if ($("set-key-hint")) $("set-key-hint").textContent = getKeyHintShort(pid) || pdef.key_hint || t("set.keyHintDefault");
+    renderSettingsModelOptions();
+    renderOpenRouterProviderBlock();
+    renderCustomDictTags();
+    renderAutoDictPills();
+    renderSettingsUpdateBlock();
+    const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
+    const d = getEditingProviderDraft(pid);
+    if (pid === activePid) renderModalConnStatus(state.connection);
+    else if (d.requires_key && !d.api_key) renderModalConnStatus({ connected: false, kind: "idle", message: t("set.keyNeedKey") });
+    else renderModalConnStatus({ connected: false, kind: "idle", message: t("ai.unverified") });
+    const keyHelpPop = $("key-help-pop");
+    if (keyHelpPop && !keyHelpPop.classList.contains("hidden")) {
+      toggleKeyHelp(true);
+    }
+    syncSettingsNavIndicator(true);
+  }
+  const bstatModal = $("modal-book-stats");
+  if (bstatModal && !bstatModal.classList.contains("hidden") && state._openedBookStats) {
+    renderBookStatsModal(state._openedBookStats);
   }
 }
 
@@ -1924,7 +1979,7 @@ export async function handleRunClick() {
       for (const q of state.queue || []) {
         if (q && enqSet.has(q.id)) q.in_current_run = true;
       }
-      showToast(`Добавлено в очередь: ${enqSet.size}`, "ok");
+      showToast(t("set.runAddedToQueue", { count: enqSet.size }), "ok");
       const btn = $("btn-run");
       if (btn) {
         btn.disabled = true;
@@ -1937,7 +1992,7 @@ export async function handleRunClick() {
   }
   const opts = currentRunOptions();
   if (state.queue.length > 0 && (!opts.item_ids || !opts.item_ids.length)) {
-    showToast("Отметьте хотя бы одну книгу для обработки", "warn");
+    showToast(t("set.runSelectAtLeastOne"), "warn");
     return;
   }
   const pf = await api().preflight_check(opts);
@@ -1947,11 +2002,11 @@ export async function handleRunClick() {
   }
   if (!pf || typeof pf.ready === "undefined") {
     // Нет нормального ответа preflight — это сбой связи с приложением, а не «ИИ не подключён».
-    showToast((pf && pf.message) || "Нет связи с приложением. Подождите несколько секунд и повторите.", "error");
+    showToast((pf && pf.message) || t("conn.preflightLost"), "error");
     return;
   }
   if (!pf.ready) {
-    $("preflight-title").textContent = pf.title || "ИИ не подключён";
+    $("preflight-title").textContent = pf.title || t("pf.title");
     $("preflight-msg").textContent = pf.message || "";
     $("modal-preflight").classList.remove("hidden");
     return;

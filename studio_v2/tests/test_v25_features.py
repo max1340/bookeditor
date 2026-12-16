@@ -276,10 +276,11 @@ class FrontendV25ContractTests(unittest.TestCase):
 
         self.assertIn('id="btn-save-now"', html)
         self.assertIn("Сохранить сейчас", html)
+        ru_js = self._read("frontend/js/locales/ru.js")
         for marker in (
             "btn-save-now",
             "saved_current",
-            "Не сохранено",
+            't("lib.statusUnsaved")',
             "is-unsaved",
             "res.library",
             "renderLibraryShelf",
@@ -287,6 +288,7 @@ class FrontendV25ContractTests(unittest.TestCase):
             "decidedCount",
         ):
             self.assertIn(marker, main_js)
+        self.assertIn("Не сохранено", ru_js)
         self.assertIn("syncActiveQueueReviewCount", review_js)
         self.assertIn("syncActiveBookHeader", review_js)
         # Нормальные состояния («Сохранено», «Готово») на карточке не показываются

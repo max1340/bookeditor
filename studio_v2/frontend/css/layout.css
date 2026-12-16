@@ -99,6 +99,7 @@
   font-family: var(--font-ui);
   font-size: var(--text-xs);
   line-height: 1.5;
+  white-space: pre-line;
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
@@ -525,6 +526,7 @@
   cursor: not-allowed;
 }
 .pr-mode-lbl {
+  min-width: 0;
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
   color: var(--ink-2);
@@ -533,6 +535,7 @@
   position: relative;
   display: inline-grid;
   grid-template-columns: 1fr 1fr;
+  flex-shrink: 0;
   padding: 2px;
   border-radius: var(--radius-sm);
   background: var(--bg-muted);
@@ -561,11 +564,18 @@
   font-weight: var(--fw-semibold);
   padding: 3px var(--sp-3);
   border-radius: 4px;
+  white-space: nowrap;
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease);
 }
 .pr-seg-btn.is-active {
   color: var(--ink);
+}
+.lang-seg {
+  flex-shrink: 0;
+}
+.lang-seg .pr-seg-btn {
+  min-width: 78px;
 }
 
 /* Сегментированный режим сохранения с плавным ползунком */
@@ -851,6 +861,7 @@ body.is-dragover .hero-icon-badge {
   font-weight: var(--fw-bold);
   letter-spacing: -0.02em;
   line-height: 1.25;
+  text-wrap: balance;
   color: var(--ink);
 }
 .hero-sub {
@@ -858,6 +869,7 @@ body.is-dragover .hero-icon-badge {
   max-width: 430px;
   font-size: var(--text-base);
   line-height: 1.6;
+  text-wrap: pretty;
   color: var(--ink-2);
 }
 .hero-actions {

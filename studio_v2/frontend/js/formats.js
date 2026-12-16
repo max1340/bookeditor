@@ -4,8 +4,9 @@
 import { $, state } from "./state.js";
 import { icon } from "./icons.js";
 import { escapeHtml } from "./utils.js";
+import { getLang, t } from "./i18n.js";
 
-const FALLBACK = { id: "fb2", label: "FB2", ext: ".fb2", hint: "родной формат приложения" };
+const FALLBACK = { id: "fb2", label: "FB2", ext: ".fb2", hint: "" };
 
 /** Форматы, которые умеет записывать эта сборка (приходят с сервера). */
 export function availableFormats() {
@@ -64,7 +65,7 @@ function paintSegment(root, current, attr) {
 }
 
 function buildSegment(root, formats, attr, btnClass) {
-  const sig = formats.map((f) => f.id).join(",");
+  const sig = `${getLang()}:${formats.map((f) => `${f.id}:${f.hint || ""}`).join(",")}`;
   if (root.dataset.fmtSig === sig) return;
   root.dataset.fmtSig = sig;
   const slider = root.querySelector(".seg-slider");
@@ -92,8 +93,8 @@ export function renderFormatControls() {
   if (hint) {
     const info = formatInfo(cur);
     hint.textContent = cur === "fb2"
-      ? "FB2 — родной формат приложения: книга сохраняется как есть."
-      : `${info.label} — ${info.hint || "готовая книга"}. Правки делаются в FB2, ${info.label} собирается из него; рабочая копия FB2 хранится в данных приложения.`;
+      ? t("set.outputFormatHintFb2")
+      : t("set.outputFormatHintExport", { label: info.label, hint: info.hint || info.label });
   }
 }
 
@@ -177,7 +178,7 @@ export function openFormatMenu(anchorEl, items, onPick, title = "") {
 export function formatMenuItems(choice, { withDefault = true } = {}) {
   const items = [];
   if (withDefault) {
-    items.push({ id: "", label: `Как в настройках (${formatLabel(defaultFormat())})`, current: !choice });
+    items.push({ id: "", label: t("sidebar.formatAsSettings", { fmt: formatLabel(defaultFormat()) }), current: !choice });
   }
   availableFormats().forEach((f) => items.push({ id: f.id, label: f.label, hint: f.hint, current: choice === f.id }));
   return items;

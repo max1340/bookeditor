@@ -118,11 +118,14 @@ class TestUxTidyAndAutomation(unittest.TestCase):
         self.assertIn("data-authors-manual-preview", authors_js)
         self.assertIn("authors-merged-details", authors_js)
 
+        ru_js = (fe / "js" / "locales" / "ru.js").read_text(encoding="utf-8")
         metafix_js = (fe / "js" / "metafix.js").read_text(encoding="utf-8")
         self.assertIn("data-metafix-edit", metafix_js)
         self.assertIn("metafix-source", metafix_js)
-        self.assertIn("из каталога", metafix_js)
-        self.assertIn("из серии в библиотеке", metafix_js)
+        self.assertIn('"mfix.srcWeb"', metafix_js)
+        self.assertIn('"mfix.srcLibrary"', metafix_js)
+        self.assertIn("из каталога", ru_js)
+        self.assertIn("из серии в библиотеке", ru_js)
 
 
 if __name__ == "__main__":

@@ -109,6 +109,7 @@
   margin: 0;
   font-size: var(--text-sm);
   line-height: 1.55;
+  text-wrap: pretty;
   color: var(--ink-2);
 }
 .guide-card-head {
@@ -142,6 +143,7 @@
   gap: 4px;
   font-size: var(--text-sm);
   line-height: 1.5;
+  text-wrap: pretty;
   color: var(--ink-2);
 }
 .guide-list code,
@@ -161,6 +163,7 @@
   padding: 11px 14px;
   font-size: var(--text-xs);
   line-height: 1.55;
+  text-wrap: pretty;
   color: var(--ink-2);
 }
 .guide-tip strong {
@@ -178,6 +181,7 @@
   margin: 0;
   font-size: var(--text-md);
   font-weight: var(--fw-bold);
+  text-wrap: balance;
 }
 .modal-sub {
   margin: 3px 0 0;
@@ -269,6 +273,7 @@
   margin: 0;
   font-size: var(--text-base);
   line-height: 1.6;
+  text-wrap: pretty;
   color: var(--ink-2);
 }
 

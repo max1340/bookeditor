@@ -50,6 +50,7 @@ export const state = {
     backup_source: true,
     metadata_review_on_save: "ask",
     auto_normalize_authors: false,
+    ui_lang: "ru",
     openrouter_provider: "",
     openrouter_provider_name: "",
     openrouter_allow_fallbacks: false,

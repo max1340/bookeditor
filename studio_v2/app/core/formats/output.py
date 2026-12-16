@@ -51,12 +51,12 @@ def available_formats() -> tuple[str, ...]:
     return tuple(f for f in fmt_registry.OUTPUT_FORMATS if is_available(f))
 
 
-def describe_available() -> list[dict]:
+def describe_available(lang: str = "ru") -> list[dict]:
     """Доступные форматы для интерфейса: id, подпись, расширение и короткая подсказка."""
     out = []
     for fid in available_formats():
         f = fmt_registry.get_output_format(fid)
-        out.append({"id": f.id, "label": f.label, "ext": f.ext, "hint": f.hint})
+        out.append({"id": f.id, "label": f.label, "ext": f.ext, "hint": fmt_registry.output_format_hint(fid, lang)})
     return out
 
 

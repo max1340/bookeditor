@@ -57,22 +57,23 @@ class NativeBridge:
             return None
         return _normalize_dialog_result(res)
 
-    def pick_files(self) -> list[str] | None:
+    def pick_files(self, lang: str = "ru") -> list[str] | None:
         if self.window is None:
             return None
         try:
             import webview
 
             from app.core.formats.fb2 import ALL_EXTS
+            from app.core.i18n import tr
 
             exts = ";".join(f"*{e}" for e in sorted(ALL_EXTS))
             return self._create_file_dialog(
                 webview.FileDialog.OPEN,
                 allow_multiple=True,
                 file_types=(
-                    f"Все книги ({exts})",
-                    "FictionBook (*.fb2;*.zip)",
-                    "Все файлы (*.*)",
+                    tr("dialog.all_books", lang, exts=exts),
+                    tr("dialog.fictionbook", lang),
+                    tr("dialog.all_files", lang),
                 ),
             )
         except Exception as exc:  # noqa: BLE001

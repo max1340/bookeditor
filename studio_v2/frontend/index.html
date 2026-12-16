@@ -25,65 +25,65 @@
           </svg>
         </div>
         <span class="brand-title">FB2 Repair Studio</span>
-        <button id="btn-open-library" class="btn-library-nav" type="button" title="Открыть библиотеку готовых книг">
+        <button id="btn-open-library" class="btn-library-nav" type="button" title="Открыть библиотеку готовых книг" data-i18n-title="nav.libraryTitle">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
           </svg>
-          <span>Библиотека</span>
+          <span data-i18n="nav.library">Библиотека</span>
           <span id="header-lib-count" class="lib-count-pill">0</span>
         </button>
-        <button id="btn-return-processing" class="btn-running-return hidden" type="button" title="Вернуться к текущей обработке"><span class="btn-running-label">В работе</span></button>
+        <button id="btn-return-processing" class="btn-running-return hidden" type="button" title="Вернуться к текущей обработке" data-i18n-title="nav.runningTitle"><span class="btn-running-label" data-i18n="nav.running">В работе</span></button>
       </div>
 
       <div class="topbar-actions">
         <div class="ai-pill-wrap">
-          <button id="header-ai-pill" class="ai-pill is-idle" type="button" aria-haspopup="dialog" aria-expanded="false" title="Быстрый выбор модели и провайдера">
+          <button id="header-ai-pill" class="ai-pill is-idle" type="button" aria-haspopup="dialog" aria-expanded="false" title="Быстрый выбор модели и провайдера" data-i18n-title="ai.pillTitle">
             <span class="pill-dot" aria-hidden="true"></span>
-            <span id="header-ai-text">ИИ не проверен</span>
+            <span id="header-ai-text" data-i18n="ai.notChecked">ИИ не проверен</span>
           </button>
 
-          <div id="model-switcher-popover" class="model-switcher-popover hidden" role="dialog" aria-label="Быстрый выбор модели">
+          <div id="model-switcher-popover" class="model-switcher-popover hidden" role="dialog" aria-label="Быстрый выбор модели" data-i18n-aria="qm.aria">
             <div class="qm-head">
-              <div id="quick-provider-tabs" class="qm-providers" role="tablist" aria-label="Провайдер ИИ"></div>
+              <div id="quick-provider-tabs" class="qm-providers" role="tablist" aria-label="Провайдер ИИ" data-i18n-aria="qm.providerAria"></div>
             </div>
             <div class="qm-search-row">
               <div class="qm-search-wrap">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
                 </svg>
-                <input id="quick-model-search" class="qm-search-input" type="search" placeholder="Найти модель…" aria-label="Поиск модели">
+                <input id="quick-model-search" class="qm-search-input" type="search" placeholder="Найти модель…" aria-label="Поиск модели" data-i18n-placeholder="qm.searchPlaceholder" data-i18n-aria="qm.searchAria">
               </div>
-              <button id="btn-quick-refresh-models" class="btn btn-secondary btn-xs" type="button" title="Загрузить список моделей по API">Обновить</button>
+              <button id="btn-quick-refresh-models" class="btn btn-secondary btn-xs" type="button" title="Загрузить список моделей по API" data-i18n="qm.refresh" data-i18n-title="qm.refreshTitle">Обновить</button>
             </div>
-            <div id="quick-model-list" class="qm-list" role="listbox" aria-label="Список моделей"></div>
+            <div id="quick-model-list" class="qm-list" role="listbox" aria-label="Список моделей" data-i18n-aria="qm.listAria"></div>
             <div class="qm-foot">
-              <button id="btn-quick-open-settings" class="btn btn-ghost btn-xs qm-settings-btn" type="button">Управление API и ключами…</button>
+              <button id="btn-quick-open-settings" class="btn btn-ghost btn-xs qm-settings-btn" type="button" data-i18n="qm.openSettings">Управление API и ключами…</button>
             </div>
           </div>
         </div>
 
-        <button id="btn-update-badge" class="btn btn-ghost btn-sm topbar-btn update-badge-btn hidden" type="button" title="Доступно обновление"></button>
-        <button id="btn-open-usage" class="btn btn-secondary btn-sm topbar-btn topbar-usage-btn" type="button" aria-label="Открыть расходы на ИИ" title="Расходы на ИИ: по дням, книгам и моделям">
+        <button id="btn-update-badge" class="btn btn-ghost btn-sm topbar-btn update-badge-btn hidden" type="button" title="Доступно обновление" data-i18n-title="nav.updateTitle"></button>
+        <button id="btn-open-usage" class="btn btn-secondary btn-sm topbar-btn topbar-usage-btn" type="button" aria-label="Открыть расходы на ИИ" title="Расходы на ИИ: по дням, книгам и моделям" data-i18n-aria="nav.usageAria" data-i18n-title="nav.usageTitle">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5"/>
             <path d="M16 13h.01"/>
           </svg>
-          <span class="topbar-btn-label">Расходы</span>
+          <span class="topbar-btn-label" data-i18n="nav.usage">Расходы</span>
         </button>
-        <button id="btn-open-guide" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть справку и рекомендации" title="Гайд по режимам, настройкам и выбору моделей ИИ">
+        <button id="btn-open-guide" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть справку и рекомендации" title="Гайд по режимам, настройкам и выбору моделей ИИ" data-i18n-aria="nav.guideAria" data-i18n-title="nav.guideTitle">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
             <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
           </svg>
-          <span>Справка</span>
+          <span data-i18n="nav.guide">Справка</span>
         </button>
 
-        <button id="btn-open-settings" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть настройки ИИ" title="Настройки ИИ-сервера и параметров обработки">
+        <button id="btn-open-settings" class="btn btn-ghost btn-sm topbar-btn" type="button" aria-label="Открыть настройки ИИ" title="Настройки ИИ-сервера и параметров обработки" data-i18n-aria="nav.settingsAria" data-i18n-title="nav.settingsTitle">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
             <circle cx="12" cy="12" r="3"/>
           </svg>
-          <span>Настройки</span>
+          <span data-i18n="nav.settings">Настройки</span>
         </button>
       </div>
     </header>
@@ -94,44 +94,44 @@
       <aside id="sidebar" class="sidebar">
         <section id="sidebar-import" class="sidebar-import">
           <div class="import-actions">
-            <button id="btn-add-files" class="btn btn-secondary btn-sm" type="button" title="Выбрать книги с диска">
+            <button id="btn-add-files" class="btn btn-secondary btn-sm" type="button" title="Выбрать книги с диска" data-i18n-title="sidebar.filesTitle">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
                 <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
                 <path d="M9 15h6M12 18v-6"/>
               </svg>
-              <span>Файлы…</span>
+              <span data-i18n="sidebar.files">Файлы…</span>
             </button>
-            <button id="btn-add-folder" class="btn btn-secondary btn-sm" type="button" title="Импортировать все книги из папки">
+            <button id="btn-add-folder" class="btn btn-secondary btn-sm" type="button" title="Импортировать все книги из папки" data-i18n-title="sidebar.folderTitle">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 10v6M9 13h6"/>
                 <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
               </svg>
-              <span>Папка…</span>
+              <span data-i18n="sidebar.folder">Папка…</span>
             </button>
-            <button id="btn-clear-queue" class="btn btn-danger-ghost btn-sm" type="button" title="Очистить очередь книг" disabled>
+            <button id="btn-clear-queue" class="btn btn-danger-ghost btn-sm" type="button" title="Очистить очередь книг" data-i18n-title="sidebar.clearTitle" disabled>
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3 6h18"/>
                 <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
                 <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
               </svg>
-              <span>Очистить</span>
+              <span data-i18n="sidebar.clear">Очистить</span>
             </button>
           </div>
         </section>
 
         <section class="sidebar-queue">
           <div class="section-head sidebar-title">
-            <span>Очередь</span>
+            <span data-i18n="sidebar.queueTitle">Очередь</span>
             <div class="queue-head-right">
-              <button id="btn-queue-format" class="queue-head-link hidden" type="button" aria-haspopup="menu" aria-expanded="false" title="Выбрать формат результата для отмеченных книг">Формат…</button>
-              <button id="btn-queue-select-all" class="queue-head-link hidden" type="button">Все</button>
-              <button id="btn-queue-select" class="queue-head-link hidden" type="button" aria-pressed="false">Выбрать</button>
+              <button id="btn-queue-format" class="queue-head-link hidden" type="button" aria-haspopup="menu" aria-expanded="false" title="Выбрать формат результата для отмеченных книг" data-i18n="sidebar.format" data-i18n-title="sidebar.formatTitle">Формат…</button>
+              <button id="btn-queue-select-all" class="queue-head-link hidden" type="button" data-i18n="sidebar.selectAll">Все</button>
+              <button id="btn-queue-select" class="queue-head-link hidden" type="button" aria-pressed="false" data-i18n="sidebar.select">Выбрать</button>
               <span id="queue-count" class="muted-count tabular">0 файлов</span>
             </div>
           </div>
           <div id="queue-list" class="queue-list">
-            <button id="queue-empty-add" class="queue-empty" type="button">
+            <button id="queue-empty-add" class="queue-empty" type="button" data-i18n="sidebar.queueEmpty">
               Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл
             </button>
           </div>
@@ -140,32 +140,32 @@
         <section class="sidebar-tasks">
           <div class="tasks-scroll">
             <div class="section-head sidebar-title">
-              <span>Что сделать с книгами</span>
-              <span id="preset-custom-badge" class="preset-custom-tag hidden">Свой набор</span>
+              <span data-i18n="sidebar.tasksTitle">Что сделать с книгами</span>
+              <span id="preset-custom-badge" class="preset-custom-tag hidden" data-i18n="sidebar.customBadge">Свой набор</span>
             </div>
 
-            <div id="sidebar-presets" class="preset-list preset-seg" role="radiogroup" aria-label="Сценарий обработки">
-              <button class="preset-opt is-active" data-preset="fast" type="button" role="radio" aria-checked="true" title="Быстрая починка">Быстрая</button>
-              <button class="preset-opt" data-preset="full" type="button" role="radio" aria-checked="false" title="Полная с ИИ">Полная с ИИ</button>
-              <button class="preset-opt" data-preset="typo" type="button" role="radio" aria-checked="false" title="Только типографика">Без ИИ</button>
+            <div id="sidebar-presets" class="preset-list preset-seg" role="radiogroup" aria-label="Сценарий обработки" data-i18n-aria="sidebar.presetsAria">
+              <button class="preset-opt is-active" data-preset="fast" type="button" role="radio" aria-checked="true" title="Быстрая починка" data-i18n="sidebar.presetFast" data-i18n-title="sidebar.presetFastTitle">Быстрая</button>
+              <button class="preset-opt" data-preset="full" type="button" role="radio" aria-checked="false" title="Полная с ИИ" data-i18n="sidebar.presetFull" data-i18n-title="sidebar.presetFullTitle">Полная с ИИ</button>
+              <button class="preset-opt" data-preset="typo" type="button" role="radio" aria-checked="false" title="Только типографика" data-i18n="sidebar.presetTypo" data-i18n-title="sidebar.presetTypoTitle">Без ИИ</button>
             </div>
-            <p id="preset-desc" class="preset-desc" aria-live="polite">Символы, тире, кавычки и спорные места с ИИ</p>
+            <p id="preset-desc" class="preset-desc" aria-live="polite" data-i18n="sidebar.presetFastDesc">Символы, тире, кавычки и спорные места с ИИ</p>
 
             <div id="proofread-mode-row" class="pr-mode-row">
-              <span class="pr-mode-lbl">Вычитка</span>
+              <span class="pr-mode-lbl" data-i18n="sidebar.proofread">Вычитка</span>
               <div class="pr-seg">
-                <button id="pr-mode-smart" class="pr-seg-btn is-active" type="button" data-pr-mode="smart" title="Проверяет абзацы с опечатками и пропусками знаков (в 3–5× быстрее)">Умная</button>
-                <button id="pr-mode-full" class="pr-seg-btn" type="button" data-pr-mode="full" title="Проверить все абзацы книги с повторной перепроверкой спорных правок">Полная</button>
+                <button id="pr-mode-smart" class="pr-seg-btn is-active" type="button" data-pr-mode="smart" title="Проверяет абзацы с опечатками и пропусками знаков (в 3–5× быстрее)" data-i18n="sidebar.prSmart" data-i18n-title="sidebar.prSmartTitle">Умная</button>
+                <button id="pr-mode-full" class="pr-seg-btn" type="button" data-pr-mode="full" title="Проверить все абзацы книги с повторной перепроверкой спорных правок" data-i18n="sidebar.prFull" data-i18n-title="sidebar.prFullTitle">Полная</button>
               </div>
             </div>
 
             <div id="output-format-row" class="pr-mode-row hidden">
-              <span class="pr-mode-lbl">Формат книги</span>
-              <div id="output-format-seg" class="pr-seg is-dyn" role="radiogroup" aria-label="Формат готовых книг"></div>
+              <span class="pr-mode-lbl" data-i18n="sidebar.outputFormat">Формат книги</span>
+              <div id="output-format-seg" class="pr-seg is-dyn" role="radiogroup" aria-label="Формат готовых книг" data-i18n-aria="sidebar.outputFormatAria"></div>
             </div>
 
             <button id="btn-toggle-custom-tasks" class="custom-tasks-toggle" type="button" aria-expanded="false">
-              <span>Параметры…</span>
+              <span data-i18n="sidebar.params">Параметры…</span>
               <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
 
@@ -173,12 +173,12 @@
              <div class="custom-tasks-clip">
               <div class="custom-tasks-drawer">
               <div class="task-group">
-                <div class="section-head label-caps"><span>Базовое</span></div>
+                <div class="section-head label-caps"><span data-i18n="sidebar.groupBase">Базовое</span></div>
                 <div class="task-list">
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Починить битые символы</span>
-                      <span class="task-desc">Кодировка UTF-8 и очистка текста</span>
+                      <span class="task-title" data-i18n="sidebar.taskEncoding">Починить битые символы</span>
+                      <span class="task-desc" data-i18n="sidebar.taskEncodingDesc">Кодировка UTF-8 и очистка текста</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-encoding" type="checkbox" checked>
@@ -188,8 +188,8 @@
 
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Привести разметку в порядок</span>
-                      <span class="task-desc">Абзацы, сноски и битые ссылки</span>
+                      <span class="task-title" data-i18n="sidebar.taskStructure">Привести разметку в порядок</span>
+                      <span class="task-desc" data-i18n="sidebar.taskStructureDesc">Абзацы, сноски и битые ссылки</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-structure" type="checkbox" checked>
@@ -199,8 +199,8 @@
 
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Тире, кавычки и пробелы</span>
-                      <span class="task-desc">Оформление текста без нейросети</span>
+                      <span class="task-title" data-i18n="sidebar.taskTypography">Тире, кавычки и пробелы</span>
+                      <span class="task-desc" data-i18n="sidebar.taskTypographyDesc">Оформление текста без нейросети</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-typography" type="checkbox" checked>
@@ -211,12 +211,12 @@
               </div>
 
               <div class="task-group" id="tasks-ai-group">
-                <div class="section-head label-caps"><span>С нейросетью</span></div>
+                <div class="section-head label-caps"><span data-i18n="sidebar.groupAi">С нейросетью</span></div>
                 <div class="task-list">
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Склеить разорванные строки</span>
-                      <span class="task-desc">Объединение разорванных абзацев</span>
+                      <span class="task-title" data-i18n="sidebar.taskOcr">Склеить разорванные строки</span>
+                      <span class="task-desc" data-i18n="sidebar.taskOcrDesc">Объединение разорванных абзацев</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-ai-ocr" type="checkbox">
@@ -226,8 +226,8 @@
 
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Оформить главы</span>
-                      <span class="task-desc">Поиск скрытых заголовков и разделов</span>
+                      <span class="task-title" data-i18n="sidebar.taskHeadings">Оформить главы</span>
+                      <span class="task-desc" data-i18n="sidebar.taskHeadingsDesc">Поиск скрытых заголовков и разделов</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-ai-headings" type="checkbox" checked>
@@ -237,8 +237,8 @@
 
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Заполнить данные о книге</span>
-                      <span class="task-desc">Пустое название, автор и описание</span>
+                      <span class="task-title" data-i18n="sidebar.taskMeta">Заполнить данные о книге</span>
+                      <span class="task-desc" data-i18n="sidebar.taskMetaDesc">Пустое название, автор и описание</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-ai-meta" type="checkbox" checked>
@@ -248,8 +248,8 @@
 
                   <label class="task-row">
                     <div class="task-text">
-                      <span class="task-title">Проверить орфографию и запятые</span>
-                      <span class="task-desc">Бережная правка со словарём имён</span>
+                      <span class="task-title" data-i18n="sidebar.taskProofread">Проверить орфографию и запятые</span>
+                      <span class="task-desc" data-i18n="sidebar.taskProofreadDesc">Бережная правка со словарём имён</span>
                     </div>
                     <span class="task-switch">
                       <input id="chk-ai-proofread" type="checkbox" checked>
@@ -260,14 +260,14 @@
               </div>
 
               <div class="task-group" id="tasks-parallel-group">
-                <div class="section-head label-caps"><span>Очередь</span></div>
+                <div class="section-head label-caps"><span data-i18n="sidebar.groupQueue">Очередь</span></div>
                 <div class="task-list">
                   <div class="task-row task-row-parallel">
                     <div class="task-text">
-                      <span class="task-title">Книг одновременно</span>
-                      <span class="task-desc">Сколько файлов обрабатывать сразу</span>
+                      <span class="task-title" data-i18n="sidebar.parallel">Книг одновременно</span>
+                      <span class="task-desc" data-i18n="sidebar.parallelDesc">Сколько файлов обрабатывать сразу</span>
                     </div>
-                    <div id="parallel-books-seg" class="seg-group seg-group-xs" role="group" aria-label="Книг одновременно">
+                    <div id="parallel-books-seg" class="seg-group seg-group-xs" role="group" aria-label="Книг одновременно" data-i18n-aria="sidebar.parallel">
                       <button class="seg-btn is-active" type="button" data-parallel="1" aria-pressed="true">1</button>
                       <button class="seg-btn" type="button" data-parallel="2" aria-pressed="false">2</button>
                       <button class="seg-btn" type="button" data-parallel="3" aria-pressed="false">3</button>
@@ -295,14 +295,14 @@
                   <polygon points="6 3 20 12 6 21 6 3"/>
                 </svg>
               </span>
-              <span id="btn-run-label" class="btn-run-label">Запустить обработку</span>
+              <span id="btn-run-label" class="btn-run-label" data-i18n="sidebar.runStart">Запустить обработку</span>
             </span>
           </button>
-          <button id="btn-stop" class="btn btn-stop" type="button" disabled title="Остановить обработку">
+          <button id="btn-stop" class="btn btn-stop" type="button" disabled title="Остановить обработку" data-i18n-title="sidebar.stopTitle">
             <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="2"/>
             </svg>
-            <span>Остановить</span>
+            <span data-i18n="sidebar.stop">Остановить</span>
           </button>
           </div>
         </footer>
@@ -311,7 +311,7 @@
       <!-- Правая рабочая область -->
       <main id="workspace" class="workspace">
         <!-- Состояние 1: Добавление книги -->
-        <section id="workspace-empty-hero" class="workspace-hero" aria-label="Добавление книг">
+        <section id="workspace-empty-hero" class="workspace-hero" aria-label="Добавление книг" data-i18n-aria="hero.aria">
           <div id="hero-dropzone" class="hero-dropzone">
             <div class="hero-icon-badge" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -320,8 +320,8 @@
                 <path d="m9 10 3-3 3 3"/>
               </svg>
             </div>
-            <h1 id="hero-drop-title" class="hero-title">Перетащите книгу сюда</h1>
-            <p id="hero-drop-sub" class="hero-sub">FB2, EPUB, DOCX, TXT, HTML или RTF — бережная корректура, тире и кавычки с наглядным «Было → Стало»</p>
+            <h1 id="hero-drop-title" class="hero-title" data-i18n="hero.title">Перетащите книгу сюда</h1>
+            <p id="hero-drop-sub" class="hero-sub" data-i18n="hero.sub">FB2, EPUB, DOCX, TXT, HTML или RTF — бережная корректура, тире и кавычки с наглядным «Было → Стало»</p>
 
             <div class="hero-actions">
               <button id="btn-hero-files" class="btn btn-primary" type="button">
@@ -330,60 +330,60 @@
                   <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
                   <path d="M9 15h6M12 18v-6"/>
                 </svg>
-                <span>Выбрать файлы…</span>
+                <span data-i18n="hero.files">Выбрать файлы…</span>
               </button>
               <button id="btn-hero-folder" class="btn btn-ghost" type="button">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 10v6M9 13h6"/>
                   <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
                 </svg>
-                <span>Выбрать папку…</span>
+                <span data-i18n="hero.folder">Выбрать папку…</span>
               </button>
             </div>
           </div>
 
-          <ol class="hero-steps" aria-label="Порядок работы">
-            <li class="hero-step"><span class="hero-step-num tabular">1</span><span>Добавьте книгу</span></li>
+          <ol class="hero-steps" aria-label="Порядок работы" data-i18n-aria="hero.stepsAria">
+            <li class="hero-step"><span class="hero-step-num tabular">1</span><span data-i18n="hero.step1">Добавьте книгу</span></li>
             <li class="hero-step-sep" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
             </li>
-            <li class="hero-step"><span class="hero-step-num tabular">2</span><span>Запустите обработку</span></li>
+            <li class="hero-step"><span class="hero-step-num tabular">2</span><span data-i18n="hero.step2">Запустите обработку</span></li>
             <li class="hero-step-sep" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
             </li>
-            <li class="hero-step"><span class="hero-step-num tabular">3</span><span>Проверьте правки</span></li>
+            <li class="hero-step"><span class="hero-step-num tabular">3</span><span data-i18n="hero.step3">Проверьте правки</span></li>
           </ol>
 
-          <section id="library-shelf-section" class="library-shelf hidden" aria-label="Библиотека книг">
+          <section id="library-shelf-section" class="library-shelf hidden" aria-label="Библиотека книг" data-i18n-aria="lib.aria">
             <div class="lib-head">
               <div class="lib-head-left">
-                <h2 class="lib-title">Библиотека книг</h2>
-                <span class="lib-sub">Готовые книги, резервные копии и сохранённые правки</span>
+                <h2 class="lib-title" data-i18n="lib.title">Библиотека книг</h2>
+                <span class="lib-sub" data-i18n="lib.sub">Готовые книги, резервные копии и сохранённые правки</span>
               </div>
               <div class="lib-head-actions">
-                <button id="btn-lib-fix-meta" class="btn btn-secondary btn-sm hidden" type="button" title="Найти книги с названием из имени файла или без автора и предложить исправления">
+                <button id="btn-lib-fix-meta" class="btn btn-secondary btn-sm hidden" type="button" title="Найти книги с названием из имени файла или без автора и предложить исправления" data-i18n-title="lib.fixMetaTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-                  <span>Исправить названия</span>
+                  <span data-i18n="lib.fixMeta">Исправить названия</span>
                   <span id="lib-fix-meta-count" class="metafix-count">0</span>
                 </button>
-                <button id="btn-lib-authors" class="btn btn-secondary btn-sm hidden" type="button" title="Один автор под разными именами: объединить на полке">
+                <button id="btn-lib-authors" class="btn btn-secondary btn-sm hidden" type="button" title="Один автор под разными именами: объединить на полке" data-i18n-title="lib.authorsTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                  <span>Авторы</span>
+                  <span data-i18n="lib.authors">Авторы</span>
                   <span id="lib-authors-count" class="metafix-count hidden">0</span>
                 </button>
-                <button id="btn-lib-add" class="btn btn-secondary btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" title="Добавить книги в очередь (можно перетащить файлы в окно)">
+                <button id="btn-lib-add" class="btn btn-secondary btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" title="Добавить книги в очередь (можно перетащить файлы в окно)" data-i18n-title="lib.addTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-                  <span>Добавить</span>
+                  <span data-i18n="lib.add">Добавить</span>
                 </button>
-                <button id="btn-open-lib-root" class="btn btn-sm" type="button" title="Открыть общую папку библиотеки в Проводнике">
+                <button id="btn-open-lib-root" class="btn btn-sm" type="button" title="Открыть общую папку библиотеки в Проводнике" data-i18n-title="lib.openRootTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                   </svg>
-                  <span>Папка библиотеки</span>
+                  <span data-i18n="lib.openRoot">Папка библиотеки</span>
                 </button>
-                <button id="btn-lib-clear" class="btn btn-danger-ghost btn-sm" type="button" title="Очистить всю библиотеку">
+                <button id="btn-lib-clear" class="btn btn-danger-ghost btn-sm" type="button" title="Очистить всю библиотеку" data-i18n-title="lib.clearTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-                  <span>Очистить</span>
+                  <span data-i18n="lib.clear">Очистить</span>
                 </button>
               </div>
             </div>
@@ -393,38 +393,38 @@
                 <span id="lib-tidy-msg"></span>
               </div>
               <div class="lib-tidy-actions">
-                <button id="btn-lib-tidy" class="btn btn-primary btn-xs" type="button">Навести порядок</button>
-                <button id="btn-lib-tidy-dismiss" class="btn-icon btn-xs" type="button" aria-label="Скрыть подсказку" title="Скрыть на эту сессию"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                <button id="btn-lib-tidy" class="btn btn-primary btn-xs" type="button" data-i18n="lib.tidyBtn">Навести порядок</button>
+                <button id="btn-lib-tidy-dismiss" class="btn-icon btn-xs" type="button" aria-label="Скрыть подсказку" title="Скрыть на эту сессию" data-i18n-aria="lib.tidyDismiss" data-i18n-title="lib.tidyDismissTitle"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
               </div>
             </div>
 
             <div class="lib-toolbar">
-              <div id="lib-filters" class="lib-filters" role="tablist" aria-label="Фильтр библиотеки">
-                <button class="filter-chip is-active" type="button" role="tab" data-lib-filter="all">Все</button>
-                <button class="filter-chip" type="button" role="tab" data-lib-filter="done">Готовые</button>
-                <button class="filter-chip" type="button" role="tab" data-lib-filter="stopped">На паузе</button>
-                <button class="filter-chip" type="button" role="tab" data-lib-filter="review">Проверить</button>
+              <div id="lib-filters" class="lib-filters" role="tablist" aria-label="Фильтр библиотеки" data-i18n-aria="lib.filterAria">
+                <button class="filter-chip is-active" type="button" role="tab" data-lib-filter="all"><span data-i18n="lib.filterAll">Все</span></button>
+                <button class="filter-chip" type="button" role="tab" data-lib-filter="done"><span data-i18n="lib.filterDone">Готовые</span></button>
+                <button class="filter-chip" type="button" role="tab" data-lib-filter="stopped"><span data-i18n="lib.filterStopped">На паузе</span></button>
+                <button class="filter-chip" type="button" role="tab" data-lib-filter="review"><span data-i18n="lib.filterReview">Проверить</span></button>
               </div>
               <div class="lib-toolbar-right">
-                <div id="lib-collapse-all" class="lib-seg lib-seg-icons hidden" role="group" aria-label="Группы авторов">
-                  <button id="btn-lib-toggle-all" class="lib-seg-btn" type="button" data-mode="collapse" title="Свернуть все группы" aria-label="Свернуть все группы">
+                <div id="lib-collapse-all" class="lib-seg lib-seg-icons hidden" role="group" aria-label="Группы авторов" data-i18n-aria="lib.groupsAria">
+                  <button id="btn-lib-toggle-all" class="lib-seg-btn" type="button" data-mode="collapse" title="Свернуть все группы" aria-label="Свернуть все группы" data-i18n-title="lib.toggleAllCollapse" data-i18n-aria="lib.toggleAllCollapse">
                     <svg class="lib-ta-collapse" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>
                     <svg class="lib-ta-expand" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
                   </button>
                 </div>
-                <div id="lib-group-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Группировка библиотеки">
-                  <button class="lib-seg-btn is-active" type="button" data-lib-group="author" title="По авторам" aria-label="По авторам">
+                <div id="lib-group-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Группировка библиотеки" data-i18n-aria="lib.groupAria">
+                  <button class="lib-seg-btn is-active" type="button" data-lib-group="author" title="По авторам" aria-label="По авторам" data-i18n-title="lib.groupAuthor" data-i18n-aria="lib.groupAuthor">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
                   </button>
-                  <button class="lib-seg-btn" type="button" data-lib-group="recent" title="Недавние" aria-label="Недавние">
+                  <button class="lib-seg-btn" type="button" data-lib-group="recent" title="Недавние" aria-label="Недавние" data-i18n-title="lib.groupRecent" data-i18n-aria="lib.groupRecent">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
                   </button>
                 </div>
-                <div id="lib-view-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Вид библиотеки">
-                  <button class="lib-seg-btn is-active" type="button" data-lib-view="list" title="Список" aria-label="Список">
+                <div id="lib-view-modes" class="lib-seg lib-seg-icons" role="group" aria-label="Вид библиотеки" data-i18n-aria="lib.viewAria">
+                  <button class="lib-seg-btn is-active" type="button" data-lib-view="list" title="Список" aria-label="Список" data-i18n-title="lib.viewList" data-i18n-aria="lib.viewList">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
                   </button>
-                  <button class="lib-seg-btn" type="button" data-lib-view="grid" title="Сетка обложек" aria-label="Сетка обложек">
+                  <button class="lib-seg-btn" type="button" data-lib-view="grid" title="Сетка обложек" aria-label="Сетка обложек" data-i18n-title="lib.viewGrid" data-i18n-aria="lib.viewGrid">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
                   </button>
                 </div>
@@ -432,7 +432,7 @@
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
                   </svg>
-                  <input id="lib-search" class="lib-search-input" type="search" placeholder="Поиск по автору или книге…" aria-label="Поиск по библиотеке">
+                  <input id="lib-search" class="lib-search-input" type="search" placeholder="Поиск по автору или книге…" aria-label="Поиск по библиотеке" data-i18n-placeholder="lib.searchPlaceholder" data-i18n-aria="lib.searchAria">
                 </div>
               </div>
             </div>
@@ -442,12 +442,12 @@
         </section>
 
         <!-- Состояние 2: Обработка книги (спокойная карточка с обложкой + вкладка «Лайв-превью») -->
-        <section id="workspace-processing" class="workspace-proc hidden" aria-label="Обработка книги">
+        <section id="workspace-processing" class="workspace-proc hidden" aria-label="Обработка книги" data-i18n-aria="proc.aria">
           <div class="proc-topbar">
-            <div class="seg-group" id="proc-view-switch" role="tablist" aria-label="Вид во время обработки">
-              <button id="proc-tab-card" class="seg-btn is-active" data-proc-view="card" type="button">Ход работы</button>
+            <div class="seg-group" id="proc-view-switch" role="tablist" aria-label="Вид во время обработки" data-i18n-aria="proc.viewAria">
+              <button id="proc-tab-card" class="seg-btn is-active" data-proc-view="card" type="button" data-i18n="proc.tabCard">Ход работы</button>
               <button id="proc-tab-live" class="seg-btn" data-proc-view="live" type="button">
-                <span>Правки по ходу</span>
+                <span data-i18n="proc.tabLive">Правки по ходу</span>
                 <span id="proc-live-badge" class="seg-badge tabular">0</span>
               </button>
             </div>
@@ -463,9 +463,9 @@
               <div class="proc-book-row">
                 <div id="proc-cover" class="proc-cover-slot" aria-hidden="true"></div>
                 <div class="proc-book-meta">
-                  <div id="proc-book-title" class="proc-book-title">Подготовка книги…</div>
-                  <div id="proc-book-author" class="proc-book-author">Читаем структуру файла</div>
-                  <div id="proc-human-phrase" class="proc-human-phrase tabular">Подготовка · 0%</div>
+                  <div id="proc-book-title" class="proc-book-title" data-i18n="proc.prepTitle">Подготовка книги…</div>
+                  <div id="proc-book-author" class="proc-book-author" data-i18n="proc.prepAuthor">Читаем структуру файла</div>
+                  <div id="proc-human-phrase" class="proc-human-phrase tabular" data-i18n="proc.prepPhrase">Подготовка · 0%</div>
                 </div>
               </div>
 
@@ -476,11 +476,11 @@
               <div class="proc-sub-row">
                 <div class="proc-sub-main">
                   <span id="proc-live-dot" class="proc-live-dot" aria-hidden="true"></span>
-                  <span id="proc-sub-detail" class="proc-sub-detail tabular">Анализируем текст и разметку</span>
+                  <span id="proc-sub-detail" class="proc-sub-detail tabular" data-i18n="proc.prepDetail">Анализируем текст и разметку</span>
                   <span id="proc-live-cost" class="proc-live-cost tabular hidden"></span>
                 </div>
                 <button id="btn-proc-details" class="proc-details-btn" type="button" aria-expanded="false">
-                  <span>Подробнее</span>
+                  <span data-i18n="proc.detailsBtn">Подробнее</span>
                   <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
               </div>
@@ -488,24 +488,24 @@
               <div id="proc-stepper-collapse" class="proc-stepper-collapse hidden">
                 <div id="proc-detail-grid" class="proc-detail-grid">
                   <div class="proc-det-cell">
-                    <div class="proc-det-label">Глава и абзацы</div>
+                    <div class="proc-det-label" data-i18n="proc.detChapter">Глава и абзацы</div>
                     <div id="proc-det-chapter" class="proc-det-val">—</div>
                     <div id="proc-det-batch" class="proc-det-sub tabular">—</div>
                   </div>
                   <div class="proc-det-cell">
-                    <div class="proc-det-label">Правки</div>
-                    <div id="proc-det-edits" class="proc-det-val proc-det-counts tabular">Пока нет</div>
+                    <div class="proc-det-label" data-i18n="proc.detEdits">Правки</div>
+                    <div id="proc-det-edits" class="proc-det-val proc-det-counts tabular" data-i18n="proc.detEditsNone">Пока нет</div>
                   </div>
                   <div id="proc-det-cost-cell" class="proc-det-cell">
-                    <div class="proc-det-label">Токены</div>
+                    <div class="proc-det-label" data-i18n="proc.detTokens">Токены</div>
                     <div id="proc-det-cost" class="proc-det-val tabular">—</div>
                   </div>
                   <div id="proc-det-usd-cell" class="proc-det-cell">
-                    <div class="proc-det-label">Стоимость</div>
+                    <div class="proc-det-label" data-i18n="proc.detCost">Стоимость</div>
                     <div id="proc-det-usd" class="proc-det-val tabular">—</div>
                   </div>
                 </div>
-                <button id="proc-last-edit" class="proc-last-edit hidden" type="button" title="Открыть правки по ходу"></button>
+                <button id="proc-last-edit" class="proc-last-edit hidden" type="button" title="Открыть правки по ходу" data-i18n-title="proc.lastEditTitle"></button>
                 <div id="proc-stepper-list" class="proc-stepper-list"></div>
               </div>
             </div>
@@ -514,19 +514,19 @@
           <!-- Вид B: Лайв-превью изменений в реальном времени -->
           <div id="proc-live-view" class="proc-live-wrap hidden">
             <div id="proc-live-chips" class="proc-live-chips">
-              <span class="proc-live-chip">Ожидание первых правок…</span>
+              <span class="proc-live-chip" data-i18n="proc.liveWaitChip">Ожидание первых правок…</span>
             </div>
             <div id="proc-live-feed" class="proc-live-feed">
               <div class="empty-state">
-                <h3>Первые правки появятся через мгновение</h3>
-                <p>Здесь в реальном времени отображаются внесённые изменения «Было → Стало» и их категория.</p>
+                <h3 data-i18n="proc.liveEmptyTitle">Первые правки появятся через мгновение</h3>
+                <p data-i18n="proc.liveEmptyDesc">Здесь в реальном времени отображаются внесённые изменения «Было → Стало» и их категория.</p>
               </div>
             </div>
           </div>
         </section>
 
         <!-- Состояние 3: Результат -->
-        <section id="workspace-result" class="workspace-result hidden" aria-label="Результат обработки">
+        <section id="workspace-result" class="workspace-result hidden" aria-label="Результат обработки" data-i18n-aria="res.aria">
           <div class="result-card">
             <div class="res-check-ring" aria-hidden="true">
               <svg class="res-check-svg" viewBox="0 0 52 52" width="56" height="56" fill="none">
@@ -536,13 +536,13 @@
               </svg>
             </div>
             <div id="res-book-name" class="res-book-name"></div>
-            <h2 id="res-headline" class="res-headline tabular">Готово, исправлено 0 мест</h2>
+            <h2 id="res-headline" class="res-headline tabular" data-i18n="res.headlineDefault">Готово, исправлено 0 мест</h2>
             <p id="res-subline" class="res-subline"></p>
 
             <div id="res-error-box" class="res-error-box hidden" role="alert">
               <div id="res-error-summary" class="res-error-summary"></div>
               <details id="res-error-details" class="res-error-details hidden">
-                <summary>Технические подробности</summary>
+                <summary data-i18n="res.techDetails">Технические подробности</summary>
                 <pre id="res-error-pre" class="res-error-pre"></pre>
                 <div id="res-error-report" class="res-error-report hidden"></div>
               </details>
@@ -552,21 +552,21 @@
             <div id="res-meta-line" class="res-meta-line tabular hidden"></div>
 
             <div class="res-actions">
-              <button id="btn-res-retry-save" class="btn btn-primary hidden" type="button">Повторить сохранение</button>
-              <button id="btn-res-retry" class="btn btn-primary hidden" type="button">Повторить</button>
+              <button id="btn-res-retry-save" class="btn btn-primary hidden" type="button" data-i18n="res.retrySave">Повторить сохранение</button>
+              <button id="btn-res-retry" class="btn btn-primary hidden" type="button" data-i18n="res.retry">Повторить</button>
               <button id="btn-res-open-book" class="btn btn-primary" type="button">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
                   <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
                 </svg>
-                <span>Открыть книгу</span>
+                <span data-i18n="res.openBook">Открыть книгу</span>
               </button>
               <button id="btn-res-review" class="btn btn-secondary" type="button">
-                <span>Посмотреть правки</span>
+                <span data-i18n="res.review">Посмотреть правки</span>
                 <span id="res-review-cnt" class="seg-badge tabular hidden">0</span>
               </button>
-              <button id="btn-res-folder" class="btn btn-ghost" type="button">Показать в папке</button>
-              <button id="btn-res-logs" class="btn btn-ghost hidden" type="button">Открыть журнал</button>
+              <button id="btn-res-folder" class="btn btn-ghost" type="button" data-i18n="res.folder">Показать в папке</button>
+              <button id="btn-res-logs" class="btn btn-ghost hidden" type="button" data-i18n="res.logs">Открыть журнал</button>
             </div>
           </div>
         </section>
@@ -578,14 +578,14 @@
             <div class="telemetry-top">
               <div class="telemetry-status">
                 <span id="tel-dot" class="tel-dot" aria-hidden="true"></span>
-                <span id="tel-title" class="tel-title">Книга готова к просмотру</span>
-                <button id="btn-tel-stages" class="tel-stages-btn" type="button" aria-expanded="false" title="Показать детали по этапам">
+                <span id="tel-title" class="tel-title" data-i18n="tel.ready">Книга готова к просмотру</span>
+                <button id="btn-tel-stages" class="tel-stages-btn" type="button" aria-expanded="false" title="Показать детали по этапам" data-i18n-title="tel.stagesTitle">
                   <span id="tel-pct" class="tabular">0%</span>
                   <svg class="chev-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
               </div>
               <div class="telemetry-metrics">
-                <button id="btn-tel-save" class="btn btn-primary btn-xs hidden" type="button">Сохранить книгу</button>
+                <button id="btn-tel-save" class="btn btn-primary btn-xs hidden" type="button" data-i18n="tel.saveBook">Сохранить книгу</button>
               </div>
             </div>
 
@@ -594,40 +594,40 @@
             </div>
 
             <div id="tel-stepper-collapse" class="tel-stepper-collapse hidden">
-              <div id="stepper" class="stepper" role="list" aria-label="Этапы обработки">
+              <div id="stepper" class="stepper" role="list" aria-label="Этапы обработки" data-i18n-aria="tel.stagesAria">
                 <div class="step-pill" data-stage="encoding" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Символы</span>
+                  <span class="step-text" data-i18n="stage.encoding">Символы</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="structure" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Разметка</span>
+                  <span class="step-text" data-i18n="stage.structure">Разметка</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="ocr" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Переносы</span>
+                  <span class="step-text" data-i18n="stage.ocr">Переносы</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="headings" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Главы</span>
+                  <span class="step-text" data-i18n="stage.headings">Главы</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="metadata" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">О книге</span>
+                  <span class="step-text" data-i18n="stage.metadata">О книге</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="proofread" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Вычитка</span>
+                  <span class="step-text" data-i18n="stage.proofread">Вычитка</span>
                 </div>
                 <span class="step-line" aria-hidden="true"></span>
                 <div class="step-pill" data-stage="save" role="listitem">
                   <span class="step-node"><span class="step-glyph"></span></span>
-                  <span class="step-text">Готово</span>
+                  <span class="step-text" data-i18n="stage.save">Готово</span>
                 </div>
               </div>
             </div>
@@ -637,49 +637,49 @@
           <div id="alert-banner" class="alert-banner hidden">
             <span id="alert-text"></span>
             <div class="alert-actions">
-              <button id="btn-alert-settings" class="btn btn-secondary btn-xs" type="button">Открыть настройки ИИ</button>
-              <button id="btn-alert-close" class="btn btn-ghost btn-xs" type="button" aria-label="Скрыть уведомление"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+              <button id="btn-alert-settings" class="btn btn-secondary btn-xs" type="button" data-i18n="alert.openAiSettings">Открыть настройки ИИ</button>
+              <button id="btn-alert-close" class="btn btn-ghost btn-xs" type="button" aria-label="Скрыть уведомление" data-i18n-aria="alert.hide"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
             </div>
           </div>
 
           <!-- Упрощённая навигация просмотра: Список | В тексте + меню инструментов -->
           <div id="review-nav-bar" class="review-nav-bar">
             <div id="review-main-nav" class="review-nav-left">
-              <div id="tabbar" class="seg-group" role="tablist" aria-label="Режим просмотра правок">
-                <button class="tab-btn seg-btn is-active" data-tab="edits" type="button" title="Список: число карточек правок (принятые, отклонённые и спорные)">
-                  <span>Список</span>
+              <div id="tabbar" class="seg-group" role="tablist" aria-label="Режим просмотра правок" data-i18n-aria="rev.modesAria">
+                <button class="tab-btn seg-btn is-active" data-tab="edits" type="button" title="Список: число карточек правок (принятые, отклонённые и спорные)" data-i18n-title="rev.tabListTitle">
+                  <span data-i18n="rev.tabList">Список</span>
                   <span id="tab-edits-badge" class="seg-badge tabular">0</span>
                 </button>
-                <button class="tab-btn seg-btn" data-tab="reader" type="button" title="В тексте: число абзацев, которые отличаются от исходника">
-                  <span>В тексте</span>
+                <button class="tab-btn seg-btn" data-tab="reader" type="button" title="В тексте: число абзацев, которые отличаются от исходника" data-i18n-title="rev.tabReaderTitle">
+                  <span data-i18n="rev.tabReader">В тексте</span>
                   <span id="tab-book-badge" class="seg-badge tabular">0</span>
                 </button>
               </div>
-              <button id="btn-save-book" class="btn btn-primary btn-sm" type="button">Сохранить</button>
-              <button id="btn-save-now" class="btn btn-secondary btn-sm hidden" type="button" title="Записать уже принятые правки в итоговый файл, не дожидаясь разбора оставшихся спорных мест">Сохранить сейчас</button>
-              <button id="btn-open-folder" class="btn btn-ghost btn-sm" type="button" title="Открыть папку с книгой">Показать в папке</button>
+              <button id="btn-save-book" class="btn btn-primary btn-sm" type="button" data-i18n="rev.save">Сохранить</button>
+              <button id="btn-save-now" class="btn btn-secondary btn-sm hidden" type="button" title="Записать уже принятые правки в итоговый файл, не дожидаясь разбора оставшихся спорных мест" data-i18n="rev.saveNow" data-i18n-title="rev.saveNowTitle">Сохранить сейчас</button>
+              <button id="btn-open-folder" class="btn btn-ghost btn-sm" type="button" title="Открыть папку с книгой" data-i18n="rev.openFolder" data-i18n-title="rev.openFolderTitle">Показать в папке</button>
             </div>
 
             <div id="subview-back-bar" class="review-nav-left hidden">
-              <button id="btn-back-to-review" class="btn btn-ghost btn-sm" type="button"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Назад к правкам</button>
-              <span id="subview-title" class="subview-title">Код книги</span>
+              <button id="btn-back-to-review" class="btn btn-ghost btn-sm" type="button"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> <span data-i18n="rev.backToReview">Назад к правкам</span></button>
+              <span id="subview-title" class="subview-title" data-i18n="rev.subviewXml">Код книги</span>
             </div>
 
             <div class="review-nav-right">
-              <button id="btn-book-stats" class="btn btn-ghost btn-sm stats-icon-btn hidden" type="button" aria-label="Статистика обработки книги" title="Статистика обработки: время, модель, провайдер и расход">
+              <button id="btn-book-stats" class="btn btn-ghost btn-sm stats-icon-btn hidden" type="button" aria-label="Статистика обработки книги" title="Статистика обработки: время, модель, провайдер и расход" data-i18n-aria="rev.statsAria" data-i18n-title="rev.statsTitle">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>
                 </svg>
               </button>
               <div class="more-menu-wrap">
-                <button id="btn-more-menu" class="btn btn-ghost btn-sm more-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Дополнительные инструменты" title="XML и журнал"><svg class="ic ic-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
+                <button id="btn-more-menu" class="btn btn-ghost btn-sm more-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Дополнительные инструменты" title="XML и журнал" data-i18n-aria="rev.moreAria" data-i18n-title="rev.moreTitle"><svg class="ic ic-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
                 <div id="more-menu-popover" class="more-popover hidden" role="menu">
                   <button class="more-menu-item" data-tab-menu="xml" type="button" role="menuitem">
-                    <span>Код книги (XML)</span>
-                    <span id="tab-xml-dot" class="xml-valid-dot" title="Состояние структуры XML">·</span>
+                    <span data-i18n="rev.menuXml">Код книги (XML)</span>
+                    <span id="tab-xml-dot" class="xml-valid-dot" title="Состояние структуры XML" data-i18n-title="rev.menuXmlDotTitle">·</span>
                   </button>
                   <button class="more-menu-item" data-tab-menu="log" type="button" role="menuitem">
-                    <span>Журнал работы</span>
+                    <span data-i18n="rev.menuLog">Журнал работы</span>
                   </button>
                 </div>
               </div>
@@ -692,23 +692,23 @@
             <section id="panel-edits" class="tab-panel is-active">
               <div id="edits-toolbar" class="edits-toolbar">
                 <div class="filter-pills" id="edit-filters">
-                  <button class="filter-pill is-active" data-kind="all" type="button">Все <span class="fp-cnt tabular">0</span></button>
-                  <button id="pill-filter-review" class="filter-pill is-review-pill hidden" data-kind="review" type="button">Нужно проверить <span id="review-cnt-pill" class="fp-cnt tabular">0</span></button>
-                  <button class="filter-pill" data-kind="proofread" type="button">Корректура <span class="fp-cnt tabular">0</span></button>
-                  <button class="filter-pill" data-kind="typography" type="button">Типографика <span class="fp-cnt tabular">0</span></button>
-                  <button class="filter-pill" data-kind="heading" type="button">Главы <span class="fp-cnt tabular">0</span></button>
-                  <button class="filter-pill" data-kind="ocr" type="button">Переносы <span class="fp-cnt tabular">0</span></button>
-                  <button class="filter-pill" data-kind="link" type="button">Ссылки <span class="fp-cnt tabular">0</span></button>
-                  <button class="filter-pill" data-kind="metadata" type="button">О книге <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill is-active" data-kind="all" type="button"><span data-i18n="rev.filterAll">Все</span> <span class="fp-cnt tabular">0</span></button>
+                  <button id="pill-filter-review" class="filter-pill is-review-pill hidden" data-kind="review" type="button"><span data-i18n="rev.filterReview">Нужно проверить</span> <span id="review-cnt-pill" class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="proofread" type="button"><span data-i18n="rev.filterProofread">Корректура</span> <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="typography" type="button"><span data-i18n="rev.filterTypography">Типографика</span> <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="heading" type="button"><span data-i18n="rev.filterHeading">Главы</span> <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="ocr" type="button"><span data-i18n="rev.filterOcr">Переносы</span> <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="link" type="button"><span data-i18n="rev.filterLink">Ссылки</span> <span class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill" data-kind="metadata" type="button"><span data-i18n="rev.filterMetadata">О книге</span> <span class="fp-cnt tabular">0</span></button>
                 </div>
                 <div class="edits-right">
                   <div class="search-box">
                     <svg class="search-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
                     </svg>
-                    <input id="edit-search" class="search-input" type="text" placeholder="Поиск правок…" aria-label="Поиск по правкам">
+                    <input id="edit-search" class="search-input" type="text" placeholder="Поиск правок…" aria-label="Поиск по правкам" data-i18n-placeholder="rev.searchPlaceholder" data-i18n-aria="rev.searchAria">
                     <kbd id="edit-search-kbd" class="search-kbd tabular">Ctrl+F</kbd>
-                    <button id="btn-clear-search" class="search-clear hidden" type="button" title="Очистить поиск" aria-label="Очистить поиск">
+                    <button id="btn-clear-search" class="search-clear hidden" type="button" title="Очистить поиск" aria-label="Очистить поиск" data-i18n-title="rev.searchClear" data-i18n-aria="rev.searchClear">
                       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
                     </button>
                   </div>
@@ -717,27 +717,27 @@
 
               <div id="live-batch-strip" class="live-batch-strip hidden">
                 <span class="pulse-ring"></span>
-                <span id="live-batch-text">Идёт анализ книги…</span>
+                <span id="live-batch-text" data-i18n="rev.analyzing">Идёт анализ книги…</span>
               </div>
 
               <div id="edits-group-bar" class="edits-group-bar hidden">
                 <span id="edits-summary-text" class="edits-summary-text">Принято 0 из 0</span>
                 <div class="edits-group-actions">
-                  <div class="seg-group" id="edits-grouping-modes" title="Способ группировки списка">
-                    <button class="seg-btn is-active" data-grouping="type" type="button">По типам</button>
-                    <button class="seg-btn" data-grouping="chapter" type="button">По главам</button>
+                  <div class="seg-group" id="edits-grouping-modes" title="Способ группировки списка" data-i18n-title="rev.groupingTitle">
+                    <button class="seg-btn is-active" data-grouping="type" type="button" data-i18n="rev.groupByType">По типам</button>
+                    <button class="seg-btn" data-grouping="chapter" type="button" data-i18n="rev.groupByChapter">По главам</button>
                   </div>
-                  <button id="btn-accept-all" class="btn btn-secondary btn-xs btn-accept-all tabular" type="button" title="Принять все оставшиеся правки">Принять всё (0)</button>
-                  <button id="btn-accept-confident" class="btn btn-secondary btn-xs hidden" type="button" title="Применить все надёжные правки типографики и правописания">Принять все уверенные</button>
-                  <button id="btn-expand-all" class="btn btn-ghost btn-xs" type="button">Развернуть все</button>
-                  <button id="btn-collapse-all" class="btn btn-ghost btn-xs" type="button">Свернуть все</button>
+                  <button id="btn-accept-all" class="btn btn-secondary btn-xs btn-accept-all tabular" type="button" title="Принять все оставшиеся правки" data-i18n-title="rev.acceptAllTitle">Принять всё (0)</button>
+                  <button id="btn-accept-confident" class="btn btn-secondary btn-xs hidden" type="button" title="Применить все надёжные правки типографики и правописания" data-i18n="rev.acceptConfident" data-i18n-title="rev.acceptConfidentTitle">Принять все уверенные</button>
+                  <button id="btn-expand-all" class="btn btn-ghost btn-xs" type="button" data-i18n="rev.expandAll">Развернуть все</button>
+                  <button id="btn-collapse-all" class="btn btn-ghost btn-xs" type="button" data-i18n="rev.collapseAll">Свернуть все</button>
                 </div>
               </div>
 
               <div id="edits-feed" class="edits-feed">
                 <div class="empty-state">
-                  <h3>Правки появятся здесь в понятном виде «Было → Стало»</h3>
-                  <p>Нажмите «Запустить обработку», чтобы увидеть каждую починённую опечатку, тире и новую главу.</p>
+                  <h3 data-i18n="rev.emptyTitle">Правки появятся здесь в понятном виде «Было → Стало»</h3>
+                  <p data-i18n="rev.emptyDesc">Нажмите «Запустить обработку», чтобы увидеть каждую починённую опечатку, тире и новую главу.</p>
                 </div>
               </div>
             </section>
@@ -746,58 +746,58 @@
             <section id="panel-reader" class="tab-panel">
               <div class="meta-drawer-wrap">
                 <button id="btn-toggle-meta" class="meta-drawer-toggle" type="button" aria-expanded="false">
-                  <span id="meta-summary-line">О книге</span>
+                  <span id="meta-summary-line" data-i18n="reader.aboutBook">О книге</span>
                   <svg class="chev-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div id="meta-bar-collapse" class="meta-bar hidden">
                   <label class="meta-field">
-                    <span>Название</span>
-                    <input id="meta-title" type="text" placeholder="Название книги">
+                    <span data-i18n="reader.titleLabel">Название</span>
+                    <input id="meta-title" type="text" placeholder="Название книги" data-i18n-placeholder="reader.titlePlaceholder">
                   </label>
                   <label class="meta-field meta-short">
-                    <span>Имя</span>
-                    <input id="meta-first" type="text" placeholder="Имя">
+                    <span data-i18n="reader.firstLabel">Имя</span>
+                    <input id="meta-first" type="text" placeholder="Имя" data-i18n-placeholder="reader.firstPlaceholder">
                   </label>
                   <label class="meta-field meta-short">
-                    <span>Фамилия</span>
-                    <input id="meta-last" type="text" placeholder="Фамилия">
+                    <span data-i18n="reader.lastLabel">Фамилия</span>
+                    <input id="meta-last" type="text" placeholder="Фамилия" data-i18n-placeholder="reader.lastPlaceholder">
                   </label>
                   <div class="meta-actions">
-                    <button id="btn-apply-meta" class="btn btn-secondary btn-sm" type="button">Применить</button>
+                    <button id="btn-apply-meta" class="btn btn-secondary btn-sm" type="button" data-i18n="reader.applyMeta">Применить</button>
                   </div>
                 </div>
               </div>
 
               <div class="book-toolbar">
                 <div class="seg-group" id="book-view-modes">
-                  <button class="seg-btn is-active" data-book-mode="compare" type="button">Сравнение</button>
-                  <button class="seg-btn" data-book-mode="single" type="button">Результат</button>
+                  <button class="seg-btn is-active" data-book-mode="compare" type="button" data-i18n="reader.modeCompare">Сравнение</button>
+                  <button class="seg-btn" data-book-mode="single" type="button" data-i18n="reader.modeSingle">Результат</button>
                 </div>
                 <div class="seg-group" id="book-scope-modes">
-                  <button class="seg-btn is-active" data-book-scope="all" type="button">Вся книга</button>
-                  <button class="seg-btn" data-book-scope="changes" type="button">Только правки</button>
+                  <button class="seg-btn is-active" data-book-scope="all" type="button" data-i18n="reader.scopeAll">Вся книга</button>
+                  <button class="seg-btn" data-book-scope="changes" type="button" data-i18n="reader.scopeChanges">Только правки</button>
                 </div>
                 <span id="book-change-counter" class="xml-badge tabular">Правок: 0</span>
                 <div class="book-nav-btns">
-                  <button id="btn-prev-change" class="btn btn-ghost btn-xs" type="button" title="Предыдущая правка" aria-label="Предыдущая правка"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
-                  <button id="btn-next-change" class="btn btn-ghost btn-xs" type="button" title="Следующая правка" aria-label="Следующая правка"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg></button>
+                  <button id="btn-prev-change" class="btn btn-ghost btn-xs" type="button" title="Предыдущая правка" aria-label="Предыдущая правка" data-i18n-title="reader.prevChange" data-i18n-aria="reader.prevChange"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
+                  <button id="btn-next-change" class="btn btn-ghost btn-xs" type="button" title="Следующая правка" aria-label="Следующая правка" data-i18n-title="reader.nextChange" data-i18n-aria="reader.nextChange"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg></button>
                 </div>
-                <label class="check-inline book-follow-chk" title="Автоматически прокручивать к выделенной правке">
+                <label class="check-inline book-follow-chk" title="Автоматически прокручивать к выделенной правке" data-i18n-title="reader.followTitle">
                   <input id="chk-book-follow" type="checkbox" checked>
-                  <span>Следить</span>
+                  <span data-i18n="reader.follow">Следить</span>
                 </label>
               </div>
 
               <div id="book-compare-wrap" class="book-compare-wrap">
                 <div class="cmp-sticky-head">
-                  <div class="cmp-head-col" title="Исходный текст книги до обработки">БЫЛО</div>
-                  <div class="cmp-head-col" title="Исправленный вариант — нажмите на абзац, чтобы поправить текст вручную">СТАЛО</div>
+                  <div class="cmp-head-col" title="Исходный текст книги до обработки" data-i18n="reader.colBefore" data-i18n-title="reader.colBeforeTitle">БЫЛО</div>
+                  <div class="cmp-head-col" title="Исправленный вариант — нажмите на абзац, чтобы поправить текст вручную" data-i18n="reader.colAfter" data-i18n-title="reader.colAfterTitle">СТАЛО</div>
                 </div>
                 <div id="book-compare-scroll" class="cmp-scroll">
                   <div id="book-compare-grid" class="cmp-grid">
                     <div class="empty-state cmp-empty-state">
-                      <h3>Книга не выбрана</h3>
-                      <p>Добавьте книгу, чтобы видеть рядом старую версию и все внесённые исправления.</p>
+                      <h3 data-i18n="reader.noBookTitle">Книга не выбрана</h3>
+                      <p data-i18n="reader.noBookCompare">Добавьте книгу, чтобы видеть рядом старую версию и все внесённые исправления.</p>
                     </div>
                   </div>
                 </div>
@@ -806,8 +806,8 @@
               <div id="book-reader-scroll" class="book-reader-scroll hidden">
                 <article id="book-reader-content" class="book-article">
                   <div class="empty-state">
-                    <h3>Книга не выбрана</h3>
-                    <p>Выберите книгу слева для чтения и редактирования.</p>
+                    <h3 data-i18n="reader.noBookTitle">Книга не выбрана</h3>
+                    <p data-i18n="reader.noBookSingle">Выберите книгу слева для чтения и редактирования.</p>
                   </div>
                 </article>
               </div>
@@ -817,26 +817,26 @@
             <section id="panel-xml" class="tab-panel">
               <div class="xml-toolbar">
                 <div class="seg-group" id="xml-view-modes">
-                  <button class="seg-btn is-active" data-xml-mode="split" type="button">Раздельно</button>
-                  <button class="seg-btn" data-xml-mode="xml" type="button">Только XML</button>
-                  <button class="seg-btn" data-xml-mode="diff" type="button">Дифф</button>
+                  <button class="seg-btn is-active" data-xml-mode="split" type="button" data-i18n="xml.modeSplit">Раздельно</button>
+                  <button class="seg-btn" data-xml-mode="xml" type="button" data-i18n="xml.modeXml">Только XML</button>
+                  <button class="seg-btn" data-xml-mode="diff" type="button" data-i18n="xml.modeDiff">Дифф</button>
                 </div>
-                <span id="xml-valid-badge" class="xml-badge is-idle">Ожидание файла</span>
+                <span id="xml-valid-badge" class="xml-badge is-idle" data-i18n="xml.idle">Ожидание файла</span>
                 <span id="xml-diff-counts" class="diff-counts tabular"></span>
                 <div class="xml-toolbar-right">
                   <label class="check-inline">
                     <input id="chk-diff-wrap" type="checkbox" checked>
-                    <span>Перенос строк</span>
+                    <span data-i18n="xml.wrapLines">Перенос строк</span>
                   </label>
-                  <button id="btn-xml-revert" class="btn btn-ghost btn-sm" type="button">Сбросить</button>
-                  <button id="btn-xml-save" class="btn btn-primary btn-sm" type="button">Сохранить XML</button>
+                  <button id="btn-xml-revert" class="btn btn-ghost btn-sm" type="button" data-i18n="xml.revert">Сбросить</button>
+                  <button id="btn-xml-save" class="btn btn-primary btn-sm" type="button" data-i18n="xml.saveXml">Сохранить XML</button>
                 </div>
               </div>
 
               <div id="split-container" class="split-container">
                 <div id="split-left" class="split-pane">
                   <div class="pane-head">
-                    <span>РЕДАКТОР XML</span>
+                    <span data-i18n="xml.paneEditor">РЕДАКТОР XML</span>
                     <span id="xml-cursor-info" class="pane-meta tabular">0 строк</span>
                   </div>
                   <div id="xml-editor-wrap" class="code-editor-wrap is-wrap">
@@ -848,11 +848,11 @@
                   </div>
                 </div>
 
-                <div id="splitter-handle" class="splitter-handle" title="Потяните, чтобы изменить ширину панелей"></div>
+                <div id="splitter-handle" class="splitter-handle" title="Потяните, чтобы изменить ширину панелей" data-i18n-title="xml.splitterTitle"></div>
 
                 <div id="split-right" class="split-pane">
                   <div class="pane-head">
-                    <span id="split-right-title">ПРЕДПРОСМОТР КНИГИ</span>
+                    <span id="split-right-title" data-i18n="xml.panePreview">ПРЕДПРОСМОТР КНИГИ</span>
                   </div>
                   <div id="xml-right-book" class="split-book-view"></div>
                   <div id="xml-right-diff" class="split-diff-view hidden"></div>
@@ -864,21 +864,21 @@
             <section id="panel-log" class="tab-panel">
               <div class="log-toolbar">
                 <div class="filter-pills" id="log-filters">
-                  <button class="filter-pill is-active" data-lvl="all" type="button">Все</button>
-                  <button class="filter-pill" data-lvl="info" type="button">События</button>
-                  <button class="filter-pill" data-lvl="warning" type="button">Замечания</button>
-                  <button class="filter-pill" data-lvl="error" type="button">Ошибки</button>
+                  <button class="filter-pill is-active" data-lvl="all" type="button" data-i18n="log.all">Все</button>
+                  <button class="filter-pill" data-lvl="info" type="button" data-i18n="log.events">События</button>
+                  <button class="filter-pill" data-lvl="warning" type="button" data-i18n="log.warnings">Замечания</button>
+                  <button class="filter-pill" data-lvl="error" type="button" data-i18n="log.errors">Ошибки</button>
                 </div>
                 <div class="edits-right">
                   <label class="check-inline">
                     <input id="chk-log-autoscroll" type="checkbox" checked>
-                    <span>Автопрокрутка</span>
+                    <span data-i18n="log.autoscroll">Автопрокрутка</span>
                   </label>
-                  <button id="btn-copy-log" class="btn btn-secondary btn-xs" type="button" title="Скопировать журнал с техническими подробностями для отчёта">
+                  <button id="btn-copy-log" class="btn btn-secondary btn-xs" type="button" title="Скопировать журнал с техническими подробностями для отчёта" data-i18n-title="log.copyTitle">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
                     </svg>
-                    <span>Копировать для отчёта</span>
+                    <span data-i18n="log.copy">Копировать для отчёта</span>
                   </button>
                 </div>
               </div>
@@ -898,7 +898,7 @@
         <path d="M12 13V7"/>
         <path d="m9 10 3-3 3 3"/>
       </svg>
-      <span>Отпустите, чтобы добавить книги</span>
+      <span data-i18n="sidebar.queueDrop">Отпустите, чтобы добавить книги</span>
     </div>
   </div>
 
@@ -906,42 +906,42 @@
   <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
     <div class="modal-card modal-settings-card">
       <div class="modal-head settings-head">
-        <h2 id="modal-settings-title">Настройки</h2>
-        <button id="btn-close-settings" class="btn-icon" type="button" aria-label="Закрыть настройки"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <h2 id="modal-settings-title" data-i18n="set.title">Настройки</h2>
+        <button id="btn-close-settings" class="btn-icon" type="button" aria-label="Закрыть настройки" data-i18n-aria="set.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
 
       <div class="settings-shell">
-        <nav id="settings-tabs" class="settings-sidebar" role="tablist" aria-orientation="vertical" aria-label="Разделы настроек">
+        <nav id="settings-tabs" class="settings-sidebar" role="tablist" aria-orientation="vertical" aria-label="Разделы настроек" data-i18n-aria="set.tabsAria">
           <span class="settings-nav-indicator" id="settings-nav-indicator" aria-hidden="true"></span>
           <button class="settings-nav-btn is-active" type="button" data-settings-tab="providers" role="tab" aria-selected="true">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>
             </svg>
-            <span>Подключение</span>
+            <span data-i18n="set.tabProviders">Подключение</span>
           </button>
           <button class="settings-nav-btn" type="button" data-settings-tab="proofread" role="tab" aria-selected="false">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
             </svg>
-            <span>Вычитка</span>
+            <span data-i18n="set.tabProofread">Вычитка</span>
           </button>
           <button class="settings-nav-btn" type="button" data-settings-tab="dictionary" role="tab" aria-selected="false">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
             </svg>
-            <span>Словарь</span>
+            <span data-i18n="set.tabDictionary">Словарь</span>
           </button>
           <button class="settings-nav-btn" type="button" data-settings-tab="library" role="tab" aria-selected="false">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
             </svg>
-            <span>Файлы</span>
+            <span data-i18n="set.tabLibrary">Файлы</span>
           </button>
           <button class="settings-nav-btn" type="button" data-settings-tab="advanced" role="tab" aria-selected="false">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>
             </svg>
-            <span>Расширенные</span>
+            <span data-i18n="set.tabAdvanced">Расширенные</span>
           </button>
         </nav>
 
@@ -949,56 +949,56 @@
           <!-- Раздел 1: Подключение -->
           <div id="settings-panel-providers" class="settings-tab-panel">
             <div class="field-group">
-              <span class="field-label">Провайдер ИИ</span>
-              <div id="provider-selector" class="provider-grid" role="radiogroup" aria-label="Выбор провайдера ИИ"></div>
+              <span class="field-label" data-i18n="set.providerLabel">Провайдер ИИ</span>
+              <div id="provider-selector" class="provider-grid" role="radiogroup" aria-label="Выбор провайдера ИИ" data-i18n-aria="set.providerAria"></div>
             </div>
 
             <div id="settings-local-presets-wrap" class="field-group">
-              <span class="field-label">Локальный сервер</span>
+              <span class="field-label" data-i18n="set.localServer">Локальный сервер</span>
               <div id="settings-presets" class="presets-row"></div>
             </div>
 
             <div class="field-group">
               <div class="field-label-row">
-                <span class="field-label">API-ключ</span>
-                <button id="btn-key-help" class="link-btn" type="button" aria-expanded="false" aria-controls="key-help-pop">Как получить?</button>
+                <span class="field-label" data-i18n="set.apiKey">API-ключ</span>
+                <button id="btn-key-help" class="link-btn" type="button" aria-expanded="false" aria-controls="key-help-pop" data-i18n="set.howToGet">Как получить?</button>
               </div>
               <div class="key-input-row">
-                <input id="set-key" class="input" type="password" placeholder="Вставьте ключ">
-                <button id="btn-paste-key" class="btn btn-secondary btn-sm" type="button">Вставить</button>
-                <button id="btn-toggle-key" class="btn btn-ghost btn-sm" type="button">Показать</button>
+                <input id="set-key" class="input" type="password" placeholder="Вставьте ключ" data-i18n-placeholder="set.keyPlaceholder">
+                <button id="btn-paste-key" class="btn btn-secondary btn-sm" type="button" data-i18n="set.paste">Вставить</button>
+                <button id="btn-toggle-key" class="btn btn-ghost btn-sm" type="button" data-i18n="set.show">Показать</button>
               </div>
-              <span id="set-key-hint" class="field-hint">Ключ хранится отдельно для каждого провайдера</span>
+              <span id="set-key-hint" class="field-hint" data-i18n="set.keyHintDefault">Ключ хранится отдельно для каждого провайдера</span>
               <div class="key-help-wrap">
-                <div id="key-help-pop" class="key-help-pop hidden" role="dialog" aria-label="Как получить ключ"></div>
+                <div id="key-help-pop" class="key-help-pop hidden" role="dialog" aria-label="Как получить ключ" data-i18n-aria="set.keyHelpAria"></div>
               </div>
             </div>
 
             <div class="field-group">
-              <span class="field-label">Модель</span>
+              <span class="field-label" data-i18n="set.modelLabel">Модель</span>
               <input id="set-model" type="hidden" value="">
               <div class="model-combo-row">
                 <div id="set-model-combo" class="model-combo">
                   <button id="set-model-trigger" class="model-combo-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">
-                    <span id="set-model-trigger-name" class="model-combo-name">— выберите модель —</span>
+                    <span id="set-model-trigger-name" class="model-combo-name" data-i18n="set.modelSelectPlaceholder">— выберите модель —</span>
                     <span id="set-model-trigger-rate" class="model-combo-rate tabular hidden"></span>
                     <svg class="ai-pill-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="6 9 12 15 18 9"/>
                     </svg>
                   </button>
-                  <div id="set-model-dropdown" class="model-combo-dropdown hidden" role="dialog" aria-label="Выбор модели">
+                  <div id="set-model-dropdown" class="model-combo-dropdown hidden" role="dialog" aria-label="Выбор модели" data-i18n-aria="set.modelSelectAria">
                     <div class="qm-search-row">
                       <div class="qm-search-wrap">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                           <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
                         </svg>
-                        <input id="set-model-search" class="qm-search-input" type="search" placeholder="Найти модель…" aria-label="Поиск модели в настройках">
+                        <input id="set-model-search" class="qm-search-input" type="search" placeholder="Найти модель…" aria-label="Поиск модели в настройках" data-i18n-placeholder="set.modelSearchPlaceholder" data-i18n-aria="set.modelSearchAria">
                       </div>
                     </div>
-                    <div id="set-model-list" class="qm-list" role="listbox" aria-label="Список моделей провайдера"></div>
+                    <div id="set-model-list" class="qm-list" role="listbox" aria-label="Список моделей провайдера" data-i18n-aria="set.modelListAria"></div>
                   </div>
                 </div>
-                <button id="btn-refresh-models" class="btn btn-secondary model-refresh-icon-btn" type="button" title="Обновить список моделей" aria-label="Обновить список моделей">
+                <button id="btn-refresh-models" class="btn btn-secondary model-refresh-icon-btn" type="button" title="Обновить список моделей" aria-label="Обновить список моделей" data-i18n-title="set.refreshModelsTitle" data-i18n-aria="set.refreshModelsTitle">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
                   </svg>
@@ -1009,28 +1009,28 @@
 
             <div id="set-or-provider-block" class="field-group or-provider-block hidden">
               <div class="or-provider-head">
-                <span class="field-label">Хост модели</span>
-                <button id="btn-refresh-or-providers" class="btn btn-secondary model-refresh-icon-btn or-provider-refresh" type="button" title="Обновить список провайдеров" aria-label="Обновить список провайдеров">
+                <span class="field-label" data-i18n="set.orHostLabel">Хост модели</span>
+                <button id="btn-refresh-or-providers" class="btn btn-secondary model-refresh-icon-btn or-provider-refresh" type="button" title="Обновить список провайдеров" aria-label="Обновить список провайдеров" data-i18n-title="set.orHostRefreshTitle" data-i18n-aria="set.orHostRefreshTitle">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
                   </svg>
                 </button>
               </div>
               <div id="set-or-provider-select-wrap" class="or-provider-select-wrap">
-                <select id="set-or-provider" class="input or-provider-select" aria-label="Провайдер модели"></select>
+                <select id="set-or-provider" class="input or-provider-select" aria-label="Провайдер модели" data-i18n-aria="set.orHostAria"></select>
               </div>
               <div id="set-or-provider-summary" class="field-hint tabular or-provider-summary"></div>
-              <label class="or-provider-fallback" title="Если выбранный хост недоступен, OpenRouter возьмёт другой. Это может стоить дороже.">
+              <label class="or-provider-fallback" title="Если выбранный хост недоступен, OpenRouter возьмёт другой. Это может стоить дороже." data-i18n-title="set.orFallbackTitle">
                 <input id="set-or-allow-fallbacks" type="checkbox">
-                <span>Запасной хост при сбое<em>может быть дороже</em></span>
+                <span data-i18n="set.orFallbackLabel">Запасной хост при сбое</span><em data-i18n="set.orFallbackNote">может быть дороже</em>
               </label>
             </div>
 
             <div class="conn-inline-row">
-              <button id="btn-test-conn" class="btn btn-secondary btn-sm" type="button">Проверить подключение</button>
+              <button id="btn-test-conn" class="btn btn-secondary btn-sm" type="button" data-i18n="set.testConn">Проверить подключение</button>
               <div id="settings-conn-status" class="conn-inline-status is-idle">
                 <span class="pill-dot"></span>
-                <span id="settings-conn-text">Не проверено</span>
+                <span id="settings-conn-text" data-i18n="set.connNotChecked">Не проверено</span>
               </div>
             </div>
             <p id="settings-conn-reason" class="conn-inline-reason hidden" role="status"></p>
@@ -1041,8 +1041,8 @@
             <div class="setting-rows">
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Ускоренный режим ответа</span>
-                  <span class="setting-row-desc">Отключает длинные внутренние рассуждения модели, ускоряя обработку</span>
+                  <span class="setting-row-title" data-i18n="set.fastNothink">Ускоренный режим ответа</span>
+                  <span class="setting-row-desc" data-i18n="set.fastNothinkDesc">Отключает длинные внутренние рассуждения модели, ускоряя обработку</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-fast-nothink" type="checkbox" checked>
@@ -1052,8 +1052,8 @@
 
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Двойная перепроверка спорных правок</span>
-                  <span class="setting-row-desc">Повторно проверяет сомнительные изменения через ИИ в режиме «Полная»</span>
+                  <span class="setting-row-title" data-i18n="set.verifyReview">Двойная перепроверка спорных правок</span>
+                  <span class="setting-row-desc" data-i18n="set.verifyReviewDesc">Повторно проверяет сомнительные изменения через ИИ в режиме «Полная»</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-verify-review" type="checkbox" checked>
@@ -1062,8 +1062,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Автоматически разбирать спорные правки с ИИ</span>
-                  <span class="setting-row-desc">Пакетный арбитр сокращает очередь «Нужно проверить»</span>
+                  <span class="setting-row-title" data-i18n="set.aiArbiter">Автоматически разбирать спорные правки с ИИ</span>
+                  <span class="setting-row-desc" data-i18n="set.aiArbiterDesc">Пакетный арбитр сокращает очередь «Нужно проверить»</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-ai-arbiter" type="checkbox" checked>
@@ -1072,8 +1072,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Записывать исправленные названия в файл книги</span>
-                  <span class="setting-row-desc">Выключено: меняется только показ в библиотеке. Включено: в готовый FB2 пишутся название, автор и серия; исходный файл сохраняется в копии, исправление можно вернуть</span>
+                  <span class="setting-row-title" data-i18n="set.metaWrite">Записывать исправленные названия в файл книги</span>
+                  <span class="setting-row-desc" data-i18n="set.metaWriteDesc">Выключено: меняется только показ в библиотеке. Включено: в готовый FB2 пишутся название, автор и серия; исходный файл сохраняется в копии, исправление можно вернуть</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-meta-write" type="checkbox">
@@ -1082,8 +1082,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Проверять название и автора при сохранении</span>
-                  <span class="setting-row-desc">По кнопке «Сохранить» открывается окно с предложенными названием, автором и серией, если книге это нужно. Выбранные значения записываются в файл книги</span>
+                  <span class="setting-row-title" data-i18n="set.metaReview">Проверять название и автора при сохранении</span>
+                  <span class="setting-row-desc" data-i18n="set.metaReviewDesc">По кнопке «Сохранить» открывается окно с предложенными названием, автором и серией, если книге это нужно. Выбранные значения записываются в файл книги</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-meta-review" type="checkbox" checked>
@@ -1092,8 +1092,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Автоматически объединять дубли авторов при добавлении книг</span>
-                  <span class="setting-row-desc">При добавлении или сохранении книг очевидные варианты написания одного автора (падежи, перестановка имени и фамилии, инициалы) объединяются на полке автоматически</span>
+                  <span class="setting-row-title" data-i18n="set.autoAuthors">Автоматически объединять дубли авторов при добавлении книг</span>
+                  <span class="setting-row-desc" data-i18n="set.autoAuthorsDesc">При добавлении или сохранении книг очевидные варианты написания одного автора (падежи, перестановка имени и фамилии, инициалы) объединяются на полке автоматически</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-auto-normalize-authors" type="checkbox">
@@ -1107,31 +1107,31 @@
           <div id="settings-panel-dictionary" class="settings-tab-panel hidden">
             <div class="dict-section">
               <div class="dict-section-head">
-                <span class="field-label">Ручной словарь исключений</span>
-                <button id="btn-dict-custom-clear" class="btn btn-ghost btn-xs hidden" type="button">Очистить</button>
+                <span class="field-label" data-i18n="set.dictManual">Ручной словарь исключений</span>
+                <button id="btn-dict-custom-clear" class="btn btn-ghost btn-xs hidden" type="button" data-i18n="set.dictClear">Очистить</button>
               </div>
               <div class="key-input-row">
-                <input id="set-dict-add-input" class="input" type="text" placeholder="Имя или термин (например: Велес, Хакайн)…">
-                <button id="btn-dict-add" class="btn btn-secondary btn-sm" type="button">Добавить</button>
+                <input id="set-dict-add-input" class="input" type="text" placeholder="Имя или термин (например: Велес, Хакайн)…" data-i18n-placeholder="set.dictPlaceholder">
+                <button id="btn-dict-add" class="btn btn-secondary btn-sm" type="button" data-i18n="set.dictAdd">Добавить</button>
               </div>
               <div id="set-custom-dict-tags" class="dict-tags-wrap"></div>
               <textarea id="set-custom-dict" class="hidden" aria-hidden="true"></textarea>
-              <span class="field-hint">Эти слова и их падежные формы защищены от случайных исправлений.</span>
+              <span class="field-hint" data-i18n="set.dictHint">Эти слова и их падежные формы защищены от случайных исправлений.</span>
             </div>
 
             <div class="dict-section">
               <div class="dict-section-head">
                 <div class="dict-head-left">
-                  <span class="field-label">Термины открытой книги (авто)</span>
+                  <span class="field-label" data-i18n="set.dictAuto">Термины открытой книги (авто)</span>
                   <span id="set-dict-auto-count" class="dict-count-pill tabular">0</span>
                 </div>
                 <div class="dict-auto-tools">
-                  <input id="set-dict-auto-search" class="input dict-search-input" type="search" placeholder="Поиск…">
-                  <button id="btn-dict-auto-reset" class="btn btn-ghost btn-xs hidden" type="button">Сброс</button>
+                  <input id="set-dict-auto-search" class="input dict-search-input" type="search" placeholder="Поиск…" data-i18n-placeholder="set.dictSearchPlaceholder">
+                  <button id="btn-dict-auto-reset" class="btn btn-ghost btn-xs hidden" type="button" data-i18n="set.dictReset">Сброс</button>
                 </div>
               </div>
               <div id="set-dict-auto" class="dict-auto-scroll">
-                <span class="field-hint">Имена из открытой книги определяются автоматически после загрузки.</span>
+                <span class="field-hint" data-i18n="set.dictAutoHint">Имена из открытой книги определяются автоматически после загрузки.</span>
               </div>
             </div>
           </div>
@@ -1139,48 +1139,48 @@
           <!-- Раздел 4: Файлы -->
           <div id="settings-panel-library" class="settings-tab-panel hidden">
             <div class="field-group">
-              <span class="field-label">Формат готовых книг</span>
-              <div id="output-format-group" class="save-seg-wrap is-dyn" role="radiogroup" aria-label="Формат готовых книг">
+              <span class="field-label" data-i18n="set.outputFormat">Формат готовых книг</span>
+              <div id="output-format-group" class="save-seg-wrap is-dyn" role="radiogroup" aria-label="Формат готовых книг" data-i18n-aria="sidebar.outputFormatAria">
                 <span class="seg-slider" aria-hidden="true"></span>
               </div>
-              <span id="output-format-hint" class="field-hint">FB2 — родной формат приложения: книга сохраняется как есть.</span>
+              <span id="output-format-hint" class="field-hint" data-i18n="set.outputFormatHintFb2">FB2 — родной формат приложения: книга сохраняется как есть.</span>
             </div>
 
             <div class="field-group">
-              <span class="field-label">Куда сохранять готовые книги</span>
-              <div id="save-mode-group" class="save-seg-wrap" role="radiogroup" aria-label="Режим сохранения">
+              <span class="field-label" data-i18n="set.saveWhere">Куда сохранять готовые книги</span>
+              <div id="save-mode-group" class="save-seg-wrap" role="radiogroup" aria-label="Режим сохранения" data-i18n-aria="set.saveModeAria">
                 <span class="seg-slider" aria-hidden="true"></span>
-                <button id="save-library" class="save-seg-btn is-active" type="button" data-save-mode="library" title="Сохранить в общую папку библиотеки по авторам (+ резервная копия исходника)">
-                  <span>Библиотека</span>
+                <button id="save-library" class="save-seg-btn is-active" type="button" data-save-mode="library" title="Сохранить в общую папку библиотеки по авторам (+ резервная копия исходника)" data-i18n-title="set.saveLibTitle">
+                  <span data-i18n="set.saveLib">Библиотека</span>
                 </button>
-                <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (с суффиксом _fixed)">
-                  <span>Рядом</span>
+                <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (с суффиксом _fixed)" data-i18n-title="set.saveSidecarTitle">
+                  <span data-i18n="set.saveSidecar">Рядом</span>
                 </button>
-                <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="Исходный файл будет заменён, а старая версия сохранится в резервной копии .bak">
+                <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="Исходный файл будет заменён, а старая версия сохранится в резервной копии .bak" data-i18n-title="set.saveOverwriteTitle">
                   <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
                     <path d="M12 9v4M12 17h.01"/>
                   </svg>
-                  <span>Заменить</span>
+                  <span data-i18n="set.saveOverwrite">Заменить</span>
                 </button>
               </div>
-              <span id="save-mode-hint" class="field-hint">Книга сохранится в библиотеку (Автор / Название), оригинал останется без изменений.</span>
+              <span id="save-mode-hint" class="field-hint" data-i18n="set.saveHintLib">Книга сохранится в библиотеку (Автор / Название), оригинал останется без изменений.</span>
             </div>
 
             <div class="field-group">
-              <span class="field-label">Папка библиотеки книг</span>
+              <span class="field-label" data-i18n="set.libDirLabel">Папка библиотеки книг</span>
               <div class="key-input-row">
-                <input id="set-library-dir" class="input" type="text" readonly placeholder="Документы\FB2 Repair Library">
-                <button id="btn-set-pick-lib" class="btn btn-secondary btn-sm" type="button">Выбрать…</button>
-                <button id="btn-set-open-lib" class="btn btn-ghost btn-sm" type="button">Открыть</button>
+                <input id="set-library-dir" class="input" type="text" readonly placeholder="Документы\FB2 Repair Library" data-i18n-placeholder="set.libDirPlaceholder">
+                <button id="btn-set-pick-lib" class="btn btn-secondary btn-sm" type="button" data-i18n="set.pick">Выбрать…</button>
+                <button id="btn-set-open-lib" class="btn btn-ghost btn-sm" type="button" data-i18n="set.open">Открыть</button>
               </div>
             </div>
 
             <div class="setting-rows">
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title">Резервная копия исходного файла</span>
-                  <span class="setting-row-desc">Однократно сохраняет оригинал в подпапку backup внутри папки книги</span>
+                  <span class="setting-row-title" data-i18n="set.backupSource">Резервная копия исходного файла</span>
+                  <span class="setting-row-desc" data-i18n="set.backupSourceDesc">Однократно сохраняет оригинал в подпапку backup внутри папки книги</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-backup-source" type="checkbox" checked>
@@ -1193,40 +1193,40 @@
           <!-- Раздел 5: Расширенные -->
           <div id="settings-panel-advanced" class="settings-tab-panel hidden">
             <section class="set-sec">
-              <h3 class="set-sec-title">Запросы к ИИ</h3>
+              <h3 class="set-sec-title" data-i18n="set.advAiSection">Запросы к ИИ</h3>
               <div class="setting-rows">
                 <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Время ожидания</span>
-                    <span class="setting-row-desc">Секунд на один запрос</span>
+                    <span class="setting-row-title" data-i18n="set.timeout">Время ожидания</span>
+                    <span class="setting-row-desc" data-i18n="set.timeoutDesc">Секунд на один запрос</span>
                   </div>
-                  <input id="set-timeout" class="input tabular set-num" type="number" min="15" max="600" value="120" title="Таймаут одного запроса к ИИ на порцию текста">
+                  <input id="set-timeout" class="input tabular set-num" type="number" min="15" max="600" value="120" title="Таймаут одного запроса к ИИ на порцию текста" data-i18n-title="set.timeoutTitle">
                 </label>
                 <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Размер порции</span>
-                    <span class="setting-row-desc">Абзацев в запросе · 0 — авто</span>
+                    <span class="setting-row-title" data-i18n="set.batchSize">Размер порции</span>
+                    <span class="setting-row-desc" data-i18n="set.batchSizeDesc">Абзацев в запросе · 0 — авто</span>
                   </div>
-                  <input id="set-batch" class="input tabular set-num" type="number" min="0" max="120" step="1" value="0" placeholder="Авто" title="Авто: облако ~110 абзацев, локальные ~60. Вручную: 1–120">
+                  <input id="set-batch" class="input tabular set-num" type="number" min="0" max="120" step="1" value="0" placeholder="Авто" title="Авто: облако ~110 абзацев, локальные ~60. Вручную: 1–120" data-i18n-placeholder="set.autoPlaceholder" data-i18n-title="set.batchSizeTitle">
                 </label>
                 <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Бюджет символов</span>
-                    <span class="setting-row-desc">На порцию · 0 — авто</span>
+                    <span class="setting-row-title" data-i18n="set.charBudget">Бюджет символов</span>
+                    <span class="setting-row-desc" data-i18n="set.charBudgetDesc">На порцию · 0 — авто</span>
                   </div>
-                  <input id="set-char-budget" class="input tabular set-num" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто" title="Авто: облако ~8000 символов, локальные ~3000. Вручную: 1000–20000">
+                  <input id="set-char-budget" class="input tabular set-num" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто" title="Авто: облако ~8000 символов, локальные ~3000. Вручную: 1000–20000" data-i18n-placeholder="set.autoPlaceholder" data-i18n-title="set.charBudgetTitle">
                 </label>
                 <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Параллельные запросы</span>
-                    <span class="setting-row-desc">0 — авто</span>
+                    <span class="setting-row-title" data-i18n="set.concurrency">Параллельные запросы</span>
+                    <span class="setting-row-desc" data-i18n="set.concurrencyDesc">0 — авто</span>
                   </div>
-                  <input id="set-concurrency" class="input tabular set-num" type="number" min="0" max="16" step="1" value="0" placeholder="Авто" title="Авто: локальные 1–2, бесплатные 2–3, облако 8–10 (потолок 16)">
+                  <input id="set-concurrency" class="input tabular set-num" type="number" min="0" max="16" step="1" value="0" placeholder="Авто" title="Авто: локальные 1–2, бесплатные 2–3, облако 8–10 (потолок 16)" data-i18n-placeholder="set.autoPlaceholder" data-i18n-title="set.concurrencyTitle">
                 </label>
                 <label class="setting-row is-stack">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Адрес сервера</span>
-                    <span class="setting-row-desc">Только для прокси. У OpenRouter и Gemini подставляется сам</span>
+                    <span class="setting-row-title" data-i18n="set.serverUrl">Адрес сервера</span>
+                    <span class="setting-row-desc" data-i18n="set.serverUrlDesc">Только для прокси. У OpenRouter и Gemini подставляется сам</span>
                   </div>
                   <input id="set-url" class="input" type="text" placeholder="http://127.0.0.1:1337/v1" spellcheck="false">
                 </label>
@@ -1234,12 +1234,22 @@
             </section>
 
             <section class="set-sec">
-              <h3 class="set-sec-title">Приложение</h3>
+              <h3 class="set-sec-title" data-i18n="set.advAppSection">Приложение</h3>
               <div class="setting-rows">
+                <div class="setting-row setting-row-lang">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title" data-i18n="set.uiLangTitle">Язык интерфейса</span>
+                    <span class="setting-row-desc" data-i18n="set.uiLangDesc">Переключает язык кнопок, подсказок и уведомлений</span>
+                  </div>
+                  <div id="set-ui-lang" class="pr-seg lang-seg" role="radiogroup" aria-label="Выбор языка интерфейса" data-i18n-aria="set.uiLangAria">
+                    <button class="pr-seg-btn is-active" type="button" role="radio" aria-checked="true" data-ui-lang="ru">Русский</button>
+                    <button class="pr-seg-btn" type="button" role="radio" aria-checked="false" data-ui-lang="en">English</button>
+                  </div>
+                </div>
                 <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Автоподключение</span>
-                    <span class="setting-row-desc">Проверять ИИ-сервер при запуске</span>
+                    <span class="setting-row-title" data-i18n="set.autoconnect">Автоподключение</span>
+                    <span class="setting-row-desc" data-i18n="set.autoconnectDesc">Проверять ИИ-сервер при запуске</span>
                   </div>
                   <span class="task-switch">
                     <input id="set-autoconnect" type="checkbox" checked>
@@ -1249,18 +1259,18 @@
                 <div class="settings-update-card">
                   <div class="settings-update-head">
                     <div class="setting-row-text">
-                      <span class="setting-row-title">Обновления</span>
-                      <span class="setting-row-desc">Версия <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status">не проверялось</span></span>
+                      <span class="setting-row-title" data-i18n="set.updates">Обновления</span>
+                      <span class="setting-row-desc"><span data-i18n="set.versionPrefix">Версия</span> <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status" data-i18n="set.updateNotChecked">не проверялось</span></span>
                     </div>
                     <span class="settings-update-actions">
-                      <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button">Обновить</button>
-                      <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Проверить</button>
+                      <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button" data-i18n="set.updateBtn">Обновить</button>
+                      <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button" data-i18n="set.checkBtn">Проверить</button>
                     </span>
                   </div>
                   <label class="settings-update-toggle">
                     <div class="setting-row-text">
-                      <span class="setting-row-title">Проверять при запуске</span>
-                      <span class="setting-row-desc">Тихо, без окон</span>
+                      <span class="setting-row-title" data-i18n="set.checkUpdatesTitle">Проверять при запуске</span>
+                      <span class="setting-row-desc" data-i18n="set.checkUpdatesDesc">Тихо, без окон</span>
                     </div>
                     <span class="task-switch">
                       <input id="set-check-updates" type="checkbox" checked>
@@ -1271,12 +1281,12 @@
                 </div>
                 <div class="setting-row diag-section">
                   <div class="setting-row-text">
-                    <span class="setting-row-title">Диагностика</span>
-                    <span class="setting-row-desc">Журнал на этом ПК, ключи не записываются</span>
+                    <span class="setting-row-title" data-i18n="set.diagnostics">Диагностика</span>
+                    <span class="setting-row-desc" data-i18n="set.diagnosticsDesc">Журнал на этом ПК, ключи не записываются</span>
                   </div>
                   <div class="diag-actions">
-                    <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button">Папка с логами</button>
-                    <button id="btn-copy-sysinfo" class="btn btn-ghost btn-xs" type="button">Данные о системе</button>
+                    <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button" data-i18n="set.openLogs">Папка с логами</button>
+                    <button id="btn-copy-sysinfo" class="btn btn-ghost btn-xs" type="button" data-i18n="set.copySysinfo">Данные о системе</button>
                   </div>
                 </div>
               </div>
@@ -1287,8 +1297,8 @@
 
       <div class="modal-foot settings-foot">
         <div class="modal-foot-right">
-          <button id="btn-cancel-settings" class="btn btn-ghost" type="button">Отмена</button>
-          <button id="btn-save-settings" class="btn btn-primary" type="button">Сохранить</button>
+          <button id="btn-cancel-settings" class="btn btn-ghost" type="button" data-i18n="set.cancel">Отмена</button>
+          <button id="btn-save-settings" class="btn btn-primary" type="button" data-i18n="set.save">Сохранить</button>
         </div>
       </div>
     </div>
@@ -1299,49 +1309,49 @@
     <div class="modal-card update-modal">
       <div class="modal-head update-head">
         <div class="update-head-text">
-          <span class="update-eyebrow label-caps">Обновление приложения</span>
-          <h2 id="update-title">Доступно обновление</h2>
+          <span class="update-eyebrow label-caps" data-i18n="upd.eyebrow">Обновление приложения</span>
+          <h2 id="update-title" data-i18n="upd.title">Доступно обновление</h2>
           <div id="update-versions" class="update-versions tabular">—</div>
         </div>
-        <button id="btn-close-update" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <button id="btn-close-update" class="btn-icon" type="button" aria-label="Закрыть" data-i18n-aria="upd.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body update-body">
         <div id="update-message" class="update-message" role="status"></div>
         <details id="update-detail" class="update-detail hidden">
-          <summary>Подробности</summary>
+          <summary data-i18n="upd.details">Подробности</summary>
           <pre id="update-detail-text" class="update-detail-text"></pre>
         </details>
         <div id="update-progress-wrap" class="update-progress hidden">
           <div class="update-progress-head">
-            <span id="update-stage-label">Загрузка обновления</span>
+            <span id="update-stage-label" data-i18n="upd.stageDownload">Загрузка обновления</span>
             <span id="update-progress-text" class="tabular">0%</span>
           </div>
           <div class="update-progress-track"><div id="update-progress-bar" class="update-progress-fill"></div></div>
           <div class="update-progress-meta">
             <span id="update-progress-bytes" class="tabular"></span>
-            <ol class="update-steps" aria-label="Этапы обновления">
-              <li id="update-step-download" data-step="download">Загрузка</li>
-              <li id="update-step-verify" data-step="verify">Проверка</li>
-              <li id="update-step-install" data-step="install">Установка</li>
+            <ol class="update-steps" aria-label="Этапы обновления" data-i18n-aria="upd.stepsAria">
+              <li id="update-step-download" data-step="download" data-i18n="upd.stepDownload">Загрузка</li>
+              <li id="update-step-verify" data-step="verify" data-i18n="upd.stepVerify">Проверка</li>
+              <li id="update-step-install" data-step="install" data-i18n="upd.stepInstall">Установка</li>
             </ol>
           </div>
         </div>
         <section id="update-notes-card" class="update-notes-card" aria-labelledby="update-notes-title">
           <div class="update-notes-head">
-            <span id="update-notes-title" class="update-notes-title">Что нового</span>
+            <span id="update-notes-title" class="update-notes-title" data-i18n="upd.whatsNew">Что нового</span>
             <div class="update-notes-actions">
-              <button id="btn-update-notes-toggle" class="update-link-btn hidden" type="button">Показать все изменения</button>
+              <button id="btn-update-notes-toggle" class="update-link-btn hidden" type="button" data-i18n="upd.showAllChanges">Показать все изменения</button>
             </div>
           </div>
           <div id="update-notes" class="update-notes" role="document"></div>
         </section>
-        <button id="btn-update-release-page" class="update-link-btn update-release-link hidden" type="button">Страница релиза ↗</button>
+        <button id="btn-update-release-page" class="update-link-btn update-release-link hidden" type="button" data-i18n="upd.releasePage">Страница релиза ↗</button>
       </div>
       <div class="modal-foot update-foot">
-        <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button">Позже</button>
-        <button id="btn-update-cancel-download" class="btn btn-danger-ghost btn-sm hidden" type="button">Отменить загрузку</button>
-        <button id="btn-update-on-exit" class="btn btn-ghost btn-sm hidden" type="button" aria-pressed="false" title="Обновление установится само, когда вы закроете приложение — без перезапуска">Установить при закрытии</button>
-        <button id="btn-update-primary" class="btn btn-primary" type="button">Обновить сейчас</button>
+        <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button" data-i18n="upd.later">Позже</button>
+        <button id="btn-update-cancel-download" class="btn btn-danger-ghost btn-sm hidden" type="button" data-i18n="upd.cancelDownload">Отменить загрузку</button>
+        <button id="btn-update-on-exit" class="btn btn-ghost btn-sm hidden" type="button" aria-pressed="false" title="Обновление установится само, когда вы закроете приложение — без перезапуска" data-i18n="upd.installOnExit" data-i18n-title="upd.installOnExitTitle">Установить при закрытии</button>
+        <button id="btn-update-primary" class="btn btn-primary" type="button" data-i18n="upd.installNow">Обновить сейчас</button>
       </div>
     </div>
   </div>
@@ -1351,8 +1361,8 @@
     <div class="modal-card update-modal">
       <div class="modal-head update-head">
         <div class="update-head-text">
-          <span class="update-eyebrow label-caps">Приложение обновлено</span>
-          <h2 id="whats-new-title">Что нового</h2>
+          <span class="update-eyebrow label-caps" data-i18n="wn.eyebrow">Приложение обновлено</span>
+          <h2 id="whats-new-title" data-i18n="wn.title">Что нового</h2>
           <div id="whats-new-sub" class="modal-sub"></div>
         </div>
       </div>
@@ -1362,7 +1372,7 @@
         </section>
       </div>
       <div class="modal-foot update-foot">
-        <button id="btn-whats-new-close" class="btn btn-primary" type="button">Понятно</button>
+        <button id="btn-whats-new-close" class="btn btn-primary" type="button" data-i18n="wn.ok">Понятно</button>
       </div>
     </div>
   </div>
@@ -1371,18 +1381,18 @@
     <div class="modal-card guide-modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="modal-guide-title">Справка и рекомендации</h2>
-          <p class="modal-sub">Режимы вычитки, выбор облачных и локальных моделей, настройка сохранения и паузы</p>
+          <h2 id="modal-guide-title" data-i18n="guide.title">Справка и рекомендации</h2>
+          <p class="modal-sub" data-i18n="guide.sub">Режимы вычитки, выбор облачных и локальных моделей, настройка сохранения и паузы</p>
         </div>
-        <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку" data-i18n-aria="guide.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
 
       <div class="guide-tabs-bar">
-        <div id="guide-tabs" class="seg-group" role="tablist" aria-label="Разделы справки">
-          <button class="seg-btn is-active" data-guide-tab="modes" type="button" role="tab" aria-selected="true">Режимы</button>
-          <button class="seg-btn" data-guide-tab="models" type="button" role="tab" aria-selected="false">Модели ИИ</button>
-          <button class="seg-btn" data-guide-tab="settings" type="button" role="tab" aria-selected="false">Настройки</button>
-          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false">Пауза и прогресс</button>
+        <div id="guide-tabs" class="seg-group" role="tablist" aria-label="Разделы справки" data-i18n-aria="guide.tabsAria">
+          <button class="seg-btn is-active" data-guide-tab="modes" type="button" role="tab" aria-selected="true" data-i18n="guide.tabModes">Режимы</button>
+          <button class="seg-btn" data-guide-tab="models" type="button" role="tab" aria-selected="false" data-i18n="guide.tabModels">Модели ИИ</button>
+          <button class="seg-btn" data-guide-tab="settings" type="button" role="tab" aria-selected="false" data-i18n="guide.tabSettings">Настройки</button>
+          <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false" data-i18n="guide.tabResume">Пауза и прогресс</button>
         </div>
       </div>
 
@@ -1390,29 +1400,29 @@
         <div id="guide-panel-modes" class="guide-panel">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Быстрая починка</strong>
-              <span class="guide-badge is-ok">На каждый день</span>
+              <strong data-i18n="guide.modeFastTitle">Быстрая починка</strong>
+              <span class="guide-badge is-ok" data-i18n="guide.modeFastBadge">На каждый день</span>
             </div>
-            <p>Сначала офлайн наводит порядок в символах, типографике, разметке и метаданных, а затем запускает умную вычитку: ИИ получает только подозрительные абзацы. Поэтому книга обрабатывается заметно быстрее полного режима, но опечатки и спорные места всё равно находятся.</p>
+            <p data-i18n="guide.modeFastDesc">Сначала офлайн наводит порядок в символах, типографике, разметке и метаданных, а затем запускает умную вычитку: ИИ получает только подозрительные абзацы. Поэтому книга обрабатывается заметно быстрее полного режима, но опечатки и спорные места всё равно находятся.</p>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Полная с ИИ</strong>
-              <span class="guide-badge">Максимум качества</span>
+              <strong data-i18n="guide.modeFullTitle">Полная с ИИ</strong>
+              <span class="guide-badge" data-i18n="guide.modeFullBadge">Максимум качества</span>
             </div>
-            <p>Отправляет в модель каждый абзац, ищет разорванные OCR-строки и перепроверяет спорные места. Этот режим выбирают для неаккуратных сканов и важных книг, где важно не пропустить редкую ошибку.</p>
+            <p data-i18n="guide.modeFullDesc">Отправляет в модель каждый абзац, ищет разорванные OCR-строки и перепроверяет спорные места. Этот режим выбирают для неаккуратных сканов и важных книг, где важно не пропустить редкую ошибку.</p>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Только типографика</strong>
-              <span class="guide-badge">Без ИИ · офлайн</span>
+              <strong data-i18n="guide.modeTypoTitle">Только типографика</strong>
+              <span class="guide-badge" data-i18n="guide.modeTypoBadge">Без ИИ · офлайн</span>
             </div>
-            <p>Мгновенно исправляет кодировку, абзацы, прямые кавычки на «ёлочки», дефисы в диалогах на длинное тире, мягкие переносы и лишние пробелы. Смысл фраз, запятые и скрытые главы не меняются — нейросеть не используется.</p>
+            <p data-i18n="guide.modeTypoDesc">Мгновенно исправляет кодировку, абзацы, прямые кавычки на «ёлочки», дефисы в диалогах на длинное тире, мягкие переносы и лишние пробелы. Смысл фраз, запятые и скрытые главы не меняются — нейросеть не используется.</p>
           </div>
 
-          <div class="guide-tip">
+          <div class="guide-tip" data-i18n-html="guide.modeTipHtml">
             <strong>Защита текста и фильтр «Проверить»:</strong> программная проверка по морфологии и словарю имён книги не даёт заменить падеж, число, имя героя или слова прямой речи вроде <em>«Велеса → Велес»</em>. Опечатки и сомнительные места попадают в фильтр <strong>«Проверить»</strong> и применяются только после вашего решения.
           </div>
         </div>
@@ -1420,36 +1430,36 @@
         <div id="guide-panel-models" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Облачные модели</strong>
-              <span class="guide-badge is-ok">Без локальной видеокарты</span>
+              <strong data-i18n="guide.modelsCloudTitle">Облачные модели</strong>
+              <span class="guide-badge is-ok" data-i18n="guide.modelsCloudBadge">Без локальной видеокарты</span>
             </div>
             <ul class="guide-list">
-              <li><strong>OpenRouter</strong> даёт доступ к бесплатным и недорогим моделям DeepSeek, Qwen, Muse и другим. В настройках можно выбрать конкретного провайдера модели — хост с лучшей ценой, скоростью или кэшем.</li>
-              <li><strong>Google Gemini</strong> подключается напрямую по своему ключу. Это простой вариант, если вы уже пользуетесь сервисами Google.</li>
-              <li>Для облака важнее стабильность соединения и подходящий таймаут, чем мощность вашего компьютера.</li>
+              <li data-i18n-html="guide.modelsCloud1Html"><strong>OpenRouter</strong> даёт доступ к бесплатным и недорогим моделям DeepSeek, Qwen, Muse и другим. В настройках можно выбрать конкретного провайдера модели — хост с лучшей ценой, скоростью или кэшем.</li>
+              <li data-i18n-html="guide.modelsCloud2Html"><strong>Google Gemini</strong> подключается напрямую по своему ключу. Это простой вариант, если вы уже пользуетесь сервисами Google.</li>
+              <li data-i18n="guide.modelsCloud3">Для облака важнее стабильность соединения и подходящий таймаут, чем мощность вашего компьютера.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Локальные модели</strong>
+              <strong data-i18n="guide.modelsLocalTitle">Локальные модели</strong>
               <span class="guide-badge">LM Studio / Ollama</span>
             </div>
             <ul class="guide-list">
-              <li>Запускаются на вашем компьютере через <strong>LM Studio</strong> или <strong>Ollama</strong> — данные книги не покидают устройство.</li>
-              <li>Хорошо подходят <strong>Qwen 3 / Qwen 4</strong> и <strong>Gemma 3 / Gemma 4</strong>. Рекомендуем модели от <code>7B</code> и квантование <code>Q4_K_M</code> или выше.</li>
-              <li>Для длинных книг и сложных абзацев лучше брать модели <code>14B–35B</code>, если хватает памяти.</li>
+              <li data-i18n-html="guide.modelsLocal1Html">Запускаются на вашем компьютере через <strong>LM Studio</strong> или <strong>Ollama</strong> — данные книги не покидают устройство.</li>
+              <li data-i18n-html="guide.modelsLocal2Html">Хорошо подходят <strong>Qwen 3 / Qwen 4</strong> и <strong>Gemma 3 / Gemma 4</strong>. Рекомендуем модели от <code>7B</code> и квантование <code>Q4_K_M</code> или выше.</li>
+              <li data-i18n-html="guide.modelsLocal3Html">Для длинных книг и сложных абзацев лучше брать модели <code>14B–35B</code>, если хватает памяти.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Чего лучше избегать</strong>
-              <span class="guide-badge is-warn">Частые ошибки</span>
+              <strong data-i18n="guide.modelsAvoidTitle">Чего лучше избегать</strong>
+              <span class="guide-badge is-warn" data-i18n="guide.modelsAvoidBadge">Частые ошибки</span>
             </div>
             <ul class="guide-list">
-              <li>Слишком маленьких моделей меньше <code>7B</code> и сильного сжатия <code>Q2 / Q3</code> — они чаще путают падежи и придумывают лишние правки.</li>
-              <li>Длинных рассуждений модели без увеличенного таймаута: если ответы обрываются, поднимите время ожидания до <code>180–300 сек</code> или включите ускоренный режим ответа.</li>
+              <li data-i18n-html="guide.modelsAvoid1Html">Слишком маленьких моделей меньше <code>7B</code> и сильного сжатия <code>Q2 / Q3</code> — они чаще путают падежи и придумывают лишние правки.</li>
+              <li data-i18n-html="guide.modelsAvoid2Html">Длинных рассуждений модели без увеличенного таймаута: если ответы обрываются, поднимите время ожидания до <code>180–300 сек</code> или включите ускоренный режим ответа.</li>
             </ul>
           </div>
         </div>
@@ -1457,47 +1467,47 @@
         <div id="guide-panel-settings" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Размер порции текста</strong>
-              <span class="guide-badge">По умолчанию: 25 абзацев</span>
+              <strong data-i18n="guide.setBatchTitle">Размер порции текста</strong>
+              <span class="guide-badge" data-i18n="guide.setBatchBadge">По умолчанию: 25 абзацев</span>
             </div>
             <ul class="guide-list">
-              <li><code>10–15</code> — спокойнее для компактных моделей и медленного ответа.</li>
-              <li><code>25</code> — сбалансированный вариант для большинства книг и моделей.</li>
-              <li><code>40</code> — меньше промежуточных запросов для длинных книг, если модель уверенно держит большой фрагмент.</li>
+              <li data-i18n-html="guide.setBatch1Html"><code>10–15</code> — спокойнее для компактных моделей и медленного ответа.</li>
+              <li data-i18n-html="guide.setBatch2Html"><code>25</code> — сбалансированный вариант для большинства книг и моделей.</li>
+              <li data-i18n-html="guide.setBatch3Html"><code>40</code> — меньше промежуточных запросов для длинных книг, если модель уверенно держит большой фрагмент.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Словарь имён и терминов</strong>
-              <span class="guide-badge">Автословарь книги</span>
+              <strong data-i18n="guide.setDictTitle">Словарь имён и терминов</strong>
+              <span class="guide-badge" data-i18n="guide.setDictBadge">Автословарь книги</span>
             </div>
-            <p>Автословарь сам собирает имена собственные из вашей книги и помогает защищать их от лишних замен. Ненужный термин можно удалить прямо в списке крестиком. Ручные исключения добавляются в <strong>«Настройки → Словарь»</strong>.</p>
+            <p data-i18n-html="guide.setDictDescHtml">Автословарь сам собирает имена собственные из вашей книги и помогает защищать их от лишних замен. Ненужный термин можно удалить прямо в списке крестиком. Ручные исключения добавляются в <strong>«Настройки → Словарь»</strong>.</p>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Куда сохраняется готовая книга</strong>
-              <span class="guide-badge">Настройки → Файлы</span>
+              <strong data-i18n="guide.setSaveTitle">Куда сохраняется готовая книга</strong>
+              <span class="guide-badge" data-i18n="guide.setSaveBadge">Настройки → Файлы</span>
             </div>
             <ul class="guide-list">
-              <li><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам авторов, а исходник сохраняется в папке <code>backup</code>.</li>
-              <li><strong>Рядом</strong> — создаёт рядом с исходной книгой новый файл с суффиксом <code>_fixed</code>.</li>
-              <li><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию. Если формат результата отличается от формата исходника, книга сохраняется рядом.</li>
+              <li data-i18n-html="guide.setSave1Html"><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам авторов, а исходник сохраняется в папке <code>backup</code>.</li>
+              <li data-i18n-html="guide.setSave2Html"><strong>Рядом</strong> — создаёт рядом с исходной книгой новый файл с суффиксом <code>_fixed</code>.</li>
+              <li data-i18n-html="guide.setSave3"><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию. Если формат результата отличается от формата исходника, книга сохраняется рядом.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>В каком формате получить книгу</strong>
-              <span class="guide-badge">Боковая панель → Формат книги</span>
+              <strong data-i18n="guide.setFmtTitle">В каком формате получить книгу</strong>
+              <span class="guide-badge" data-i18n="guide.setFmtBadge">Боковая панель → Формат книги</span>
             </div>
             <ul class="guide-list">
-              <li><strong>По умолчанию</strong> формат выбирается в боковой панели или в «Настройки → Файлы». Он действует для новых запусков.</li>
-              <li><strong>Для одной книги</strong> формат меняется по метке <code>→ EPUB</code> на карточке в очереди, для нескольких — через «Выбрать» → «Формат…».</li>
-              <li><strong>Готовую книгу</strong> можно пересобрать в другом формате: меню книги в библиотеке → «Конвертировать в…». ИИ при этом не запускается.</li>
-              <li><strong>EPUB</strong> — стандартный формат для большинства читалок и приложений на телефонах, планшетах и ридерах.</li>
-              <li>Правки всегда делаются в FB2. Для других форматов его рабочая копия хранится в данных приложения, поэтому проверку и правку данных книги можно продолжать как обычно.</li>
+              <li data-i18n-html="guide.setFmt1Html"><strong>По умолчанию</strong> формат выбирается в боковой панели или в «Настройки → Файлы». Он действует для новых запусков.</li>
+              <li data-i18n-html="guide.setFmt2Html"><strong>Для одной книги</strong> формат меняется по метке <code>→ EPUB</code> на карточке в очереди, для нескольких — через «Выбрать» → «Формат…».</li>
+              <li data-i18n-html="guide.setFmt3Html"><strong>Готовую книгу</strong> можно пересобрать в другом формате: меню книги в библиотеке → «Конвертировать в…». ИИ при этом не запускается.</li>
+              <li data-i18n-html="guide.setFmt4Html"><strong>EPUB</strong> — стандартный формат для большинства читалок и приложений на телефонах, планшетах и ридерах.</li>
+              <li data-i18n="guide.setFmt5">Правки всегда делаются в FB2. Для других форматов его рабочая копия хранится в данных приложения, поэтому проверку и правку данных книги можно продолжать как обычно.</li>
             </ul>
           </div>
         </div>
@@ -1505,26 +1515,26 @@
         <div id="guide-panel-resume" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
-              <strong>Как работает продолжение с места остановки</strong>
-              <span class="guide-badge is-ok">Прогресс сохраняется</span>
+              <strong data-i18n="guide.resumeTitle">Как работает продолжение с места остановки</strong>
+              <span class="guide-badge is-ok" data-i18n="guide.resumeBadge">Прогресс сохраняется</span>
             </div>
             <ul class="guide-list">
-              <li>Во время работы сохраняются и пройденные предварительные этапы — символы, разметка, «О книге», главы и переносы, — и каждая завершённая порция вычитки. Исходный файл книги при этом не меняется.</li>
-              <li>Если нажать «Остановить» или закрыть программу, при продолжении книга сразу вернётся к месту остановки без повторного прогона начальных этапов.</li>
-              <li>Можно переключиться на другую книгу, посмотреть библиотеку или обработать другую книгу отдельно — сохранённый прогресс первой книги не пропадёт.</li>
+              <li data-i18n="guide.resume1">Во время работы сохраняются и пройденные предварительные этапы — символы, разметка, «О книге», главы и переносы, — и каждая завершённая порция вычитки. Исходный файл книги при этом не меняется.</li>
+              <li data-i18n="guide.resume2">Если нажать «Остановить» или закрыть программу, при продолжении книга сразу вернётся к месту остановки без повторного прогона начальных этапов.</li>
+              <li data-i18n="guide.resume3">Можно переключиться на другую книгу, посмотреть библиотеку или обработать другую книгу отдельно — сохранённый прогресс первой книги не пропадёт.</li>
             </ul>
           </div>
 
-          <div class="guide-tip">
+          <div class="guide-tip" data-i18n-html="guide.resumeTipHtml">
             <strong>Когда прогресс сбрасывается:</strong> если изменить или переименовать сам исходный файл книги либо переключить режим вычитки перед продолжением. В этом случае книга начнёт обработку заново — это ожидаемое поведение.
           </div>
         </div>
       </div>
 
       <div class="modal-foot">
-        <button id="btn-guide-open-settings" class="btn btn-secondary" type="button">Открыть настройки</button>
+        <button id="btn-guide-open-settings" class="btn btn-secondary" type="button" data-i18n="guide.openSettings">Открыть настройки</button>
         <div class="modal-foot-right">
-          <button id="btn-guide-ok" class="btn btn-primary" type="button">Понятно</button>
+          <button id="btn-guide-ok" class="btn btn-primary" type="button" data-i18n="guide.ok">Понятно</button>
         </div>
       </div>
     </div>
@@ -1534,16 +1544,16 @@
   <div id="modal-preflight" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preflight-title">
     <div class="modal-card modal-sm">
       <div class="modal-head">
-        <h2 id="preflight-title">ИИ не подключён</h2>
-        <button id="btn-close-preflight" class="btn-icon" type="button" aria-label="Закрыть предупреждение"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <h2 id="preflight-title" data-i18n="pf.title">ИИ не подключён</h2>
+        <button id="btn-close-preflight" class="btn-icon" type="button" aria-label="Закрыть предупреждение" data-i18n-aria="pf.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="preflight-msg" class="preflight-msg"></p>
       </div>
       <div class="modal-foot">
-        <button id="btn-pf-cancel" class="btn btn-ghost" type="button">Отмена</button>
-        <button id="btn-pf-lxml" class="btn btn-secondary" type="button">Только типографика (без ИИ)</button>
-        <button id="btn-pf-settings" class="btn btn-primary" type="button">Настроить ИИ</button>
+        <button id="btn-pf-cancel" class="btn btn-ghost" type="button" data-i18n="pf.cancel">Отмена</button>
+        <button id="btn-pf-lxml" class="btn btn-secondary" type="button" data-i18n="pf.typoOnly">Только типографика (без ИИ)</button>
+        <button id="btn-pf-settings" class="btn btn-primary" type="button" data-i18n="pf.setupAi">Настроить ИИ</button>
       </div>
     </div>
   </div>
@@ -1552,15 +1562,15 @@
   <div id="modal-confirm-clear" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-clear-title">
     <div class="modal-card modal-sm">
       <div class="modal-head">
-        <h2 id="confirm-clear-title">Очистить очередь?</h2>
+        <h2 id="confirm-clear-title" data-i18n="clearQ.title">Очистить очередь?</h2>
         <button id="btn-close-confirm-clear" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body">
-        <p id="confirm-clear-msg" class="preflight-msg">Удалить все книги из очереди? Несохранённые правки в интерфейсе будут сброшены.</p>
+        <p id="confirm-clear-msg" class="preflight-msg" data-i18n="clearQ.msg">Удалить все книги из очереди? Несохранённые правки в интерфейсе будут сброшены.</p>
       </div>
       <div class="modal-foot">
-        <button id="btn-confirm-clear-cancel" class="btn btn-ghost" type="button">Отмена</button>
-        <button id="btn-confirm-clear-ok" class="btn btn-danger" type="button">Очистить очередь</button>
+        <button id="btn-confirm-clear-cancel" class="btn btn-ghost" type="button" data-i18n="clearQ.cancel">Отмена</button>
+        <button id="btn-confirm-clear-ok" class="btn btn-danger" type="button" data-i18n="clearQ.ok">Очистить очередь</button>
       </div>
     </div>
   </div>
@@ -1570,7 +1580,7 @@
     <div class="modal-card modal-sm">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="lib-delete-title">Удалить книгу из библиотеки?</h2>
+          <h2 id="lib-delete-title" data-i18n="libDel.title">Удалить книгу из библиотеки?</h2>
           <p id="lib-delete-book-info" class="modal-sub"></p>
         </div>
         <button id="btn-close-lib-delete" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -1580,23 +1590,23 @@
           <label class="lib-delete-option">
             <input type="radio" name="lib-delete-mode" value="list" checked>
             <div class="lib-delete-option-body">
-              <strong>Убрать только из списка библиотеки</strong>
-              <span>Книга исчезнет с полки, но готовый файл и резервная копия на диске останутся.</span>
+              <strong data-i18n="libDel.listTitle">Убрать только из списка библиотеки</strong>
+              <span data-i18n="libDel.listDesc">Книга исчезнет с полки, но готовый файл и резервная копия на диске останутся.</span>
             </div>
           </label>
           <label class="lib-delete-option is-danger">
             <input type="radio" name="lib-delete-mode" value="files">
             <div class="lib-delete-option-body">
-              <strong>Удалить полностью (включая файлы на диске)</strong>
-              <span>Удалит запись, готовый файл, резервную копию и папку книги в библиотеке. Исходный файл вне библиотеки не затрагивается.</span>
+              <strong data-i18n="libDel.filesTitle">Удалить полностью (включая файлы на диске)</strong>
+              <span data-i18n="libDel.filesDesc">Удалит запись, готовый файл, резервную копию и папку книги в библиотеке. Исходный файл вне библиотеки не затрагивается.</span>
             </div>
           </label>
         </div>
         <div id="lib-delete-path-note" class="lib-delete-path-note hidden"></div>
       </div>
       <div class="modal-foot">
-        <button id="btn-lib-delete-cancel" class="btn btn-ghost" type="button">Отмена</button>
-        <button id="btn-lib-delete-ok" class="btn btn-danger" type="button">Убрать из списка</button>
+        <button id="btn-lib-delete-cancel" class="btn btn-ghost" type="button" data-i18n="libDel.cancel">Отмена</button>
+        <button id="btn-lib-delete-ok" class="btn btn-danger" type="button" data-i18n="libDel.okList">Убрать из списка</button>
       </div>
     </div>
   </div>
@@ -1606,7 +1616,7 @@
     <div class="modal-card modal-sm">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="lib-clear-title">Очистить библиотеку?</h2>
+          <h2 id="lib-clear-title" data-i18n="libClr.title">Очистить библиотеку?</h2>
           <p id="lib-clear-sub" class="modal-sub"></p>
         </div>
         <button id="btn-close-lib-clear" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -1617,23 +1627,23 @@
             <label class="lib-delete-option">
               <input type="radio" name="lib-clear-mode" value="list" checked>
               <div class="lib-delete-option-body">
-                <strong>Очистить только список в приложении</strong>
-                <span>Все книги будут убраны с полки, но файлы и папки в Документах останутся.</span>
+                <strong data-i18n="libClr.listTitle">Очистить только список в приложении</strong>
+                <span data-i18n="libClr.listDesc">Все книги будут убраны с полки, но файлы и папки в Документах останутся.</span>
               </div>
             </label>
             <label class="lib-delete-option is-danger">
               <input type="radio" name="lib-clear-mode" value="files">
               <div class="lib-delete-option-body">
-                <strong>Удалить список и все файлы из папки библиотеки</strong>
-                <span>Удалит все готовые книги, резервные копии и подпапки авторов внутри папки библиотеки. Исходные файлы вне библиотеки останутся.</span>
+                <strong data-i18n="libClr.filesTitle">Удалить список и все файлы из папки библиотеки</strong>
+                <span data-i18n="libClr.filesDesc">Удалит все готовые книги, резервные копии и подпапки авторов внутри папки библиотеки. Исходные файлы вне библиотеки останутся.</span>
               </div>
             </label>
           </div>
           <div id="lib-clear-path-note" class="lib-delete-path-note"></div>
         </div>
         <div class="modal-foot">
-          <button id="btn-lib-clear-cancel" class="btn btn-ghost" type="button">Отмена</button>
-          <button id="btn-lib-clear-next" class="btn btn-danger" type="button">Продолжить</button>
+          <button id="btn-lib-clear-cancel" class="btn btn-ghost" type="button" data-i18n="libClr.cancel">Отмена</button>
+          <button id="btn-lib-clear-next" class="btn btn-danger" type="button" data-i18n="libClr.next">Продолжить</button>
         </div>
       </div>
       <div id="lib-clear-step-2" class="hidden">
@@ -1643,8 +1653,8 @@
           </div>
         </div>
         <div class="modal-foot">
-          <button id="btn-lib-clear-back" class="btn btn-ghost" type="button">Назад</button>
-          <button id="btn-lib-clear-ok" class="btn btn-danger" type="button">Да, очистить</button>
+          <button id="btn-lib-clear-back" class="btn btn-ghost" type="button" data-i18n="libClr.back">Назад</button>
+          <button id="btn-lib-clear-ok" class="btn btn-danger" type="button" data-i18n="libClr.ok">Да, очистить</button>
         </div>
       </div>
     </div>
@@ -1655,7 +1665,7 @@
     <div class="modal-card modal-metafix-card">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="metafix-title">Исправить названия</h2>
+          <h2 id="metafix-title" data-i18n="mfix.title">Исправить названия</h2>
           <p id="metafix-subtitle" class="modal-sub"></p>
         </div>
         <button id="btn-close-metafix" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -1663,10 +1673,10 @@
       <div id="metafix-note" class="metafix-note hidden"></div>
       <div id="metafix-body" class="metafix-body"></div>
       <div class="metafix-foot">
-        <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span>Выбрать все</span></label>
+        <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span data-i18n="mfix.selectAll">Выбрать все</span></label>
         <span id="metafix-foot-info" class="metafix-foot-info"></span>
-        <button id="btn-metafix-next-authors" class="btn btn-secondary btn-sm hidden" type="button"><span data-metafix-next-label>Объединить похожих авторов</span><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
-        <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" disabled>Применить</button>
+        <button id="btn-metafix-next-authors" class="btn btn-secondary btn-sm hidden" type="button"><span data-metafix-next-label data-i18n="mfix.nextAuthors">Объединить похожих авторов</span><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
+        <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" data-i18n="mfix.apply" disabled>Применить</button>
       </div>
     </div>
   </div>
@@ -1676,13 +1686,13 @@
     <div class="modal-card modal-authors-card">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="authors-title">Авторы</h2>
+          <h2 id="authors-title" data-i18n="auth.title">Авторы</h2>
           <p id="authors-subtitle" class="modal-sub"></p>
         </div>
         <button id="btn-close-authors" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div id="authors-body" class="authors-body"></div>
-      <p class="authors-foot">Меняется только показ на полке. Файлы книг не затрагиваются, объединение можно отменить.</p>
+      <p class="authors-foot" data-i18n="auth.foot">Меняется только показ на полке. Файлы книг не затрагиваются, объединение можно отменить.</p>
     </div>
   </div>
 
@@ -1691,7 +1701,7 @@
     <div class="modal-card modal-metareview-card">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="metareview-title">Данные книги</h2>
+          <h2 id="metareview-title" data-i18n="mrev.title">Данные книги</h2>
           <p id="metareview-sub" class="modal-sub"></p>
         </div>
         <button id="btn-close-metareview" class="btn-icon" type="button" aria-label="Закрыть без сохранения"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -1699,14 +1709,14 @@
       <div id="metareview-body" class="metareview-body"></div>
       <div id="metareview-note" class="metareview-note"></div>
       <div class="metareview-aux">
-        <button id="btn-metareview-noask" class="metareview-noask" type="button" aria-pressed="false">Не спрашивать при сохранении</button>
+        <button id="btn-metareview-noask" class="metareview-noask" type="button" aria-pressed="false" data-i18n="mrev.noAsk">Не спрашивать при сохранении</button>
       </div>
       <div id="metareview-error" class="metareview-error hidden" role="alert"></div>
       <div class="metareview-foot">
         <span class="metareview-foot-gap"></span>
-        <button id="btn-metareview-cancel" class="btn btn-ghost btn-sm" type="button">Отмена</button>
-        <button id="btn-metareview-plain" class="btn btn-secondary btn-sm" type="button">Сохранить без изменений</button>
-        <button id="btn-metareview-confirm" class="btn btn-primary btn-sm" type="button">Подтвердить и сохранить</button>
+        <button id="btn-metareview-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n="mrev.cancel">Отмена</button>
+        <button id="btn-metareview-plain" class="btn btn-secondary btn-sm" type="button" data-i18n="mrev.plain">Сохранить без изменений</button>
+        <button id="btn-metareview-confirm" class="btn btn-primary btn-sm" type="button" data-i18n="mrev.confirm">Подтвердить и сохранить</button>
       </div>
     </div>
   </div>
@@ -1716,7 +1726,7 @@
     <div class="modal-card modal-bookedit-card">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="bookedit-title">Данные книги</h2>
+          <h2 id="bookedit-title" data-i18n="mrev.title">Данные книги</h2>
           <p id="bookedit-sub" class="modal-sub"></p>
         </div>
         <button id="btn-close-bookedit" class="btn-icon" type="button" aria-label="Закрыть без сохранения"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -1726,8 +1736,8 @@
       <div id="bookedit-error" class="metareview-error hidden" role="alert"></div>
       <div class="metareview-foot">
         <span class="metareview-foot-gap"></span>
-        <button id="btn-bookedit-cancel" class="btn btn-ghost btn-sm" type="button">Отмена</button>
-        <button id="btn-bookedit-save" class="btn btn-primary btn-sm" type="button">Сохранить</button>
+        <button id="btn-bookedit-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n="mrev.cancel">Отмена</button>
+        <button id="btn-bookedit-save" class="btn btn-primary btn-sm" type="button" data-i18n="bedit.save">Сохранить</button>
       </div>
     </div>
   </div>
@@ -1737,10 +1747,10 @@
     <div class="modal-card modal-usage-card">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="usage-title">Расходы</h2>
-          <p id="usage-subtitle" class="modal-sub">Траты на ИИ по вашим ключам</p>
+          <h2 id="usage-title" data-i18n="usage.title">Расходы</h2>
+          <p id="usage-subtitle" class="modal-sub" data-i18n="usage.sub">Траты на ИИ по вашим ключам</p>
         </div>
-        <button id="btn-close-usage" class="btn-icon" type="button" aria-label="Закрыть расходы"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <button id="btn-close-usage" class="btn-icon" type="button" aria-label="Закрыть расходы" data-i18n-aria="usage.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="usage-body">
         <div class="usage-top">
@@ -1749,22 +1759,22 @@
             <div id="usage-total-sub" class="usage-total-sub"></div>
           </div>
           <div class="usage-controls">
-            <div id="usage-period" class="lib-seg usage-period" role="tablist" aria-label="Период">
-              <button class="usage-seg-btn" type="button" role="tab" data-usage-period="7d">7 дней</button>
-              <button class="usage-seg-btn is-active" type="button" role="tab" data-usage-period="30d">30 дней</button>
-              <button class="usage-seg-btn" type="button" role="tab" data-usage-period="all">Всё время</button>
+            <div id="usage-period" class="lib-seg usage-period" role="tablist" aria-label="Период" data-i18n-aria="usage.periodAria">
+              <button class="usage-seg-btn" type="button" role="tab" data-usage-period="7d" data-i18n="usage.p7d">7 дней</button>
+              <button class="usage-seg-btn is-active" type="button" role="tab" data-usage-period="30d" data-i18n="usage.p30d">30 дней</button>
+              <button class="usage-seg-btn" type="button" role="tab" data-usage-period="all" data-i18n="usage.pAll">Всё время</button>
             </div>
           </div>
         </div>
         <div id="usage-book-chip" class="usage-book-chip hidden">
           <span id="usage-book-chip-text"></span>
-          <button id="btn-usage-chip-clear" class="usage-chip-x" type="button" aria-label="Показать все книги" title="Показать все книги"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          <button id="btn-usage-chip-clear" class="usage-chip-x" type="button" aria-label="Показать все книги" title="Показать все книги" data-i18n-aria="usage.chipClearAria" data-i18n-title="usage.chipClearAria"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <div id="usage-chart" class="usage-chart" role="img" aria-label="График расходов по дням"></div>
+        <div id="usage-chart" class="usage-chart" role="img" aria-label="График расходов по дням" data-i18n-aria="usage.chartAria"></div>
         <div id="usage-tooltip" class="usage-tooltip hidden" role="presentation"></div>
-        <div class="usage-tabs" role="tablist" aria-label="Разрез таблицы">
-          <button class="usage-tab is-active" type="button" role="tab" data-usage-tab="books">По книгам</button>
-          <button class="usage-tab" type="button" role="tab" data-usage-tab="models">По моделям</button>
+        <div class="usage-tabs" role="tablist" aria-label="Разрез таблицы" data-i18n-aria="usage.tabsAria">
+          <button class="usage-tab is-active" type="button" role="tab" data-usage-tab="books" data-i18n="usage.tabBooks">По книгам</button>
+          <button class="usage-tab" type="button" role="tab" data-usage-tab="models" data-i18n="usage.tabModels">По моделям</button>
         </div>
         <div id="usage-table" class="usage-table-wrap"></div>
       </div>
@@ -1776,40 +1786,40 @@
     <div class="modal-card modal-bstat">
       <div class="modal-head">
         <div>
-          <h2 id="bstat-title">Статистика обработки</h2>
+          <h2 id="bstat-title" data-i18n="bstat.title">Статистика обработки</h2>
           <p id="bstat-subtitle" class="modal-sub"></p>
         </div>
-        <button id="btn-close-book-stats" class="btn-icon" type="button" aria-label="Закрыть статистику"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <button id="btn-close-book-stats" class="btn-icon" type="button" aria-label="Закрыть статистику" data-i18n-aria="bstat.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="modal-body bstat-body">
         <div id="bstat-kpi-grid" class="bstat-kpi-grid"></div>
 
         <div class="bstat-section">
-          <div class="bstat-section-title label-caps">Модель и режим</div>
+          <div class="bstat-section-title label-caps" data-i18n="bstat.secModel">Модель и режим</div>
           <div id="bstat-run-kv" class="bstat-kv-list"></div>
         </div>
 
         <div id="bstat-tokens-section" class="bstat-section hidden">
-          <div class="bstat-section-title label-caps">Токены и тариф</div>
+          <div class="bstat-section-title label-caps" data-i18n="bstat.secTokens">Токены и тариф</div>
           <div id="bstat-tokens-kv" class="bstat-kv-list"></div>
         </div>
 
         <div id="bstat-edits-section" class="bstat-section hidden">
-          <div class="bstat-section-title label-caps">Категории правок</div>
+          <div class="bstat-section-title label-caps" data-i18n="bstat.secEdits">Категории правок</div>
           <div id="bstat-edits-pills" class="bstat-pills"></div>
         </div>
       </div>
       <div class="modal-foot">
-        <button id="btn-copy-book-stats" class="btn btn-secondary" type="button">Копировать отчёт</button>
-        <button id="btn-book-stats-ok" class="btn btn-primary" type="button">Закрыть</button>
+        <button id="btn-copy-book-stats" class="btn btn-secondary" type="button" data-i18n="bstat.copy">Копировать отчёт</button>
+        <button id="btn-book-stats-ok" class="btn btn-primary" type="button" data-i18n="bstat.close">Закрыть</button>
       </div>
     </div>
   </div>
 
   <!-- Контейнер тостов -->
   <div id="conn-banner" class="conn-banner hidden" role="alert">
-    <span>Нет связи с приложением. Переподключаюсь…</span>
-    <button id="btn-conn-retry" class="btn btn-secondary btn-xs" type="button">Повторить</button>
+    <span data-i18n="conn.lostBanner">Нет связи с приложением. Переподключаюсь…</span>
+    <button id="btn-conn-retry" class="btn btn-secondary btn-xs" type="button" data-i18n="conn.retry">Повторить</button>
   </div>
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 

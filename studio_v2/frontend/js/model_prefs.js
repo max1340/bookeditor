@@ -6,6 +6,8 @@
  */
 "use strict";
 
+import { t } from "./i18n.js";
+
 export const MAX_IDS_PER_PROVIDER = 100;
 export const MAX_MODEL_ID_LEN = 200;
 
@@ -125,17 +127,17 @@ export function validateCustomModelId(rawId, items, prefs) {
   const p = sanitizeProviderPrefs(prefs);
   if (!mid) return { ok: false, level: "", id: "", message: "" };
   if (mid.length > MAX_MODEL_ID_LEN) {
-    return { ok: false, level: "error", id: mid, message: `Слишком длинный id: не более ${MAX_MODEL_ID_LEN} символов.` };
+    return { ok: false, level: "error", id: mid, message: t("mprefs.tooLong", { max: MAX_MODEL_ID_LEN }) };
   }
   if (p.pinned.includes(mid)) {
-    return { ok: false, level: "error", id: mid, message: "Эта модель уже закреплена." };
+    return { ok: false, level: "error", id: mid, message: t("mprefs.alreadyPinned") };
   }
   if (p.pinned.length >= MAX_IDS_PER_PROVIDER) {
-    return { ok: false, level: "error", id: mid, message: `Закрепить можно не более ${MAX_IDS_PER_PROVIDER} моделей.` };
+    return { ok: false, level: "error", id: mid, message: t("mprefs.limit", { max: MAX_IDS_PER_PROVIDER }) };
   }
   const known = (Array.isArray(items) ? items : []).some((m) => m && String(m.id || "").trim() === mid);
   if (!known) {
-    return { ok: true, level: "warn", id: mid, message: "Такой модели нет в списке провайдера. Её можно добавить, но проверьте id." };
+    return { ok: true, level: "warn", id: mid, message: t("mprefs.notInList") };
   }
   return { ok: true, level: "", id: mid, message: "" };
 }

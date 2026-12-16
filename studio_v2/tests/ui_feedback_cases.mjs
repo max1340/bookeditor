@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { formatPctDisplay } from "../frontend/js/utils.js";
+import ruLocale from "../frontend/js/locales/ru.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // CRLF → LF: на CI (Windows, autocrlf) файлы приходят с \r\n, а проверки ищут фрагменты с \n.
@@ -16,7 +17,7 @@ assert.equal(formatPctDisplay(null, 42), "42%");
 // A1: экран результата различает ошибку; тост зависит от итога прогона.
 const progress = read("js/progress.js");
 assert.ok(progress.includes('activeQ.status === "error"'), "renderResultScreen должен учитывать status=error");
-assert.ok(progress.includes("Не удалось обработать книгу"));
+assert.ok(progress.includes('tr("res.headlineError")') && ruLocale["res.headlineError"] === "Не удалось завершить обработку");
 assert.ok(progress.includes("ev.books_failed"), "run_done должен читать books_failed");
 assert.ok(progress.includes('"error",\n          logsAction'), "полный провал показывается тостом error с действием");
 
@@ -69,7 +70,7 @@ for (const banned of ["базовая очистка", "Базовая очис�
   assert.ok(!visibleHtml.includes(banned) && !allJs.includes(banned), `термин «${banned}» должен уйти из интерфейса`);
 }
 assert.ok(!reviewJs.includes('"Внимание"'), "журнал: тег «Замечание», а не «Внимание»");
-assert.ok(reviewJs.includes('"Замечание"'));
+assert.ok(reviewJs.includes('t("log.tagWarn")') && ruLocale["log.tagWarn"] === "Замечание");
 assert.ok(!indexHtml.includes('id="menu-book-stats"'), "F7: статистика не дублируется в меню «⋯»");
 assert.ok(!allJs.includes("Добавьте книгу через центр окна"), "пустая очередь: новая формулировка");
 assert.ok(!allJs.includes("Осталось: завершается"), "ETA: «Почти готово…» вместо «завершается»");
@@ -77,39 +78,39 @@ assert.ok(progressJs.includes("TERMS.etaAlmostDone"), "ETA использует 
 assert.ok(!apiJs.includes("Ошибка запроса ("), "api.js: без голого HTTP-кода в тексте");
 
 // A2: подпись XML по XSD.
-assert.ok(reviewJs.includes('"XML корректен"'));
-assert.ok(reviewJs.includes('"Не соответствует FictionBook (XSD)"'));
+assert.ok(reviewJs.includes('t("xml.validBadge")') && ruLocale["xml.validBadge"] === "XML корректен");
+assert.ok(reviewJs.includes('t("xml.invalidBadge")') && ruLocale["xml.invalidBadge"] === "Не соответствует FictionBook (XSD)");
 assert.ok(reviewJs.includes("xml-valid-badge\").title"), "XSD-причина уходит в title бейджа");
 
 // A6: пустая лента для готовой книги.
-assert.ok(reviewJs.includes("В этой книге нечего было исправлять"));
-assert.ok(reviewJs.includes("Правки загружаются"));
+assert.ok(reviewJs.includes('t("rev.nothingToFixTitle")') && ruLocale["rev.nothingToFixTitle"].includes("нечего было исправлять"));
+assert.ok(reviewJs.includes('t("rev.loading")') && ruLocale["rev.loading"].includes("Правки загружаются"));
 
 // A8: причина ошибки первой строкой карточки; Resume вторичен при error.
 assert.ok(reviewJs.includes("q-error-reason"));
 assert.ok(reviewJs.includes('isError ? "is-secondary" : "is-primary"'));
-assert.ok(mainJs.includes("Продолжить с ${pct}%"), "Resume-подпись «Продолжить с N%» не изменена");
+assert.ok(mainJs.includes('t("proc.canResumePct", { pct })') && ruLocale["proc.canResumePct"].includes("Можно продолжить с {pct}%"), "Resume-подпись с процентом");
 
 // Импорт: одна формула.
 assert.ok(progressJs.includes("TERMS.importSummary(added, missed)"));
-assert.ok(mainJs.includes('label: "Подробнее"'), "тост импорта с действием «Подробнее»");
+assert.ok(mainJs.includes('label: t("proc.importDetails")') && ruLocale["proc.importDetails"] === "Подробнее", "тост импорта с действием «Подробнее»");
 
 // Модалка обновления (аудит 2.2): заголовок по failed_step, подробности под details.
-for (const title of ["Загрузка не удалась", "Проверка не пройдена", "Установка не удалась"]) {
-  assert.ok(updaterJs.includes(`"${title}"`), `заголовок ошибки «${title}»`);
+for (const [k, title] of [["upd.errDownload", "Не удалось скачать обновление"], ["upd.errVerify", "Файл обновления не прошёл проверку"], ["upd.errInstall", "Не удалось установить обновление"]]) {
+  assert.ok(updaterJs.includes(`t("${k}")`) && ruLocale[k] === title, `заголовок ошибки «${title}»`);
 }
-assert.ok(updaterJs.includes("UPDATE_ERROR_TITLES[failedStep]"));
+assert.ok(updaterJs.includes("getUpdateErrorTitle(failedStep)"));
 assert.ok(updaterJs.includes("update-step-") && updaterJs.includes('"is-failed"'), "упавший шаг подсвечивается");
-assert.ok(indexHtml.includes('id="update-detail"') && indexHtml.includes("<summary>Подробности</summary>"));
+assert.ok(indexHtml.includes('id="update-detail"') && indexHtml.includes('data-i18n="upd.details"') && indexHtml.includes(">Подробности</summary>"));
 assert.ok(updaterJs.includes("update-detail-text"), "сырой detail выводится под «Подробности»");
 
 // F8/F9/A3.
 assert.ok(settings.includes('#modal-settings .settings-content'), "F8: вкладка сбрасывает прокрутку");
 // A3: причина видна в модалке; тост — «warn» (закрывается сам), иначе ошибка висела поверх всех экранов.
-assert.ok(settings.includes('showToast(res.message || "Не удалось подключиться к ИИ. Проверьте адрес сервера.", "warn")'), "A3: тост при ручной проверке");
+assert.ok(settings.includes('showToast(res.message || t("set.connFailToast"), "warn")') && ruLocale["set.connFailToast"].includes("Не удалось подключиться к ИИ"), "A3: тост при ручной проверке");
 
 // A4: при неудачной загрузке превью лента не зависает в «Правки загружаются…».
-assert.ok(reviewJs.includes("Не удалось загрузить правки") && reviewJs.includes("data-retry-preview"), "A4: ошибка превью с «Повторить»");
+assert.ok(reviewJs.includes('t("rev.loadErrTitle")') && ruLocale["rev.loadErrTitle"] === "Не удалось загрузить правки" && reviewJs.includes("data-retry-preview"), "A4: ошибка превью с «Повторить»");
 assert.ok(main.includes("retryFailedPreview()"), "A4: повтор после восстановления связи");
 // Баннер «Нет связи» не дублируется тостом и не перекрывает шапку.
 assert.ok(main.includes("isConnectionLost()") && /Нет связи с приложением/.test(main), "нет дубля тоста при баннере");
@@ -129,11 +130,11 @@ assert.ok(!reportSrc.includes(".style."), "renderImportReport: нет element.st
 assert.ok(!/style\s*=/.test(reportSrc), "renderImportReport: нет style= строк");
 assert.ok(!/Object\.assign\(\s*\w+\.style/.test(reportSrc), "renderImportReport: нет Object.assign(style)");
 assert.ok(!/(textContent|innerHTML)\s*=[^;]*\.reason\b/.test(reportSrc), "renderImportReport: reason не выводится пользователю");
-for (const label of ["Не добавлено", "Уже есть", "Ошибка", "Замечание"]) {
-  assert.ok(reportSrc.includes(`"${label}"`), `группа «${label}»`);
+for (const [k, label] of [["imp.kindRejected", "Не добавлено"], ["imp.kindSkipped", "Уже есть"], ["imp.kindError", "Ошибка"], ["imp.kindWarning", "Замечание"]]) {
+  assert.ok(reportSrc.includes(`t("${k}")`) && ruLocale[k] === label, `группа «${label}»`);
 }
-assert.ok(reportSrc.includes('"duplicate_in_library"') && reportSrc.includes("Открыть в библиотеке"), "F6: действие для дубликата");
-assert.ok(reportSrc.includes("details.detail") && reportSrc.includes("Подробности"), "technical detail только в «Подробности»");
+assert.ok(reportSrc.includes('"duplicate_in_library"') && reportSrc.includes('t("imp.openInLib")') && ruLocale["imp.openInLib"] === "Открыть в библиотеке", "F6: действие для дубликата");
+assert.ok(reportSrc.includes("details.detail") && reportSrc.includes('t("proc.importDetails")') && ruLocale["proc.importDetails"] === "Подробнее", "technical detail только в «Подробности»");
 assert.ok(!reportSrc.includes("unsupported_extension") && !reportSrc.includes("empty_file"), "коды причин не зашиты в разметку");
 const modalsCssImport = modalsCss.slice(modalsCss.indexOf("/* Отчёт об импорте"));
 assert.ok(modalsCssImport.includes(".import-report.is-floating") && modalsCssImport.includes(".import-report__group-label"), "стили отчёта в modals.css");
@@ -159,7 +160,7 @@ assert.ok(libCss.includes(".workspace-hero.has-library .hero-dropzone"));
 assert.ok(!libCss.includes("hero-compact-line"), "полоса «Перетащите ещё книги» удалена");
 // «Копия» больше не бейдж карточки: живёт в подсказке строки метаданных и в меню книги.
 assert.ok(!mainJs.includes("Бекап") && !mainJs.includes(">Копия</span>"), "«Копия» убрана с карточки");
-assert.ok(mainJs.includes("Есть копия исходного файла"), "«Копия» доступна в меню книги");
+assert.ok(mainJs.includes('t("lib.menuBackupPresent")') && ruLocale["lib.menuBackupPresent"] === "Есть копия исходного файла", "«Копия» доступна в меню книги");
 
 // Пилюля ИИ: одна система, отличается только точка.
 const baseCss = read("css/base.css");

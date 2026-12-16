@@ -12,10 +12,21 @@ import re
 from typing import Any, Callable
 
 from app.core import diagnostics as diag
+from app.core import i18n
 from app.core import messages as msg_catalog
 from app.core.providers import openrouter_endpoints
 
 Handler = Callable[..., dict]
+
+
+def _service_lang(service: Any) -> str:
+    fn = getattr(service, "_lang", None)
+    if callable(fn):
+        try:
+            return i18n.normalize_lang(fn())
+        except Exception:
+            pass
+    return "ru"
 
 
 def _body_dict(body: Any) -> dict:
@@ -83,11 +94,12 @@ def _resolve_openrouter_api_key(service) -> str:
 
 @route("GET", r"/api/openrouter/endpoints")
 def _openrouter_model_endpoints(service, p, body, q):
+    lang = _service_lang(service)
     query = q if isinstance(q, dict) else {}
     model = str(query.get("model") or "").strip()
     if not model:
-        payload = msg_catalog.user_error("openrouter_bad_model_id")
-        payload["message"] = "Не указана модель."
+        payload = msg_catalog.user_error("openrouter_bad_model_id", lang=lang)
+        payload["message"] = i18n.tr("route.no_model", lang)
         payload["detail"] = "Не указан параметр ?model=author/slug"
         return 400, payload
     refresh_raw = str(query.get("refresh") or "").strip().lower()
@@ -99,13 +111,13 @@ def _openrouter_model_endpoints(service, p, body, q):
             force_refresh=force_refresh,
         )
     except openrouter_endpoints.OpenRouterEndpointsError as exc:
-        payload = msg_catalog.user_error(exc.code)
+        payload = msg_catalog.user_error(exc.code, lang=lang)
         payload["message"] = exc.message
         payload["hint"] = exc.hint
         payload["detail"] = diag.mask_secrets(exc.detail)
         return exc.status_code, payload
     except Exception as exc:
-        return 502, msg_catalog.user_error("request_failed", detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
+        return 502, msg_catalog.user_error("request_failed", lang=lang, detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
     payload = {"ok": True}
     payload.update(result)
     return payload
@@ -568,6 +580,7 @@ def _update_open_release(service, p, body, q):
 
 def dispatch(service, method: str, path: str, body: Any = None, query: dict | None = None) -> tuple[int, dict]:
     """Выполнить маршрут; вернуть (HTTP-статус, JSON dict)."""
+    lang = _service_lang(service)
     method = (method or "").upper()
     for m, pattern, fn in ROUTES:
         if m != method:
@@ -577,7 +590,7 @@ def dispatch(service, method: str, path: str, body: Any = None, query: dict | No
             try:
                 result = fn(service, match.groupdict(), body, query or {})
             except Exception as exc:  # прежний RPC отдавал dict с ok=False
-                return 500, msg_catalog.user_error("internal", detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
+                return 500, msg_catalog.user_error("internal", lang=lang, detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
             if (
                 isinstance(result, tuple)
                 and len(result) == 2
@@ -588,4 +601,4 @@ def dispatch(service, method: str, path: str, body: Any = None, query: dict | No
             if isinstance(result, dict):
                 return 200, result
             return 200, {"ok": True, "result": result}
-    return 404, {"ok": False, "message": "Маршрут не найден"}
+    return 404, {"ok": False, "message": i18n.tr("route.not_found", lang)}

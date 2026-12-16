@@ -1216,32 +1216,34 @@ def split_author(display: str) -> tuple[str, str, str]:
     return parts[0], " ".join(parts[1:-1]), parts[-1]
 
 
-def sanitize_user_values(raw, *, current_author: str = "") -> tuple[dict | None, dict]:
+def sanitize_user_values(raw, *, current_author: str = "", lang: str = "ru") -> tuple[dict | None, dict]:
     """Проверяет четыре поля диалога. Возвращает ``(values, errors)``; при ошибках ``values`` = None.
 
     values: ``title``, ``author`` (строка «Имя Фамилия», пустая — автора не менять),
     ``series`` (пустая — серии нет), ``series_no`` (int 1..9999 или None).
     Автор из одного слова допустим, только если он совпадает с текущим (тогда он не меняется).
     """
+    from .i18n import tr
+
     src = raw if isinstance(raw, dict) else {}
     errors: dict[str, str] = {}
     out: dict = {}
     for key in ("title", "author", "series"):
         text, too_long = clean_user_text(src.get(key))
         if too_long:
-            errors[key] = f"Не длиннее {USER_FIELD_MAX} символов"
+            errors[key] = tr("meta.err.too_long", lang, max_len=USER_FIELD_MAX)
         out[key] = text
     if not out["title"] and "title" not in errors:
-        errors["title"] = "Название не может быть пустым"
+        errors["title"] = tr("meta.err.title_empty", lang)
     cur_author = clean_user_text(current_author)[0]
     if (out["author"] and "author" not in errors and out["author"] != cur_author
             and len(out["author"].split(" ")) < 2):
-        errors["author"] = "Укажите имя и фамилию через пробел"
+        errors["author"] = tr("meta.err.author_full", lang)
     no_raw = src.get("series_no")
     series_no = None
     if no_raw not in (None, ""):
         if isinstance(no_raw, bool):
-            errors["series_no"] = "Номер — целое число от 1 до 9999"
+            errors["series_no"] = tr("meta.err.series_no_range", lang)
         else:
             try:
                 f = float(str(no_raw).strip())
@@ -1249,12 +1251,12 @@ def sanitize_user_values(raw, *, current_author: str = "") -> tuple[dict | None,
                     raise ValueError
                 series_no = int(f)
             except (TypeError, ValueError, OverflowError):
-                errors["series_no"] = "Номер — целое число от 1 до 9999"
+                errors["series_no"] = tr("meta.err.series_no_range", lang)
             else:
                 if not 1 <= series_no <= USER_SERIES_NO_MAX:
-                    errors["series_no"] = "Номер — целое число от 1 до 9999"
+                    errors["series_no"] = tr("meta.err.series_no_range", lang)
         if series_no is not None and not out["series"] and "series_no" not in errors:
-            errors["series_no"] = "Номер указывается только вместе с серией"
+            errors["series_no"] = tr("meta.err.series_no_needs_series", lang)
     out["series_no"] = series_no if "series_no" not in errors else None
     if errors:
         return None, errors

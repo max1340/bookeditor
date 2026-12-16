@@ -1,0 +1,84 @@
+# -*- coding: utf-8 -*-
+"""Тесты мультиязычности (ru/en) для бэкенда и фронтенда Studio v2."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from studio_v2.app.core import messages as msg_catalog
+from studio_v2.app.core.config import SettingsStoreV2
+from studio_v2.app.core.formats.output import describe_available
+from studio_v2.app.core.pipeline.eta import format_eta
+from studio_v2.app.core.providers.catalog import estimate_run_cost, get_provider_defs_localized
+from studio_v2.app.server.state import StudioService
+
+STUDIO_DIR = Path(__file__).resolve().parents[1]
+
+
+class FrontendI18nTests(unittest.TestCase):
+    def test_frontend_i18n_contracts_via_node(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not available")
+        res = subprocess.run(
+            [node, str(STUDIO_DIR / "tests" / "i18n_cases.mjs")],
+            cwd=str(STUDIO_DIR.parent),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+
+
+class BackendI18nTests(unittest.TestCase):
+    def test_settings_store_ui_lang_default_and_sanitize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStoreV2(Path(tmp) / "settings.json")
+            loaded = store.load()
+            self.assertEqual(loaded["ui_lang"], "ru")
+
+            saved = store.save({"ui_lang": "en-US"})
+            self.assertEqual(saved["ui_lang"], "en")
+            self.assertEqual(store.load()["ui_lang"], "en")
+
+            sanitized = store.save({"ui_lang": "fr"})
+            self.assertEqual(sanitized["ui_lang"], "ru")
+
+    def test_messages_catalog_ru_and_en(self):
+        self.assertEqual(msg_catalog.status_label("running", lang="en"), "Running")
+        self.assertEqual(msg_catalog.status_label("running", lang="ru"), "В работе")
+        en_msg = msg_catalog.user_error("ERR_AUTH", lang="en")
+        self.assertTrue(en_msg["message"])
+        self.assertFalse(any("А" <= ch <= "я" or ch in "Ёё" for ch in en_msg["message"]))
+
+    def test_provider_defs_eta_cost_and_formats_en(self):
+        defs_en = get_provider_defs_localized("en")
+        local_en = next(p for p in defs_en if p["id"] == "local")
+        self.assertEqual(local_en["label"], "Local")
+        self.assertEqual(format_eta(95, lang="en"), "~1m 35s")
+        est = estimate_run_cost(paragraphs=100, chars=12000, mode="smart", provider_id="local", model="test", lang="en")
+        self.assertIn("Free", est["text"])
+        fmts = describe_available(lang="en")
+        self.assertTrue(any(f["id"] == "fb2" for f in fmts))
+
+    def test_studio_service_switches_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            service = StudioService(config_path=tmp_path / "settings.json")
+            init_ru = service.get_initial_state()
+            self.assertEqual(init_ru["settings"]["ui_lang"], "ru")
+
+            res_en = service.save_settings({"ui_lang": "en"})
+            self.assertTrue(res_en["ok"])
+            self.assertEqual(res_en["settings"]["ui_lang"], "en")
+            local_en = next(p for p in res_en["provider_defs"] if p["id"] == "local")
+            self.assertEqual(local_en["label"], "Local")
+            self.assertEqual(res_en["connection"]["message"], "Not checked")
+
+
+if __name__ == "__main__":
+    unittest.main()

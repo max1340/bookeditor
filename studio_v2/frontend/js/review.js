@@ -4,7 +4,8 @@
 import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
 import { icon } from "./icons.js";
 import { queueStatusHtml } from "./status.js";
-import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
+import { classifyLogLine, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
+import { t, tp } from "./i18n.js";
 import { api } from "./api.js";
 import { availableFormats, formatLabel, formatMenuItems, itemFormat, openFormatMenu } from "./formats.js";
 import { cancelScheduledRenders, switchProcessingViewToItem, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
@@ -23,7 +24,7 @@ export function updateTabIndicator() {
   if ($("review-main-nav")) $("review-main-nav").classList.toggle("hidden", isSub);
   if ($("subview-back-bar")) $("subview-back-bar").classList.toggle("hidden", !isSub);
   if ($("subview-title") && isSub) {
-    $("subview-title").textContent = state.activeTab === "xml" ? "Код книги (XML)" : "Журнал работы";
+    $("subview-title").textContent = state.activeTab === "xml" ? t("rev.subviewXml") : t("rev.subviewLog");
   }
 }
 
@@ -68,7 +69,7 @@ async function loadItemPreview(id) {
   if (payload && payload.ok) {
     applyPreviewPayload(payload);
   } else {
-    selectError = { id, message: (payload && payload.message) || "Не удалось загрузить правки этой книги." };
+    selectError = { id, message: (payload && payload.message) || t("rev.loadErrDefault") };
     renderEditsFeed();
   }
 }
@@ -102,9 +103,9 @@ function queueFormatChipHtml(it) {
   const fmt = itemFormat(it);
   const label = `→ ${formatLabel(fmt)}`;
   const locked = it.status === "running" || it.status === "done";
-  if (locked) return `<span class="q-fmt-chip is-static" title="Формат готовой книги">${escapeHtml(label)}</span>`;
+  if (locked) return `<span class="q-fmt-chip is-static" title="${escapeHtml(t("sidebar.formatStaticTitle"))}">${escapeHtml(label)}</span>`;
   const custom = Boolean(it.output_format);
-  return `<button class="q-fmt-chip${custom ? " is-custom" : ""}" type="button" data-q-format="${escapeHtml(it.id)}" aria-haspopup="menu" aria-expanded="false" title="${custom ? "Формат выбран для этой книги" : "Формат по умолчанию из настроек"}. Нажмите, чтобы изменить">${escapeHtml(label)}</button>`;
+  return `<button class="q-fmt-chip${custom ? " is-custom" : ""}" type="button" data-q-format="${escapeHtml(it.id)}" aria-haspopup="menu" aria-expanded="false" title="${escapeHtml(custom ? t("sidebar.formatCustomTitle") : t("sidebar.formatDefaultTitle"))}">${escapeHtml(label)}</button>`;
 }
 
 async function pickItemFormat(anchorEl, itemId) {
@@ -115,7 +116,7 @@ async function pickItemFormat(anchorEl, itemId) {
     if (res && res.ok === false && res.message) showToast(res.message, "warn");
     if (res && Array.isArray(res.queue)) state.queue = res.queue;
     renderQueue();
-  }, "Формат этой книги");
+  }, t("sidebar.formatForBook"));
 }
 
 export function renderQueue() {
@@ -125,10 +126,10 @@ export function renderQueue() {
   refreshCostEstimate();
   const list = $("queue-list");
   const count = state.queue.length;
-  const word = count % 10 === 0 || (count % 10 >= 5 && count % 10 <= 9) || (count % 100 >= 11 && count % 100 <= 14)
-    ? "файлов"
-    : count % 10 === 1 ? "файл" : "файла";
-  $("queue-count").textContent = `${count} ${word}`;
+
+
+
+  $("queue-count").textContent = tp("plural.files", count);
   syncRunControls();
 
   const prevScrollTop = list.scrollTop;
@@ -137,14 +138,14 @@ export function renderQueue() {
   const selAllBtn = $("btn-queue-select-all");
   if (selBtn) {
     selBtn.classList.toggle("hidden", count <= 1 && !state.queueSelectMode);
-    selBtn.textContent = state.queueSelectMode ? "Готово" : "Выбрать";
+    selBtn.textContent = state.queueSelectMode ? t("sidebar.selectDone") : t("sidebar.select");
     selBtn.setAttribute("aria-pressed", String(Boolean(state.queueSelectMode)));
   }
   if (selAllBtn) {
     selAllBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0);
     const selectable = state.queue.filter((x) => x && x.status !== "running");
     const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
-    selAllBtn.textContent = allChecked ? "Снять" : "Все";
+    selAllBtn.textContent = allChecked ? t("sidebar.deselectAll") : t("sidebar.selectAll");
   }
 
   if (!count) {
@@ -153,7 +154,7 @@ export function renderQueue() {
     if (selBtn) selBtn.classList.add("hidden");
     if (selAllBtn) selAllBtn.classList.add("hidden");
     if ($("btn-queue-format")) $("btn-queue-format").classList.add("hidden");
-    list.innerHTML = '<button id="queue-empty-add" class="queue-empty" type="button">Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл</button>';
+    list.innerHTML = `<button id="queue-empty-add" class="queue-empty" type="button">${escapeHtml(t("sidebar.queueEmpty"))}</button>`;
     return;
   }
 
@@ -184,7 +185,7 @@ export function renderQueue() {
     const ckptDone = Number(it.checkpoint_completed || 0);
     const ckptTotal = Number(it.checkpoint_total || 0);
     const ckptMeta = ckptTotal > 0
-      ? `<span class="q-ckpt-meta">Порция ${Math.min(ckptDone, ckptTotal)} из ${ckptTotal}</span>`
+      ? `<span class="q-ckpt-meta">${escapeHtml(t("rev.ckptBatch", { done: Math.min(ckptDone, ckptTotal), total: ckptTotal }))}</span>`
       : "";
     // A8: у книги с ошибкой причина — главное, а «Продолжить» — вторичная кнопка (логика Resume не меняется).
     const isError = it.status === "error";
@@ -193,19 +194,19 @@ export function renderQueue() {
     const checkpointHtml = canRetrySave ? `
         <div class="q-ckpt-block">
           <span class="q-ckpt-actions">
-            <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">Повторить сохранение</button>
+            <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">${escapeHtml(t("rev.retrySaveBtn"))}</button>
           </span>
         </div>` : (it.has_checkpoint && it.status !== "running" ? `
 
         <div class="q-ckpt-block">
           ${ckptMeta}
           <span class="q-ckpt-actions">
-            <button class="q-ckpt-btn ${resumeCls}" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
-            <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">Начать заново</button>
+            <button class="q-ckpt-btn ${resumeCls}" type="button" data-ckpt-resume="${escapeHtml(it.id)}">${escapeHtml(t("rev.resumeBtn"))}</button>
+            <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">${escapeHtml(t("rev.restartBtn"))}</button>
           </span>
         </div>` : "");
     const errorReason = isError
-      ? String(it.stage_detail || "Не удалось обработать книгу. Откройте журнал для деталей.").trim()
+      ? String(it.stage_detail || t("rev.itemFailDefault")).trim()
       : "";
     const errorLineHtml = isError
       ? `<div class="q-error-reason" title="${escapeHtml(errorReason)}">${escapeHtml(errorReason)}</div>`
@@ -217,8 +218,8 @@ export function renderQueue() {
         <div class="q-card-body">
           <div class="q-top">
             <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
-            <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="Удалить из очереди" aria-label="Удалить ${escapeHtml(displayTitle)} из очереди">${SVG_X_SM}</button>
-            <input class="q-check" type="checkbox" data-q-check="${escapeHtml(it.id)}" ${state.checkedQueueIds.has(it.id) ? "checked" : ""} ${it.status === "running" ? "disabled" : ""} aria-label="Выбрать ${escapeHtml(displayTitle)} для обработки" title="Выбрать для обработки">
+            <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="${escapeHtml(t("sidebar.removeFromQueueTitle"))}" aria-label="${escapeHtml(t("rev.removeItemAria", { title: displayTitle }))}">${SVG_X_SM}</button>
+            <input class="q-check" type="checkbox" data-q-check="${escapeHtml(it.id)}" ${state.checkedQueueIds.has(it.id) ? "checked" : ""} ${it.status === "running" ? "disabled" : ""} aria-label="${escapeHtml(t("sidebar.chooseOneBook"))}" title="${escapeHtml(t("sidebar.chooseOneBook"))}">
           </div>
           ${errorLineHtml}
           <div class="q-sub-line">
@@ -249,7 +250,7 @@ export function renderQueue() {
       if (selAllBtnNow) {
         const selectable = state.queue.filter((x) => x && x.status !== "running");
         const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
-        selAllBtnNow.textContent = allChecked ? "Снять" : "Все";
+        selAllBtnNow.textContent = allChecked ? t("sidebar.deselectAll") : t("sidebar.selectAll");
       }
       syncRunControls();
       updateRunButtonLabel();
@@ -370,26 +371,26 @@ export function clearPreview(isLoading = false) {
     ? `
     <div class="edits-feed-inner">
       <div class="empty-state">
-        <h3>Открываю книгу…</h3>
-        <p>Подготавливаю текст и структуру выбранной книги.</p>
+        <h3>${escapeHtml(t("rev.openingTitle"))}</h3>
+        <p>${escapeHtml(t("rev.openingDesc"))}</p>
       </div>
     </div>`
     : `
     <div class="edits-feed-inner">
       <div class="empty-state">
-        <h3>Правки появятся здесь в понятном виде «Было → Стало»</h3>
-        <p>Нажмите «Запустить обработку», чтобы увидеть каждую правку текста, склеенную строку и найденную главу без единого тега XML.</p>
+        <h3>${escapeHtml(t("rev.emptyRunTitle"))}</h3>
+        <p>${escapeHtml(t("rev.emptyRunDesc"))}</p>
       </div>
     </div>`;
   $("book-reader-content").innerHTML = isLoading
-    ? '<div class="empty-state"><h3>Открываю книгу…</h3><p>Подготавливаю текст и структуру выбранной книги.</p></div>'
-    : '<div class="empty-state"><h3>Книга не выбрана</h3><p>Выберите или перетащите книгу слева для чтения и редактирования.</p></div>';
+    ? `<div class="empty-state"><h3>${escapeHtml(t("rev.openingTitle"))}</h3><p>${escapeHtml(t("rev.openingDesc"))}</p></div>`
+    : `<div class="empty-state"><h3>${escapeHtml(t("rev.noBookSelected"))}</h3><p>${escapeHtml(t("rev.noBookReaderDesc"))}</p></div>`;
   $("book-compare-grid").innerHTML = isLoading
-    ? '<div class="empty-state cmp-empty-state"><h3>Открываю книгу…</h3><p>Подготавливаю текст и структуру выбранной книги.</p></div>'
-    : '<div class="empty-state cmp-empty-state"><h3>Книга не выбрана</h3><p>Добавьте книгу слева, чтобы видеть рядом старую версию и все внесённые исправления.</p></div>';
+    ? `<div class="empty-state cmp-empty-state"><h3>${escapeHtml(t("rev.openingTitle"))}</h3><p>${escapeHtml(t("rev.openingDesc"))}</p></div>`
+    : `<div class="empty-state cmp-empty-state"><h3>${escapeHtml(t("rev.noBookSelected"))}</h3><p>${escapeHtml(t("reader.noBookCompare"))}</p></div>`;
   $("tab-book-badge").textContent = "0";
-  $("book-change-counter").textContent = "Правок: 0";
-  if ($("meta-summary-line")) $("meta-summary-line").textContent = "О книге";
+  $("book-change-counter").textContent = t("rev.editsCounterZero");
+  if ($("meta-summary-line")) $("meta-summary-line").textContent = t("reader.aboutBook");
   state.activeChangePos = -1;
   invalidateChangeRowsCache();
   $("xml-editor").value = "";
@@ -398,11 +399,11 @@ export function clearPreview(isLoading = false) {
   $("xml-right-book").innerHTML = "";
   $("xml-right-diff").innerHTML = "";
   $("xml-valid-badge").className = "xml-badge";
-  $("xml-valid-badge").textContent = "Ожидание файла";
+  $("xml-valid-badge").textContent = t("xml.idle");
   const dot = $("tab-xml-dot");
   dot.className = "xml-valid-dot";
   dot.textContent = "·";
-  dot.title = "Состояние структуры XML";
+  dot.title = t("rev.menuXmlDotTitle");
   $("xml-diff-counts").textContent = "";
   $("meta-title").value = "";
   $("meta-first").value = "";
@@ -413,15 +414,15 @@ export function clearPreview(isLoading = false) {
 // Вкладка 1: Понятные карточки «Было → Стало», фильтры со счётчиками и главы
 
 export const KIND_LABELS = {
-  heading: "Глава",
-  ocr: "OCR-склейка",
-  link: "Ссылка",
-  metadata: "Метаданные",
-  structure: "Структура",
-  typography: "Типографика",
-  proofread: "Корректура",
-  manual: "Вручную",
-  edit: "Правка",
+  get heading() { return t("rev.kindHeading"); },
+  get ocr() { return t("rev.kindOcr"); },
+  get link() { return t("rev.kindLink"); },
+  get metadata() { return t("rev.kindMetadata"); },
+  get structure() { return t("rev.kindStructure"); },
+  get typography() { return t("rev.kindTypography"); },
+  get proofread() { return t("rev.kindProofread"); },
+  get manual() { return t("rev.kindManual"); },
+  get edit() { return t("rev.kindEdit"); },
 };
 
 export function updateEditFilterCounts(cards) {
@@ -456,8 +457,8 @@ export function updateEditFilterCounts(cards) {
     accConfBtn.classList.toggle("hidden", !unacceptedConf && !hasPendingRev);
     accConfBtn.disabled = unacceptedConf === 0;
     accConfBtn.title = unacceptedConf > 0
-      ? `Применить уверенные правки (${unacceptedConf})`
-      : "Все уверенные правки уже применены";
+      ? t("rev.acceptConfidentCount", { count: unacceptedConf })
+      : t("rev.acceptConfidentDone");
   }
 }
 
@@ -533,7 +534,7 @@ function applyLibraryFromResponse(res) {
 export async function handleEditDecision(editId, decision) {
   if (!api() || !state.activeId || !editId) return;
   if (isActiveBookProcessing()) {
-    showToast("Дождитесь завершения обработки этой книги", "info");
+    showToast(t("rev.waitBookFinish"), "info");
     return;
   }
   const feed = $("edits-feed");
@@ -541,7 +542,7 @@ export async function handleEditDecision(editId, decision) {
   const res = await api().accept_edits_batch(state.activeId, [editId], decision);
   if (res && res.ok) {
     if (decision === "rejected" && Number(res.skipped_non_revertible || 0) > 0) {
-      showToast("Эту правку нельзя отклонить: она необратима", "warn");
+      showToast(t("rev.irreversibleEdit"), "warn");
       return;
     }
     applyLocalDecisions([editId], decision);
@@ -551,7 +552,7 @@ export async function handleEditDecision(editId, decision) {
     if (feed) feed.scrollTop = prevScroll;
     syncActiveQueueReviewCount();
     applyLibraryFromResponse(res);
-    showToast(decision === "rejected" ? "Правка отклонена" : "Правка принята", "ok");
+    showToast(decision === "rejected" ? t("rev.editRejectedToast") : t("rev.editAcceptedToast"), "ok");
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -560,7 +561,7 @@ export async function handleEditDecision(editId, decision) {
 export async function handleBulkDecision(editIds, decision, label = "") {
   if (!api() || !state.activeId || !editIds || !editIds.length) return;
   if (isActiveBookProcessing()) {
-    showToast("Дождитесь завершения обработки этой книги", "info");
+    showToast(t("rev.waitBookFinish"), "info");
     return;
   }
   const feed = $("edits-feed");
@@ -572,7 +573,7 @@ export async function handleBulkDecision(editIds, decision, label = "") {
       if (feed) feed.scrollTop = prevScroll;
     }
     applyLibraryFromResponse(res);
-    const word = decision === "rejected" ? "Отклонено" : "Принято";
+    const word = decision === "rejected" ? t("rev.groupRejectedWord") : t("rev.groupAcceptedWord");
     showToast(`${word}${label ? ` (${label})` : ""}: ${res.updated || editIds.length}`, "ok");
   } else if (res && res.message) {
     showToast(res.message, "warn");
@@ -593,8 +594,8 @@ export async function handleFastBatch(ids) {
     syncActiveQueueReviewCount();
   });
   applyLibraryFromResponse(res);
-  showToast(`Принято: ${Object.keys(prev).length}`, "ok", {
-    label: "Отменить",
+  showToast(t("rev.acceptedCountUndo", { count: Object.keys(prev).length }), "ok", {
+    label: t("rev.undo"),
     onClick: async () => {
       const r = await api().restore_decisions_batch(itemId, prev);
       if (r && r.ok) {
@@ -622,7 +623,7 @@ export async function handleAcceptConfident() {
     }
     syncActiveQueueReviewCount();
     applyLibraryFromResponse(res);
-    showToast(res.updated ? `Принято уверенных правок: ${res.updated}` : "Все уверенные правки уже приняты", "ok");
+    showToast(res.updated ? t("rev.acceptConfidentToast", { count: res.updated }) : t("rev.acceptConfidentDone"), "ok");
   }
 }
 
@@ -634,7 +635,7 @@ export function updateAcceptAllButton(list, precomputedN) {
   const n = typeof precomputedN === "number"
     ? precomputedN
     : (list || []).filter((c) => c.decision !== "accepted" && c.revertible !== false).length;
-  btn.textContent = n > 0 ? `Принять всё (${n})` : "Всё принято";
+  btn.textContent = n > 0 ? t("rev.acceptAllCount", { count: n }) : t("rev.allAccepted");
   btn.disabled = n === 0;
   // Один стиль с кнопкой группы: активна — primary; «Всё принято» — disabled btn-secondary.
   btn.classList.toggle("btn-primary", n > 0);
@@ -669,11 +670,11 @@ export async function handleAcceptAll() {
   });
   applyLibraryFromResponse(res);
   if (!ids.length) {
-    showToast("Все правки уже приняты", "ok");
+    showToast(t("rev.allAlreadyAccepted"), "ok");
     return;
   }
-  showToast(`Принято ${ids.length} ${ruPlural(ids.length, "правка", "правки", "правок")}`, "ok", {
-    label: "Отменить",
+  showToast(t("rev.acceptedEditsUndo", { edits: tp("plural.edits", ids.length) }), "ok", {
+    label: t("rev.undo"),
     onClick: async () => {
       const r = await api().restore_decisions_batch(itemId, prev);
       if (r && r.ok) {
@@ -694,7 +695,7 @@ export async function handleAcceptAll() {
 export async function handleGroupDecision(chapter, decision) {
   if (!api() || !state.activeId || !chapter) return;
   if (isActiveBookProcessing()) {
-    showToast("Дождитесь завершения обработки этой книги", "info");
+    showToast(t("rev.waitBookFinish"), "info");
     return;
   }
   const feed = $("edits-feed");
@@ -706,9 +707,9 @@ export async function handleGroupDecision(chapter, decision) {
       if (feed) feed.scrollTop = prevScroll;
     }
     applyLibraryFromResponse(res);
-    const actionWord = decision === "rejected" ? "Отклонено" : "Принято";
-    const extra = res.skipped_non_revertible ? ` (структурных без отката: ${res.skipped_non_revertible})` : "";
-    showToast(`${actionWord} в главе: ${res.updated || 0}${extra}`, "ok");
+    const actionWord = decision === "rejected" ? t("rev.groupRejectedWord") : t("rev.groupAcceptedWord");
+    const extra = res.skipped_non_revertible ? t("rev.skippedNonRevertible", { count: res.skipped_non_revertible }) : "";
+    showToast(t("rev.chapterDecisionToast", { action: actionWord, count: res.updated || 0, extra }), "ok");
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -732,31 +733,31 @@ export function renderEditCardHtml(c) {
   const isRejected = c.decision === "rejected";
   const isPending = c.decision === "pending";
   const canDecide = c.revertible !== false && c.p_idx != null && Boolean(c.id);
-  const disabledAttr = canDecide ? "" : 'disabled title="Эту структурную правку можно отменить только через сброс XML"';
-  const chapterTxt = c.chapter || (c.kind === "metadata" ? "Данные о книге" : "Текст книги");
-  const reasonTxt = c.reason || c.summary || "Правка";
+  const disabledAttr = canDecide ? "" : `disabled title="${escapeHtml(t("rev.structuralDisabledTitle"))}"`;
+  const chapterTxt = c.chapter || (c.kind === "metadata" ? t("rev.chapterBookData") : t("rev.chapterBookText"));
+  const reasonTxt = c.reason || c.summary || t("rev.kindEdit");
 
   let actionsHtml = "";
   if (isRejected) {
-    actionsHtml = `<button class="decision-btn is-accept" data-decision="accepted" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}><span>Вернуть</span></button>`;
+    actionsHtml = `<button class="decision-btn is-accept" data-decision="accepted" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}><span>${escapeHtml(t("rev.revert"))}</span></button>`;
   } else if (isPending) {
     actionsHtml = `
-      <button class="decision-btn is-accept" data-decision="accepted" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}>${SVG_CHECK_SM}<span>Принять</span></button>
-      <button class="decision-btn is-reject" data-decision="rejected" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}>${SVG_X_XS}<span>Отклонить</span></button>`;
+      <button class="decision-btn is-accept" data-decision="accepted" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}>${SVG_CHECK_SM}<span>${escapeHtml(t("rev.accept"))}</span></button>
+      <button class="decision-btn is-reject" data-decision="rejected" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}>${SVG_X_XS}<span>${escapeHtml(t("rev.reject"))}</span></button>`;
   } else {
-    actionsHtml = `<button class="decision-btn is-reject" data-decision="rejected" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}>${SVG_X_XS}<span>Отклонить</span></button>`;
+    actionsHtml = `<button class="decision-btn is-reject" data-decision="rejected" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}>${SVG_X_XS}<span>${escapeHtml(t("rev.reject"))}</span></button>`;
   }
 
   const statusBadge = isPending
-    ? '<span class="edit-review-pill">Проверьте</span>'
+    ? `<span class="edit-review-pill">${escapeHtml(t("rev.pending"))}</span>`
     : isRejected
-    ? '<span class="edit-rejected-pill">Отклонено</span>'
+    ? `<span class="edit-rejected-pill">${escapeHtml(t("rev.rejected"))}</span>`
     : "";
 
   const stateCls = isRejected ? "is-rejected" : isPending ? "is-review" : "";
   const jumpAttr = c.search_text ? `data-jump="${escapeHtml(c.search_text)}"` : "";
   const clickCls = c.search_text ? "is-clickable" : "";
-  const cardTitle = c.search_text ? 'title="Нажмите, чтобы перейти к этому месту в тексте книги"' : "";
+  const cardTitle = c.search_text ? `title="${escapeHtml(t("rev.jumpToTextTitle"))}"` : "";
 
   return `
     <article class="edit-card ${stateCls} ${clickCls}" data-edit-id="${escapeHtml(c.id || "")}" ${jumpAttr} ${cardTitle}>
@@ -770,11 +771,11 @@ export function renderEditCardHtml(c) {
       </div>
       <div class="edit-diff-grid">
         <div class="diff-col is-before">
-          <span class="diff-col-lbl">Было</span>
+          <span class="diff-col-lbl">${escapeHtml(t("rev.diffBefore"))}</span>
           <span class="diff-col-txt">${beforeBody || "—"}</span>
         </div>
         <div class="diff-col is-after">
-          <span class="diff-col-lbl">${isRejected ? "Предложено (отклонено)" : isPending ? "Предлагается" : "Стало"}</span>
+          <span class="diff-col-lbl">${escapeHtml(isRejected ? t("rev.diffRejected") : isPending ? t("rev.diffSuggested") : t("rev.diffAfter"))}</span>
           <span class="diff-col-txt">${afterBody || "—"}</span>
         </div>
       </div>
@@ -991,18 +992,18 @@ export function renderEditsFeed() {
 
   if (hasError && !cards.length) {
     groupBar.classList.add("hidden");
-    const errMsg = (activeQ && activeQ.stage_detail) || "Не удалось завершить обработку файла. Откройте журнал в меню инструментов для деталей.";
+    const errMsg = (activeQ && activeQ.stage_detail) || t("rev.errProcessDefault");
     const retrySaveHtml = activeQ && activeQ.can_retry_save
-      ? `<button class="btn btn-primary btn-sm js-err-retry-save" type="button" data-retry-save="${escapeHtml(activeQ.id)}">Повторить сохранение</button>`
+      ? `<button class="btn btn-primary btn-sm js-err-retry-save" type="button" data-retry-save="${escapeHtml(activeQ.id)}">${escapeHtml(t("rev.retrySaveBtn"))}</button>`
       : "";
     feed.innerHTML = `
       <div class="edits-feed-inner">
         <div class="edits-error-box" role="alert">
           ${SVG_ALERT}
-          <strong>Ошибка обработки книги</strong>
+          <strong>${escapeHtml(t("rev.errTitle"))}</strong>
           <span>${escapeHtml(errMsg)}</span>
           ${retrySaveHtml}
-          <button class="btn btn-secondary btn-sm js-err-open-log" type="button">Открыть журнал</button>
+          <button class="btn btn-secondary btn-sm js-err-open-log" type="button">${escapeHtml(t("res.logs"))}</button>
         </div>
       </div>`;
     return;
@@ -1018,8 +1019,8 @@ export function renderEditsFeed() {
     groupBar.classList.add("hidden");
     const inRun = Boolean(activeQ.in_current_run);
     const pendingHtml = inRun
-      ? `<div class="empty-state"><h3>Книга в очереди</h3><p>Обработка начнётся автоматически после завершения текущей книги.</p><button class="btn btn-secondary btn-sm js-return-proc" type="button">Вернуться к обработке</button></div>`
-      : `<div class="empty-state"><h3>Книга ещё не добавлена в текущий запуск</h3><p>Вы можете добавить её в работающую очередь или вернуться к текущей обработке.</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px;"><button class="btn btn-primary btn-sm js-enqueue-book" type="button" data-enqueue-id="${escapeHtml(activeQ.id)}">Запустить в работу</button><button class="btn btn-ghost btn-sm js-return-proc" type="button">Вернуться к обработке</button></div></div>`;
+      ? `<div class="empty-state"><h3>${escapeHtml(t("rev.inQueueTitle"))}</h3><p>${escapeHtml(t("rev.inQueueDesc"))}</p><button class="btn btn-secondary btn-sm js-return-proc" type="button">${escapeHtml(t("rev.returnToRunningBtn"))}</button></div>`
+      : `<div class="empty-state"><h3>${escapeHtml(t("rev.notInRunTitle"))}</h3><p>${escapeHtml(t("rev.notInRunDesc"))}</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px;"><button class="btn btn-primary btn-sm js-enqueue-book" type="button" data-enqueue-id="${escapeHtml(activeQ.id)}">${escapeHtml(t("rev.addToRunBtn"))}</button><button class="btn btn-ghost btn-sm js-return-proc" type="button">${escapeHtml(t("rev.returnToRunningBtn"))}</button></div></div>`;
     feed.innerHTML = `<div class="edits-feed-inner">${pendingHtml}</div>`;
     feed.querySelectorAll(".js-return-proc").forEach((btn) => {
       btn.addEventListener("click", () => returnToProcessing());
@@ -1032,12 +1033,12 @@ export function renderEditsFeed() {
         const res = await api().enqueue_items([enqBtn.dataset.enqueueId]);
         if (res && res.ok) {
           activeQ.in_current_run = true;
-          showToast("Книга добавлена в текущий запуск", "ok");
+          showToast(t("rev.addedToRunToast"), "ok");
           renderQueue();
           renderEditsFeed();
         } else {
           enqBtn.disabled = false;
-          showToast((res && res.message) || "Не удалось добавить книгу в очередь", "warn");
+          showToast((res && res.message) || t("rev.addToRunFail"), "warn");
         }
       });
     }
@@ -1057,16 +1058,16 @@ export function renderEditsFeed() {
     let emptyHtml;
     const failed = !selectInFlight && selectError && activeQ && selectError.id === activeQ.id;
     if (failed) {
-      emptyHtml = `<div class="empty-state"><h3>Не удалось загрузить правки</h3><p>${escapeHtml(selectError.message)}</p>`
-        + `<button class="btn btn-secondary" type="button" data-retry-preview="${escapeHtml(activeQ.id)}">Повторить</button></div>`;
+      emptyHtml = `<div class="empty-state"><h3>${escapeHtml(t("rev.loadErrTitle"))}</h3><p>${escapeHtml(selectError.message)}</p>`
+        + `<button class="btn btn-secondary" type="button" data-retry-preview="${escapeHtml(activeQ.id)}">${escapeHtml(t("res.retry"))}</button></div>`;
     } else if (isDone && (selectInFlight || !pv)) {
-      emptyHtml = `<div class="empty-state"><h3>Правки загружаются…</h3></div>`;
+      emptyHtml = `<div class="empty-state"><h3>${escapeHtml(t("rev.loading"))}</h3></div>`;
     } else if (isDone) {
-      emptyHtml = `<div class="empty-state"><h3>В этой книге нечего было исправлять</h3><p>Обработка завершена без правок.</p></div>`;
+      emptyHtml = `<div class="empty-state"><h3>${escapeHtml(t("rev.nothingToFixTitle"))}</h3><p>${escapeHtml(t("rev.nothingToFixDesc"))}</p></div>`;
     } else if (pv) {
-      emptyHtml = `<div class="empty-state"><h3>Пока правок нет</h3><p>Нажмите «Запустить обработку», чтобы проанализировать и починить эту книгу.</p></div>`;
+      emptyHtml = `<div class="empty-state"><h3>${escapeHtml(t("rev.noEditsYetTitle"))}</h3><p>${escapeHtml(t("rev.noEditsYetDesc"))}</p></div>`;
     } else {
-      emptyHtml = `<div class="empty-state"><h3>Правки появятся здесь в понятном виде «Было → Стало»</h3><p>Перетащите книгу в окно или нажмите «Добавить», затем «Запустить обработку», чтобы увидеть исправления без кода.</p></div>`;
+      emptyHtml = `<div class="empty-state"><h3>${escapeHtml(t("rev.emptyRunTitle"))}</h3><p>${escapeHtml(t("rev.emptyWindowDesc"))}</p></div>`;
     }
     feed.innerHTML = `<div class="edits-feed-inner">${emptyHtml}</div>`;
     const retryBtn = feed.querySelector("[data-retry-preview]");
@@ -1094,9 +1095,9 @@ export function renderEditsFeed() {
     feed.innerHTML = `
       <div class="edits-feed-inner">
         <div class="empty-state">
-          <h3>По выбранному фильтру правок нет</h3>
-          <p>Измените поисковый запрос или сбросьте активный фильтр категорий.</p>
-          <button class="btn btn-secondary btn-sm js-reset-filters" type="button">Сбросить фильтры</button>
+          <h3>${escapeHtml(t("rev.noFilterTitle"))}</h3>
+          <p>${escapeHtml(t("rev.noFilterDesc"))}</p>
+          <button class="btn btn-secondary btn-sm js-reset-filters" type="button">${escapeHtml(t("rev.resetFilters"))}</button>
         </div>
       </div>`;
     return;
@@ -1110,8 +1111,8 @@ export function renderEditsFeed() {
   }
   groupBar.classList.remove("hidden");
   $("edits-summary-text").textContent = pendingTotal > 0
-    ? `Принято ${acceptedTotal} из ${filtered.length} · Нужно проверить ${pendingTotal}`
-    : `Принято ${acceptedTotal} из ${filtered.length}`;
+    ? t("rev.summaryAcceptedPending", { acc: acceptedTotal, total: filtered.length, pend: pendingTotal })
+    : t("rev.summaryAccepted", { acc: acceptedTotal, total: filtered.length });
 
   let bodyHtml = "";
   const visibleLimit = Math.max(1, Number(state.editsVisibleLimit) || 50);
@@ -1119,8 +1120,8 @@ export function renderEditsFeed() {
     const typeMap = new Map();
     for (const c of filtered) {
       const gKey = editTypeGroupKey(c);
-      const baseLbl = c.group_label || KIND_LABELS[c.kind] || "Прочее";
-      const gLabel = c.decision === "pending" ? `Проверьте: ${baseLbl}` : baseLbl;
+      const baseLbl = c.group_label || KIND_LABELS[c.kind] || t("rev.kindOther");
+      const gLabel = c.decision === "pending" ? t("rev.groupReviewPrefix", { label: baseLbl }) : baseLbl;
       if (!typeMap.has(gKey)) typeMap.set(gKey, { key: gKey, label: gLabel, hasPending: c.decision === "pending", cards: [] });
       typeMap.get(gKey).cards.push(c);
     }
@@ -1145,16 +1146,16 @@ export function renderEditsFeed() {
       if (isExpandedAll) {
         const footBtns = [];
         if (hiddenCount > 0) {
-          footBtns.push(`<button class="btn btn-secondary btn-xs js-more-type-edits" data-gkey="${escapeHtml(grp.key)}" type="button">Показать ещё ${Math.min(50, hiddenCount)}</button>`);
-          footBtns.push(`<button class="btn btn-ghost btn-xs js-all-type-edits" data-gkey="${escapeHtml(grp.key)}" type="button">Показать все (${grp.cards.length})</button>`);
+          footBtns.push(`<button class="btn btn-secondary btn-xs js-more-type-edits" data-gkey="${escapeHtml(grp.key)}" type="button">${escapeHtml(t("rev.showMore", { count: Math.min(50, hiddenCount) }))}</button>`);
+          footBtns.push(`<button class="btn btn-ghost btn-xs js-all-type-edits" data-gkey="${escapeHtml(grp.key)}" type="button">${escapeHtml(t("rev.showAll", { count: grp.cards.length }))}</button>`);
         }
         if (!grp.hasPending && grp.cards.length > 3) {
-          footBtns.push(`<button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">Свернуть до 3 примеров</button>`);
+          footBtns.push(`<button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">${escapeHtml(t("rev.collapseTo3"))}</button>`);
         }
         if (footBtns.length) footHtml = `<div class="type-group-foot">${footBtns.join("")}</div>`;
       } else if (grp.cards.length > 3) {
         footHtml = `<div class="type-group-foot">
-            <button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">Показать все ${grp.cards.length}</button>
+            <button class="btn btn-ghost btn-xs js-toggle-type-expand" data-gkey="${escapeHtml(grp.key)}" type="button">${escapeHtml(t("rev.showAllExamples", { count: grp.cards.length }))}</button>
           </div>`;
       }
       return `
@@ -1166,7 +1167,7 @@ export function renderEditsFeed() {
             </button>
             <div class="chapter-actions">
               ${revertibleIds.length
-                ? `<button class="btn btn-secondary btn-xs js-accept-type-group" data-gkey="${escapeHtml(grp.key)}" type="button" ${needsAccept ? "" : "disabled"}>${needsAccept ? "Принять все" : "Всё принято"}</button>`
+                ? `<button class="btn btn-secondary btn-xs js-accept-type-group" data-gkey="${escapeHtml(grp.key)}" type="button" ${needsAccept ? "" : "disabled"}>${escapeHtml(needsAccept ? t("rev.acceptAll") : t("rev.allAccepted"))}</button>`
                 : ""}
             </div>
           </div>
@@ -1178,7 +1179,7 @@ export function renderEditsFeed() {
     const visible = filtered.slice(0, visibleLimit);
     const groupsMap = new Map();
     for (const c of visible) {
-      const ch = c.chapter || (c.kind === "metadata" ? "Данные о книге" : "Без главы");
+      const ch = c.chapter || (c.kind === "metadata" ? t("rev.chapterBookData") : t("rev.chapterNone"));
       if (!groupsMap.has(ch)) groupsMap.set(ch, []);
       groupsMap.get(ch).push(c);
     }
@@ -1189,7 +1190,7 @@ export function renderEditsFeed() {
       const allGroupRejected = hasRevertible && revertibleCards.every((c) => c.decision === "rejected");
       const allGroupAccepted = hasRevertible && revertibleCards.every((c) => c.decision === "accepted");
       const cardsHtml = gCards.map(renderEditCardHtml).join("");
-      const gDis = hasRevertible ? "" : 'disabled title="В этой группе нет индивидуально обратимых текстовых правок"';
+      const gDis = hasRevertible ? "" : `disabled title="${escapeHtml(t("rev.groupNoRevertibleTitle"))}"`;
       return `
       <section class="chapter-group ${isCollapsed ? "is-collapsed" : ""}">
         <div class="chapter-head">
@@ -1199,8 +1200,8 @@ export function renderEditsFeed() {
             <span class="chapter-cnt tabular">${gCards.length}</span>
           </button>
           <div class="chapter-actions">
-            <button class="decision-btn is-accept ${allGroupAccepted ? "is-chosen" : ""}" data-group-decision="accepted" data-chapter="${escapeHtml(chapter)}" type="button" ${allGroupAccepted ? "disabled" : gDis}>${allGroupAccepted ? "Всё принято" : "Принять главу"}</button>
-            <button class="decision-btn is-reject ${allGroupRejected ? "is-chosen" : ""}" data-group-decision="rejected" data-chapter="${escapeHtml(chapter)}" type="button" ${gDis}>Отклонить главу</button>
+            <button class="decision-btn is-accept ${allGroupAccepted ? "is-chosen" : ""}" data-group-decision="accepted" data-chapter="${escapeHtml(chapter)}" type="button" ${allGroupAccepted ? "disabled" : gDis}>${escapeHtml(allGroupAccepted ? t("rev.allAccepted") : t("rev.acceptAll"))}</button>
+            <button class="decision-btn is-reject ${allGroupRejected ? "is-chosen" : ""}" data-group-decision="rejected" data-chapter="${escapeHtml(chapter)}" type="button" ${gDis}>${escapeHtml(t("rev.reject"))}</button>
           </div>
         </div>
         <div class="chapter-body">${cardsHtml}</div>
@@ -1209,8 +1210,8 @@ export function renderEditsFeed() {
     const remaining = filtered.length - visible.length;
     const moreHtml = remaining > 0
       ? `<div class="edits-more-bar">
-          <button class="btn btn-secondary btn-sm js-more-edits" type="button">Показать ещё ${Math.min(50, remaining)}</button>
-          <button class="btn btn-ghost btn-sm js-all-edits" type="button">Показать все (${filtered.length})</button>
+          <button class="btn btn-secondary btn-sm js-more-edits" type="button">${escapeHtml(t("rev.showMore", { count: Math.min(50, remaining) }))}</button>
+          <button class="btn btn-ghost btn-sm js-all-edits" type="button">${escapeHtml(t("rev.showAll", { count: filtered.length }))}</button>
         </div>`
       : "";
     bodyHtml = groupsHtml + moreHtml;
@@ -1269,7 +1270,7 @@ export function revealEditCard(editId) {
         state.editsVisibleLimit = needed;
         changed = true;
       }
-      const ch = target.chapter || (target.kind === "metadata" ? "Данные о книге" : "Без главы");
+      const ch = target.chapter || (target.kind === "metadata" ? t("rev.chapterBookData") : t("rev.chapterNone"));
       if (!state.expandedChapters.has(ch)) {
         state.expandedChapters.add(ch);
         changed = true;
@@ -1345,7 +1346,7 @@ export function navigateChange(delta) {
   }
   const rows = _changedRowsCache;
   if (!rows.length) {
-    showToast("Изменений в этой книге пока нет", "info");
+    showToast(t("rev.noChangesYetToast"), "info");
     return;
   }
   if (_activeChangeRow) _activeChangeRow.classList.remove("is-active-change");
@@ -1362,14 +1363,14 @@ export function navigateChange(delta) {
 }
 
 export function updateMetaSummaryLine() {
-  const t = ($("meta-title") ? $("meta-title").value : "").trim();
+  const titleVal = ($("meta-title") ? $("meta-title").value : "").trim();
   const f = ($("meta-first") ? $("meta-first").value : "").trim();
   const l = ($("meta-last") ? $("meta-last").value : "").trim();
   const author = normalizeAuthorParts(f, l);
-  let line = "О книге";
-  if (t && author !== "Без автора") line = `О книге · «${t}» — ${author}`;
-  else if (t) line = `О книге · «${t}» — Без автора`;
-  else line = `О книге · ${author}`;
+  let line = t("reader.aboutBook");
+  if (titleVal && !isPlaceholderAuthor(author)) line = t("reader.aboutBookFull", { title: titleVal, author });
+  else if (titleVal) line = t("reader.aboutBookNoAuthor", { title: titleVal });
+  else line = t("reader.aboutBookAuthorOnly", { author });
   if ($("meta-summary-line")) $("meta-summary-line").textContent = line;
 }
 
@@ -1412,14 +1413,14 @@ export function applyPreviewPayload(pv, highlightText = "") {
   const lastVal = normalizeAuthorField(m.last_name);
   if (document.activeElement !== $("meta-first")) $("meta-first").value = firstVal;
   if (document.activeElement !== $("meta-last")) $("meta-last").value = lastVal;
-  $("meta-first").placeholder = firstVal ? "" : "Без автора";
-  $("meta-last").placeholder = lastVal ? "" : "Без автора";
+  $("meta-first").placeholder = firstVal ? "" : t("reader.noAuthorPlaceholder");
+  $("meta-last").placeholder = lastVal ? "" : t("reader.noAuthorPlaceholder");
   updateMetaSummaryLine();
 
   // Читалка + сравнение До / После (ленивый рендер: только на активной вкладке «В тексте»)
   const chgCount = Number(pv.compare_changed || 0);
   $("tab-book-badge").textContent = String(chgCount);
-  $("book-change-counter").textContent = `Правок: ${chgCount}`;
+  $("book-change-counter").textContent = t("rev.editsCounter", { count: chgCount });
   if (state.activeTab === "reader" || highlightText) {
     const activeInCompare = $("book-compare-grid").contains(document.activeElement);
     const activeInSingle = $("book-reader-content").contains(document.activeElement);
@@ -1429,7 +1430,7 @@ export function applyPreviewPayload(pv, highlightText = "") {
       readerRendered = true;
     }
     if (!activeInCompare || highlightText) {
-      $("book-compare-grid").innerHTML = pv.compare_html || '<div class="empty-state cmp-empty-state"><h3>Нет содержимого</h3></div>';
+      $("book-compare-grid").innerHTML = pv.compare_html || `<div class="empty-state cmp-empty-state"><h3>${escapeHtml(t("reader.noContent"))}</h3></div>`;
       $("book-compare-grid").classList.toggle("only-changes", state.bookScope === "changes");
       readerRendered = true;
     }
@@ -1443,20 +1444,20 @@ export function applyPreviewPayload(pv, highlightText = "") {
 
   const xmlText = pv.editor_xml || "";
   const lineCount = xmlText ? xmlText.split("\n").length : 0;
-  $("xml-cursor-info").textContent = `${lineCount} строк · ${xmlText.length} симв.`;
+  $("xml-cursor-info").textContent = t("xml.cursorInfo", { lines: lineCount, chars: xmlText.length });
 
   // Валидация
   // A2: различаем корректность XML и соответствие схеме FictionBook (XSD).
   const v = pv.validation || { ok: true };
-  const xsdTitle = String(v.message || "Ошибка структуры XML");
-  const badgeText = v.ok ? "XML корректен" : "Не соответствует FictionBook (XSD)";
+  const xsdTitle = String(v.message || t("xml.errStructure"));
+  const badgeText = v.ok ? t("xml.validBadge") : t("xml.invalidBadge");
   $("xml-valid-badge").className = `xml-badge ${v.ok ? "is-ok" : "is-err"}`;
   $("xml-valid-badge").textContent = badgeText;
   $("xml-valid-badge").title = v.ok ? "" : xsdTitle;
   const dot = $("tab-xml-dot");
   dot.className = `xml-valid-dot ${v.ok ? "is-ok" : "is-err"}`;
   dot.innerHTML = v.ok ? icon("check", "xs") : icon("alert", "xs");
-  dot.title = v.ok ? "XML корректен" : `Не соответствует FictionBook (XSD): ${xsdTitle}`;
+  dot.title = v.ok ? t("xml.validBadge") : t("xml.invalidTitle", { msg: xsdTitle });
 
   // Ленивая гидрация вкладки XML / Diff (только если открыта, иначе при переключении)
   if (state.activeTab === "xml") {
@@ -1528,7 +1529,7 @@ export function getNormalizedLogEntries() {
       const lvl = rawLvl === "error" ? "error" : (rawLvl === "warning" || rawLvl === "warn") ? "warning" : "info";
       return {
         lvl,
-        tag: lvl === "error" ? "Ошибка" : lvl === "warning" ? "Замечание" : "Событие",
+        tag: lvl === "error" ? t("log.tagError") : lvl === "warning" ? t("log.tagWarn") : t("log.tagEvent"),
         text: String(e.text || ""),
         detail: String(e.detail || ""),
       };
@@ -1538,7 +1539,7 @@ export function getNormalizedLogEntries() {
     const p = classifyLogLine(line);
     return {
       lvl: p.lvl,
-      tag: p.lvl === "error" ? "Ошибка" : p.lvl === "warning" ? "Замечание" : "Событие",
+      tag: p.lvl === "error" ? t("log.tagError") : p.lvl === "warning" ? t("log.tagWarn") : t("log.tagEvent"),
       text: p.msg,
       detail: "",
     };
@@ -1555,8 +1556,8 @@ export function renderLogs() {
     box.innerHTML = `
       <div class="log-output-inner">
         <div class="empty-state">
-          <h3>${allEntries.length ? "Сообщений этого уровня нет" : "Журнал работы пуст"}</h3>
-          <p>${allEntries.length ? "Выберите «Все» на панели выше." : "Здесь будут отображаться шаги обработки и подсказки без сырых ошибок."}</p>
+          <h3>${escapeHtml(allEntries.length ? t("log.emptyFilteredTitle") : t("log.emptyAllTitle"))}</h3>
+          <p>${escapeHtml(allEntries.length ? t("log.emptyFilteredDesc") : t("log.emptyAllDesc"))}</p>
         </div>
       </div>`;
     return;
@@ -1564,7 +1565,7 @@ export function renderLogs() {
   const rowsHtml = visible.map((entry) => {
     const cls = entry.lvl === "error" ? "is-err" : entry.lvl === "warning" ? "is-warn" : "";
     const detailBlock = entry.detail
-      ? `<details class="log-detail-box"><summary>Подробности</summary><pre class="log-detail-pre">${escapeHtml(entry.detail)}</pre></details>`
+      ? `<details class="log-detail-box"><summary>${escapeHtml(t("log.detailsSummary"))}</summary><pre class="log-detail-pre">${escapeHtml(entry.detail)}</pre></details>`
       : "";
     return `
       <div class="log-row ${cls}">
@@ -1684,7 +1685,7 @@ export function switchTab(tabName) {
     if (state.readerDirty && state.activePreview) {
       const pv = state.activePreview;
       $("book-reader-content").innerHTML = pv.reader_html || "";
-      $("book-compare-grid").innerHTML = pv.compare_html || '<div class="empty-state cmp-empty-state"><h3>Нет содержимого</h3></div>';
+      $("book-compare-grid").innerHTML = pv.compare_html || `<div class="empty-state cmp-empty-state"><h3>${escapeHtml(t("reader.noContent"))}</h3></div>`;
       $("book-compare-grid").classList.toggle("only-changes", state.bookScope === "changes");
       state.activeChangePos = -1;
       state.readerDirty = false;
@@ -1735,14 +1736,14 @@ export function setXmlMode(mode) {
     left.classList.remove("hidden");
     right.classList.remove("hidden");
     handle.classList.remove("hidden");
-    $("split-right-title").textContent = "ИЗМЕНЕНИЯ (DIFF)";
+    $("split-right-title").textContent = t("xml.splitRightDiff");
     bookPane.classList.add("hidden");
     diffPane.classList.remove("hidden");
   } else {
     left.classList.remove("hidden");
     right.classList.remove("hidden");
     handle.classList.remove("hidden");
-    $("split-right-title").textContent = "ПРЕДПРОСМОТР КНИГИ";
+    $("split-right-title").textContent = t("xml.splitRightPreview");
     bookPane.classList.remove("hidden");
     diffPane.classList.add("hidden");
   }

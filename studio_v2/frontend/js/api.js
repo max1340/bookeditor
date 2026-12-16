@@ -6,6 +6,8 @@
  * и для нативных ОС-операций, недоступных браузеру.
  */
 
+import { t } from "./i18n.js";
+
 export function nativeApi() {
   return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
 }
@@ -52,11 +54,11 @@ function noteConnection(ok) {
 
 // Пользователю — без голого HTTP-кода; сам код остаётся в поле status.
 function httpErrorMessage(status) {
-  if (status === 400) return "Запрос не принят приложением. Попробуйте ещё раз.";
-  if (status === 413) return "Файл слишком большой";
-  if (status === 404) return "Нужный раздел приложения не найден. Перезапустите приложение.";
-  if (status >= 500) return "Приложение не смогло выполнить действие. Подробности записаны в журнал.";
-  return "Приложение не смогло выполнить действие. Подробности записаны в журнал.";
+  if (status === 400) return t("api.err400");
+  if (status === 413) return t("api.err413");
+  if (status === 404) return t("api.err404");
+  if (status >= 500) return t("api.err500");
+  return t("api.err500");
 }
 
 async function requestJson(url, body, timeoutMs) {
@@ -90,10 +92,10 @@ async function requestJson(url, body, timeoutMs) {
     return data;
   } catch (_e) {
     if (timedOut) {
-      return { ok: false, message: "Время ожидания истекло: приложение не ответило. Попробуйте ещё раз.", timeout: true };
+      return { ok: false, message: t("api.timeout"), timeout: true };
     }
     noteConnection(false);
-    return { ok: false, message: "Нет связи с приложением. Попробуйте ещё раз." };
+    return { ok: false, message: t("api.offline") };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -289,9 +291,9 @@ function uploadViaInput(folder) {
         finish(data);
       } catch (_e) {
         if (timedOut) {
-          finish({ ok: false, message: "Время ожидания истекло: файлы не загрузились. Попробуйте ещё раз.", timeout: true, source: "upload" });
+          finish({ ok: false, message: t("api.uploadTimeout"), timeout: true, source: "upload" });
         } else {
-          finish({ ok: false, message: "Нет связи с приложением. Попробуйте ещё раз.", source: "upload" });
+          finish({ ok: false, message: t("api.uploadOffline"), source: "upload" });
         }
       } finally {
         if (cancelTimer) { clearTimeout(cancelTimer); cancelTimer = null; }
@@ -404,7 +406,7 @@ const httpFacade = {
     try { parsed = new URL(raw); } catch (_e) { parsed = null; }
     const host = parsed ? parsed.hostname.toLowerCase() : "";
     if (!parsed || parsed.protocol !== "https:" || !EXTERNAL_HOSTS.some((h) => host === h || host.endsWith("." + h))) {
-      return { ok: false, message: "Ссылка не разрешена" };
+      return { ok: false, message: t("api.linkBlocked") };
     }
     window.open(raw, "_blank", "noopener");
     return { ok: true };
