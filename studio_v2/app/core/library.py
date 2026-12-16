@@ -552,13 +552,146 @@ class LibraryStore:
             except Exception:
                 return None
 
-    def remove_entry(self, entry_id: str) -> bool:
-        """Удаляет запись только с полки библиотеки и кэш сессии; файлы книг и бэкапы не трогает."""
+    @staticmethod
+    def _safe_resolve(path: Path | str) -> Path | None:
+        try:
+            return Path(path).resolve()
+        except (OSError, ValueError, RuntimeError):
+            return None
+
+    @classmethod
+    def _is_strictly_within(cls, target: Path | str, root: Path | str) -> bool:
+        """Проверяет, что target строго внутри root (не равен root и не выходит за пределы)."""
+        t_res = cls._safe_resolve(target)
+        r_res = cls._safe_resolve(root)
+        if t_res is None or r_res is None:
+            return False
+        if t_res == r_res:
+            return False
+        try:
+            return t_res.is_relative_to(r_res)
+        except AttributeError:
+            try:
+                t_res.relative_to(r_res)
+                return True
+            except ValueError:
+                return False
+
+    @classmethod
+    def _prune_empty_parents(cls, start_dir: Path, root: Path) -> list[str]:
+        """Удаляет пустые родительские папки вверх до root (не включая сам root)."""
+        removed_dirs: list[str] = []
+        r_res = cls._safe_resolve(root)
+        if r_res is None:
+            return removed_dirs
+        cur = start_dir
+        while True:
+            c_res = cls._safe_resolve(cur)
+            if c_res is None or c_res == r_res or not cls._is_strictly_within(c_res, r_res):
+                break
+            try:
+                if not c_res.is_dir() or any(c_res.iterdir()):
+                    break
+                c_res.rmdir()
+                removed_dirs.append(str(c_res))
+            except OSError:
+                break
+            cur = cur.parent
+        return removed_dirs
+
+    @classmethod
+    def _delete_entry_files_unlocked(
+        cls,
+        entry: dict,
+        library_dir: Path | str | None,
+    ) -> dict:
+        """Безопасно удаляет файлы и папку книги строго внутри library_dir."""
+        deleted_files: list[str] = []
+        deleted_dirs: list[str] = []
+        skipped_outside: list[str] = []
+        errors: list[str] = []
+
+        if not library_dir:
+            return {
+                "deleted_files": deleted_files,
+                "deleted_dirs": deleted_dirs,
+                "skipped_outside": skipped_outside,
+                "errors": errors,
+            }
+
+        root_res = cls._safe_resolve(library_dir)
+        if root_res is None or not root_res.is_dir():
+            return {
+                "deleted_files": deleted_files,
+                "deleted_dirs": deleted_dirs,
+                "skipped_outside": skipped_outside,
+                "errors": errors,
+            }
+
+        book_dir_raw = str(entry.get("book_dir") or "").strip()
+        out_raw = str(entry.get("output_path") or "").strip()
+        bak_raw = str(entry.get("backup_path") or "").strip()
+
+        # 1. Сначала пробуем удалить папку книги целиком (если она строго внутри library_dir)
+        if book_dir_raw:
+            bdir = Path(book_dir_raw)
+            if not cls._is_strictly_within(bdir, root_res):
+                skipped_outside.append(book_dir_raw)
+            else:
+                bdir_res = cls._safe_resolve(bdir)
+                if bdir_res is not None and bdir_res.is_dir():
+                    try:
+                        shutil.rmtree(bdir_res)
+                        deleted_dirs.append(str(bdir_res))
+                        deleted_dirs.extend(cls._prune_empty_parents(bdir_res.parent, root_res))
+                    except OSError as exc:
+                        errors.append(f"{bdir_res}: {exc}")
+
+        # 2. Отдельно проверяем output_path и backup_path (на случай старых записей без book_dir
+        #    или если они лежали в другой подпапке внутри library_dir)
+        for raw_p in (out_raw, bak_raw):
+            if not raw_p:
+                continue
+            p = Path(raw_p)
+            if not cls._is_strictly_within(p, root_res):
+                skipped_outside.append(raw_p)
+                continue
+            p_res = cls._safe_resolve(p)
+            if p_res is not None and p_res.is_file():
+                try:
+                    p_res.unlink()
+                    deleted_files.append(str(p_res))
+                    deleted_dirs.extend(cls._prune_empty_parents(p_res.parent, root_res))
+                except OSError as exc:
+                    errors.append(f"{p_res}: {exc}")
+
+        return {
+            "deleted_files": deleted_files,
+            "deleted_dirs": deleted_dirs,
+            "skipped_outside": skipped_outside,
+            "errors": errors,
+        }
+
+    def delete_entry(
+        self,
+        entry_id: str,
+        *,
+        delete_files: bool = False,
+        library_dir: Path | str | None = None,
+    ) -> dict:
+        """Удаляет запись из индекса и кэш сессии; при delete_files=True — файлы строго внутри library_dir."""
         eid = str(entry_id or "").strip()
         if not eid:
-            return False
+            return {
+                "removed": False,
+                "deleted_files": [],
+                "deleted_dirs": [],
+                "skipped_outside": [],
+                "errors": [],
+            }
         with self._lock:
             entries = self._read_index_unlocked()
+            target_entry = next((e for e in entries if e.get("id") == eid), None)
             filtered = [e for e in entries if e.get("id") != eid]
             changed = len(filtered) != len(entries)
             if changed:
@@ -569,4 +702,58 @@ class LibraryStore:
                     sess_path.unlink()
                 except OSError:
                     pass
-            return changed
+            file_res = (
+                self._delete_entry_files_unlocked(target_entry, library_dir)
+                if (delete_files and target_entry is not None)
+                else {
+                    "deleted_files": [],
+                    "deleted_dirs": [],
+                    "skipped_outside": [],
+                    "errors": [],
+                }
+            )
+            return {"removed": changed, **file_res}
+
+    def remove_entry(self, entry_id: str) -> bool:
+        """Удаляет запись только с полки библиотеки и кэш сессии; файлы книг и бэкапы не трогает."""
+        return bool(self.delete_entry(entry_id, delete_files=False).get("removed"))
+
+    def clear_library(
+        self,
+        *,
+        delete_files: bool = False,
+        library_dir: Path | str | None = None,
+    ) -> dict:
+        """Полностью очищает индекс библиотеки и кэш сессий; при delete_files=True — файлы внутри library_dir."""
+        with self._lock:
+            entries = self._read_index_unlocked()
+            removed_count = len(entries)
+            deleted_files: list[str] = []
+            deleted_dirs: list[str] = []
+            skipped_outside: list[str] = []
+            errors: list[str] = []
+
+            if delete_files and library_dir:
+                for entry in entries:
+                    res = self._delete_entry_files_unlocked(entry, library_dir)
+                    deleted_files.extend(res["deleted_files"])
+                    deleted_dirs.extend(res["deleted_dirs"])
+                    skipped_outside.extend(res["skipped_outside"])
+                    errors.extend(res["errors"])
+
+            self._write_index_unlocked([])
+
+            if self.sessions_dir.is_dir():
+                for sess_path in list(self.sessions_dir.glob("*.json.gz")):
+                    try:
+                        sess_path.unlink()
+                    except OSError:
+                        pass
+
+            return {
+                "removed_count": removed_count,
+                "deleted_files": deleted_files,
+                "deleted_dirs": deleted_dirs,
+                "skipped_outside": skipped_outside,
+                "errors": errors,
+            }

@@ -399,7 +399,7 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
       ? ['<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="revert-meta">Вернуть исходные название и автора</button>']
       : []),
     '<div class="lib-menu-sep" role="separator"></div>',
-    `<button class="lib-menu-item is-danger" type="button" role="menuitem" data-menu-action="remove"${isProcessing ? ' disabled title="Нельзя убрать книгу с полки, пока она обрабатывается"' : ""}>Убрать из библиотеки</button>`
+    `<button class="lib-menu-item is-danger" type="button" role="menuitem" data-menu-action="remove"${isProcessing ? ' disabled title="Нельзя удалить книгу, пока она обрабатывается"' : ""}>Удалить из библиотеки…</button>`
   );
 
   mountLibraryMenu(items, entryId, anchorEl, point);
@@ -501,56 +501,144 @@ async function runLibraryMenuAction(action, entryId) {
       if (res && !res.ok && res.message) showToast(res.message, "warn");
     }
   } else if (action === "remove") {
-    removeLibraryEntrySoft(entryId);
+    openLibDeleteModal(entryId);
   }
 }
 
-// Мягкое удаление: карточка прячется сразу, фактическое удаление из индекса — когда тост
-// «Отменить» истёк. Если окно закрыли раньше срока, книга остаётся на полке (безопасный исход).
-const LIB_REMOVE_GRACE_MS = 6500;
+let pendingLibDeleteId = "";
 
-function removeLibraryEntrySoft(entryId) {
-  if (!entryId || state.pendingLibRemove.has(entryId)) return;
-  state.pendingLibRemove.add(entryId);
-  // Карточка плавно уходит, остальные сдвигаются (FLIP); при «уменьшении движения» — сразу
-  const cardEl = document.querySelector(`#lib-grid .lib-card[data-lib-id="${CSS.escape(entryId)}"]`);
-  const animateOut = Boolean(cardEl) && !(LIB_REDUCED_MOTION && LIB_REDUCED_MOTION.matches);
-  if (animateOut) cardEl.classList.add("is-leaving");
-  const rerender = () => {
+function closeLibDeleteModal() {
+  pendingLibDeleteId = "";
+  const modal = $("modal-lib-delete");
+  if (modal) modal.classList.add("hidden");
+}
+
+function updateLibDeleteOkLabel() {
+  const modal = $("modal-lib-delete");
+  const btn = $("btn-lib-delete-ok");
+  if (!modal || !btn) return;
+  const checked = modal.querySelector('input[name="lib-delete-mode"]:checked');
+  btn.textContent = checked && checked.value === "files" ? "Удалить с диска" : "Убрать из списка";
+}
+
+function openLibDeleteModal(entryId) {
+  const entry = (state.library || []).find((x) => x.id === entryId);
+  if (!entry) return;
+  if (entry.is_processing) {
+    showToast("Нельзя удалить книгу, пока она обрабатывается", "warn");
+    return;
+  }
+  const modal = $("modal-lib-delete");
+  if (!modal) return;
+  pendingLibDeleteId = entryId;
+  const title = String(entry.title || entry.filename || "Книга").trim();
+  const author = String(entry.author_group || entry.author_display || "").trim();
+  if ($("lib-delete-book-info")) {
+    $("lib-delete-book-info").textContent = author && author !== "Без автора" ? `${title} — ${author}` : title;
+  }
+  const listRadio = modal.querySelector('input[name="lib-delete-mode"][value="list"]');
+  if (listRadio) listRadio.checked = true;
+  updateLibDeleteOkLabel();
+
+  const note = $("lib-delete-path-note");
+  if (note) {
+    const folder = String(entry.book_dir || (state.settings && state.settings.library_dir) || "").trim();
+    if (folder) {
+      note.innerHTML = `Папка книги в библиотеке: <code>${escapeHtml(folder)}</code>`;
+      note.classList.remove("hidden");
+    } else {
+      note.innerHTML = "";
+      note.classList.add("hidden");
+    }
+  }
+  modal.classList.remove("hidden");
+}
+
+async function executeLibDelete(entryId, deleteFiles) {
+  if (!entryId || !api() || !api().remove_library_entry) return;
+  const res = await api().remove_library_entry(entryId, Boolean(deleteFiles));
+  if (res && res.ok) {
+    state.library = res.library || [];
+    if (!state.library.length) state.libraryOpen = false;
     state.libForceFlip = true;
     renderLibraryShelf();
     updateWorkspaceVisibility();
-  };
-  if (animateOut) setTimeout(rerender, 200);
-  else rerender();
-  let undone = false;
-  const commit = async () => {
-    if (undone) return;
-    if (!api() || !api().remove_library_entry) {
-      state.pendingLibRemove.delete(entryId);
-      renderLibraryShelf();
-      return;
+    if (deleteFiles) {
+      if (res.errors && res.errors.length) {
+        showToast("Книга удалена из списка, но часть файлов не удалось удалить", "warn");
+      } else {
+        showToast("Книга и её файлы в библиотеке удалены", "info");
+      }
+    } else {
+      showToast("Книга убрана из списка библиотеки (файлы на диске сохранены)", "info");
     }
-    const res = await api().remove_library_entry(entryId);
-    state.pendingLibRemove.delete(entryId);
-    if (res && res.ok) {
-      state.library = res.library || [];
-      if (!state.library.length) state.libraryOpen = false;
+  } else if (res && res.message) {
+    showToast(res.message, "warn");
+  }
+}
+
+function closeLibClearModal() {
+  const modal = $("modal-lib-clear");
+  if (modal) modal.classList.add("hidden");
+}
+
+function showLibClearStep(step) {
+  const s1 = $("lib-clear-step-1");
+  const s2 = $("lib-clear-step-2");
+  if (s1) s1.classList.toggle("hidden", step !== 1);
+  if (s2) s2.classList.toggle("hidden", step !== 2);
+}
+
+function openLibClearModal() {
+  if (state.running) {
+    showToast("Нельзя очистить библиотеку, пока идёт обработка книги", "warn");
+    return;
+  }
+  const count = Array.isArray(state.library) ? state.library.length : 0;
+  if (!count) return;
+  const modal = $("modal-lib-clear");
+  if (!modal) return;
+  if ($("lib-clear-sub")) {
+    $("lib-clear-sub").textContent = `Книг в библиотеке: ${count}`;
+  }
+  const libDir = String((state.settings && state.settings.library_dir) || "").trim();
+  const note = $("lib-clear-path-note");
+  if (note) {
+    if (libDir) {
+      note.innerHTML = `Папка библиотеки: <code>${escapeHtml(libDir)}</code>`;
+      note.classList.remove("hidden");
+    } else {
+      note.innerHTML = "";
+      note.classList.add("hidden");
     }
+  }
+  const listRadio = modal.querySelector('input[name="lib-clear-mode"][value="list"]');
+  if (listRadio) listRadio.checked = true;
+  showLibClearStep(1);
+  modal.classList.remove("hidden");
+}
+
+async function executeLibClear(deleteFiles) {
+  if (!api() || !api().clear_library) return;
+  const res = await api().clear_library(Boolean(deleteFiles));
+  if (res && res.ok) {
+    state.library = res.library || [];
+    state.libraryOpen = false;
+    state.libForceFlip = true;
     renderLibraryShelf();
     updateWorkspaceVisibility();
-  };
-  const timer = setTimeout(commit, LIB_REMOVE_GRACE_MS);
-  showToast("Книга убрана из библиотеки (файлы на диске сохранены)", "info", {
-    label: "Отменить",
-    onClick: () => {
-      undone = true;
-      clearTimeout(timer);
-      state.pendingLibRemove.delete(entryId);
-      renderLibraryShelf();
-      updateWorkspaceVisibility();
-    },
-  });
+    if (deleteFiles) {
+      if (res.errors && res.errors.length) {
+        showToast("Список очищен, но часть файлов не удалось удалить", "warn");
+      } else {
+        showToast("Библиотека и файлы книг в папке библиотеки удалены", "info");
+      }
+    } else {
+      showToast("Список библиотеки очищен (файлы на диске сохранены)", "info");
+    }
+  } else if (res && res.message) {
+    showToast(res.message, "warn");
+  }
 }
 
 const LIB_REDUCED_MOTION = typeof window !== "undefined" && window.matchMedia
@@ -1676,6 +1764,71 @@ export function bindEvents() {
       if (api() && api().open_library_root) await api().open_library_root();
     });
   }
+  if ($("btn-lib-clear")) {
+    $("btn-lib-clear").addEventListener("click", openLibClearModal);
+  }
+  if ($("modal-lib-delete")) {
+    $("modal-lib-delete").addEventListener("change", (ev) => {
+      if (ev.target && ev.target.name === "lib-delete-mode") updateLibDeleteOkLabel();
+    });
+    $("modal-lib-delete").addEventListener("click", (ev) => {
+      if (ev.target === $("modal-lib-delete")) closeLibDeleteModal();
+    });
+  }
+  if ($("btn-close-lib-delete")) $("btn-close-lib-delete").addEventListener("click", closeLibDeleteModal);
+  if ($("btn-lib-delete-cancel")) $("btn-lib-delete-cancel").addEventListener("click", closeLibDeleteModal);
+  if ($("btn-lib-delete-ok")) {
+    $("btn-lib-delete-ok").addEventListener("click", async () => {
+      const id = pendingLibDeleteId;
+      const modal = $("modal-lib-delete");
+      const checked = modal ? modal.querySelector('input[name="lib-delete-mode"]:checked') : null;
+      const deleteFiles = Boolean(checked && checked.value === "files");
+      closeLibDeleteModal();
+      await executeLibDelete(id, deleteFiles);
+    });
+  }
+  if ($("modal-lib-clear")) {
+    $("modal-lib-clear").addEventListener("click", (ev) => {
+      if (ev.target === $("modal-lib-clear")) closeLibClearModal();
+    });
+  }
+  if ($("btn-close-lib-clear")) $("btn-close-lib-clear").addEventListener("click", closeLibClearModal);
+  if ($("btn-lib-clear-cancel")) $("btn-lib-clear-cancel").addEventListener("click", closeLibClearModal);
+  if ($("btn-lib-clear-back")) {
+    $("btn-lib-clear-back").addEventListener("click", () => showLibClearStep(1));
+  }
+  if ($("btn-lib-clear-next")) {
+    $("btn-lib-clear-next").addEventListener("click", () => {
+      const modal = $("modal-lib-clear");
+      const checked = modal ? modal.querySelector('input[name="lib-clear-mode"]:checked') : null;
+      const deleteFiles = Boolean(checked && checked.value === "files");
+      const count = Array.isArray(state.library) ? state.library.length : 0;
+      const libDir = String((state.settings && state.settings.library_dir) || "").trim();
+      const box = $("lib-clear-confirm-box");
+      if (box) box.classList.toggle("is-danger", deleteFiles);
+      const msg = $("lib-clear-confirm-msg");
+      if (msg) {
+        if (deleteFiles) {
+          const where = libDir ? ` в «${libDir}»` : " в папке библиотеки";
+          msg.textContent = `Вы уверены? Это действие нельзя отменить: все ${count} книг, их резервные копии и папки авторов${where} будут удалены навсегда. Исходные файлы вне папки библиотеки не затрагиваются.`;
+        } else {
+          msg.textContent = `Вы уверены? Список из ${count} книг в приложении будет очищен. Все файлы на диске останутся на месте.`;
+        }
+      }
+      const okBtn = $("btn-lib-clear-ok");
+      if (okBtn) okBtn.textContent = deleteFiles ? "Да, удалить навсегда" : "Да, очистить список";
+      showLibClearStep(2);
+    });
+  }
+  if ($("btn-lib-clear-ok")) {
+    $("btn-lib-clear-ok").addEventListener("click", async () => {
+      const modal = $("modal-lib-clear");
+      const checked = modal ? modal.querySelector('input[name="lib-clear-mode"]:checked') : null;
+      const deleteFiles = Boolean(checked && checked.value === "files");
+      closeLibClearModal();
+      await executeLibClear(deleteFiles);
+    });
+  }
   if ($("btn-set-pick-lib")) $("btn-set-pick-lib").addEventListener("click", pickLibraryDir);
   if ($("btn-set-open-lib")) {
     $("btn-set-open-lib").addEventListener("click", async () => {
@@ -2145,7 +2298,9 @@ export function bindEvents() {
       const modalOpen = !$("modal-settings").classList.contains("hidden")
         || !$("modal-guide").classList.contains("hidden")
         || !$("modal-preflight").classList.contains("hidden")
-        || !$("modal-confirm-clear").classList.contains("hidden");
+        || !$("modal-confirm-clear").classList.contains("hidden")
+        || ($("modal-lib-delete") && !$("modal-lib-delete").classList.contains("hidden"))
+        || ($("modal-lib-clear") && !$("modal-lib-clear").classList.contains("hidden"));
       if (activeVisible && !modalOpen && state.activeTab === "edits") {
         e.preventDefault();
         const inp = $("edit-search");
@@ -2181,6 +2336,8 @@ export function bindEvents() {
       closeMetaReview();
       closePf();
       closeConfirmClear();
+      closeLibDeleteModal();
+      closeLibClearModal();
     }
   });
   initUsageUi();

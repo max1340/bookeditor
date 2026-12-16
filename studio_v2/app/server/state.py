@@ -4515,22 +4515,74 @@ class WebBridge:
             "open_mode": open_mode,
         }
 
-    def remove_library_entry(self, entry_id: str) -> dict:
+    def remove_library_entry(self, entry_id: str, delete_files: bool = False) -> dict:
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is not None and self._processing_entry_match(
             entry_id, str(entry.get("source_path") or "")
         ) is not None:
             return {
                 "ok": False,
-                "message": "Нельзя убрать книгу из библиотеки, пока она обрабатывается",
+                "message": "Нельзя удалить книгу из библиотеки, пока она обрабатывается",
             }
         with _PENDING_SESSION_LOCK:
             _PENDING_SESSION_FLUSH.pop(str(entry_id or ""), None)
-        removed = self._library.remove_entry(entry_id)
+        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        res = self._library.delete_entry(
+            entry_id,
+            delete_files=bool(delete_files),
+            library_dir=lib_root,
+        )
+        if delete_files and entry is not None and entry.get("source_path"):
+            try:
+                bc.clear_proofread_checkpoint(Path(str(entry["source_path"])))
+            except Exception:
+                pass
         for it in self._items_by_id.values():
             if it.get("library_id") == entry_id:
                 it.pop("library_id", None)
-        return {"ok": True, "removed": removed, "library": self._list_library()}
+        return {
+            "ok": True,
+            "removed": bool(res.get("removed")),
+            "delete_files": bool(delete_files),
+            "deleted_files": res.get("deleted_files", []),
+            "deleted_dirs": res.get("deleted_dirs", []),
+            "errors": res.get("errors", []),
+            "library": self._list_library(),
+        }
+
+    def clear_library(self, delete_files: bool = False) -> dict:
+        if self._running:
+            return {
+                "ok": False,
+                "message": "Нельзя очистить библиотеку, пока идёт обработка книги",
+            }
+        with _PENDING_SESSION_LOCK:
+            _PENDING_SESSION_FLUSH.clear()
+        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        if delete_files:
+            for entry in self._library.list_entries():
+                src_s = str(entry.get("source_path") or "").strip()
+                if src_s:
+                    try:
+                        bc.clear_proofread_checkpoint(Path(src_s))
+                    except Exception:
+                        pass
+        res = self._library.clear_library(
+            delete_files=bool(delete_files),
+            library_dir=lib_root,
+        )
+        for it in self._items_by_id.values():
+            it.pop("library_id", None)
+        return {
+            "ok": True,
+            "removed_count": int(res.get("removed_count", 0)),
+            "delete_files": bool(delete_files),
+            "deleted_files": res.get("deleted_files", []),
+            "deleted_dirs": res.get("deleted_dirs", []),
+            "errors": res.get("errors", []),
+            "library_dir": str(lib_root),
+            "library": self._list_library(),
+        }
 
     def save_item_edits(
         self, item_id: str, editor_xml: str | None = None, save_mode: str = "sidecar", dismiss_token: str = ""
