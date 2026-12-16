@@ -43,6 +43,8 @@ from ..config import (
 )
 from ..formats import fb2 as core
 from ..formats import preview as pv
+from ..formats import output as fmt_output
+from ..formats import registry as fmt_registry
 from ..formats import xsd as fbs
 from ..formats.fb2 import (
     ALL_EXTS,
@@ -4788,6 +4790,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         preset_sig: str | None = None,
         openrouter_provider: str = "",
         openrouter_allow_fallbacks: bool = False,
+        output_format: str = "fb2",
+        work_dir: Path | str | None = None,
     ) -> dict:
         eff_pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
         self._active_base_url = str(base_url or "").strip()
@@ -5312,6 +5316,17 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             suffix = path.suffix.lower()
             stem = path.stem[:-4] if path.name.lower().endswith(".fb2.zip") else path.stem
+            requested_fmt = fmt_registry.normalize_output_format(output_format)
+            out_fmt = fmt_output.effective_format(requested_fmt)
+            if out_fmt != requested_fmt:
+                self.warn(
+                    f"Формат {fmt_registry.output_label(requested_fmt)} пока недоступен — "
+                    "сохраняю в FB2"
+                )
+            work_path: Path | None = None
+            if out_fmt != fmt_registry.FB2:
+                wdir = Path(work_dir) if work_dir else lib_store.get_library_data_dir() / "work"
+                work_path = wdir / f"{lib_store.sanitize_fs_name(lib_store.make_entry_id(path), 'book')}.fb2"
             if save_mode == "library":
                 lib_root = Path(library_dir) if library_dir else lib_store.get_default_library_output_dir()
                 book_dir, out_path, bak_path = lib_store.resolve_library_book_paths(
@@ -5319,6 +5334,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     author=final_author,
                     title=final_title,
                     source_path=path,
+                    ext=fmt_registry.output_ext(out_fmt),
                 )
                 book_dir.mkdir(parents=True, exist_ok=True)
                 if backup_source:
@@ -5327,22 +5343,32 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         stats["backup_path"] = str(created_bak)
                 stats["book_dir"] = str(book_dir)
             elif save_mode == "overwrite":
-                if suffix in FB2_EXTS:
+                if (suffix in FB2_EXTS and out_fmt == fmt_registry.FB2) or (
+                    out_fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(path, out_fmt)
+                ):
                     bak = path.with_name(path.name + ".bak")
                     shutil.copy2(path, bak)
                     stats["backup_path"] = str(bak)
                     out_path = path
                 else:
-                    self.warn("Не-FB2 источник нельзя перезаписать — сохраняю рядом как .fb2")
-                    out_path = path.with_name(f"{stem}_fixed.fb2")
+                    label = fmt_registry.output_label(out_fmt)
+                    self.warn(
+                        f"Источник нельзя заменить результатом {label} — "
+                        f"сохраняю рядом как .{fmt_registry.output_ext(out_fmt).lstrip('.')}"
+                    )
+                    out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
                 stats["book_dir"] = str(out_path.parent)
             else:
-                out_path = path.with_name(f"{stem}_fixed.fb2")
+                out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
                 stats["book_dir"] = str(out_path.parent)
 
-            save_result = fbs.write_fb2_file(
+            stats["out_format"] = out_fmt
+            stats["work_path"] = str(work_path) if work_path is not None else ""
+            save_result = fmt_output.write_book(
                 xml_text,
                 out_path,
+                fmt=out_fmt,
+                work_path=work_path,
                 fallback_title=final_title or stem,
             )
             xml_text = save_result.xml_text or xml_text
@@ -5366,6 +5392,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stats["fixed_path"] = str(save_result.path or out_path)
                 stats["invalid_path"] = None
                 stats["xsd_report_path"] = None
+                stats["export_failed"] = False
                 clear_proofread_checkpoint(
                     path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
                 )
@@ -5385,20 +5412,27 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stats["fixed_path"] = None
                 stats["invalid_path"] = str(save_result.path) if save_result.path else None
                 stats["xsd_report_path"] = str(save_result.report_path) if save_result.report_path else None
+                stats["export_failed"] = bool(
+                    save_result.valid
+                    and out_fmt != fmt_registry.FB2
+                    and work_path is not None
+                    and Path(work_path).is_file()
+                )
                 stats["status"] = "error"
                 stats["error"] = save_result.message
                 err_head = list(save_result.errors)[:5]
                 report_name = save_result.report_path.name if save_result.report_path else ""
                 detail_parts: list[str] = []
+                err_label = "Ошибки XSD: " if not save_result.valid else "Ошибки экспорта: "
                 if err_head:
-                    detail_parts.append("Ошибки XSD: " + " | ".join(err_head))
+                    detail_parts.append(err_label + " | ".join(err_head))
                 if report_name:
                     detail_parts.append(f"подробный отчёт: {report_name}")
                 stats["error_detail"] = "; ".join(detail_parts)
                 self.error(
                     save_result.message,
                     detail=(
-                        "Ошибки XSD: " + " | ".join(err_head)
+                        err_label + " | ".join(err_head)
                         + (f"; отчёт: {save_result.report_path}" if save_result.report_path else "")
                     ),
                 )
@@ -5466,6 +5500,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         checkpoint_action: str = "resume",
         openrouter_provider: str = "",
         openrouter_allow_fallbacks: bool = False,
+        output_format: str = "fb2",
+        work_dir: Path | str | None = None,
     ) -> dict:
         path = Path(path)
         suffix = path.suffix.lower()
@@ -5686,6 +5722,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             snapshot_restored=restored_tree is not None,
             preprocess_fingerprint=preprocess_fingerprint,
             preset_sig=preset_sig,
+            output_format=output_format,
+            work_dir=work_dir,
         )
         if suffix not in FB2_EXTS:
             stats["converted_from"] = suffix

@@ -6,9 +6,10 @@ import { icon } from "./icons.js";
 import { queueStatusHtml } from "./status.js";
 import { classifyLogLine, escapeHtml, formatFileSize, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts, ruPlural } from "./utils.js";
 import { api } from "./api.js";
+import { availableFormats, formatLabel, formatMenuItems, itemFormat, openFormatMenu } from "./formats.js";
 import { cancelScheduledRenders, switchProcessingViewToItem, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
-import { refreshLibraryQuiet, returnToProcessing, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { refreshLibraryQuiet, retryItemSave, returnToProcessing, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
 export function isActiveBookProcessing() {
   if (!state.running || !state.activeId) return false;
@@ -95,6 +96,28 @@ function queueThumbHtml(it) {
   return `<span class="q-ext">${escapeHtml(ext)}</span>`;
 }
 
+// Метка «→ EPUB» у книги очереди: формат результата. Пока книга не обработана — кнопка, открывающая меню выбора.
+function queueFormatChipHtml(it) {
+  if (availableFormats().length < 2) return "";
+  const fmt = itemFormat(it);
+  const label = `→ ${formatLabel(fmt)}`;
+  const locked = it.status === "running" || it.status === "done";
+  if (locked) return `<span class="q-fmt-chip is-static" title="Формат готовой книги">${escapeHtml(label)}</span>`;
+  const custom = Boolean(it.output_format);
+  return `<button class="q-fmt-chip${custom ? " is-custom" : ""}" type="button" data-q-format="${escapeHtml(it.id)}" aria-haspopup="menu" aria-expanded="false" title="${custom ? "Формат выбран для этой книги" : "Формат по умолчанию из настроек"}. Нажмите, чтобы изменить">${escapeHtml(label)}</button>`;
+}
+
+async function pickItemFormat(anchorEl, itemId) {
+  const it = state.queue.find((x) => x.id === itemId);
+  if (!it || !api() || !api().set_item_output_format) return;
+  openFormatMenu(anchorEl, formatMenuItems(String(it.output_format || "")), async (choice) => {
+    const res = await api().set_item_output_format(itemId, choice);
+    if (res && res.ok === false && res.message) showToast(res.message, "warn");
+    if (res && Array.isArray(res.queue)) state.queue = res.queue;
+    renderQueue();
+  }, "Формат этой книги");
+}
+
 export function renderQueue() {
   updateWorkspaceVisibility();
   updateRunButtonLabel();
@@ -129,6 +152,7 @@ export function renderQueue() {
     list.classList.remove("is-selecting");
     if (selBtn) selBtn.classList.add("hidden");
     if (selAllBtn) selAllBtn.classList.add("hidden");
+    if ($("btn-queue-format")) $("btn-queue-format").classList.add("hidden");
     list.innerHTML = '<button id="queue-empty-add" class="queue-empty" type="button">Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл</button>';
     return;
   }
@@ -164,15 +188,22 @@ export function renderQueue() {
       : "";
     // A8: у книги с ошибкой причина — главное, а «Продолжить» — вторичная кнопка (логика Resume не меняется).
     const isError = it.status === "error";
+    const canRetrySave = isError && Boolean(it.can_retry_save) && it.status !== "running";
     const resumeCls = isError ? "is-secondary" : "is-primary";
-    const checkpointHtml = it.has_checkpoint && it.status !== "running" ? `
+    const checkpointHtml = canRetrySave ? `
+        <div class="q-ckpt-block">
+          <span class="q-ckpt-actions">
+            <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">Повторить сохранение</button>
+          </span>
+        </div>` : (it.has_checkpoint && it.status !== "running" ? `
+
         <div class="q-ckpt-block">
           ${ckptMeta}
           <span class="q-ckpt-actions">
             <button class="q-ckpt-btn ${resumeCls}" type="button" data-ckpt-resume="${escapeHtml(it.id)}">Продолжить</button>
             <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">Начать заново</button>
           </span>
-        </div>` : "";
+        </div>` : "");
     const errorReason = isError
       ? String(it.stage_detail || "Не удалось обработать книгу. Откройте журнал для деталей.").trim()
       : "";
@@ -192,6 +223,7 @@ export function renderQueue() {
           ${errorLineHtml}
           <div class="q-sub-line">
             <span class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</span>
+            ${queueFormatChipHtml(it)}
             <span class="q-meta-row">${queueStatusHtml(it)}</span>
           </div>
         </div>
@@ -225,9 +257,22 @@ export function renderQueue() {
     });
   });
 
+  list.querySelectorAll("[data-q-format]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      pickItemFormat(btn, btn.dataset.qFormat);
+    });
+  });
+
+  // «Формат…» в шапке очереди нужен только в режиме выбора книг и когда есть из чего выбирать
+  const fmtBtn = $("btn-queue-format");
+  if (fmtBtn) {
+    fmtBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0 || availableFormats().length < 2);
+  }
+
   list.querySelectorAll(".q-card").forEach((card) => {
     card.addEventListener("click", async (ev) => {
-      if (ev.target && ev.target.closest(".q-check, .q-rm, .q-ckpt-resume, .q-ckpt-restart")) return;
+      if (ev.target && ev.target.closest(".q-check, .q-rm, .q-ckpt-btn, .q-ckpt-resume, .q-ckpt-restart, .q-fmt-chip")) return;
       const id = card.dataset.id;
       if (id && api()) {
         state.libraryOpen = false;
@@ -274,6 +319,12 @@ export function renderQueue() {
       } else if (res.message) {
         showToast(res.message, "warn");
       }
+    });
+  });
+  list.querySelectorAll("[data-retry-save]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      await retryItemSave(btn.dataset.retrySave, btn);
     });
   });
   list.querySelectorAll("[data-ckpt-resume]").forEach((btn) => {
@@ -781,6 +832,12 @@ function handleEditsFeedClick(ev) {
   if (!target || typeof target.closest !== "function") return;
   const feed = ev.currentTarget;
 
+  const errRetrySaveBtn = target.closest(".js-err-retry-save");
+  if (errRetrySaveBtn) {
+    retryItemSave(errRetrySaveBtn.dataset.retrySave, errRetrySaveBtn);
+    return;
+  }
+
   const errLogBtn = target.closest(".js-err-open-log");
   if (errLogBtn) {
     switchTab("log");
@@ -935,12 +992,16 @@ export function renderEditsFeed() {
   if (hasError && !cards.length) {
     groupBar.classList.add("hidden");
     const errMsg = (activeQ && activeQ.stage_detail) || "Не удалось завершить обработку файла. Откройте журнал в меню инструментов для деталей.";
+    const retrySaveHtml = activeQ && activeQ.can_retry_save
+      ? `<button class="btn btn-primary btn-sm js-err-retry-save" type="button" data-retry-save="${escapeHtml(activeQ.id)}">Повторить сохранение</button>`
+      : "";
     feed.innerHTML = `
       <div class="edits-feed-inner">
         <div class="edits-error-box" role="alert">
           ${SVG_ALERT}
           <strong>Ошибка обработки книги</strong>
           <span>${escapeHtml(errMsg)}</span>
+          ${retrySaveHtml}
           <button class="btn btn-secondary btn-sm js-err-open-log" type="button">Открыть журнал</button>
         </div>
       </div>`;

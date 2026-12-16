@@ -20,6 +20,7 @@ from typing import Callable
 
 from .author_merge import AuthorAliasStore, build_author_map, suggest_duplicates
 from .diagnostics import LOGGER_NAME
+from .formats import registry as fmt_registry
 
 _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -247,12 +248,16 @@ def resolve_library_book_paths(
     author: str,
     title: str,
     source_path: Path | str,
+    ext: str = ".fb2",
 ) -> tuple[Path, Path, Path]:
     """Строит пути (book_dir, output_path, backup_path) в общей библиотеке с разбиением по авторам.
 
     Если базовая папка ``<автор>/<название>`` уже занята другой книгой, к имени
     папки добавляется короткий хэш пути источника, чтобы книги не перезаписывали
     друг друга. Пути существующих книг при этом не меняются.
+
+    ``ext`` — расширение результата (``.fb2`` по умолчанию, ``.epub``, ``.azw3``);
+    папка книги от него не зависит, поэтому смена формата остаётся в той же папке.
     """
     root = Path(library_root)
     src = Path(source_path)
@@ -263,7 +268,8 @@ def resolve_library_book_paths(
     if book_dir.exists() and not _book_dir_matches_source(book_dir, src):
         title_dir = f"{title_dir}_{_source_hash(src)}"
         book_dir = root / author_dir / title_dir
-    output_path = book_dir / f"{title_dir}_fixed.fb2"
+    ext_clean = "." + (str(ext or "").strip().lower().lstrip(".") or "fb2")
+    output_path = book_dir / f"{title_dir}_fixed{ext_clean}"
     backup_path = book_dir / "backup" / src.name
     return book_dir, output_path, backup_path
 
@@ -316,9 +322,22 @@ class LibraryStore:
         self.data_dir = Path(data_dir) if data_dir is not None else get_library_data_dir()
         self.index_path = self.data_dir / "library.json"
         self.sessions_dir = self.data_dir / "sessions"
+        # Рабочие FB2-копии книг, у которых результат EPUB/AZW3 (в папку библиотеки не попадают).
+        self.work_dir = self.data_dir / "work"
         self._lock = threading.RLock()
         # Слияния авторов лежат отдельным файлом: формат library.json не меняется.
         self.author_aliases = AuthorAliasStore(self.data_dir)
+
+    def work_copy_path(self, entry_id: str) -> Path:
+        """Путь рабочей FB2-копии книги (``work/<entry_id>.fb2``); файл может ещё не существовать."""
+        return self.work_dir / f"{sanitize_fs_name(entry_id, 'book')}.fb2"
+
+    def _remove_work_copy(self, entry_id: str) -> None:
+        """Удаляет рабочую FB2-копию книги (служебный файл приложения, не файл пользователя)."""
+        try:
+            self.work_copy_path(entry_id).unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def _quarantine_corrupt_index(self, exc: Exception) -> None:
         """Сохраняет копию повреждённого library.json и пишет предупреждение в журнал."""
@@ -387,6 +406,13 @@ class LibraryStore:
         if not bdir_exists and out_exists:
             bdir_exists = Path(out_s).parent.is_dir()
             out["book_dir"] = str(Path(out_s).parent)
+
+        # Формат готового файла: у старых записей поля нет — берём по суффиксу output_path (→ fb2).
+        out["out_format"] = fmt_registry.normalize_output_format(
+            out.get("out_format"), default=fmt_registry.format_from_output_path(out_s)
+        )
+        work_s = str(out.get("work_path") or "")
+        out["work_exists"] = bool(work_s and Path(work_s).is_file())
 
         out["output_exists"] = out_exists
         out["source_exists"] = src_exists
@@ -702,6 +728,7 @@ class LibraryStore:
                     sess_path.unlink()
                 except OSError:
                     pass
+            self._remove_work_copy(eid)
             file_res = (
                 self._delete_entry_files_unlocked(target_entry, library_dir)
                 if (delete_files and target_entry is not None)
@@ -742,6 +769,13 @@ class LibraryStore:
                     errors.extend(res["errors"])
 
             self._write_index_unlocked([])
+
+            if self.work_dir.is_dir():
+                for work_p in list(self.work_dir.glob("*.fb2")):
+                    try:
+                        work_p.unlink()
+                    except OSError:
+                        pass
 
             if self.sessions_dir.is_dir():
                 for sess_path in list(self.sessions_dir.glob("*.json.gz")):

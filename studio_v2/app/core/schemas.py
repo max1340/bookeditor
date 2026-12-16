@@ -88,6 +88,7 @@ class JobConfig:
 
     use_ai: bool = True
     save_mode: str = "library"
+    output_format: str = "fb2"     # формат готовой книги: fb2 | epub | azw3
     checkpoint_action: str = "resume"
     proofread_mode: str = "smart"
     batch_size: int = 0            # 0 = авто-предел абзацев; иначе 0…120

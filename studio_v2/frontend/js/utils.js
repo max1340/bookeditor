@@ -305,10 +305,11 @@ export function formatDurationHuman(secVal) {
   return formatDurationRu(secVal);
 }
 
-export function formatSaveModeRu(mode) {
+// suffix — окончание файла «рядом»: "_fixed.fb2" по умолчанию, "_fixed.epub" для других форматов
+export function formatSaveModeRu(mode, suffix = "_fixed.fb2") {
   if (mode === "library") return "Библиотека книг";
   if (mode === "overwrite") return "Перезаписать (.bak)";
-  if (mode === "sidecar") return "Рядом (_fixed.fb2)";
+  if (mode === "sidecar") return `Рядом (${suffix})`;
   return mode || "—";
 }
 

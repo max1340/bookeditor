@@ -4,6 +4,7 @@
 import { $, state } from "./state.js";
 import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
+import { defaultFormat, formatLabel, sidecarSuffix } from "./formats.js";
 import { TERMS } from "./messages.js";
 import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
@@ -1639,7 +1640,10 @@ export function renderBookStatsModal(s) {
     runRows.push(["Рассуждения", s.fast_no_think ? "Отключены (быстрый режим)" : "Включены"]);
   }
   if (s.save_mode) {
-    runRows.push(["Сохранение", formatSaveModeRu(s.save_mode)]);
+    runRows.push(["Сохранение", formatSaveModeRu(s.save_mode, sidecarSuffix(s.out_format || defaultFormat()))]);
+    if (s.out_format || (state.outputFormats || []).length > 1) {
+      runRows.push(["Формат книги", formatLabel(s.out_format || defaultFormat())]);
+    }
   }
   $("bstat-run-kv").innerHTML = runRows.map(([k, v]) => `
     <div class="bstat-kv-row">

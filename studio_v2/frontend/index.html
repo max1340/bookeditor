@@ -124,6 +124,7 @@
           <div class="section-head sidebar-title">
             <span>Очередь</span>
             <div class="queue-head-right">
+              <button id="btn-queue-format" class="queue-head-link hidden" type="button" aria-haspopup="menu" aria-expanded="false" title="Выбрать формат результата для отмеченных книг">Формат…</button>
               <button id="btn-queue-select-all" class="queue-head-link hidden" type="button">Все</button>
               <button id="btn-queue-select" class="queue-head-link hidden" type="button" aria-pressed="false">Выбрать</button>
               <span id="queue-count" class="muted-count tabular">0 файлов</span>
@@ -156,6 +157,11 @@
                 <button id="pr-mode-smart" class="pr-seg-btn is-active" type="button" data-pr-mode="smart" title="Проверяет абзацы с опечатками и пропусками знаков (в 3–5× быстрее)">Умная</button>
                 <button id="pr-mode-full" class="pr-seg-btn" type="button" data-pr-mode="full" title="Проверить все абзацы книги с повторной перепроверкой спорных правок">Полная</button>
               </div>
+            </div>
+
+            <div id="output-format-row" class="pr-mode-row hidden">
+              <span class="pr-mode-lbl">Формат книги</span>
+              <div id="output-format-seg" class="pr-seg is-dyn" role="radiogroup" aria-label="Формат готовых книг"></div>
             </div>
 
             <button id="btn-toggle-custom-tasks" class="custom-tasks-toggle" type="button" aria-expanded="false">
@@ -546,6 +552,7 @@
             <div id="res-meta-line" class="res-meta-line tabular hidden"></div>
 
             <div class="res-actions">
+              <button id="btn-res-retry-save" class="btn btn-primary hidden" type="button">Повторить сохранение</button>
               <button id="btn-res-retry" class="btn btn-primary hidden" type="button">Повторить</button>
               <button id="btn-res-open-book" class="btn btn-primary" type="button">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1132,13 +1139,21 @@
           <!-- Раздел 4: Файлы -->
           <div id="settings-panel-library" class="settings-tab-panel hidden">
             <div class="field-group">
+              <span class="field-label">Формат готовых книг</span>
+              <div id="output-format-group" class="save-seg-wrap is-dyn" role="radiogroup" aria-label="Формат готовых книг">
+                <span class="seg-slider" aria-hidden="true"></span>
+              </div>
+              <span id="output-format-hint" class="field-hint">FB2 — родной формат приложения: книга сохраняется как есть.</span>
+            </div>
+
+            <div class="field-group">
               <span class="field-label">Куда сохранять готовые книги</span>
               <div id="save-mode-group" class="save-seg-wrap" role="radiogroup" aria-label="Режим сохранения">
                 <span class="seg-slider" aria-hidden="true"></span>
                 <button id="save-library" class="save-seg-btn is-active" type="button" data-save-mode="library" title="Сохранить в общую папку библиотеки по авторам (+ резервная копия исходника)">
                   <span>Библиотека</span>
                 </button>
-                <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (_fixed.fb2)">
+                <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (с суффиксом _fixed)">
                   <span>Рядом</span>
                 </button>
                 <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="Исходный файл будет заменён, а старая версия сохранится в резервной копии .bak">
@@ -1468,7 +1483,21 @@
             <ul class="guide-list">
               <li><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам авторов, а исходник сохраняется в папке <code>backup</code>.</li>
               <li><strong>Рядом</strong> — создаёт рядом с исходной книгой новый файл с суффиксом <code>_fixed</code>.</li>
-              <li><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию.</li>
+              <li><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию. Если формат результата отличается от формата исходника, книга сохраняется рядом.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong>В каком формате получить книгу</strong>
+              <span class="guide-badge">Боковая панель → Формат книги</span>
+            </div>
+            <ul class="guide-list">
+              <li><strong>По умолчанию</strong> формат выбирается в боковой панели или в «Настройки → Файлы». Он действует для новых запусков.</li>
+              <li><strong>Для одной книги</strong> формат меняется по метке <code>→ EPUB</code> на карточке в очереди, для нескольких — через «Выбрать» → «Формат…».</li>
+              <li><strong>Готовую книгу</strong> можно пересобрать в другом формате: меню книги в библиотеке → «Конвертировать в…». ИИ при этом не запускается.</li>
+              <li><strong>EPUB</strong> — стандартный формат для большинства читалок и приложений на телефонах, планшетах и ридерах.</li>
+              <li>Правки всегда делаются в FB2. Для других форматов его рабочая копия хранится в данных приложения, поэтому проверку и правку данных книги можно продолжать как обычно.</li>
             </ul>
           </div>
         </div>

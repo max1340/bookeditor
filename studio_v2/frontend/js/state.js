@@ -44,6 +44,7 @@ export const state = {
     max_parallel_books: 1,
     settings_version: 2,
     save_mode: "library",
+    output_format: "fb2",
     library_dir: "",
     library_view: "list",
     backup_source: true,
@@ -54,6 +55,10 @@ export const state = {
     openrouter_allow_fallbacks: false,
   },
   presets: [],
+  // Форматы результата, которые умеет записывать эта сборка: [{id, label, ext, hint}]
+  outputFormats: [
+    { id: "fb2", label: "FB2", ext: ".fb2", hint: "родной формат приложения" },
+  ],
   providerDefs: [],
   models: [],
   modelsMeta: [],

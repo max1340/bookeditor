@@ -67,6 +67,32 @@
 .queue-head-link[aria-pressed="true"] {
   color: var(--ink);
 }
+/* Метка формата результата у книги очереди: «→ EPUB» */
+.q-fmt-chip {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-3);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.q-fmt-chip:hover:not(.is-static),
+.q-fmt-chip[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--bg-muted);
+}
+.q-fmt-chip.is-custom {
+  color: var(--ink-2);
+}
+.q-fmt-chip.is-static {
+  cursor: default;
+}
 .q-check {
   display: none;
   appearance: none;
@@ -1131,6 +1157,10 @@
 .lib-menu-item.is-danger:hover:not(:disabled),
 .lib-menu-item.is-danger:focus-visible {
   background: var(--err-bg);
+}
+.lib-menu-item .lib-menu-check {
+  margin-left: auto;
+  color: var(--accent);
 }
 .lib-menu-sep {
   height: 1px;

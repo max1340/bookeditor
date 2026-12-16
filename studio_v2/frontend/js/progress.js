@@ -556,13 +556,18 @@ export function renderResultScreen() {
 
   $("res-book-name").textContent = bookName;
   const failed = Boolean(activeQ && activeQ.status === "error");
+  const canRetrySave = Boolean(failed && activeQ && activeQ.can_retry_save);
   const card = document.querySelector("#workspace-result .result-card");
   if (card) card.classList.toggle("is-error", failed);
   const logsBtn = $("btn-res-logs");
   if (logsBtn) logsBtn.classList.toggle("hidden", !failed);
+  const retrySaveBtn = $("btn-res-retry-save");
+  if (retrySaveBtn) retrySaveBtn.classList.toggle("hidden", !canRetrySave);
   const retryBtn = $("btn-res-retry");
   if (retryBtn) {
     retryBtn.classList.toggle("hidden", !failed);
+    retryBtn.classList.toggle("btn-primary", !canRetrySave);
+    retryBtn.classList.toggle("btn-secondary", canRetrySave);
     if (failed) {
       const hasCkpt = Boolean(activeQ && activeQ.has_checkpoint);
       const ckptPct = activeQ && activeQ.checkpoint_pct != null ? Math.round(Number(activeQ.checkpoint_pct) || 0) : 0;
@@ -581,7 +586,7 @@ export function renderResultScreen() {
   const errBox = $("res-error-box");
   if (errBox) errBox.classList.toggle("hidden", !failed);
   if (failed) {
-    $("res-headline").textContent = "Не удалось обработать книгу";
+    $("res-headline").textContent = canRetrySave ? "Не удалось сохранить книгу" : "Не удалось обработать книгу";
     $("res-headline").title = "";
     const reason = String((activeQ && (activeQ.stage_detail || activeQ.status_label)) || "").trim();
     const st = (activeQ && activeQ.stats) || {};
@@ -598,12 +603,12 @@ export function renderResultScreen() {
       const preEl = $("res-error-pre");
       const repEl = $("res-error-report");
       if (sumEl) {
-        if (xsdErrors.length) {
+        if (canRetrySave) {
+          sumEl.textContent = "Обработка завершена, рабочая копия FB2 сохранена. Повторите сохранение или выберите другой формат в очереди.";
+        } else if ((xsdErrors.length && st.xsd_valid === false) || invalidPath) {
           sumEl.textContent = "Итоговый файл не прошёл проверку структуры FB2 (XSD). Черновик сохранён рядом для проверки.";
         } else if (errDetail) {
           sumEl.textContent = errDetail;
-        } else if (invalidPath) {
-          sumEl.textContent = "Итоговый файл не прошёл проверку структуры FB2 (XSD). Черновик сохранён рядом для проверки.";
         } else {
           sumEl.textContent = "Подробности ошибки записаны в журнал работы.";
         }

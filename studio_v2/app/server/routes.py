@@ -194,6 +194,18 @@ def _clear_queue(service, p, body, q):
     return service.clear_queue()
 
 
+@route("POST", r"/api/queue/output-format")
+def _queue_output_format(service, p, body, q):
+    b = _body_dict(body)
+    ids = b.get("ids")
+    return service.set_queue_output_format(ids if isinstance(ids, list) else [], b.get("format"))
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/output-format")
+def _item_output_format(service, p, body, q):
+    return service.set_item_output_format(p["item_id"], _body_dict(body).get("format"))
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/select")
 def _select_item(service, p, body, q):
     return service.select_item(p["item_id"])
@@ -247,6 +259,11 @@ def _save_item(service, p, body, q):
         str(b.get("save_mode") or "sidecar"),
         **extra,
     )
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/retry-save")
+def _retry_save_item(service, p, body, q):
+    return service.retry_item_save(p["item_id"])
 
 
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/metadata-proposal")
@@ -378,6 +395,11 @@ def _meta_fix_revert(service, p, body, q):
 def _meta_edit(service, p, body, q):
     values = _body_dict(body).get("values")
     return service.edit_library_book_metadata(p["entry_id"], values if isinstance(values, dict) else {})
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/convert")
+def _lib_convert(service, p, body, q):
+    return service.convert_library_entry(p["entry_id"], str(_body_dict(body).get("format") or ""))
 
 
 @route("POST", r"/api/library/pick-dir")

@@ -11,6 +11,7 @@ import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTile
 import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi } from "./updater.js";
+import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal } from "./usage.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, revertMetaFix } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, syncAuthorsButton } from "./authors.js";
@@ -133,16 +134,51 @@ export function setSaveMode(mode, persist = false) {
   });
   const hintEl = $("save-mode-hint");
   if (hintEl) {
+    const fmt = defaultFormat();
     const hints = {
       library: "Готовая книга сохранится в папку библиотеки (Автор / Название), оригинал скопируется в backup.",
-      sidecar: "Новый файл сохранится рядом с исходной книгой с суффиксом _fixed.fb2.",
-      overwrite: "Исходный файл будет обновлён на месте, а старая версия сохранится в копию .bak.",
+      sidecar: `Новый файл сохранится рядом с исходной книгой с суффиксом ${sidecarSuffix(fmt)}.`,
+      overwrite: fmt === "fb2"
+        ? "Исходный файл будет обновлён на месте, а старая версия сохранится в копию .bak."
+        : `Исходный файл будет обновлён, только если он тоже ${formatLabel(fmt)}; иначе книга сохранится рядом с ним.`,
     };
     hintEl.textContent = hints[clean] || "";
   }
   if (persist && api()) {
     api().save_settings({ save_mode: clean });
   }
+}
+
+// Формат готовых книг по умолчанию (FB2 / EPUB / AZW3). Для конкретной книги его можно изменить в очереди.
+export function setOutputFormat(fmt, persist = false) {
+  const id = String(fmt || "fb2").toLowerCase();
+  state.settings.output_format = id;
+  renderFormatControls();
+  setSaveMode(state.saveMode, false);
+  renderQueue();
+  if (persist && api() && api().save_settings) {
+    api().save_settings({ output_format: id }).then((res) => {
+      if (res && res.settings) {
+        state.settings.output_format = res.settings.output_format || id;
+        renderFormatControls();
+        setSaveMode(state.saveMode, false);
+      }
+    });
+  }
+}
+
+// Меню «Формат…» для выбранных в очереди книг: один формат сразу всем отмеченным.
+async function pickQueueFormat(anchorEl) {
+  if (!api() || !api().set_queue_output_format) return;
+  const ids = Array.from(state.checkedQueueIds);
+  if (!ids.length) return;
+  const items = formatMenuItems("", { withDefault: true });
+  openFormatMenu(anchorEl, items, async (id) => {
+    const res = await api().set_queue_output_format(ids, id);
+    if (res && res.ok === false && res.message) showToast(res.message, "warn");
+    if (res && Array.isArray(res.queue)) state.queue = res.queue;
+    renderQueue();
+  }, `Формат для выбранных (${ids.length})`);
 }
 
 export function updateLibraryDirLabels() {
@@ -224,7 +260,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const acceptedN = Number(e.accepted_count || 0);
   const editsText = acceptedN > 0 ? `${acceptedN} ${pluralRu(acceptedN, "правка", "правки", "правок")}` : "";
   // Формат и размер — мелким шрифтом; цена и прочее — в меню «три точки»
-  const fileMeta = [String(e.ext || "").toUpperCase(), formatFileSize(e.size_bytes)].filter(Boolean).join(" · ");
+  const fileMeta = [entryFormatLabel(e), formatFileSize(e.size_bytes)].filter(Boolean).join(" · ");
   const dateText = formatLibDate(e.updated_at);
   const metaTitle = [dateText, e.backup_exists ? "Исходный файл сохранён в резервной копии" : ""]
     .filter(Boolean)
@@ -374,6 +410,30 @@ function libraryMenuEntryCost(entry) {
   return formatCostUsdShort(cost, false);
 }
 
+// «Конвертировать в…» — для готовой книги, когда есть из чего выбирать
+function canConvertEntry(entry) {
+  return availableFormats().length > 1 && entry.status === "done" && Boolean(entry.output_exists || entry.file_saved);
+}
+
+async function convertLibraryEntry(entryId, anchorEl) {
+  const entry = (state.library || []).find((x) => x.id === entryId);
+  if (!entry || !api() || !api().convert_library_entry) return;
+  const cur = String(entry.out_format || "").toLowerCase();
+  const items = availableFormats().map((f) => ({ id: f.id, label: f.label, hint: f.hint, current: f.id === cur }));
+  openFormatMenu(anchorEl, items, async (fmt) => {
+    if (fmt === cur) return;
+    showToast(`Конвертирую в ${formatLabel(fmt)}…`, "info");
+    const res = await api().convert_library_entry(entryId, fmt);
+    if (res && res.ok === false) {
+      showToast(res.message || "Не удалось конвертировать книгу", "warn");
+      return;
+    }
+    if (res && Array.isArray(res.library)) state.library = res.library;
+    renderLibraryShelf();
+    showToast(`Готово: книга в формате ${formatLabel(fmt)}`, "ok");
+  }, "Формат готовой книги");
+}
+
 export function openLibraryMenu(entryId, anchorEl, point = null) {
   const entry = (state.library || []).find((x) => x.id === entryId);
   if (!entry) return;
@@ -398,6 +458,9 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
     '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file">Показать файл</button>',
     '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">Статистика обработки</button>',
     '<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">Расходы на книгу</button>',
+    ...(canConvertEntry(entry)
+      ? [`<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="convert"${isProcessing ? ' disabled title="Нельзя конвертировать, пока книга обрабатывается"' : ""}>Конвертировать в…</button>`]
+      : []),
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="edit-meta"${isProcessing ? ' disabled title="Нельзя изменить данные, пока книга обрабатывается"' : ""}>Изменить данные книги</button>`,
     ...(entryHasMetaFix(entry) && !isProcessing
       ? ['<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="revert-meta">Вернуть исходные название и автора</button>']
@@ -455,8 +518,9 @@ function mountLibraryMenu(items, entryId, anchorEl, point) {
     const btn = ev.target.closest("[data-menu-action]");
     if (!btn || btn.disabled) return;
     const id = libMenuCardId;
+    const anchor = libMenuAnchor || document.querySelector(`.lib-card[data-lib-id="${CSS.escape(id)}"]`);
     closeLibraryMenu();
-    await runLibraryMenuAction(btn.dataset.menuAction, id);
+    await runLibraryMenuAction(btn.dataset.menuAction, id, anchor);
   });
   menu.addEventListener("keydown", (ev) => {
     const list = Array.from(menu.querySelectorAll(".lib-menu-item:not(:disabled)"));
@@ -479,8 +543,10 @@ function mountLibraryMenu(items, entryId, anchorEl, point) {
   });
 }
 
-async function runLibraryMenuAction(action, entryId) {
-  if (action === "add-files") {
+async function runLibraryMenuAction(action, entryId, anchorEl = null) {
+  if (action === "convert") {
+    await convertLibraryEntry(entryId, anchorEl);
+  } else if (action === "add-files") {
     triggerPickFiles();
   } else if (action === "add-folder") {
     triggerPickFolder();
@@ -1686,6 +1752,32 @@ async function uploadDroppedFiles(files) {
   }
 }
 
+export async function retryItemSave(itemId, triggerBtn = null) {
+  if (state.running || !itemId || !api() || !api().retry_item_save) return;
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    const res = await api().retry_item_save(itemId);
+    if (res && Array.isArray(res.queue)) state.queue = res.queue;
+    if (res && Array.isArray(res.library)) {
+      state.library = res.library;
+      state.libraryDirty = true;
+    }
+    if (res && res.ok) {
+      if (state.activeId === itemId && res.preview && res.preview.ok) {
+        applyPreviewPayload(res.preview);
+      }
+      renderQueue();
+      renderLibraryShelf();
+      showToast(res.message || "Книга сохранена", "ok");
+    } else {
+      renderQueue();
+      showToast((res && res.message) || "Не удалось сохранить книгу", "warn");
+    }
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
 export async function executeClearQueue() {
   if (!api()) return;
   const res = await api().clear_queue();
@@ -2259,6 +2351,14 @@ export function bindEvents() {
       renderQueue();
     });
   }
+  if ($("btn-res-retry-save")) {
+    $("btn-res-retry-save").addEventListener("click", async () => {
+      if (state.running) return;
+      const activeQ = state.queue.find((x) => x.id === state.activeId) || state.queue[0];
+      if (!activeQ) return;
+      await retryItemSave(activeQ.id, $("btn-res-retry-save"));
+    });
+  }
   if ($("btn-res-retry")) {
     $("btn-res-retry").addEventListener("click", async () => {
       if (state.running) return;
@@ -2323,6 +2423,11 @@ export function bindEvents() {
       setSaveMode(btn.dataset.saveMode, true);
     });
   });
+
+  bindFormatControls((fmt) => setOutputFormat(fmt, true));
+  if ($("btn-queue-format")) {
+    $("btn-queue-format").addEventListener("click", (ev) => pickQueueFormat(ev.currentTarget));
+  }
 
   $("btn-run").addEventListener("click", handleRunClick);
   $("btn-stop").addEventListener("click", async () => {
@@ -2943,6 +3048,7 @@ export function initUiOnce() {
   setBookMode("compare");
   setBookScope("all");
   setProofreadMode(state.settings.proofread_mode || "smart", false);
+  renderFormatControls();
   setSaveMode(state.settings.save_mode || state.saveMode || "library", false);
   updateLibraryDirLabels();
   renderLibraryShelf();
@@ -2982,7 +3088,9 @@ export async function bootstrap() {
   state.library = Array.isArray(init.library) ? init.library : [];
   state.libView = state.settings.library_view === "grid" ? "grid" : "list";
   state.activeId = init.active_id || null;
+  if (Array.isArray(init.output_formats) && init.output_formats.length) state.outputFormats = init.output_formats;
 
+  renderFormatControls();
   setSaveMode(state.settings.save_mode || "library", false);
   updateLibraryDirLabels();
   renderLibraryShelf();

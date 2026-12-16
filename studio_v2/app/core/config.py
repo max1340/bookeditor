@@ -11,11 +11,12 @@ import sys
 from pathlib import Path
 
 from . import library as lib_store
+from .formats import registry as fmt_registry
 from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.12.1"
+APP_VERSION = "2.13.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -50,6 +51,8 @@ DEFAULT_SETTINGS_V2 = {
     "max_parallel_books": 1,  # 1…3 одновременно обрабатываемых книг
     "custom_dictionary": [],
     "save_mode": "library",
+    # Формат готовых книг по умолчанию: "fb2" | "epub" | "azw3" (у каждой книги можно переопределить).
+    "output_format": fmt_registry.DEFAULT_OUTPUT_FORMAT,
     "library_dir": str(lib_store.get_default_library_output_dir()),
     "backup_source": True,
     "check_updates_on_start": True,
@@ -235,6 +238,8 @@ class SettingsStoreV2:
         if "save_mode" in raw:
             sm = str(raw.get("save_mode") or "library").strip().lower()
             out["save_mode"] = sm if sm in ("library", "sidecar", "overwrite") else "library"
+        if "output_format" in raw:
+            out["output_format"] = fmt_registry.normalize_output_format(raw.get("output_format"))
         if "library_dir" in raw:
             ld = str(raw.get("library_dir") or "").strip()
             out["library_dir"] = ld if ld else str(lib_store.get_default_library_output_dir())

@@ -32,8 +32,12 @@ studio_v2/
 │   │   │   ├── base.py        # BookDocument (ABC) + ParagraphInfo + фабрика
 │   │   │   ├── fb2.py         # FB2Document, legacy-движок, конвертеры, рендер
 │   │   │   ├── fb2_meta.py    # Запись только title-info в готовый FB2 (XSD, бэкап, откат)
+│   │   │   ├── output.py      # Запись готовой книги (FB2/EPUB/AZW3), convert_file, AZW3_ENABLED
 │   │   │   ├── preview.py     # Чистые XML/diff/metadata функции (без Tk)
-│   │   │   └── xsd.py         # XSD-валидация и безопасная запись FB2
+│   │   │   ├── registry.py    # Реестр форматов результата (FB2/EPUB/AZW3), расширения, overwrite
+│   │   │   ├── xsd.py         # XSD-валидация и безопасная запись FB2
+│   │   │   └── export/        # Чистый экспорт из FB2: package.py, fb2_to_xhtml.py, images.py,
+│   │   │                      # epub.py, azw3.py, palmdoc.py, kf8_index.py
 │   │   ├── languages/
 │   │   │   ├── base.py        # LanguageProfile (ABC) + фабрика/реестр
 │   │   │   └── ru.py          # RussianLanguageProfile, guard, pymorphy3
@@ -59,7 +63,8 @@ studio_v2/
 │   │                    # utils.js, progress.js, review.js, settings.js, updater.js,
 │   │                    # usage.js (окно «Расходы»), metafix.js («Исправить названия»),
 │   │                    # metareview.js (окно «Данные книги» только по кнопке «Сохранить»),
-│   │                    # authors.js (окно «Авторы»: объединение имён одного автора)
+│   │                    # authors.js (окно «Авторы»: объединение имён одного автора),
+│   │                    # formats.js (переключатели и меню формата книги)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
 ├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)
@@ -69,7 +74,9 @@ studio_v2/
 ├── build_v2_exe.py      # PyInstaller (--onefile локально / --onedir релиз)
 ├── run_tests_v2.py      # Раннер: discovery studio_v2/tests + --self-test
 └── tests/               # test_studio_v2, test_v23_features, test_release_backend,
-                         # test_ota_and_batch, test_architecture, регрессия корректора
+                         # test_ota_and_batch, test_architecture, test_design_tokens,
+                         # test_output_formats, test_epub_export, test_azw3_export,
+                         # test_multiformat_pipeline, регрессия корректора
 ```
 
 Корень репозитория: `fb2_repair_app.py` / `fb2_preview.py` — legacy фасады
@@ -84,7 +91,11 @@ studio_v2/
   через `app/desktop/bridge.py` (dependency injection в StudioService).
 - Будущие форматы добавляются реализацией `BookDocument`; языки —
   регистрацией `LanguageProfile` в `languages/base.py`. EN/generic и
-  нативный EPUB сейчас намеренно не реализованы.
+  нативное редактирование EPUB без промежуточного FB2 сейчас намеренно не реализованы.
+- FB2 остаётся внутренним рабочим форматом: пайплайн правит FB2-дерево, а вывод в EPUB и AZW3
+  собирается из готового FB2 модулями `app/core/formats/export/` (без Calibre). Для EPUB/AZW3
+  рабочая FB2-копия хранится в `%APPDATA%\FB2RepairStudio\library\work\<entry_id>.fb2`
+  (для правки метаданных, открытия правок и пересборки в другой формат).
 - Данные пользователя живут только в `%APPDATA%\FB2RepairStudio`
   (настройки, чекпоинты, индекс библиотеки, логи). Книги по умолчанию —
   `Документы\FB2 Repair Library`. Форматы файлов настроек/чекпоинтов/

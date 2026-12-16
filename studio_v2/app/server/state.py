@@ -45,7 +45,9 @@ from app.core import metadata_fix as mfix
 from app.core import usage_ledger
 from app.core.formats import fb2 as core
 from app.core.formats import fb2_meta
+from app.core.formats import output as fmt_output
 from app.core.formats import preview as pv
+from app.core.formats import registry as fmt_registry
 from app.core.formats import xsd as fbs
 from app.core.formats.fb2 import FB2Document
 from app.core.languages import ru as pg
@@ -670,6 +672,7 @@ class WebBridge:
             "run_item_id": self._run_item_id if self._running else None,
             "active_run_ids": sorted(self._active_run_ids) if self._running else [],
             "supported_exts": sorted(bc.ALL_EXTS),
+            "output_formats": fmt_output.describe_available(),
             "library": self._list_library(),
         }
 
@@ -1839,6 +1842,16 @@ class WebBridge:
         return [self._serialize_item(it) for it in snap]
 
     @staticmethod
+    def _can_retry_save(it: dict) -> bool:
+        if it.get("status") != "error":
+            return False
+        st = it.get("stats") or {}
+        if not (it.get("export_failed") or st.get("export_failed")):
+            return False
+        work_s = str(it.get("work_path") or st.get("work_path") or "")
+        return bool(work_s and Path(work_s).is_file())
+
+    @staticmethod
     def _serialize_queue_item(it: dict, *, in_current_run: bool = False) -> dict:
         st = it.get("stats") or {}
         edits_list = it.get("edits") or []
@@ -1870,6 +1883,10 @@ class WebBridge:
             "name": it["name"],
             "path": it["path"],
             "ext": it["ext"],
+            # Выбор формата для этой книги ("" — как в настройках) и формат уже готового файла.
+            "output_format": str(it.get("output_format") or ""),
+            "out_format": str(it.get("out_format") or ""),
+            "can_retry_save": WebBridge._can_retry_save(it),
             "size_bytes": int(it.get("size_bytes", 0)),
             "has_checkpoint": ckpt_info is not None,
             "checkpoint_pct": item_pct if has_pct_source else None,
@@ -2207,6 +2224,8 @@ class WebBridge:
             "item_pct": item_pct,
             "progress_pct": item_pct,
             "save_target": item["save_target"],
+            "out_format": str(item.get("out_format") or ""),
+            "can_retry_save": self._can_retry_save(item),
             "editor_xml": item["editor_xml"],
             "reader_html": reader_html,
             "compare_html": compare["html"],
@@ -2439,11 +2458,15 @@ class WebBridge:
                         if resolved_path.name.lower().endswith(".fb2.zip")
                         else resolved_path.stem
                     )
-                    default_target = str(
-                        resolved_path
-                        if resolved_path.suffix.lower() in bc.FB2_EXTS
-                        else resolved_path.with_name(f"{stem}_fixed.fb2")
-                    )
+                    default_fmt = self._default_output_format()
+                    if default_fmt == fmt_registry.FB2:
+                        default_target = str(
+                            resolved_path
+                            if resolved_path.suffix.lower() in bc.FB2_EXTS
+                            else resolved_path.with_name(f"{stem}_fixed.fb2")
+                        )
+                    else:
+                        default_target = str(resolved_path.with_name(fmt_registry.result_name(stem, default_fmt)))
                     item = {
                         "id": item_id,
                         "path": resolved,
@@ -2460,6 +2483,7 @@ class WebBridge:
                         "editor_xml": "",
                         "bin_map": {},
                         "save_target": default_target,
+                        "output_format": "",
                         "edits": [],
                         "_applied_decisions": {},
                         "_xml_dirty_decisions": False,
@@ -3523,6 +3547,11 @@ class WebBridge:
             "title": title,
             "author": author,
             "ext": str(item.get("ext") or "FB2"),
+            "out_format": fmt_registry.normalize_output_format(
+                item.get("out_format") or st.get("out_format"),
+                default=fmt_registry.format_from_output_path(out_path),
+            ),
+            "work_path": str(item.get("work_path") or st.get("work_path") or ""),
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
             "file_saved": file_saved,
@@ -3877,6 +3906,9 @@ class WebBridge:
         return Path(self._library.data_dir) / "meta_backups" / f"{lib_store.sanitize_fs_name(entry_id, 'book')}.fb2"
 
     def _meta_entry_file(self, entry: dict) -> Path | None:
+        work = str(entry.get("work_path") or "")
+        if work and Path(work).is_file():
+            return Path(work)
         for key in ("output_path", "backup_path", "source_path"):
             p = str(entry.get(key) or "")
             if p and Path(p).is_file() and Path(p).suffix.lower() == ".fb2":
@@ -4170,6 +4202,29 @@ class WebBridge:
         sess["editor_xml"] = patched
         return sess
 
+    def _meta_edit_target(self, entry: dict) -> tuple[Path | None, Path | None, str, str]:
+        """Куда писать метаданные готовой книги: (FB2-файл, файл для переэкспорта, формат, причина отказа).
+
+        FB2-книга правится на месте. Для EPUB/AZW3 правится рабочий FB2, а итоговый файл
+        пересобирается из него.
+        """
+        out_s = str(entry.get("output_path") or "")
+        fmt = fmt_registry.normalize_output_format(
+            entry.get("out_format"), default=fmt_registry.format_from_output_path(out_s)
+        )
+        if not out_s or not Path(out_s).is_file():
+            return None, None, fmt, "готового файла нет"
+        if fmt == fmt_registry.FB2:
+            if Path(out_s).suffix.lower() != ".fb2":
+                return None, None, fmt, "файл не FB2"
+            return Path(out_s), None, fmt, ""
+        work = str(entry.get("work_path") or "")
+        if not work or not Path(work).is_file():
+            return None, None, fmt, "нет рабочей копии книги"
+        if not fmt_output.is_available(fmt):
+            return None, None, fmt, f"формат {fmt_registry.output_label(fmt)} пока не поддерживается"
+        return Path(work), Path(out_s), fmt, ""
+
     def _apply_one_metadata_fix(self, entry_id: str, prop: dict) -> dict:
         with self._book_save_lock:
             return self._apply_one_metadata_fix_locked(entry_id, prop)
@@ -4187,7 +4242,7 @@ class WebBridge:
         series_no = prop.get("series_no") if series else None
         exact = bool(prop.get("exact"))
         author_parts = prop.get("author_parts") if exact else None
-        prev_fix =entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
+        prev_fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
         if prev_fix and prev_fix.get("state") == mfix.STATE_APPLIED:
             original = dict(prev_fix.get("original") or {})  # оригинал пишется один раз
         else:
@@ -4203,26 +4258,31 @@ class WebBridge:
         write_on = bool(self._settings.get("metadata_write_to_file"))
         if write_on:
             out_s = str(entry.get("output_path") or "")
-            blocked = ""
-            if not out_s or not Path(out_s).is_file():
-                blocked = "готового файла нет"
-            elif Path(out_s).suffix.lower() != ".fb2":
-                blocked = "файл не FB2"
-            elif entry.get("unsaved"):
+            edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
+            if not blocked and entry.get("unsaved"):
                 blocked = "в книге есть несохранённые правки"
-            elif entry.get("has_checkpoint") or entry.get("status") == "stopped":
+            elif not blocked and (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
                 blocked = "обработка книги не завершена"
             if blocked:
                 note = f"В файл не записано: {blocked}"
             else:
+                snapshot = edit_p.read_bytes() if export_to is not None else None
                 w = fb2_meta.write_metadata_only(
-                    Path(out_s), backup_path=self._meta_backup_path(entry_id), title=title,
+                    edit_p, backup_path=self._meta_backup_path(entry_id), title=title,
                     first_name=first, last_name=last, series=series, series_no=series_no,
                     exact=exact, author=author_parts,
                 )
                 if w["ok"]:
                     file_written = bool(w["changed"])
                     sha_before, sha_after = w["sha256_before"], w["sha256_after"]
+                    if file_written and export_to is not None:
+                        exp = fmt_output.convert_file(edit_p, export_to, out_fmt, fallback_title=title)
+                        if not exp.ok:
+                            # рабочая копия и готовый файл должны оставаться согласованными
+                            fbs._atomic_write_bytes(edit_p, snapshot)
+                            file_written = False
+                            sha_before = sha_after = ""
+                            note = "В файл не записано: " + str(exp.message)
                 else:
                     note = "В файл не записано: " + str(w["message"])
 
@@ -4306,28 +4366,35 @@ class WebBridge:
         if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
             return {"ok": False, "message": "Книга сейчас обрабатывается"}
         orig = dict(fix.get("original") or {})
+        o_title_hint = str(orig.get("title") or "")
         note = ""
         bk_path = self._meta_backup_path(entry_id)
         donor = None
         if fix.get("file_written"):
-            out_s = str(entry.get("output_path") or "")
-            if not out_s or not Path(out_s).is_file():
-                note = "Готового файла нет"
+            edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
+            if edit_p is None:
+                note = "Готового файла нет" if blocked == "готового файла нет" else blocked.capitalize()
             else:
+                snapshot = edit_p.read_bytes() if export_to is not None else None
                 # Побайтовый откат — только если книга не менялась после записи и копия с тем же текстом.
                 ok, msg = fb2_meta.restore_from_backup(
-                    Path(out_s), bk_path, expect_sha256=str(fix.get("sha256_after") or ""),
+                    edit_p, bk_path, expect_sha256=str(fix.get("sha256_after") or ""),
                     require_same_content=True,
                 )
                 if not ok:
                     if bk_path.is_file():
                         # Книгу с тех пор обработали или сохранили с правками: возвращаем только
                         # title-info из копии, текст книги остаётся новым.
-                        ok2, msg2 = fb2_meta.restore_title_info_from(Path(out_s), bk_path)
+                        ok2, msg2 = fb2_meta.restore_title_info_from(edit_p, bk_path)
                         if not ok2:
                             note = msg2
                     else:
                         note = msg
+                if not note and export_to is not None:
+                    exp = fmt_output.convert_file(edit_p, export_to, out_fmt, fallback_title=o_title_hint)
+                    if not exp.ok:
+                        fbs._atomic_write_bytes(edit_p, snapshot)
+                        note = str(exp.message)
             if bk_path.is_file():
                 try:
                     donor = fbs._parse_xml_bytes(bk_path.read_bytes())
@@ -4486,13 +4553,16 @@ class WebBridge:
                 "open_mode": "resume" if existing.get("status") == "stopped" else "review",
             }
 
+        work_s = str(entry.get("work_path") or "")
         load_p = None
         for cand in (
+            Path(work_s) if work_s else None,
             Path(out_s) if out_s else None,
             Path(bak_s) if bak_s else None,
             Path(src_s) if src_s else None,
         ):
-            if cand is not None and cand.is_file():
+            # AZW3 пока не читается как вход — берём следующий источник (резервную копию/исходник)
+            if cand is not None and cand.is_file() and cand.suffix.lower() != ".azw3":
                 load_p = cand
                 break
         if load_p is None:
@@ -4588,6 +4658,8 @@ class WebBridge:
             "path": src_s or str(load_p),
             "name": src_path_obj.name,
             "ext": str(entry.get("ext") or (src_path_obj.suffix.lstrip(".") or "FB2").upper()[:5]),
+            "out_format": str(entry.get("out_format") or ""),
+            "work_path": work_s,
             "size_bytes": size_b,
             "status": st_code,
             "status_label": st_label,
@@ -4662,6 +4734,129 @@ class WebBridge:
             "review_only": bool(review_only),
             "open_mode": open_mode,
         }
+
+    @staticmethod
+    def _parse_output_format_choice(fmt) -> tuple[bool, str]:
+        """(верно ли значение, формат); пустое значение или «default» — «как в настройках»."""
+        raw = str(fmt or "").strip().lower().lstrip(".")
+        if raw in ("", "default"):
+            return True, ""
+        if raw in fmt_registry.OUTPUT_FORMATS:
+            return True, raw
+        return False, ""
+
+    def set_item_output_format(self, item_id: str, fmt) -> dict:
+        """Формат результата одной книги очереди (пусто — как в настройках)."""
+        return self.set_queue_output_format([item_id], fmt)
+
+    def set_queue_output_format(self, ids, fmt) -> dict:
+        """Формат результата для нескольких книг очереди сразу."""
+        ok, chosen = self._parse_output_format_choice(fmt)
+        if not ok:
+            return {"ok": False, "code": "bad_format", "message": "Неизвестный формат"}
+        if chosen and not fmt_output.is_available(chosen):
+            return {"ok": False, "code": "unavailable",
+                    "message": f"Формат {fmt_registry.output_label(chosen)} пока не поддерживается"}
+        wanted = [str(x) for x in ids] if isinstance(ids, (list, tuple)) else [str(ids or "")]
+        changed: list[str] = []
+        skipped: list[str] = []
+        for iid in wanted:
+            it = self._items_by_id.get(iid)
+            if it is None:
+                continue
+            if self._is_item_in_current_run(iid) and self._running:
+                skipped.append(iid)
+                continue
+            it["output_format"] = chosen
+            changed.append(iid)
+        return {
+            "ok": True, "format": chosen, "changed": changed, "skipped": skipped,
+            "queue": self._serialize_queue(), "active_id": self._active_id,
+        }
+
+    def convert_library_entry(self, entry_id: str, fmt: str) -> dict:
+        """Пересобирает готовую книгу библиотеки в другом формате (без ИИ и без новой обработки).
+
+        Новый файл ложится в ту же папку книги, прежний результат (если это не исходник)
+        удаляется; рабочий FB2 остаётся основой для следующих конвертаций и правок.
+        """
+        target_fmt = fmt_registry.normalize_output_format(fmt, default="")
+        if str(fmt or "").strip().lower().lstrip(".") != target_fmt:
+            return {"ok": False, "code": "bad_format", "message": "Неизвестный формат"}
+        if not fmt_output.is_available(target_fmt):
+            return {"ok": False, "code": "unavailable",
+                    "message": f"Формат {fmt_registry.output_label(target_fmt)} пока не поддерживается"}
+        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is None:
+            return {"ok": False, "code": "not_found", "message": "Книги нет в библиотеке — возможно, её удалили."}
+        if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
+            return {"ok": False, "code": "processing", "message": "Книга сейчас обрабатывается"}
+        if entry.get("unsaved"):
+            return {"ok": False, "code": "unsaved", "message": "Сначала сохраните правки книги"}
+        if entry.get("has_checkpoint") or entry.get("status") == "stopped":
+            return {"ok": False, "code": "unfinished", "message": "Сначала завершите обработку книги"}
+        with self._book_save_lock:
+            out_s = str(entry.get("output_path") or "")
+            out_p = Path(out_s) if out_s else None
+            if out_p is None or not out_p.is_file():
+                return {"ok": False, "code": "no_file", "message": "Готового файла нет на диске"}
+            cur_fmt = fmt_registry.normalize_output_format(
+                entry.get("out_format"), default=fmt_registry.format_from_output_path(out_p)
+            )
+            if cur_fmt == target_fmt:
+                return {"ok": True, "changed": False, "library": self._list_library()}
+            work_p = self._library.work_copy_path(entry_id)
+            if not work_p.is_file():
+                if cur_fmt == fmt_registry.FB2 and out_p.suffix.lower() == ".fb2":
+                    fbs._atomic_write_bytes(work_p, out_p.read_bytes())
+                else:
+                    return {"ok": False, "code": "no_work_copy",
+                            "message": "Рабочая копия книги не найдена. Откройте книгу из исходника и сохраните её заново."}
+            new_out = out_p.with_suffix(fmt_registry.output_ext(target_fmt))
+            title = str(entry.get("title") or "")
+            if target_fmt == fmt_registry.FB2:
+                try:
+                    xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
+                except Exception:
+                    return {"ok": False, "code": "read_failed", "message": "Не удалось прочитать рабочую копию книги"}
+                res = fbs.write_fb2_file(xml_text, new_out, fallback_title=title)
+                if not res.ok:
+                    return {"ok": False, "code": "write_failed", "message": res.message or "Не удалось записать FB2"}
+            else:
+                exp = fmt_output.convert_file(work_p, new_out, target_fmt, fallback_title=title)
+                if not exp.ok:
+                    return {"ok": False, "code": "export_failed",
+                            "message": exp.message or "Не удалось собрать книгу в новом формате"}
+            # прежний результат убираем, но исходник пользователя не трогаем
+            try:
+                src_s = str(entry.get("source_path") or "")
+                same_as_source = bool(src_s) and Path(src_s).resolve() == out_p.resolve()
+                if out_p.resolve() != new_out.resolve() and not same_as_source:
+                    out_p.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if target_fmt == fmt_registry.FB2:
+                self._library._remove_work_copy(entry_id)
+            try:
+                size = int(new_out.stat().st_size)
+            except OSError:
+                size = int(entry.get("size_bytes") or 0)
+            fields = {
+                "output_path": str(new_out),
+                "out_format": target_fmt,
+                "work_path": "" if target_fmt == fmt_registry.FB2 else str(work_p),
+                "size_bytes": size,
+                "file_saved": True,
+                "saved_current": True,
+            }
+            self._library.patch_entry(entry_id, fields)
+            for it in self._items_by_id.values():
+                if it.get("library_id") == entry_id:
+                    it["save_target"] = str(new_out)
+                    it["out_format"] = target_fmt
+                    it["work_path"] = fields["work_path"]
+            return {"ok": True, "changed": True, "path": str(new_out), "format": target_fmt,
+                    "library": self._list_library()}
 
     def remove_library_entry(self, entry_id: str, delete_files: bool = False) -> dict:
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
@@ -4751,6 +4946,125 @@ class WebBridge:
                     item["_meta_review_resolved"] = True
             return out
 
+    def retry_item_save(self, item_id: str) -> dict:
+        """Повторно сохраняет книгу из готовой рабочей FB2-копии (после ошибки экспорта)."""
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "code": "not_found", "message": "Файл не найден"}
+        blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
+        if blocked:
+            return blocked
+        with self._book_save_lock:
+            work_s = str(item.get("work_path") or (item.get("stats") or {}).get("work_path") or "")
+            work_p = Path(work_s) if work_s else self._item_work_path(item)
+            if not work_p.is_file():
+                return {
+                    "ok": False,
+                    "code": "no_work_copy",
+                    "message": "Рабочая копия книги не найдена. Запустите обработку заново.",
+                }
+            try:
+                xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
+            except Exception:
+                return {
+                    "ok": False,
+                    "code": "read_failed",
+                    "message": "Не удалось прочитать рабочую копию книги",
+                }
+            ok, msg, root = pv.validate_fb2_xml(xml_text)
+            if not ok:
+                return {"ok": False, "message": msg}
+            save_mode = str(item.get("save_mode") or self._settings.get("save_mode") or "library")
+            if save_mode != "overwrite" and item.get("save_target"):
+                try:
+                    if Path(str(item["save_target"])).resolve() == Path(str(item["path"])).resolve():
+                        item["save_target"] = ""
+                except OSError:
+                    pass
+            target = self._resolve_save_target(item, save_mode, root)
+            stem = self._item_stem(item)
+            fallback_title = str(item.get("book_title") or stem)
+            save_result = self._write_item_book(
+                item, xml_text, target, fallback_title=fallback_title,
+            )
+            if not save_result.ok:
+                err_msg = save_result.message or item.get("stage_detail") or "Не удалось сохранить книгу"
+                item["stage_detail"] = err_msg
+                item["export_failed"] = bool(save_result.valid and work_p.is_file())
+                if isinstance(item.get("stats"), dict):
+                    st = item["stats"]
+                    st["error"] = err_msg
+                    st["xsd_valid"] = bool(save_result.valid)
+                    st["xsd_errors"] = list(save_result.errors)
+                    st["export_failed"] = item["export_failed"]
+                    err_head = list(save_result.errors)[:5]
+                    err_label = "Ошибки XSD: " if not save_result.valid else "Ошибки экспорта: "
+                    st["error_detail"] = diag.mask_secrets(
+                        (err_label + " | ".join(err_head)) if err_head else ""
+                    )
+                return {
+                    **self._save_failure_payload(save_result),
+                    "queue": self._serialize_queue(),
+                    "active_id": self._active_id,
+                }
+            fmt_built = self._item_output_format(item)
+            saved_target = save_result.path or target
+            item["status"] = "done"
+            item["status_label"] = msg_catalog.status_label("done")
+            item["export_failed"] = False
+            item["error_detail"] = ""
+            item["stage_detail"] = f"Сохранено → {saved_target.name}"
+            if isinstance(item.get("stats"), dict):
+                st = item["stats"]
+                st["status"] = "done"
+                st["export_failed"] = False
+                st["error"] = ""
+                st["error_detail"] = ""
+                st["out_format"] = fmt_built
+                st["work_path"] = "" if fmt_built == fmt_registry.FB2 else str(self._item_work_path(item))
+            if fmt_built == fmt_registry.FB2 and work_p.is_file():
+                try:
+                    if work_p.resolve() != saved_target.resolve():
+                        work_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            out = self._commit_saved_item(item, save_result, target, xml_text)
+            out["queue"] = self._serialize_queue()
+            out["active_id"] = self._active_id
+            out["format"] = fmt_built
+            return out
+
+    def _default_output_format(self) -> str:
+        """Формат готовых книг из настроек (недоступный формат откатывается на FB2)."""
+        return fmt_output.effective_format(self._settings.get("output_format"))
+
+    def _item_output_format(self, item: dict, *, for_run: bool = False) -> str:
+        """Формат, в котором книгу сохраняют.
+
+        ``for_run`` — новый прогон: выбор книги или формат по умолчанию. Для ручного
+        сохранения готовой книги берётся формат, в котором она уже собрана.
+        """
+        chosen = str(item.get("output_format") or "")
+        if for_run:
+            return fmt_output.effective_format(chosen or self._settings.get("output_format"))
+        built = str(item.get("out_format") or "")
+        return fmt_output.effective_format(built or chosen or self._settings.get("output_format"))
+
+    def _item_work_path(self, item: dict) -> Path:
+        """Рабочая FB2-копия книги (для EPUB/AZW3)."""
+        src = Path(str(item.get("path") or ""))
+        entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
+        return self._library.work_copy_path(entry_id)
+
+    def _write_item_book(self, item: dict, xml_data, target: Path, *, fallback_title: str = ""):
+        """Запись книги в формат книги (FB2 проверяется XSD; для EPUB/AZW3 — через рабочую копию)."""
+        fmt = self._item_output_format(item)
+        return fmt_output.write_book(
+            xml_data, target, fmt=fmt,
+            work_path=self._item_work_path(item) if fmt != fmt_registry.FB2 else None,
+            fallback_title=fallback_title,
+        )
+
     def _resolve_save_target(self, item: dict, save_mode: str, root, *, pin_in_place: bool = False) -> Path:
         """Куда писать книгу; в режиме библиотеки создаёт папку и копию исходника (как раньше).
 
@@ -4759,13 +5073,15 @@ class WebBridge:
         """
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
+        fmt = self._item_output_format(item)
+        ext = fmt_registry.output_ext(fmt)
         if save_mode == "library":
             lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
             pinned = None
             if pin_in_place:
                 cur_t = Path(str(item.get("save_target") or ""))
                 try:
-                    if (str(item.get("save_target") or "") and cur_t.is_file() and cur_t.suffix.lower() == ".fb2"
+                    if (str(item.get("save_target") or "") and cur_t.is_file() and cur_t.suffix.lower() == ext
                             and cur_t.resolve().is_relative_to(lib_root.resolve())):
                         pinned = cur_t
                 except (OSError, ValueError):
@@ -4785,6 +5101,7 @@ class WebBridge:
                     author=cur_author,
                     title=cur_title,
                     source_path=src,
+                    ext=ext,
                 )
             target.parent.mkdir(parents=True, exist_ok=True)
             if bool(self._settings.get("backup_source", True)):
@@ -4792,12 +5109,15 @@ class WebBridge:
                 if created_bak is not None:
                     item["backup_path"] = str(created_bak)
             item["book_dir"] = str(book_dir)
-        elif save_mode == "overwrite" and src.suffix.lower() in bc.FB2_EXTS:
+        elif save_mode == "overwrite" and (
+            (fmt == fmt_registry.FB2 and src.suffix.lower() in bc.FB2_EXTS)
+            or (fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(src, fmt))
+        ):
             target = src
         else:
-            target = Path(item["save_target"] or src.with_name(f"{stem}_fixed.fb2"))
-            if target.suffix.lower() != ".fb2":
-                target = src.with_name(f"{stem}_fixed.fb2")
+            target = Path(item["save_target"] or src.with_name(fmt_registry.result_name(stem, fmt)))
+            if target.suffix.lower() != ext:
+                target = src.with_name(fmt_registry.result_name(stem, fmt))
             target.parent.mkdir(parents=True, exist_ok=True)
         return target
 
@@ -4822,6 +5142,9 @@ class WebBridge:
         bc.clear_proofread_checkpoint(src)
         self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
+        fmt_built = self._item_output_format(item)
+        item["out_format"] = fmt_built
+        item["work_path"] = str(self._item_work_path(item)) if fmt_built != fmt_registry.FB2 else ""
         item["current_full_xml"] = saved_xml
         stripped_saved, saved_bin_map = pv.strip_binaries_for_editor(saved_xml)
         item["editor_xml"] = stripped_saved
@@ -4871,10 +5194,8 @@ class WebBridge:
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
         target = self._resolve_save_target(item, save_mode, root)
-        save_result = fbs.write_fb2_file(
-            full_xml,
-            target,
-            fallback_title=str(item.get("book_title") or stem),
+        save_result = self._write_item_book(
+            item, full_xml, target, fallback_title=str(item.get("book_title") or stem),
         )
         if not save_result.ok:
             return self._save_failure_payload(save_result)
@@ -5267,7 +5588,7 @@ class WebBridge:
 
             try:
                 target = self._resolve_save_target(item, save_mode, root1, pin_in_place=True)
-                save_result = fbs.write_fb2_file(full1, target, fallback_title=vals["title"])
+                save_result = self._write_item_book(item, full1, target, fallback_title=vals["title"])
             except Exception as exc:
                 _rollback_backup()
                 _log.warning("Сохранение с метаданными не удалось: %s", type(exc).__name__)
@@ -5277,6 +5598,8 @@ class WebBridge:
                 return {**self._save_failure_payload(save_result), "code": "write_failed"}
 
             saved_path = Path(save_result.path or target)
+            if self._item_output_format(item) != fmt_registry.FB2:
+                saved_path = self._item_work_path(item)  # откат метаданных работает по рабочему FB2
             try:
                 sha_after = fb2_meta.file_sha256(saved_path)
             except OSError:
@@ -5905,6 +6228,7 @@ class WebBridge:
                     item["status"] = "running"
                     item["status_label"] = msg_catalog.status_label("running")
                     item["stage_detail"] = "Подготовка…"
+                    item["export_failed"] = False
                     item["_pushed_edit_keys"] = set()
                     item.setdefault("_edit_keys", {})
                     with self._queue_lock:
@@ -6198,6 +6522,8 @@ class WebBridge:
                             checkpoint_action=checkpoint_action,
                             openrouter_provider=str(self._settings.get("openrouter_provider") or ""),
                             openrouter_allow_fallbacks=bool(self._settings.get("openrouter_allow_fallbacks", False)),
+                            output_format=self._item_output_format(item, for_run=True),
+                            work_dir=str(self._library.work_dir),
                             **flags,
                         )
                     except Exception as exc:
@@ -6244,8 +6570,13 @@ class WebBridge:
                     item["finished_at"] = float(stats.get("finished_at") or time.time())
                     if stats.get("encoding_in"):
                         item["encoding"] = stats["encoding_in"]
+                    if stats.get("work_path"):
+                        item["work_path"] = str(stats.get("work_path") or "")
+                    item["export_failed"] = bool(stats.get("export_failed"))
                     if stats.get("fixed_path"):
                         item["save_target"] = stats["fixed_path"]
+                        if stats.get("out_format"):
+                            item["out_format"] = str(stats["out_format"])
                     if stats.get("book_dir"):
                         item["book_dir"] = stats["book_dir"]
                     if stats.get("backup_path"):
