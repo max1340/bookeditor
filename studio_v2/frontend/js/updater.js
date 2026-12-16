@@ -14,6 +14,7 @@ let autoPromptedTag = "";
 let dismissedUpdateTag = "";
 let readyPromptedTag = "";
 let readyNotifiedTag = "";
+let floatingBadgeDismissedTag = "";
 const WATCHDOG_STALL_MS = 30000;
 
 function currentTag(info = updateUi.info) {
@@ -60,6 +61,7 @@ export function renderUpdateBadge() {
     b.textContent = "";
     b.classList.remove("is-indeterminate");
     b.removeAttribute("title");
+    renderFloatingUpdateBadge();
     return;
   }
   let label = "";
@@ -96,6 +98,100 @@ export function renderUpdateBadge() {
   b.append(dot, text);
   b.title = title;
   b.setAttribute("aria-label", title);
+  renderFloatingUpdateBadge();
+}
+
+function ensureFloatingUpdateBadge() {
+  let root = $("floating-update-badge");
+  if (root) return root;
+  if (!document.body) return null;
+  root = document.createElement("div");
+  root.id = "floating-update-badge";
+  root.className = "floating-update-badge hidden";
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-label", "Уведомление об обновлении");
+
+  const mainBtn = document.createElement("button");
+  mainBtn.type = "button";
+  mainBtn.className = "fub-main";
+  const dot = document.createElement("span");
+  dot.className = "fub-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.className = "fub-label";
+  mainBtn.append(dot, label);
+  mainBtn.addEventListener("click", () => openUpdateModal(mainBtn));
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "fub-close";
+  closeBtn.textContent = "×";
+  closeBtn.title = "Скрыть уведомление";
+  closeBtn.setAttribute("aria-label", "Скрыть уведомление об обновлении");
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    floatingBadgeDismissedTag = currentTag();
+    root.classList.add("hidden");
+  });
+
+  root.append(mainBtn, closeBtn);
+  document.body.appendChild(root);
+  return root;
+}
+
+export function renderFloatingUpdateBadge() {
+  const root = ensureFloatingUpdateBadge();
+  if (!root) return;
+  const i = updateUi.info;
+  const phase = updatePhase(i);
+  const tag = currentTag(i);
+  const busy = phase === "downloading" || phase === "preparing" || phase === "stopping" || phase === "installing";
+  const ready = phase === "ready" && Boolean(i.ready_to_install);
+  const isError = phase === "error";
+  const dismissed = Boolean(floatingBadgeDismissedTag && floatingBadgeDismissedTag === tag && !busy && !ready && !isError);
+  const show = Boolean(!dismissed && ((i.update_available && tag) || busy || ready || isError));
+
+  root.classList.toggle("hidden", !show);
+  root.classList.toggle("is-progress", busy);
+  root.classList.toggle("is-ready", ready && !busy);
+  root.classList.toggle("is-indeterminate", busy && phase !== "downloading");
+  root.dataset.updateState = busy ? "progress" : (isError ? "error" : (ready ? "ready" : "available"));
+  const pct = Math.max(0, Math.min(100, Math.round(Number(i.progress_pct || 0))));
+  root.style.setProperty("--update-pct", `${pct}%`);
+  if (!show) return;
+
+  let text = "";
+  let title = "Открыть окно обновления";
+  if (phase === "downloading") {
+    text = `Загрузка v${tag || ""} · ${pct}%`.trim();
+    title = "Обновление загружается в фоне — нажмите, чтобы открыть подробности";
+  } else if (phase === "preparing") {
+    text = "Проверка обновления…";
+    title = "Проверяем контрольную сумму обновления";
+  } else if (phase === "stopping") {
+    text = "Подготовка к установке…";
+    title = "Останавливаем обработку книги перед установкой";
+  } else if (phase === "installing") {
+    text = "Установка обновления…";
+    title = "Устанавливаем обновление";
+  } else if (isError) {
+    text = "Ошибка обновления";
+    title = "Не удалось подготовить обновление — нажмите, чтобы открыть подробности";
+  } else if (ready) {
+    text = `Установить v${tag || ""}`.trim();
+    title = "Обновление скачано и проверено — нажмите для подтверждения установки";
+  } else {
+    text = `Доступно обновление v${tag}`;
+    title = `Доступна новая версия v${tag} — нажмите, чтобы открыть окно обновления`;
+  }
+
+  const mainBtn = root.querySelector(".fub-main");
+  const labelEl = root.querySelector(".fub-label");
+  if (labelEl) labelEl.textContent = text;
+  if (mainBtn) {
+    mainBtn.title = title;
+    mainBtn.setAttribute("aria-label", title);
+  }
 }
 
 export function updatePhase(i) {
@@ -190,6 +286,8 @@ export function closeUpdateModal(force = false) {
 function notifyReadyWhileAway(tag) {
   const badge = $("btn-update-badge");
   if (badge) badge.classList.add("is-attention");
+  const floating = $("floating-update-badge");
+  if (floating) floating.classList.add("is-attention");
   if (!document.title.startsWith("● ")) document.title = `● ${document.title}`;
   if (readyNotifiedTag === tag) return;
   readyNotifiedTag = tag;
@@ -199,6 +297,8 @@ function notifyReadyWhileAway(tag) {
 function clearReadyAttention() {
   const badge = $("btn-update-badge");
   if (badge) badge.classList.remove("is-attention");
+  const floating = $("floating-update-badge");
+  if (floating) floating.classList.remove("is-attention");
   if (document.title.startsWith("● ")) document.title = document.title.slice(2);
 }
 
