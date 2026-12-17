@@ -220,6 +220,27 @@ def _queue_output_format(service, p, body, q):
     return service.set_queue_output_format(ids if isinstance(ids, list) else [], b.get("format"))
 
 
+@route("POST", r"/api/queue/metadata-audit/start")
+def _queue_audit_start(service, p, body, q):
+    ids = _body_dict(body).get("ids")
+    return service.start_queue_metadata_audit(ids if isinstance(ids, list) else None)
+
+
+@route("GET", r"/api/queue/metadata-audit/status")
+def _queue_audit_status(service, p, body, q):
+    return service.get_queue_metadata_audit()
+
+
+@route("POST", r"/api/queue/metadata-audit/apply")
+def _queue_audit_apply(service, p, body, q):
+    b = _body_dict(body)
+    rows = b.get("items")
+    return service.apply_queue_metadata_audit(
+        rows if isinstance(rows, list) else [], finalize=b.get("finalize") is True,
+        save_mode=str(b.get("save_mode") or ""),
+    )
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/output-format")
 def _item_output_format(service, p, body, q):
     return service.set_item_output_format(p["item_id"], _body_dict(body).get("format"))

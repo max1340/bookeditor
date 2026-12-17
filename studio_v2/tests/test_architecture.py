@@ -60,6 +60,20 @@ class CoreIsolationTests(unittest.TestCase):
                             f"{path}: запрещённый импорт {alias.name}",
                         )
 
+    def test_metadata_audit_module_is_pure_core(self):
+        """Этап 3: metadata_audit.py без сети/HTTP и верхних слоёв; запросы к модели делает движок."""
+        path = STUDIO_DIR / "app" / "core" / "metadata_audit.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        roots = _module_roots(tree)
+        self.assertEqual(roots & (FORBIDDEN_IMPORT_ROOTS | {"requests", "http", "socket", "httpx", "openai"}), set())
+        for node in ast.walk(tree):
+            mods = [node.module] if isinstance(node, ast.ImportFrom) and node.module else (
+                [a.name for a in node.names] if isinstance(node, ast.Import) else [])
+            for m in mods:
+                self.assertNotEqual(m, "urllib.request")
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                self.assertFalse(node.module.startswith(("app.server", "app.desktop")))
+
     def test_core_imports_headless_in_clean_subprocess(self):
         code = (
             "import importlib, pkgutil, sys\n"

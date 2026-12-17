@@ -3142,6 +3142,44 @@
   color: var(--ink-3);
 }
 
+/* --- Паспорт пачки (аудит очереди) --- */
+.bpass-row {
+  grid-template-columns: 20px minmax(0, 1fr) 20px minmax(0, 1fr) 130px;
+  row-gap: 2px;
+}
+.bpass-note {
+  grid-column: 2 / -1;
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bpass-note:empty {
+  display: none;
+}
+.bpass-kind {
+  justify-self: end;
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.bpass-badge {
+  justify-self: end;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-pill);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+.metafix-title.is-new {
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+
 /* --- Объединение авторов --- */
 .modal-authors-card {
   width: min(720px, 92vw);

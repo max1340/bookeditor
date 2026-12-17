@@ -142,6 +142,12 @@
               <span id="btn-save-all-ready-label" data-i18n="sidebar.saveAllReady">Сохранить все готовые</span>
             </button>
           </div>
+          <div id="queue-audit-bar" class="queue-audit-bar hidden" role="status">
+            <span id="queue-audit-spinner" class="metafix-spinner hidden" aria-hidden="true"></span>
+            <span id="queue-audit-text" class="queue-audit-text"></span>
+            <button id="btn-queue-audit-open" class="btn btn-secondary btn-xs hidden" type="button" data-i18n="bpass.bannerOpen">Проверить</button>
+            <button id="btn-queue-audit-dismiss" class="btn-icon btn-xs hidden" type="button" aria-label="Скрыть" data-i18n-aria="bpass.bannerDismiss"><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          </div>
           <div id="queue-list" class="queue-list">
             <button id="queue-empty-add" class="queue-empty" type="button" data-i18n="sidebar.queueEmpty">
               Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл
@@ -1711,6 +1717,27 @@
         <span id="metafix-foot-info" class="metafix-foot-info"></span>
         <button id="btn-metafix-next-authors" class="btn btn-secondary btn-sm hidden" type="button"><span data-metafix-next-label data-i18n="mfix.nextAuthors">Объединить похожих авторов</span><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
         <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" data-i18n="mfix.apply" disabled>Применить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: «Паспорт пачки» (результат фонового аудита очереди и подтверждение перед «Сохранить все готовые») -->
+  <div id="modal-batchpass" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="batchpass-title">
+    <div class="modal-card modal-metafix-card">
+      <div class="modal-head settings-head">
+        <div>
+          <h2 id="batchpass-title" data-i18n="bpass.title">Паспорт пачки</h2>
+          <p id="batchpass-subtitle" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-batchpass" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div id="batchpass-note" class="metafix-note hidden"></div>
+      <div id="batchpass-body" class="metafix-body"></div>
+      <div class="metafix-foot">
+        <label class="metafix-all"><input id="batchpass-select-all" type="checkbox"><span data-i18n="mfix.selectAll">Выбрать все</span></label>
+        <span id="batchpass-foot-info" class="metafix-foot-info"></span>
+        <button id="btn-batchpass-cancel" class="btn btn-ghost btn-sm hidden" type="button" data-i18n="bpass.cancel">Не сохранять</button>
+        <button id="btn-batchpass-apply" class="btn btn-primary btn-sm" type="button" data-i18n="bpass.apply" disabled>Применить выбранные</button>
       </div>
     </div>
   </div>

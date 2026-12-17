@@ -3128,6 +3128,40 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             max_tokens=2048 if fast_no_think else 4096,
         )
 
+    def audit_books_metadata_batch(
+        self,
+        client,
+        model: str,
+        *,
+        books,
+        canonical_authors=(),
+        fast_no_think: bool = True,
+    ) -> list:
+        """Один запрос к модели на пачку (до ``metadata_audit.BATCH_SIZE`` книг): проверка названий и авторов.
+
+        ``books`` — ``list[AuditBookInput]``; ``canonical_authors`` — авторы библиотеки, под которых
+        модель подгоняет варианты написания. Возвращает проверенные ``AuditSuggestion``
+        (``metadata_audit.parse_ai_response``); расходы пишутся приёмником ``usage_sink`` движка
+        (в журнал расходов, этап «Метаданные»). Ошибка запроса — исключение для вызывающего.
+        """
+        from app.core import metadata_audit as audit
+
+        batch = list(books)
+        if not batch:
+            return []
+        system, user = audit.build_prompt(batch, canonical_authors)
+        raw = self._ask_llm(
+            client,
+            model,
+            system,
+            user,
+            stage_label=self._ui_t("Метаданные", "Metadata"),
+            no_think=fast_no_think,
+            stage_effort=_STAGE_REASONING_EFFORT["metadata"],
+            max_tokens=(1500 if fast_no_think else 4096) + 120 * len(batch),
+        )
+        return audit.parse_ai_response(raw, batch, canonical_authors)
+
     def restore_metadata(self, root, client, model, *, fast_no_think: bool = True) -> int:
         ti = root.find(f".//{F}title-info")
         if ti is None:

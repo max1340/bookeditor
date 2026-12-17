@@ -15,6 +15,7 @@ import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
+import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, rerenderAuthorsIfOpen, syncAuthorsButton } from "./authors.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview, rerenderMetaReviewIfOpen } from "./metareview.js";
@@ -2762,6 +2763,21 @@ export function bindEvents() {
       renderLibraryShelf();
     },
   });
+  initBatchPassportUi({
+    toast: (text, kind) => showToast(text, kind),
+    onApplied: (res) => {
+      if (Array.isArray(res.queue)) {
+        state.queue = res.queue;
+        renderQueue();
+      }
+      if (Array.isArray(res.library)) {
+        state.library = res.library;
+        renderLibraryShelf();
+      }
+      syncActiveBookHeader();
+    },
+    onFinalized: (res) => applyFinalizeAllResult(res, { fromPassport: true }),
+  });
   initMetaFixUi({
     toast: (text, kind) => showToast(text, kind),
     onLibrary: (lib) => {
@@ -3103,6 +3119,34 @@ export function bindEvents() {
   if ($("btn-passport-chip")) {
     $("btn-passport-chip").addEventListener("click", () => saveBookWithReview({ forceMeta: true }));
   }
+  // Итог «Сохранить все готовые». Книги с неподтверждённым паспортом не пропускаются молча:
+  // открывается «Паспорт пачки», после «Подтвердить и сохранить» они сохраняются (needs_passport).
+  const applyFinalizeAllResult = (res, { fromPassport = false } = {}) => {
+    if (Array.isArray(res.queue)) {
+      state.queue = res.queue;
+      renderQueue();
+    }
+    if (res.preview && res.preview.id === state.activeId) applyPreviewPayload(res.preview);
+    if (Array.isArray(res.library)) {
+      state.library = res.library;
+      renderLibraryShelf();
+    }
+    const saved = Number(res.saved || 0);
+    const passports = Array.isArray(res.needs_passport) ? res.needs_passport : [];
+    // спорные правки текста по-прежнему сохраняются только по одной
+    const skipped = Math.max(0, Number(res.needs_review || 0) - passports.length);
+    if (Number(res.failed || 0) > 0) {
+      showToast(t("sidebar.saveAllFailed", { n: res.failed }), "warn");
+    } else if (skipped > 0) {
+      showToast(t("sidebar.saveAllSkipped", { saved, skipped }), saved > 0 ? "ok" : "info");
+    } else if (saved > 0) {
+      showToast(t("sidebar.saveAllDone", { n: saved }), "ok");
+    } else if (!passports.length) {
+      showToast(t("sidebar.saveAllNothing"), "info");
+    }
+    syncActiveBookHeader();
+    if (passports.length && !fromPassport) openBatchPassportConfirm(passports);
+  };
   // «Сохранить все готовые»: черновики очереди и библиотеки без спорных правок одним действием.
   let saveAllBusy = false;
   if ($("btn-save-all-ready")) {
@@ -3117,27 +3161,7 @@ export function bindEvents() {
           showToast((res && res.message) || t("rev.saveShortFail"), "warn");
           return;
         }
-        if (Array.isArray(res.queue)) {
-          state.queue = res.queue;
-          renderQueue();
-        }
-        if (res.preview && res.preview.id === state.activeId) applyPreviewPayload(res.preview);
-        if (Array.isArray(res.library)) {
-          state.library = res.library;
-          renderLibraryShelf();
-        }
-        const saved = Number(res.saved || 0);
-        const skipped = Number(res.needs_review || 0);
-        if (Number(res.failed || 0) > 0) {
-          showToast(t("sidebar.saveAllFailed", { n: res.failed }), "warn");
-        } else if (skipped > 0) {
-          showToast(t("sidebar.saveAllSkipped", { saved, skipped }), saved > 0 ? "ok" : "info");
-        } else if (saved > 0) {
-          showToast(t("sidebar.saveAllDone", { n: saved }), "ok");
-        } else {
-          showToast(t("sidebar.saveAllNothing"), "info");
-        }
-        syncActiveBookHeader();
+        applyFinalizeAllResult(res);
       } finally {
         saveAllBusy = false;
         $("btn-save-all-ready").disabled = false;

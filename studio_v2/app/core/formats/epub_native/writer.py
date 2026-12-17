@@ -16,7 +16,7 @@ from pathlib import Path
 from lxml import etree
 
 from ...i18n import tr
-from .._staging import discard_part, new_part
+from .._staging import discard_part, new_part, replace_with_retry
 from .archive import EpubArchive, file_sha256, is_unsafe_name, safe_xml_parser
 from .errors import ERROR, WARNING, ImportIssue, NativeEpubError
 from .opf import is_placeholder, parse_opf, patch_opf_metadata
@@ -154,7 +154,7 @@ def write_native_epub(
             output_sha = built.sha256
         if expected_target_sha and file_sha256(target_p) != expected_target_sha:
             return NativeExportResult(False, message=tr("epub.native.changed", lang), errors=("target_changed",))
-        os.replace(part, target_p)
+        replace_with_retry(part, target_p)
         part = None
         summary = []
         if rec.skipped:
@@ -330,7 +330,7 @@ def write_metadata_only_epub(
                 res["backup_created"] = True
         if file_sha256(target) != res["sha256_before"]:
             raise RuntimeError("target changed during write")
-        os.replace(part, target)
+        replace_with_retry(part, target)
         part = None
         backup_created = None
         res.update(ok=True, changed=True, written=list(written),

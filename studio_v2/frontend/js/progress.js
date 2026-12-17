@@ -5,6 +5,7 @@ import { updateQueueRunningPct } from "./status.js";
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
 import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
+import { handleQueueAuditEvent } from "./batchpassport.js";
 import { KIND_LABELS, _xmlWrapMirror, appendQueueItems, applyPreviewPayload, clearPreview, patchQueueItemMeta, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
 import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
@@ -1463,6 +1464,10 @@ export async function pollEvents() {
           patchQueueItemMeta(ev);
         }
       }
+      continue;
+    }
+    if (ev.type === "queue_meta_audit") {
+      handleQueueAuditEvent(ev);
       continue;
     }
     if (ev.type === "import_done") {

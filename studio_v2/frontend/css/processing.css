@@ -799,6 +799,26 @@
   justify-content: center;
 }
 
+.queue-audit-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: 6px;
+  padding: 6px var(--sp-2);
+  border: 1px solid var(--info-border);
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: var(--text-xs);
+}
+.queue-audit-bar.hidden {
+  display: none;
+}
+.queue-audit-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .queue-import-bar {
   display: flex;
   flex-direction: column;

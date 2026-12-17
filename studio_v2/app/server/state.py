@@ -45,6 +45,7 @@ from app.core import diagnostics as diag
 from app.core import i18n
 from app.core import messages as msg_catalog
 from app.core import library as lib_store
+from app.core import metadata_audit as maudit
 from app.core import metadata_fix as mfix
 from app.core import usage_ledger
 from app.core.formats import fb2 as core
@@ -291,6 +292,13 @@ class WebBridge:
         self._author_ai_lock = threading.Lock()
         self._author_ai: dict = {"running": False, "done": 0, "total": 0, "groups": [], "error": "",
                                  "model": "", "checked": False, "seq": 0}
+
+        # Фоновый пакетный аудит паспортов очереди («Приёмка»): состояние под _qaudit_lock
+        self._qaudit_lock = threading.Lock()
+        self._qaudit_timer: threading.Timer | None = None
+        self._qaudit: dict = {"seq": 0, "running": False, "phase": "idle", "done": 0, "total": 0,
+                              "suggestions": {}, "conflicts": [], "ai_used": False, "model": "",
+                              "error": "", "partial": False, "failed_batches": 0, "settled": set()}
 
         self._queue: list[dict] = []
         self._items_by_id: dict[str, dict] = {}
@@ -3025,6 +3033,7 @@ class WebBridge:
                 pass
         if added_ids:
             self._push_event({"type": "queue_dropped", **result})
+            self._schedule_queue_audit()
         else:
             self._push_event({"type": "import_done", **result})
         return result
@@ -3302,6 +3311,7 @@ class WebBridge:
         if self._running:
             return {"ok": False, "message": i18n.tr("state.cannot_clear_running", self._lang())}
         self._cancel_all_lib_sync_timers(flush=True)
+        self.cancel_queue_metadata_audit()
         with self._queue_lock:
             self._queue.clear()
             self._items_by_id.clear()
@@ -4291,6 +4301,373 @@ class WebBridge:
             "library_dir": self._settings.get("library_dir", ""),
             "author_suggestions": self._count_author_suggestions(entries),
         }
+
+    # -- Пакетный аудит паспортов очереди («Приёмка») ---------------------------------
+
+    AUDIT_DEBOUNCE_SEC = 0.8
+
+    def _schedule_queue_audit(self) -> None:
+        """Автозапуск аудита после добавления файлов: debounce, не блокирует обработку."""
+        if not self._settings.get("auto_audit_queue_metadata", True) or os.environ.get("FB2_STUDIO_NO_AUTO_AUDIT"):
+            return
+        with self._qaudit_lock:
+            if self._qaudit_timer is not None:
+                self._qaudit_timer.cancel()
+            timer = threading.Timer(self.AUDIT_DEBOUNCE_SEC, self._qaudit_autostart)
+            timer.daemon = True
+            self._qaudit_timer = timer
+        timer.start()
+
+    def _qaudit_autostart(self) -> None:
+        try:
+            self.start_queue_metadata_audit(auto=True)
+        except Exception as exc:
+            _log.warning("Автозапуск аудита очереди не удался: %s", diag.mask_secrets(str(exc))[:200])
+
+    def _qaudit_candidates(self, only_ids: list[str] | None = None) -> list[dict]:
+        """Книги очереди для проверки: не в обработке, паспорт не подтверждён, предложение не применено."""
+        with self._qaudit_lock:
+            settled = set(self._qaudit["settled"])
+        with self._queue_lock:
+            items = list(self._queue)
+        out = []
+        for it in items:
+            iid = str(it.get("id") or "")
+            if only_ids is not None and iid not in only_ids:
+                continue
+            if it.get("status") in ("running", "error") or self._is_item_in_current_run(iid):
+                continue
+            if only_ids is None and (iid in settled or it.get("metadata_verified") or it.get("_pending_passport")):
+                continue
+            out.append(it)
+        return out
+
+    def start_queue_metadata_audit(self, ids: list | None = None, *, auto: bool = False) -> dict:
+        """Запускает аудит очереди (новый запуск отменяет устаревший по ``seq``). Ответ — состояние."""
+        only = [str(x) for x in ids] if isinstance(ids, list) and ids else None
+        books = self._qaudit_candidates(only)
+        if not books:
+            with self._qaudit_lock:
+                if not self._qaudit["running"]:
+                    self._qaudit.update({"phase": "idle", "done": 0, "total": 0})
+            return {"ok": True, **self._qaudit_snapshot()}
+        ai = self._meta_ai_settings()
+        with self._qaudit_lock:
+            self._qaudit["seq"] += 1
+            seq = self._qaudit["seq"]
+            keep = {k: v for k, v in self._qaudit["suggestions"].items()
+                    if k not in {str(b.get("id")) for b in books} and k in self._items_by_id}
+            self._qaudit.update({
+                "running": True, "phase": "reading", "done": 0, "total": 0, "suggestions": keep, "conflicts": [],
+                "ai_used": bool(ai), "model": (ai or {}).get("model", ""), "error": "", "partial": False,
+                "failed_batches": 0,
+            })
+        threading.Thread(target=self._qaudit_worker, args=(seq, [str(b["id"]) for b in books], ai),
+                         daemon=True, name="queue-meta-audit").start()
+        self._qaudit_emit()
+        return {"ok": True, **self._qaudit_snapshot()}
+
+    def cancel_queue_metadata_audit(self) -> None:
+        with self._qaudit_lock:
+            self._qaudit["seq"] += 1
+            self._qaudit.update({"running": False, "phase": "idle", "suggestions": {}, "conflicts": []})
+            if self._qaudit_timer is not None:
+                self._qaudit_timer.cancel()
+                self._qaudit_timer = None
+
+    def _qaudit_current(self, seq: int) -> bool:
+        with self._qaudit_lock:
+            return self._qaudit["seq"] == seq
+
+    def _qaudit_snapshot(self) -> dict:
+        with self._qaudit_lock:
+            st = self._qaudit
+            order = {str(it.get("id")): n for n, it in enumerate(self._queue)}
+            sugs = [dict(v) for k, v in st["suggestions"].items() if k in self._items_by_id]
+            alive = set(self._items_by_id)
+            conflicts = [dict(c) for c in st["conflicts"] if any(i in alive for i in c.get("book_ids", []))]
+            snap = {k: st[k] for k in ("running", "phase", "done", "total", "ai_used", "model", "error",
+                                       "partial", "failed_batches")}
+        sugs.sort(key=lambda s: order.get(str(s.get("item_id")), 1 << 30))
+        snap["suggestions"] = sugs
+        snap["conflicts"] = conflicts
+        snap["count"] = len(sugs)
+        return snap
+
+    def get_queue_metadata_audit(self) -> dict:
+        return {"ok": True, **self._qaudit_snapshot()}
+
+    def _qaudit_emit(self) -> None:
+        snap = self._qaudit_snapshot()
+        self._push_event({"type": "queue_meta_audit", **{k: snap[k] for k in (
+            "running", "phase", "done", "total", "count", "ai_used", "error", "partial")}})
+
+    def _qaudit_inputs(self, seq: int, item_ids: list[str]) -> list[maudit.AuditBookInput]:
+        books: list[maudit.AuditBookInput] = []
+        for iid in item_ids:
+            if not self._qaudit_current(seq):
+                return []
+            it = self._items_by_id.get(iid)
+            if it is None:
+                continue
+            # Обработанные книги читаем из памяти: исходный файл может в этот момент переименовываться
+            # или перезаписываться при «Сохранить» (на Windows открытый файл блокирует os.replace).
+            if it.get("status") != "pending" and it.get("editor_xml"):
+                head = maudit.head_from_xml(str(it["editor_xml"]), str(it.get("path") or ""))
+            elif it.get("status") == "pending":
+                head = maudit.read_book_head(str(it.get("path") or ""))
+            else:
+                head = {"fmt": Path(str(it.get("path") or "")).suffix.lstrip(".").lower(),
+                        "sample": "", "text_head": "", "cover_sha": ""}
+            books.append(maudit.AuditBookInput(
+                book_id=iid, title=str(it.get("book_title") or ""), author=str(it.get("book_author") or ""),
+                fmt=head["fmt"], filename=str(it.get("name") or Path(str(it.get("path") or "")).name),
+                sample=head["sample"], text_head=head["text_head"], cover_sha=head["cover_sha"], source="queue",
+            ))
+        return books
+
+    def _qaudit_library_inputs(self, queue_paths: set[str]) -> tuple[list[maudit.AuditBookInput], list[str]]:
+        """Книги библиотеки для детектора дублей и частотный список авторов для подсказки модели."""
+        try:
+            entries = self._library.list_entries()
+        except Exception:
+            return [], []
+        lib: list[maudit.AuditBookInput] = []
+        freq: dict[str, int] = {}
+        for e in entries:
+            author = str(e.get("author") or "")
+            shown = lib_store.normalize_author_display(author)
+            if shown and shown != author_merge.NO_AUTHOR:
+                freq[shown] = freq.get(shown, 0) + 1
+            if str(e.get("source_path") or "") in queue_paths:
+                continue
+            lib.append(maudit.AuditBookInput(
+                book_id="lib:" + str(e.get("id") or ""), title=str(e.get("title") or ""), author=author,
+                series=str(e.get("series") or ""), series_no=e.get("series_no"),
+                fmt=str(e.get("out_format") or ""), filename=Path(str(e.get("source_path") or "")).name,
+                source="library",
+            ))
+        names = [n for n, _c in sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))]
+        return lib, names
+
+    def _qaudit_store(self, seq: int, sugs: list, conflicts: list | None = None) -> None:
+        with self._qaudit_lock:
+            if self._qaudit["seq"] != seq:
+                return
+            for s in sugs:
+                d = s.to_dict()
+                d["item_id"] = d["book_id"]
+                it = self._items_by_id.get(d["book_id"])
+                d["name"] = str((it or {}).get("name") or "")
+                self._qaudit["suggestions"][d["book_id"]] = d
+            if conflicts is not None:
+                self._qaudit["conflicts"] = [c.to_dict() for c in conflicts]
+
+    def _qaudit_worker(self, seq: int, item_ids: list[str], ai: dict | None) -> None:
+        engine = None
+        try:
+            books = self._qaudit_inputs(seq, item_ids)
+            if not books or not self._qaudit_current(seq):
+                return
+            q_paths = {str(self._items_by_id[b.book_id].get("path") or "") for b in books if b.book_id in self._items_by_id}
+            lib_books, canon = self._qaudit_library_inputs(q_paths)
+            local, conflicts = maudit.audit_local(books, lib_books)
+            local_by_id = {s.book_id: s for s in local}
+            self._qaudit_store(seq, local, conflicts)
+            batches = maudit.chunk_books(books)
+            with self._qaudit_lock:
+                if self._qaudit["seq"] != seq:
+                    return
+                self._qaudit.update({"phase": "ai" if ai else "local", "total": len(batches) if ai else 0, "done": 0})
+            self._qaudit_emit()
+            final: dict[str, maudit.AuditSuggestion | None] = dict(local_by_id)
+            if ai:
+                engine = bc.FB2RepairEngineV2()
+                engine.ui_lang = self._lang()
+                engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
+                engine._usage_sink = self._make_ledger_sink({"book_title": i18n.tr("state.audit_ledger_title", self._lang())})
+                client = None
+                for batch in batches:
+                    if not self._qaudit_current(seq):
+                        return
+                    try:
+                        if client is None:
+                            client = engine.make_client(ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"],
+                                                        provider_id=ai["provider_id"])
+                        found = engine.audit_books_metadata_batch(
+                            client, ai["model"], books=batch, canonical_authors=canon,
+                            fast_no_think=ai["fast_no_think"],
+                        )
+                        for s in found:
+                            final[s.book_id] = maudit.merge_suggestions(local_by_id.get(s.book_id), s)
+                    except Exception as exc:
+                        _log.warning("Пакетный аудит: запрос к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
+                        with self._qaudit_lock:
+                            if self._qaudit["seq"] == seq:
+                                self._qaudit["partial"] = True
+                                self._qaudit["failed_batches"] += 1
+                                self._qaudit["error"] = diag.mask_secrets(str(exc))[:160] or "ai_failed"
+                    self._qaudit_store(seq, [s for s in final.values() if s is not None])
+                    with self._qaudit_lock:
+                        if self._qaudit["seq"] == seq:
+                            self._qaudit["done"] += 1
+                    self._qaudit_emit()
+            # конфликты форматов: только для книг без другого предложения
+            for cs in maudit.conflict_suggestions(conflicts, books):
+                if final.get(cs.book_id) is None:
+                    final[cs.book_id] = cs
+            self._qaudit_store(seq, [s for s in final.values() if s is not None], conflicts)
+        except Exception as exc:
+            _log.warning("Пакетный аудит очереди завершился ошибкой: %s", diag.mask_secrets(str(exc))[:200])
+            with self._qaudit_lock:
+                if self._qaudit["seq"] == seq:
+                    self._qaudit["error"] = diag.mask_secrets(str(exc))[:160] or "audit_failed"
+        finally:
+            try:
+                if engine is not None:
+                    engine._close_active_http_client()
+            except Exception:
+                pass
+            with self._qaudit_lock:
+                mine = self._qaudit["seq"] == seq
+                if mine:
+                    self._qaudit.update({"running": False, "phase": "done"})
+            if mine:
+                self._qaudit_emit()
+
+    # -- применение паспорта из аудита / «Паспорта пачки» --
+
+    def _passport_current(self, item: dict | None, entry: dict | None) -> dict:
+        src = entry or {}
+        it = item or {}
+        return {
+            "title": str(src.get("title") or it.get("book_title") or ""),
+            "author": str(src.get("author") or it.get("book_author") or ""),
+            "series": str(src.get("series") or ""),
+            "series_no": src.get("series_no"),
+        }
+
+    def _apply_pending_passport(self, item: dict) -> bool:
+        """Конец обработки: паспорт, подтверждённый до обработки, ложится на готовую книгу (через SSOT)."""
+        pend = item.pop("_pending_passport", None)
+        if not isinstance(pend, dict):
+            return False
+        entry_id = str(item.get("library_id") or "")
+        if item.get("status") != "done" or not entry_id:
+            item["_pending_passport"] = pend  # обработка не удалась: пригодится при повторе
+            return False
+        try:
+            with self._book_save_lock:
+                if self._library.get_entry(entry_id) is None:
+                    return False
+                res = self._apply_book_metadata_locked(entry_id, pend, verified=True)
+        except Exception as exc:
+            _log.warning("Не удалось применить паспорт после обработки: %s", diag.mask_secrets(str(exc))[:200])
+            item["_pending_passport"] = pend
+            return False
+        if res.get("ok"):
+            item["book_title"] = str(pend.get("title") or item.get("book_title") or "")
+            if pend.get("author_parts"):
+                item["book_author"] = " ".join(p for p in pend["author_parts"] if p)
+            return True
+        item["_pending_passport"] = pend
+        return False
+
+    def _qaudit_apply_row(self, row: dict) -> dict:
+        lang = self._lang()
+        item_id = str(row.get("item_id") or "")
+        item = self._items_by_id.get(item_id) if item_id else None
+        entry_id = str(item.get("library_id") or "") if item else str(row.get("entry_id") or "")
+        entry = self._library.get_entry(entry_id) if entry_id else None
+        if item is None and entry is None:
+            return {"item_id": item_id, "ok": False, "code": "not_found",
+                    "message": i18n.tr("state.item_not_in_queue", lang)}
+        cur = self._passport_current(item, entry)
+        raw = {k: (row[k] if k in row else cur[k]) for k in ("title", "author", "series", "series_no")}
+        vals, errors = mfix.sanitize_user_values(raw, current_author=cur["author"], lang=lang)
+        if errors:
+            return {"item_id": item_id, "entry_id": entry_id, "ok": False, "code": "invalid", "errors": errors}
+        author = vals["author"] or ""
+        unchanged = (
+            vals["title"] == cur["title"].strip()
+            and (not author or author == cur["author"].strip() or author == lib_store.normalize_author_display(cur["author"]))
+            and vals["series"] == cur["series"].strip()
+            and (vals["series_no"] or None) == (cur["series_no"] or None)
+        )
+        now_ms = int(time.time() * 1000)
+        deferred = item is not None and (item.get("status") != "done" or self._is_item_in_current_run(item_id))
+        if not deferred and entry is None:
+            deferred = True
+        mode = "verified" if unchanged else ("deferred" if deferred else "applied")
+        if unchanged:
+            if item is not None:
+                item["metadata_verified"] = True
+                item.pop("_meta_proposal", None)
+            if entry is not None:
+                self._library.patch_entry(entry_id, {"metadata_verified": True, "metadata_verified_at": now_ms})
+            return {"item_id": item_id, "entry_id": entry_id, "ok": True, "mode": mode}
+        parts = mfix.split_author(author) if author else None
+        prop = {"title": vals["title"], "exact": True, "series": vals["series"], "series_no": vals["series_no"],
+                "author_parts": parts, "first_name": " ".join(p for p in parts[:2] if p) if parts else "",
+                "last_name": parts[2] if parts else "", "method": "audit", "confidence": 1.0}
+        if not deferred:
+            with self._book_save_lock:
+                res = self._apply_book_metadata_locked(entry_id, prop, verified=True)
+            if res.get("code") == "processing":
+                deferred = True
+            elif not res.get("ok"):
+                return {"item_id": item_id, "entry_id": entry_id, "ok": False, "code": "apply_failed",
+                        "message": str(res.get("message") or "")}
+            else:
+                mode = "applied"
+                if item is not None:
+                    item["book_title"] = vals["title"]
+                    if author:
+                        item["book_author"] = author
+                return {"item_id": item_id, "entry_id": entry_id, "ok": True, "mode": mode,
+                        "message": str(res.get("message") or "")}
+        # книга ещё не обработана: паспорт запоминается и ляжет на готовую книгу после обработки
+        item["_pending_passport"] = prop
+        item["metadata_verified"] = True
+        item["book_title"] = vals["title"]
+        if author:
+            item["book_author"] = author
+        self._push_event({"type": "queue_item_meta", "item_id": item_id, "book_title": item["book_title"],
+                          "book_author": item.get("book_author") or "",
+                          "book_author_display": lib_store.normalize_author_display(item.get("book_author"))})
+        return {"item_id": item_id, "ok": True, "mode": "deferred"}
+
+    def apply_queue_metadata_audit(self, rows: list | None, finalize: bool = False, save_mode: str = "") -> dict:
+        """«Применить выбранные» в «Паспорте пачки»: каждая строка — ``{item_id|entry_id, title, author, series, series_no}``.
+
+        Применение — через ``_apply_book_metadata_locked`` (готовые книги) либо отложенно (книга ещё не
+        обработана: паспорт ляжет после обработки). Паспорт становится подтверждённым. ``finalize=True`` —
+        затем «Сохранить все готовые» (сценарий «Паспорт пачки» из «Сохранить все готовые»).
+        """
+        results = []
+        for row in (rows if isinstance(rows, list) else []):
+            if isinstance(row, dict):
+                try:
+                    results.append(self._qaudit_apply_row(row))
+                except Exception as exc:
+                    _log.warning("Паспорт пачки: строка не применена: %s", type(exc).__name__)
+                    results.append({"item_id": str(row.get("item_id") or ""), "ok": False, "code": "apply_failed"})
+        done_ids = {r["item_id"] for r in results if r.get("ok") and r.get("item_id")}
+        with self._qaudit_lock:
+            for iid in done_ids:
+                self._qaudit["suggestions"].pop(iid, None)
+                self._qaudit["settled"].add(iid)
+        self._qaudit_emit()
+        out = {
+            "ok": True, "results": results,
+            "applied": sum(1 for r in results if r.get("ok")),
+            "failed": sum(1 for r in results if not r.get("ok")),
+            "library": self._list_library(), "queue": self._serialize_queue(),
+            "audit": self._qaudit_snapshot(),
+        }
+        if finalize:
+            out["finalize"] = self.finalize_all_ready(save_mode)
+        return out
 
     # -- Слияние авторов ------------------------------------------------------------
 
@@ -6150,6 +6527,7 @@ class WebBridge:
         """
         lang = self._lang()
         results: list[dict] = []
+        needs_passport: list[dict] = []
         seen_entries: set[str] = set()
         candidates: list[tuple[dict, bool]] = []
         for it in list(self._items_by_id.values()):
@@ -6197,6 +6575,7 @@ class WebBridge:
                     prop = self.get_metadata_proposal(iid)
                     if prop.get("ok") and prop.get("needs_review"):
                         reason = "needs_metadata"
+                        needs_passport.append(self._passport_row_from_proposal(item, prop))
                 if reason:
                     results.append({**row, "ok": False, "code": reason})
                     continue
@@ -6224,6 +6603,9 @@ class WebBridge:
             "skipped": len(skipped),
             "failed": len(failed),
             "needs_review": sum(1 for r in skipped if r.get("code") in ("pending_review", "needs_metadata")),
+            # Книги с неподтверждённым паспортом: интерфейс открывает «Паспорт пачки» и затем зовёт
+            # POST /api/queue/metadata-audit/apply с finalize=true (книги сохраняются после подтверждения).
+            "needs_passport": needs_passport,
             "results": results,
             "message": i18n.tr("state.finalize_all_done", lang, n=saved),
             "queue": self._serialize_queue(),
@@ -6237,6 +6619,27 @@ class WebBridge:
             except Exception:
                 pass
         return out
+
+    def _passport_row_from_proposal(self, item: dict, prop: dict) -> dict:
+        """Строка «Паспорта пачки» для книги, которой нужна проверка метаданных (ответ ``get_metadata_proposal``)."""
+        f = prop.get("fields") if isinstance(prop.get("fields"), dict) else {}
+
+        def cur(key):
+            return (f.get(key) or {}).get("current")
+
+        def new(key):
+            return (f.get(key) or {}).get("proposed")
+
+        with self._qaudit_lock:
+            sug = self._qaudit["suggestions"].get(str(item.get("id") or ""))
+        return {
+            "item_id": str(item.get("id") or ""), "entry_id": str(item.get("library_id") or ""),
+            "name": str(item.get("name") or ""), "reason": str(prop.get("reason") or ""),
+            "kind": str((sug or {}).get("kind") or ""),
+            "note": str((sug or {}).get("reason") or ""),
+            "current": {k: cur(k) for k in ("title", "author", "series", "series_no")},
+            "proposed": {k: new(k) for k in ("title", "author", "series", "series_no")},
+        }
 
     def _default_output_format(self) -> str:
         """Формат готовых книг из настроек (недоступный формат откатывается на FB2)."""
@@ -8337,6 +8740,13 @@ class WebBridge:
                             self._run_item_id = next(iter(sorted(self._active_run_ids)), None)
                         active_ids_after = sorted(self._active_run_ids)
                         self._run_cond.notify_all()
+                    if item.get("_pending_passport") and item["status"] == "done":
+                        # паспорт, подтверждённый в «Паспорте пачки» до обработки (этап 3)
+                        if self._apply_pending_passport(item):
+                            try:
+                                final_preview = self._build_preview_payload(item)
+                            except Exception:
+                                pass
                     serialized_item = self._serialize_item(item)
                     self._push_event({
                         "type": "file_done",
