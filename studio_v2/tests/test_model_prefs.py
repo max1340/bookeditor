@@ -139,8 +139,10 @@ class ModelPrefsStoreTests(unittest.TestCase):
         self.assertEqual(loaded["model_prefs"], {})
         self.assertEqual(self.path.read_bytes(), before, "загрузка v2 без ключа не переписывает файл")
         for key in ("active_provider", "model", "timeout", "batch_size", "custom_dictionary",
-                    "library_view", "metadata_write_to_file", "settings_version"):
+                    "library_view", "metadata_write_to_file"):
             self.assertEqual(loaded[key], old[key], key)
+        # v2 → v3 применяется при чтении (на диск — при следующем сохранении настроек)
+        self.assertEqual(loaded["settings_version"], config.CURRENT_SETTINGS_VERSION)
         self.assertEqual(loaded["providers"]["openrouter"]["api_key"], "sk-or-v1-test")
         # Результат совпадает с прежним санитайзером, кроме нового ключа
         without = dict(loaded)

@@ -1108,26 +1108,17 @@
                   <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
                 </span>
               </label>
-              <label class="setting-row">
+              <div class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.metaWrite">Записывать исправленные названия в файл книги</span>
-                  <span class="setting-row-desc" data-i18n="set.metaWriteDesc">Выключено: меняется только показ в библиотеке. Включено: в готовый FB2 пишутся название, автор и серия; исходный файл сохраняется в копии, исправление можно вернуть</span>
+                  <label class="setting-row-title" for="set-meta-review" data-i18n="set.metaReview">Проверять название и автора при сохранении</label>
+                  <span class="setting-row-desc" data-i18n="set.metaReviewDesc">По кнопке «Сохранить» открывается окно «Данные книги» с названием, автором и серией. Подтверждённые данные записываются в файл книги, а папка книги в библиотеке получает новое имя</span>
                 </div>
-                <span class="task-switch">
-                  <input id="set-meta-write" type="checkbox">
-                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                </span>
-              </label>
-              <label class="setting-row">
-                <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.metaReview">Проверять название и автора при сохранении</span>
-                  <span class="setting-row-desc" data-i18n="set.metaReviewDesc">По кнопке «Сохранить» открывается окно с предложенными названием, автором и серией, если книге это нужно. Выбранные значения записываются в файл книги</span>
-                </div>
-                <span class="task-switch">
-                  <input id="set-meta-review" type="checkbox" checked>
-                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                </span>
-              </label>
+                <select id="set-meta-review" class="input set-select">
+                  <option value="unverified" data-i18n="set.metaReviewUnverified">Пока книга не подтверждена</option>
+                  <option value="always" data-i18n="set.metaReviewAlways">При каждом сохранении</option>
+                  <option value="off" data-i18n="set.metaReviewOff">Не спрашивать</option>
+                </select>
+              </div>
               <label class="setting-row">
                 <div class="setting-row-text">
                   <span class="setting-row-title" data-i18n="set.autoAuthors">Автоматически объединять дубли авторов при добавлении книг</span>

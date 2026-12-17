@@ -305,17 +305,20 @@ class BridgeMetadataFixTests(unittest.TestCase):
             self.assertEqual(snap["results"][0]["proposal"]["title"], "Zona dremlet")
             self.assertFalse(snap["results"][0]["auto"])
 
-    def test_apply_library_only_does_not_touch_file_and_revert(self):
+    def test_apply_always_writes_file_and_revert(self):
+        # v3: настройки «только показ в библиотеке» больше нет — паспорт всегда идёт в файл
         with tempfile.TemporaryDirectory() as td:
             bridge, store, out, original = self._bridge(Path(td), False)
+            self.assertIs(bridge._settings["metadata_write_to_file"], True)
             self._scan(bridge)
             res = bridge.apply_metadata_fixes()
             self.assertEqual(res["applied_count"], 1)
             e = store.get_entry("lib_z")
             self.assertEqual(e["title"], "Zona dremlet")
             self.assertEqual(e["metadata_fix"]["original"]["title"], "9_Zona_dremlet-spcs_me")
-            self.assertFalse(e["metadata_fix"]["file_written"])
-            self.assertEqual(out.read_bytes(), original)
+            self.assertTrue(e["metadata_fix"]["file_written"])
+            self.assertTrue(e["metadata_verified"])
+            self.assertIn("Zona dremlet", out.read_text(encoding="utf-8"))
             lib = bridge.get_library()["library"]
             self.assertFalse(lib[0]["metadata_suspect"])
             rev = bridge.revert_metadata_fix("lib_z")
@@ -323,6 +326,8 @@ class BridgeMetadataFixTests(unittest.TestCase):
             e = store.get_entry("lib_z")
             self.assertEqual(e["title"], "9_Zona_dremlet-spcs_me")
             self.assertEqual(e["metadata_fix"]["state"], "reverted")
+            self.assertFalse(e["metadata_verified"])
+            self.assertEqual(out.read_bytes(), original)
             # отклонённое исправление повторно не предлагается
             self.assertEqual(self._scan(bridge)["results"], [])
 
@@ -356,7 +361,7 @@ class BridgeManualEditTests(unittest.TestCase):
     NS = {"f": "http://www.gribuser.ru/xml/fictionbook/2.0"}
     VALUES = {"title": "Зона дремлет", "author": "Пётр Сидоров", "series": "Зона", "series_no": 3}
 
-    def test_library_only_then_revert(self):
+    def test_manual_edit_writes_file_then_revert(self):
         with tempfile.TemporaryDirectory() as td:
             bridge, store, out, original = self._bridge(Path(td), False)
             res = bridge.edit_library_book_metadata("lib_z", dict(self.VALUES))
@@ -365,13 +370,15 @@ class BridgeManualEditTests(unittest.TestCase):
             self.assertEqual((e["title"], e["author"], e["series"], e["series_no"]),
                              ("Зона дремлет", "Пётр Сидоров", "Зона", 3))
             self.assertEqual(e["metadata_fix"]["method"], "user")
-            self.assertFalse(e["metadata_fix"]["file_written"])
-            self.assertEqual(out.read_bytes(), original)
+            self.assertTrue(e["metadata_fix"]["file_written"])
+            self.assertTrue(e["metadata_verified"] and e["metadata_verified_at"])
+            self.assertIn("Зона дремлет", out.read_text(encoding="utf-8"))
             self.assertTrue(any(x["id"] == "lib_z" for x in res["library"]))
             rev = bridge.revert_metadata_fix("lib_z")
             self.assertTrue(rev["ok"])
             e = store.get_entry("lib_z")
             self.assertEqual((e["title"], e["author"]), ("9_Zona_dremlet-spcs_me", ""))
+            self.assertEqual(out.read_bytes(), original)
 
     def test_file_write_exact_and_byte_exact_revert(self):
         with tempfile.TemporaryDirectory() as td:
@@ -442,13 +449,15 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_ui_elements_wired(self):
         html = self._read("index.html")
-        for el in ("btn-lib-fix-meta", "modal-metafix", "metafix-body", "btn-metafix-apply", "set-meta-write"):
+        for el in ("btn-lib-fix-meta", "modal-metafix", "metafix-body", "btn-metafix-apply"):
             self.assertIn(f'id="{el}"', html)
+        # v3: переключателя «писать в файл» нет — паспорт всегда идёт в файл
+        self.assertNotIn('id="set-meta-write"', html)
         main = self._read("js/main.js")
         for token in ("initMetaFixUi", "revert-meta", "fixedMarkHtml", "countSuspectBooks", "authorBySeries"):
             self.assertIn(token, main)
         settings = self._read("js/settings.js")
-        self.assertIn("metadata_write_to_file", settings)
+        self.assertIn("metadata_review_on_save", settings)
 
     def test_book_edit_modal_wired(self):
         api = self._read("js/api.js")
@@ -466,10 +475,12 @@ class FrontendContractTests(unittest.TestCase):
     def test_setting_is_sanitized(self):
         from app.core import config
 
-        self.assertIs(config.DEFAULT_SETTINGS_V2["metadata_write_to_file"], False)
+        # v3: запись паспорта в файл всегда включена, старое False мигрирует к True
+        self.assertIs(config.DEFAULT_SETTINGS_V2["metadata_write_to_file"], True)
         out = config.SettingsStoreV2(Path(tempfile.mkdtemp()) / "s.json")
-        saved = out.save({"metadata_write_to_file": 1})
-        self.assertIs(saved["metadata_write_to_file"], True)
+        self.assertIs(out.save({"metadata_write_to_file": False})["metadata_write_to_file"], True)
+        self.assertIs(config.SettingsStoreV2._sanitize(
+            {"settings_version": 2, "metadata_write_to_file": False})["metadata_write_to_file"], True)
 
 
 if __name__ == "__main__":

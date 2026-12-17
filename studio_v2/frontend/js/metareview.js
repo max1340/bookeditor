@@ -37,6 +37,7 @@ const view = {
   resolve: null,
   busy: false,
   noAsk: false,
+  prevMode: "unverified",
   hooks: { toast: () => {}, onSettings: () => {} },
 };
 
@@ -229,6 +230,7 @@ export function openMetaReview(itemId, data, opts) {
   view.itemId = String(itemId || "");
   view.data = data || {};
   view.saveMode = (opts && opts.saveMode) || "";
+  view.prevMode = view.data.setting === "always" ? "always" : "unverified";
   view.noAsk = false;
   setBusy(false);
   render();
@@ -288,7 +290,9 @@ function saveWithoutChanges() {
 async function toggleNoAsk() {
   if (!api() || !api().save_settings) return;
   const next = !view.noAsk;
-  const res = await api().save_settings({ metadata_review_on_save: next ? "off" : "ask" });
+  // «Не спрашивать» → off; «Снова спрашивать» → прежний режим окна (unverified | always)
+  const back = view.prevMode === "always" ? "always" : "unverified";
+  const res = await api().save_settings({ metadata_review_on_save: next ? "off" : back });
   if (res && res.ok) {
     view.noAsk = next;
     syncNoAsk();

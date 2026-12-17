@@ -4048,6 +4048,9 @@ class WebBridge:
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
             "file_saved": file_saved,
+            # Паспорт книги (этап 1): пока любое сохранение сразу пишет файл, «финализирована» =
+            # готовый файл есть. Черновики без файла появятся на этапе 2.
+            "finalized": file_saved,
             "unsaved": unsaved,
             "saved_current": saved_current,
             "status": status if status in ("done", "stopped", "error") else "done",
@@ -4709,10 +4712,11 @@ class WebBridge:
         return sess
 
     def _meta_edit_target(self, entry: dict) -> tuple[Path | None, Path | None, str, str]:
-        """Куда писать метаданные готовой книги: (FB2-файл, файл для переэкспорта, формат, причина отказа).
+        """Куда писать метаданные готовой книги: (файл для правки, файл для переэкспорта, формат, причина отказа).
 
         FB2-книга правится на месте. Для EPUB/AZW3 правится рабочий FB2, а итоговый файл
-        пересобирается из него.
+        пересобирается из него. Нативный EPUB правится на месте: меняется только ``content.opf``
+        (``write_metadata_only_epub``), поэтому первым элементом возвращается сам EPUB.
         """
         out_s = str(entry.get("output_path") or "")
         fmt = fmt_registry.normalize_output_format(
@@ -4721,8 +4725,9 @@ class WebBridge:
         if not out_s or not Path(out_s).is_file():
             return None, None, fmt, "готового файла нет"
         if fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB:
-            # EPUB без пересборки: название и автор попадут в файл при обычном «Сохранить»
-            return None, None, fmt, i18n.tr("epub.native.meta_blocked", self._lang())
+            if Path(out_s).suffix.lower() != ".epub":
+                return None, None, fmt, "файл не EPUB"
+            return Path(out_s), None, fmt_registry.EPUB, ""
         if fmt == fmt_registry.FB2:
             if Path(out_s).suffix.lower() != ".fb2":
                 return None, None, fmt, "файл не FB2"
@@ -4734,16 +4739,205 @@ class WebBridge:
             return None, None, fmt, f"формат {fmt_registry.output_label(fmt)} пока не поддерживается"
         return Path(work), Path(out_s), fmt, ""
 
+    @staticmethod
+    def _library_folder_names(root, *, title: str = "", author: str = "") -> tuple[str, str]:
+        """(название, автор) для папки ``<Автор>/<Название>`` — одно правило для сохранения и переноса.
+
+        Берётся первый автор ``title-info`` (имя + фамилия, без отчества) и ``book-title``;
+        если в XML пусто — переданные значения паспорта.
+        """
+        meta_cur = pv.extract_metadata(root) if root is not None else {}
+        cur_title = str(meta_cur.get("title") or title or "").strip()
+        cur_author = " ".join(
+            p for p in (meta_cur.get("first_name"), meta_cur.get("last_name")) if p
+        ).strip() or str(author or "")
+        return cur_title, cur_author
+
+    def _entry_is_processing(self, entry_id: str, entry: dict | None = None) -> bool:
+        """Книга входит в текущий запуск обработки (``_run_item_ids``): паспорт менять нельзя."""
+        src = str((entry or {}).get("source_path") or "")
+        return bool(self._running and self._processing_entry_match(entry_id, src) is not None)
+
+    def _relocate_book_for_passport_locked(self, entry: dict, root, *, title: str, author: str) -> tuple[dict, str]:
+        """Папка книги в библиотеке следует паспорту: ``<library_dir>/<Автор>/<Название>/``.
+
+        Переносится только книга, сохранённая в режиме «Библиотека», чья папка лежит внутри
+        текущей ``library_dir`` и чей готовый файл существует. Имена считаются так же, как при
+        сохранении (``_library_folder_names``), поэтому следующее «Сохранить» попадёт в ту же папку.
+        Открытые книги очереди получают новые пути. Возвращает (поля записи библиотеки, примечание);
+        при ошибке переноса поля пустые, а файлы остаются на старом месте.
+        """
+        entry_id = str(entry.get("id") or "")
+        out_s = str(entry.get("output_path") or "")
+        if str(entry.get("save_mode") or "library") != "library" or not out_s or not Path(out_s).is_file():
+            return {}, ""
+        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        book_dir = Path(str(entry.get("book_dir") or Path(out_s).parent))
+        if not lib_store.LibraryStore._is_strictly_within(book_dir, lib_root):
+            return {}, ""
+        src_s = str(entry.get("source_path") or "")
+        if os.path.normcase(os.path.abspath(Path(out_s).parent)) != os.path.normcase(os.path.abspath(book_dir)):
+            return {}, ""  # файл лежит не в своей папке книги (сохранён «рядом» и т.п.)
+        if src_s and lib_store.LibraryStore._is_strictly_within(src_s, book_dir):
+            return {}, ""  # исходник пользователя в этой папке: папку не трогаем
+        fallback_author = str(author or "")
+        if root is None and fallback_author:
+            fn, _mn, ln = mfix.split_author(fallback_author)
+            fallback_author = " ".join(p for p in (fn, ln) if p) or fallback_author
+        f_title, f_author = self._library_folder_names(root, title=title, author=fallback_author)
+        fmt = fmt_registry.normalize_output_format(
+            entry.get("out_format"), default=fmt_registry.format_from_output_path(out_s)
+        )
+        src = Path(str(entry.get("source_path") or out_s))
+        new_dir, _o, _b = lib_store.resolve_library_book_paths(
+            lib_root, author=f_author, title=f_title, source_path=src, ext=fmt_registry.output_ext(fmt),
+        )
+        if os.path.normcase(os.path.abspath(new_dir)) == os.path.normcase(os.path.abspath(book_dir)) \
+                and new_dir.name == book_dir.name:
+            return {}, ""
+        protected = [str(entry.get("source_path") or "")]
+        try:
+            for e in self._library.list_entries():
+                if str(e.get("id") or "") == entry_id:
+                    continue
+                protected.extend(str(e.get(k) or "") for k in ("source_path", "output_path", "backup_path"))
+        except Exception:
+            return {}, i18n.tr("meta.relocate_failed", self._lang())
+        old_out, old_bak = out_s, str(entry.get("backup_path") or "")
+        rel = lib_store.relocate_book_dir(
+            lib_root, book_dir, new_dir, output_path=old_out, backup_path=old_bak,
+            out_format=fmt, protected_paths=protected,
+        )
+        if not rel["ok"]:
+            _log.warning("Папка книги не перенесена (%s): %s", rel.get("code"), diag.mask_secrets(str(rel.get("message")))[:200])
+            return {}, i18n.tr("meta.relocate_failed", self._lang())
+        if not rel["moved"]:
+            return {}, ""
+        new_out, new_bak, new_dir_s = rel["output_path"], rel["backup_path"], rel["book_dir"]
+
+        def remap(value):
+            v = str(value or "")
+            if not v:
+                return value
+            nv = os.path.normcase(os.path.abspath(v))
+            if old_out and nv == os.path.normcase(os.path.abspath(old_out)):
+                return new_out
+            if old_bak and nv == os.path.normcase(os.path.abspath(old_bak)):
+                return new_bak
+            if nv == os.path.normcase(os.path.abspath(str(book_dir))):
+                return new_dir_s
+            return value
+
+        for it in self._items_by_id.values():
+            if it.get("library_id") != entry_id:
+                continue
+            for key in ("save_target", "book_dir", "backup_path"):
+                if it.get(key):
+                    it[key] = remap(it[key])
+            st = it.get("stats")
+            if isinstance(st, dict):
+                for key in ("fixed_path", "book_dir", "backup_path"):
+                    if st.get(key):
+                        st[key] = remap(st[key])
+        return {"book_dir": new_dir_s, "output_path": new_out, "backup_path": new_bak}, ""
+
+    def _patch_work_copies_title_info(self, entry_id: str, kw: dict) -> None:
+        """Рабочая копия ``work/<id>.fb2`` и черновик ``.draft.fb2`` получают тот же паспорт."""
+        work = self._library.work_copy_path(entry_id)
+        for p in (work, fmt_output.draft_projection_path(work)):
+            try:
+                if not p.is_file() or p.is_symlink():
+                    continue
+                patched = self._patch_xml_title_info(p.read_text(encoding="utf-8"), **dict(kw))
+                if patched:
+                    fbs._atomic_write_bytes(p, patched.encode("utf-8"))
+            except (OSError, UnicodeError) as exc:
+                _log.warning("Рабочая копия книги не обновлена: %s", type(exc).__name__)
+
+    def _write_native_meta_locked(self, entry: dict, out_p: Path, *, title: str, authors: list[str] | None,
+                                  series: str | None, series_no) -> dict:
+        """Паспорт в готовый нативный EPUB (только OPF). Основа для будущих сохранений не теряется."""
+        from app.core.formats.epub_native import write_metadata_only_epub
+        from app.core.formats.epub_native.document import backup_original, file_sha256, find_baseline
+
+        lang = self._lang()
+        res = {"ok": False, "changed": False, "message": "", "sha256_before": "", "sha256_after": "", "fields": {}}
+        native_sha = str(entry.get("native_sha256") or "")
+        src_s = str(entry.get("source_path") or "")
+        try:
+            same_as_source = bool(src_s) and out_p.resolve() == Path(src_s).resolve()
+        except OSError:
+            same_as_source = False
+        if native_sha:
+            cands = [entry.get("backup_path"), src_s, src_s + ".bak" if src_s else None]
+            cands = [c for c in cands if c and (not same_as_source or Path(str(c)).resolve() != out_p.resolve())]
+            if find_baseline(cands, native_sha) is None:
+                # Исходный EPUB, кроме самого результата, нигде не лежит: сначала копия .bak.
+                try:
+                    if same_as_source and file_sha256(out_p) == native_sha:
+                        res["fields"]["backup_path"] = str(backup_original(out_p, native_sha))
+                    else:
+                        res["message"] = i18n.tr("epub.native.baseline_missing", lang)
+                        return res
+                except OSError:
+                    res["message"] = i18n.tr("epub.native.baseline_missing", lang)
+                    return res
+        w = write_metadata_only_epub(out_p, title=title, authors=authors, series=series, series_no=series_no,
+                                     lang=lang)
+        res.update(ok=bool(w["ok"]), changed=bool(w["changed"]), message=str(w.get("message") or ""),
+                   sha256_before=w["sha256_before"], sha256_after=w["sha256_after"])
+        if w["ok"] and w["changed"] and same_as_source:
+            res["fields"]["native_overwrite_sha256"] = w["sha256_after"]
+            for it in self._items_by_id.values():
+                if it.get("library_id") == entry.get("id"):
+                    it["native_overwrite_sha256"] = w["sha256_after"]
+        if w["ok"] and res["fields"].get("backup_path"):
+            for it in self._items_by_id.values():
+                if it.get("library_id") == entry.get("id"):
+                    it["backup_path"] = res["fields"]["backup_path"]
+        return res
+
     def _apply_one_metadata_fix(self, entry_id: str, prop: dict) -> dict:
         with self._book_save_lock:
             return self._apply_one_metadata_fix_locked(entry_id, prop)
 
     def _apply_one_metadata_fix_locked(self, entry_id: str, prop: dict) -> dict:
+        """Совместимость: исправление из «Исправить названия» и ручная правка — через паспорт книги."""
+        return self._apply_book_metadata_locked(entry_id, prop)
+
+    def _apply_book_metadata_locked(self, entry_id: str, prop: dict, *, verified: bool = True,
+                                    book_saved: bool = False) -> dict:
+        """Единственный путь записи паспорта книги (название, автор, серия, номер). Под ``_book_save_lock``.
+
+        ``prop``: ``title``, ``first_name``, ``last_name``, ``series``, ``series_no``, ``method``,
+        ``confidence``; ``exact=True`` + ``author_parts=(имя, отчество, фамилия) | None`` — значения
+        выставляются ровно как введены (ручная правка, пустая серия убирает серию); без ``exact``
+        действуют мягкие правила автоисправления (``fb2_meta.apply_title_info``).
+
+        Цепочка (книга из текущего запуска обработки не правится — ``code="processing"``):
+        1. открытые книги очереди: ``editor_xml``/``current_full_xml``, ``book_title``/``book_author``,
+           ``metadata_verified``; кэш предложения ``_meta_proposal`` сбрасывается;
+        2. ``sessions/<id>.json.gz`` и рабочие копии ``work/<id>.fb2`` / ``.draft.fb2``;
+        3. готовый файл книги: FB2 — ``write_metadata_only``; EPUB/AZW3 через FB2 — рабочий FB2 +
+           пересборка; нативный EPUB — ``write_metadata_only_epub`` (только OPF). Если записать нельзя
+           (несохранённые правки, обработка не завершена, файла нет, ошибка), XML уже обновлён и
+           книга помечается «Не сохранено» — паспорт попадёт в файл при обычном «Сохранить»;
+           затем папка книги в библиотеке переносится под новые автора/название;
+        4. запись ``library.json``: поля паспорта, ``metadata_fix`` (для отката), ``metadata_verified``.
+
+        ``verified``: паспорт подтверждён действием пользователя (``metadata_verified_at`` = сейчас).
+        ``book_saved``: вызывающий уже записал книгу целиком с этим паспортом (окно «Данные книги»
+        при сохранении) — шаги 2–3 выполнены им; здесь — перенос папки, подтверждение и сброс кэша.
+
+        Возвращает ``{"id", "ok", "file_written", "message", "relocated"}``.
+        """
+        lang = self._lang()
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is None:
-            return {"id": entry_id, "ok": False, "message": i18n.tr("state.book_not_in_library", self._lang())}
-        if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
-            return {"id": entry_id, "ok": False, "message": "Книга сейчас обрабатывается"}
+            return {"id": entry_id, "ok": False, "message": i18n.tr("state.book_not_in_library", lang)}
+        if self._entry_is_processing(entry_id, entry):
+            return {"id": entry_id, "ok": False, "code": "processing", "message": i18n.tr("meta.processing", lang)}
+        now_ms = int(time.time() * 1000)
         title = str(prop.get("title") or "").strip() or str(entry.get("title") or "")
         first = str(prop.get("first_name") or "").strip()
         last = str(prop.get("last_name") or "").strip()
@@ -4751,6 +4945,27 @@ class WebBridge:
         series_no = prop.get("series_no") if series else None
         exact = bool(prop.get("exact"))
         author_parts = prop.get("author_parts") if exact else None
+        new_author = f"{first} {last}".strip() or str(entry.get("author") or "")
+        verify_fields = {"metadata_verified": bool(verified),
+                         "metadata_verified_at": now_ms if verified else None}
+
+        def touch_items(root_holder: list) -> None:
+            for it in self._items_by_id.values():
+                if it.get("library_id") != entry_id:
+                    continue
+                it.pop("_meta_proposal", None)
+                it["metadata_verified"] = bool(verified)
+                if not root_holder and it.get("editor_xml"):
+                    root_holder.append(self._editor_root(it))
+
+        if book_saved:
+            holder: list = []
+            touch_items(holder)
+            root = holder[0] if holder else None
+            moved, note = self._relocate_book_for_passport_locked(entry, root, title=title, author=new_author)
+            self._library.patch_entry(entry_id, {**verify_fields, **moved})
+            return {"id": entry_id, "ok": True, "file_written": True, "message": note, "relocated": bool(moved)}
+
         prev_fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
         if prev_fix and prev_fix.get("state") == mfix.STATE_APPLIED:
             original = dict(prev_fix.get("original") or {})  # оригинал пишется один раз
@@ -4759,70 +4974,116 @@ class WebBridge:
                 "title": str(entry.get("title") or ""), "author": str(entry.get("author") or ""),
                 "series": str(entry.get("series") or ""), "series_no": entry.get("series_no"),
             }
-        new_author = f"{first} {last}".strip() or str(entry.get("author") or "")
 
         file_written = False
+        work_updated = False
         note = ""
         sha_before = sha_after = ""
-        write_on = bool(self._settings.get("metadata_write_to_file"))
-        if write_on:
-            out_s = str(entry.get("output_path") or "")
-            edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
-            if not blocked and entry.get("unsaved"):
-                blocked = "в книге есть несохранённые правки"
-            elif not blocked and (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
-                blocked = "обработка книги не завершена"
-            if blocked:
-                note = f"В файл не записано: {blocked}"
+        extra_fields: dict = {}
+        edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
+        if not blocked and entry.get("unsaved"):
+            blocked = "в книге есть несохранённые правки"
+        elif not blocked and (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
+            blocked = "обработка книги не завершена"
+        is_native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
+        if blocked:
+            note = i18n.tr("meta.not_written", lang, reason=blocked)
+        elif is_native:
+            cur_author = str(entry.get("author") or "")
+            if exact:
+                authors = [" ".join(p for p in author_parts if p)] if author_parts else None
+                n_series, n_no = series, series_no
             else:
-                snapshot = edit_p.read_bytes() if export_to is not None else None
-                w = fb2_meta.write_metadata_only(
-                    edit_p, backup_path=self._meta_backup_path(entry_id), title=title,
-                    first_name=first, last_name=last, series=series, series_no=series_no,
-                    exact=exact, author=author_parts,
-                )
-                if w["ok"]:
-                    file_written = bool(w["changed"])
-                    sha_before, sha_after = w["sha256_before"], w["sha256_after"]
-                    if file_written and export_to is not None:
-                        exp = fmt_output.convert_file(edit_p, export_to, out_fmt, fallback_title=title)
-                        if not exp.ok:
-                            # рабочая копия и готовый файл должны оставаться согласованными
-                            fbs._atomic_write_bytes(edit_p, snapshot)
-                            file_written = False
-                            sha_before = sha_after = ""
-                            note = "В файл не записано: " + str(exp.message)
-                else:
-                    note = "В файл не записано: " + str(w["message"])
+                proposed = f"{first} {last}".strip()
+                has_named = lib_store.normalize_author_display(cur_author) != "Без автора"
+                authors = ([proposed] if proposed and (not has_named or mfix.author_matches_existing(cur_author, proposed))
+                           else None)
+                n_series = series or None
+                n_no = series_no
+                if n_series and n_no in (None, "") and n_series == str(entry.get("series") or ""):
+                    n_no = entry.get("series_no")
+            w = self._write_native_meta_locked(entry, edit_p, title=title, authors=authors,
+                                               series=n_series, series_no=n_no)
+            if w["ok"]:
+                file_written = bool(w["changed"])
+                sha_before, sha_after = w["sha256_before"], w["sha256_after"]
+                extra_fields.update(w["fields"])
+            else:
+                note = i18n.tr("meta.not_written", lang, reason=w["message"])
+        else:
+            snapshot = edit_p.read_bytes() if export_to is not None else None
+            w = fb2_meta.write_metadata_only(
+                edit_p, backup_path=self._meta_backup_path(entry_id), title=title,
+                first_name=first, last_name=last, series=series, series_no=series_no,
+                exact=exact, author=author_parts,
+            )
+            if w["ok"]:
+                file_written = bool(w["changed"])
+                work_updated = export_to is not None
+                sha_before, sha_after = w["sha256_before"], w["sha256_after"]
+                if file_written and export_to is not None:
+                    exp = fmt_output.convert_file(edit_p, export_to, out_fmt, fallback_title=title)
+                    if not exp.ok:
+                        # рабочая копия и готовый файл должны оставаться согласованными
+                        fbs._atomic_write_bytes(edit_p, snapshot)
+                        file_written = False
+                        work_updated = False
+                        sha_before = sha_after = ""
+                        note = i18n.tr("meta.not_written", lang, reason=str(exp.message))
+            else:
+                note = i18n.tr("meta.not_written", lang, reason=str(w["message"]))
 
-        # Запись выключена — только показ в библиотеке; XML книги и сессии не меняются.
-        # Включена, но файл не записан (несохранённые правки, нет файла) — XML меняется, книга
-        # помечается «Не сохранено», и исправление попадёт в файл при обычном «Сохранить».
+        # 1–2: открытые книги, сохранённая сессия и рабочие копии получают тот же паспорт. Если файл
+        # не записан, книга помечается «Не сохранено» — паспорт попадёт в файл при обычном «Сохранить».
+        kw = dict(title=title, first_name=first, last_name=last, series=series, series_no=series_no, overwrite=False)
+        if exact:
+            kw = dict(exact=True, title=title, author_parts=author_parts, series=series, series_no=series_no)
         sess = self._sync_fix_to_session(
             entry_id, title=title, first_name=first, last_name=last, series=series,
-            series_no=series_no, overwrite=False, patch_xml=write_on, mark_unsaved=write_on and not file_written,
+            series_no=series_no, overwrite=False, patch_xml=True, mark_unsaved=not file_written and bool(blocked or note),
             exact=exact, author_parts=author_parts,
         )
+        if not work_updated:
+            self._patch_work_copies_title_info(entry_id, kw)
+        holder: list = []
+        touch_items(holder)
+        root = holder[0] if holder else None
+        if root is None and sess and sess.get("editor_xml"):
+            try:
+                root = fbs.parse_xml_text(str(sess["editor_xml"]))
+            except Exception:
+                root = None
+
+        # 3 (окончание): папка книги следует паспорту
+        moved, move_note = self._relocate_book_for_passport_locked(
+            {**entry, **extra_fields}, root, title=title, author=new_author,
+        )
+        if move_note:
+            note = f"{note} · {move_note}" if note else move_note
+
+        # 4: запись библиотеки
         record = mfix.make_fix_record(
             original=original,
             applied={"title": title, "author": new_author, "series": series, "series_no": series_no},
             method=str(prop.get("method") or "clean"), confidence=float(prop.get("confidence") or 0.0),
-            applied_at_ms=int(time.time() * 1000), file_written=file_written,
+            applied_at_ms=now_ms, file_written=file_written,
             sha256_before=sha_before or str((prev_fix or {}).get("sha256_before") or ""),
             sha256_after=sha_after,
         )
-        record["session_patched"] = write_on
+        record["session_patched"] = True
         fields = {"title": title, "author": new_author, "series": series, "series_no": series_no,
-                  "metadata_fix": record}
-        if write_on and not file_written and sess is not None:
+                  "metadata_fix": record, **verify_fields, **extra_fields, **moved}
+        if not file_written and sess is not None and (blocked or note):
             fields["unsaved"] = True
-        if file_written:
+        out_now = str(fields.get("output_path") or entry.get("output_path") or "")
+        if file_written and out_now:
             try:
-                fields["size_bytes"] = int(Path(str(entry.get("output_path"))).stat().st_size)
+                fields["size_bytes"] = int(Path(out_now).stat().st_size)
             except OSError:
                 pass
         self._library.patch_entry(entry_id, fields, session_payload=sess)
-        return {"id": entry_id, "ok": True, "file_written": file_written, "message": note}
+        return {"id": entry_id, "ok": True, "file_written": file_written, "message": note,
+                "relocated": bool(moved)}
 
     def apply_metadata_fixes(self, ids: list | None = None, overrides: dict | None = None) -> dict:
         """Применяет найденные последним поиском исправления (по умолчанию все)."""
@@ -4879,7 +5140,17 @@ class WebBridge:
         note = ""
         bk_path = self._meta_backup_path(entry_id)
         donor = None
-        if fix.get("file_written"):
+        is_native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
+        if fix.get("file_written") and is_native:
+            # Нативный EPUB пересобирается из исходника при обычном «Сохранить»: исходный OPF
+            # вернётся в файл именно тогда (книга помечается «Не сохранено»).
+            note = i18n.tr("epub.native.meta_blocked", self._lang()).capitalize()
+            if bk_path.is_file():
+                try:
+                    donor = fbs._parse_xml_bytes(bk_path.read_bytes())
+                except Exception:
+                    donor = None
+        elif fix.get("file_written"):
             edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
             if edit_p is None:
                 note = "Готового файла нет" if blocked == "готового файла нет" else blocked.capitalize()
@@ -4921,19 +5192,37 @@ class WebBridge:
             series_no=orig.get("series_no"), overwrite=True,
             patch_xml=bool(fix.get("session_patched", True)), donor_root=donor,
         )
+        # Исходные данные не подтверждены пользователем: окно «Данные книги» снова спросит о них.
+        root = None
+        for it in self._items_by_id.values():
+            if it.get("library_id") != entry_id:
+                continue
+            it.pop("_meta_proposal", None)
+            it["metadata_verified"] = False
+            if root is None and it.get("editor_xml"):
+                root = self._editor_root(it)
+        if root is None and sess and sess.get("editor_xml"):
+            try:
+                root = fbs.parse_xml_text(str(sess["editor_xml"]))
+            except Exception:
+                root = None
+        moved, move_note = self._relocate_book_for_passport_locked(entry, root, title=o_title, author=o_author)
         new_fix = dict(fix)
         new_fix["state"] = mfix.STATE_REVERTED
         new_fix["file_written"] = False if not note else fix.get("file_written")
         fields = {"title": o_title, "author": o_author, "series": o_series, "series_no": orig.get("series_no"),
-                  "metadata_fix": new_fix}
+                  "metadata_fix": new_fix, "metadata_verified": False, "metadata_verified_at": None, **moved}
         if pending_native:
             fields["unsaved"] = True
-        if fix.get("file_written") and not note:
+        out_now = str(fields.get("output_path") or entry.get("output_path") or "")
+        if fix.get("file_written") and not note and out_now:
             try:
-                fields["size_bytes"] = int(Path(str(entry.get("output_path"))).stat().st_size)
+                fields["size_bytes"] = int(Path(out_now).stat().st_size)
             except OSError:
                 pass
         self._library.patch_entry(entry_id, fields, session_payload=sess)
+        if move_note:
+            note = f"{note} · {move_note}" if note else move_note
         return {"ok": True, "message": note, "library": self._list_library()}
 
     def edit_library_book_metadata(self, entry_id: str, values: dict | None) -> dict:
@@ -4960,6 +5249,14 @@ class WebBridge:
             and str(vals["series_no"] or "") == str(cur_no or "")
         )
         if unchanged:
+            # Пользователь просмотрел и оставил данные как есть — паспорт подтверждён.
+            with self._book_save_lock:
+                if not self._entry_is_processing(entry_id, entry):
+                    self._library.patch_entry(entry_id, {"metadata_verified": True,
+                                                         "metadata_verified_at": int(time.time() * 1000)})
+                    for it in self._items_by_id.values():
+                        if it.get("library_id") == entry_id:
+                            it["metadata_verified"] = True
             return {"ok": True, "changed": False, "message": "Данные не изменились",
                     "library": self._list_library()}
         first = last = ""
@@ -5522,9 +5819,15 @@ class WebBridge:
             if out.get("ok") and dismiss_token:
                 prop = item.get("_meta_proposal")
                 if isinstance(prop, dict) and prop.get("token") == str(dismiss_token):
-                    # «Сохранить без изменений»: в этой сессии книги больше не спрашиваем
+                    # «Сохранить без изменений»: пользователь видел данные и оставил их —
+                    # в режиме «пока не подтверждена» книга больше не спрашивает.
                     prop["state"] = "dismissed"
                     item["_meta_review_resolved"] = True
+                    item["metadata_verified"] = True
+                    entry_id = str(item.get("library_id") or "")
+                    if entry_id and self._library.get_entry(entry_id) is not None:
+                        self._library.patch_entry(entry_id, {"metadata_verified": True,
+                                                             "metadata_verified_at": int(time.time() * 1000)})
             return out
 
     def retry_item_save(self, item_id: str) -> dict:
@@ -5760,11 +6063,9 @@ class WebBridge:
                 book_dir = pinned.parent
                 bak_p = book_dir / "backup" / src.name
             else:
-                meta_cur = pv.extract_metadata(root) if root is not None else {}
-                cur_title = str(meta_cur.get("title") or item.get("book_title") or "").strip()
-                cur_author = " ".join(
-                    p for p in (meta_cur.get("first_name"), meta_cur.get("last_name")) if p
-                ).strip() or str(item.get("book_author") or "")
+                cur_title, cur_author = self._library_folder_names(
+                    root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
+                )
                 book_dir, target, bak_p = lib_store.resolve_library_book_paths(
                     lib_root,
                     author=cur_author,
@@ -6177,8 +6478,30 @@ class WebBridge:
                 pass
         self._build_meta_proposal(item, root, ai_res=ai_res, ai_used=True, ai_failed=failed, model=ai["model"])
 
+    def _meta_review_mode(self) -> str:
+        """Режим окна «Данные книги»: ``unverified`` | ``always`` | ``off`` (см. настройки v3)."""
+        return app_meta.normalize_metadata_review_mode(self._settings.get("metadata_review_on_save"))
+
+    def _item_metadata_verified(self, item: dict) -> bool:
+        """Паспорт книги подтверждён пользователем (флаг книги или запись библиотеки)."""
+        if item.get("metadata_verified"):
+            return True
+        entry_id = str(item.get("library_id") or "")
+        if not entry_id:
+            return False
+        try:
+            entry = self._library.get_entry(entry_id)
+        except Exception:
+            return False
+        return bool(entry and entry.get("metadata_verified"))
+
     def get_metadata_proposal(self, item_id: str) -> dict:
-        """Нужен ли диалог метаданных для «Сохранить» и что в нём показать."""
+        """Нужен ли диалог метаданных для «Сохранить» и что в нём показать.
+
+        Режимы (``metadata_review_on_save``): ``off`` — не спрашивать; ``unverified`` — спрашивать,
+        пока паспорт книги не подтверждён (окно открывается, только если есть что проверить);
+        ``always`` — окно при каждом сохранении готовой книги, даже без предложений.
+        """
         item_id = str(item_id or "")
         item = self._items_by_id.get(item_id)
         if item is None:
@@ -6186,15 +6509,19 @@ class WebBridge:
         blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
         if blocked:
             return {**blocked, "code": "processing"}
-        setting = "off" if self._settings.get("metadata_review_on_save") == "off" else "ask"
+        setting = self._meta_review_mode()
         base = {"ok": True, "item_id": item_id, "setting": setting, "needs_review": False}
         if setting == "off":
             return {**base, "reason": "off"}
         reason = self._meta_review_state_block(item)
         if reason:
             return {**base, "reason": reason}
-        if item.get("_meta_review_resolved"):
-            return {**base, "reason": "resolved"}
+        if setting != "always":
+            # «Пока не подтверждена»: один раз на книгу (и не повторно в этой сессии после «Сохранить без изменений»)
+            if item.get("_meta_review_resolved"):
+                return {**base, "reason": "resolved"}
+            if self._item_metadata_verified(item):
+                return {**base, "reason": "verified"}
         with self._book_save_lock:
             self._materialize_pending_xml_decisions(item)
             self._ensure_item_loaded(item)
@@ -6228,7 +6555,8 @@ class WebBridge:
                     series_no=proposal.get("series_no"),
                 )
             need, why = mfix.needs_review(
-                {"title": cur["title"], "author": cur["author"]}, mprop, stem, ai_meta_edits=bool(ai_fields)
+                {"title": cur["title"], "author": cur["author"]}, mprop, stem, ai_meta_edits=bool(ai_fields),
+                mode=setting,
             )
             if not need:
                 return {**base, "reason": "none"}
@@ -6263,6 +6591,27 @@ class WebBridge:
                            "exists": bool(str(item.get("save_target") or "") and target.is_file())},
                 "writes_file": True,
             }
+
+    def _passport_confirmed_after_save_locked(self, item: dict, out: dict, *, title: str, author: str) -> None:
+        """После сохранения книги из окна «Данные книги»: паспорт подтверждён, папка — по паспорту.
+
+        Книга уже записана целиком (``_commit_saved_item``), поэтому шаги записи файла и сессии
+        пропускаются (``_apply_book_metadata_locked(book_saved=True)``). Если папка книги
+        переехала, ответ получает новые путь, предпросмотр и библиотеку.
+        """
+        item["metadata_verified"] = True
+        item.pop("_meta_proposal", None)
+        entry_id = str(item.get("library_id") or "")
+        if not entry_id or self._library.get_entry(entry_id) is None:
+            return
+        res = self._apply_book_metadata_locked(entry_id, {"title": title, "author": author}, verified=True,
+                                               book_saved=True)
+        if res.get("relocated"):
+            out["path"] = str(item.get("save_target") or out.get("path") or "")
+            out["preview"] = self._build_preview_payload(item)
+            out["library"] = self._list_library()
+        if res.get("message"):
+            out["relocate_message"] = str(res["message"])
 
     def confirm_metadata_and_save(self, item_id: str, token: str = "", values: dict | None = None,
                                   save_mode: str = "sidecar") -> dict:
@@ -6317,6 +6666,8 @@ class WebBridge:
                 if out.get("ok"):
                     state["state"] = "confirmed"
                     item["_meta_review_resolved"] = True
+                    self._passport_confirmed_after_save_locked(item, out, title=vals["title"],
+                                                               author=vals["author"] or cur["author"])
                 out["metadata"] = {"applied": False, "changed": False, "file_written": False}
                 return out
 
@@ -6425,6 +6776,7 @@ class WebBridge:
             )
             state["state"] = "confirmed"
             item["_meta_review_resolved"] = True
+            self._passport_confirmed_after_save_locked(item, out, title=vals["title"], author=new_author)
             out["metadata"] = {
                 "applied": True,
                 "changed": True,

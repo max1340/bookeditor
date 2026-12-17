@@ -346,7 +346,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             self.assertEqual(st["batch_size"], 120)
             self.assertEqual(st["batch_char_budget"], 1000)
             self.assertEqual(st["ai_concurrency"], 16)
-            self.assertEqual(st["settings_version"], 2)
+            self.assertEqual(st["settings_version"], 3)
             self.assertFalse(st["auto_connect"])
             reloaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(reloaded["timeout"], 15)
@@ -362,7 +362,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             self.assertEqual(store.load()["batch_size"], 0)
             self.assertEqual(store.load()["batch_char_budget"], 0)
             self.assertEqual(store.load()["ai_concurrency"], 0)
-            self.assertEqual(store.load()["settings_version"], 2)
+            self.assertEqual(store.load()["settings_version"], 3)
 
     def test_settings_migration_v1_default_batch_size_becomes_auto(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -374,11 +374,11 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             loaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(loaded["batch_size"], 0)
             self.assertEqual(loaded["ai_concurrency"], 1)
-            self.assertEqual(loaded["settings_version"], 2)
+            self.assertEqual(loaded["settings_version"], 3)
             self.assertEqual(loaded["batch_char_budget"], 0)
             # Миграция сохранена на диск
             on_disk = json.loads(cfg.read_text(encoding="utf-8"))
-            self.assertEqual(on_disk["settings_version"], 2)
+            self.assertEqual(on_disk["settings_version"], 3)
             self.assertEqual(on_disk["batch_size"], 0)
 
     def test_settings_migration_v1_explicit_batch_size_preserved(self):
@@ -390,7 +390,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             )
             loaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(loaded["batch_size"], 40)
-            self.assertEqual(loaded["settings_version"], 2)
+            self.assertEqual(loaded["settings_version"], 3)
 
     def test_settings_migration_v1_explicit_concurrency_one_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -402,7 +402,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             loaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(loaded["ai_concurrency"], 1)
             self.assertEqual(loaded["batch_size"], 0)
-            self.assertEqual(loaded["settings_version"], 2)
+            self.assertEqual(loaded["settings_version"], 3)
 
     def test_settings_new_fields_sanitization_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:

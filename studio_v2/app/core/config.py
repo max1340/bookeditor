@@ -29,7 +29,20 @@ SERVER_PRESETS = (
     {"label": "Ollama", "port": ":11434", "url": "http://127.0.0.1:11434/v1"},
 )
 
-CURRENT_SETTINGS_VERSION = 2
+CURRENT_SETTINGS_VERSION = 3
+
+# Когда показывать окно «Данные книги» по кнопке «Сохранить»:
+# "unverified" — пока паспорт книги не подтверждён пользователем (1 раз на книгу, по умолчанию);
+# "always" — при каждом сохранении; "off" — не спрашивать.
+METADATA_REVIEW_MODES = ("unverified", "always", "off")
+
+
+def normalize_metadata_review_mode(raw, default: str = "unverified") -> str:
+    """Режим окна «Данные книги»; прежнее ``ask`` (v2) — это ``unverified``."""
+    mode = str(raw or "").strip().lower()
+    if mode == "ask":
+        return "unverified"
+    return mode if mode in METADATA_REVIEW_MODES else default
 
 DEFAULT_SETTINGS_V2 = {
     "active_provider": "local",
@@ -61,10 +74,14 @@ DEFAULT_SETTINGS_V2 = {
     "check_updates_on_start": True,
     "ai_arbiter_enabled": True,
     "library_view": "list",   # вид библиотеки: "list" (плотный список) | "grid" (сетка обложек)
-    "metadata_write_to_file": False,  # записывать исправленные название/автора/серию в готовый FB2
+    # Паспорт книги один (v3): правка названия/автора/серии всегда пишется в файл книги.
+    # Ключ оставлен ради совместимости со старыми клиентами и всегда равен True.
+    "metadata_write_to_file": True,
     "auto_normalize_authors": False,  # автоматически объединять очевидные дубли авторов при добавлении книг
-    # Диалог метаданных по кнопке «Сохранить»: "ask" — показывать, если есть что проверить; "off" — сохранять сразу.
-    "metadata_review_on_save": "ask",
+    # Окно «Данные книги» по кнопке «Сохранить»: см. METADATA_REVIEW_MODES.
+    "metadata_review_on_save": "unverified",
+    # Фоновая ИИ-проверка названий/авторов пачки при добавлении в очередь (сам аудит — этап 3).
+    "auto_audit_queue_metadata": True,
     # Выбор пользователя в списке моделей: {"<provider_id>": {"pinned": [ids], "hidden": [ids]}}.
     # Пусто = список как в каталоге (рекомендуемые по умолчанию).
     "model_prefs": {},
@@ -258,13 +275,14 @@ class SettingsStoreV2:
         if "library_view" in raw:
             lv = str(raw.get("library_view") or "list").strip().lower()
             out["library_view"] = lv if lv in ("list", "grid") else "list"
-        if "metadata_write_to_file" in raw:
-            out["metadata_write_to_file"] = bool(raw.get("metadata_write_to_file"))
+        # v3: запись паспорта в файл больше не выключается (старое False мигрирует к True).
+        out["metadata_write_to_file"] = True
         if "auto_normalize_authors" in raw:
             out["auto_normalize_authors"] = bool(raw.get("auto_normalize_authors"))
         if "metadata_review_on_save" in raw:
-            mr = str(raw.get("metadata_review_on_save") or "").strip().lower()
-            out["metadata_review_on_save"] = "off" if mr == "off" else "ask"
+            out["metadata_review_on_save"] = normalize_metadata_review_mode(raw.get("metadata_review_on_save"))
+        if "auto_audit_queue_metadata" in raw:
+            out["auto_audit_queue_metadata"] = _coerce_bool(raw.get("auto_audit_queue_metadata"), True)
         if "model_prefs" in raw:
             out["model_prefs"] = mprefs.sanitize_model_prefs(raw.get("model_prefs"))
         if "ui_lang" in raw:
@@ -332,6 +350,8 @@ class SettingsStoreV2:
         if self.path is not None and self.path.is_file():
             try:
                 parsed = json.loads(self.path.read_text(encoding="utf-8"))
+                # v1 → v2 переписывает файл сразу; v2 → v3 (режим окна «Данные книги», запись
+                # паспорта в файл) применяется при чтении и попадает на диск при следующем сохранении.
                 needs_migration = _raw_settings_version(parsed) < 2
                 self._data = self._sanitize(parsed)
                 if needs_migration:

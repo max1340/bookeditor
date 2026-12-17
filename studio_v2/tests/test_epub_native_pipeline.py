@@ -303,14 +303,15 @@ def test_service_missing_baseline_is_a_calm_error_and_output_is_untouched(bridge
     assert out.read_bytes() == before
 
 
-def test_service_native_book_blocks_conversion_and_file_metadata_rewrite(bridge, epub):
+def test_service_native_book_blocks_conversion_but_writes_metadata_to_opf(bridge, epub):
     item_id, item = _process(bridge, epub)
     lib_id = item["library_id"]
     conv = bridge.convert_library_entry(lib_id, "fb2")
     assert conv["ok"] is False and conv["code"] == "native_epub"
     entry = bridge._library.get_entry(lib_id)
+    # Паспорт книги (этап 1): метаданные нативного EPUB правятся на месте — только content.opf
     target, export_to, _fmt, blocked = bridge._meta_edit_target(entry)
-    assert target is None and export_to is None and blocked
+    assert target == Path(entry["output_path"]) and export_to is None and not blocked
 
 
 def test_settings_roundtrip_keeps_epub_native_flag(bridge):

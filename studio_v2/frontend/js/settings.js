@@ -155,6 +155,14 @@ export function formatProviderPrefix(pid) {
 
 // Санитизация настроек батчинга и параллельности (бэкенд поддерживает те же диапазоны).
 // 0 = Авто для batch_size, batch_char_budget и ai_concurrency.
+// Режим окна «Данные книги» при сохранении (settings v3): прежнее "ask" = "unverified".
+const META_REVIEW_MODES = ["unverified", "always", "off"];
+export function metaReviewMode(value) {
+  const v = String(value || "").trim().toLowerCase();
+  if (v === "ask") return "unverified";
+  return META_REVIEW_MODES.includes(v) ? v : "unverified";
+}
+
 export function sanitizeBatchSize(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
@@ -1396,8 +1404,7 @@ export function populateSettingsModal() {
   $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);
   if ($("set-ai-arbiter")) $("set-ai-arbiter").checked = s.ai_arbiter_enabled !== false;
   if ($("set-check-updates")) $("set-check-updates").checked = s.check_updates_on_start !== false;
-  if ($("set-meta-write")) $("set-meta-write").checked = Boolean(s.metadata_write_to_file);
-  if ($("set-meta-review")) $("set-meta-review").checked = s.metadata_review_on_save !== "off";
+  if ($("set-meta-review")) $("set-meta-review").value = metaReviewMode(s.metadata_review_on_save);
   if ($("set-auto-normalize-authors")) $("set-auto-normalize-authors").checked = Boolean(s.auto_normalize_authors);
   renderSettingsUpdateBlock();
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
@@ -1874,11 +1881,10 @@ export async function saveSettingsFromModal() {
     verify_review_edits: $("set-verify-review").checked,
     ai_arbiter_enabled: $("set-ai-arbiter") ? $("set-ai-arbiter").checked : true,
     check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
-    metadata_write_to_file: $("set-meta-write") ? $("set-meta-write").checked : Boolean(state.settings.metadata_write_to_file),
     auto_normalize_authors: $("set-auto-normalize-authors") ? $("set-auto-normalize-authors").checked : Boolean(state.settings.auto_normalize_authors),
-    metadata_review_on_save: $("set-meta-review")
-      ? ($("set-meta-review").checked ? "ask" : "off")
-      : (state.settings.metadata_review_on_save === "off" ? "off" : "ask"),
+    metadata_review_on_save: metaReviewMode(
+      $("set-meta-review") ? $("set-meta-review").value : state.settings.metadata_review_on_save
+    ),
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
     epub_native: $("set-epub-native") ? $("set-epub-native").checked : true,
     save_mode: state.saveMode,

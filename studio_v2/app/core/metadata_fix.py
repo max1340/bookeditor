@@ -1263,14 +1263,27 @@ def sanitize_user_values(raw, *, current_author: str = "", lang: str = "ru") -> 
     return out, {}
 
 
-def needs_review(current: dict, prop: Proposal | None, stem: str = "", *, ai_meta_edits: bool = False) -> tuple[bool, str]:
-    """Нужен ли диалог при сохранении: есть предложение, данные подозрительны или их без проверки дал ИИ."""
+def needs_review(current: dict, prop: Proposal | None, stem: str = "", *, ai_meta_edits: bool = False,
+                 mode: str = "unverified", verified: bool = False) -> tuple[bool, str]:
+    """Нужен ли диалог при сохранении: есть предложение, данные подозрительны или их без проверки дал ИИ.
+
+    ``mode`` — настройка ``metadata_review_on_save``: ``off`` — никогда; ``unverified`` (и прежнее
+    ``ask``) — только пока паспорт не подтверждён (``verified``) и есть что проверить; ``always`` —
+    при каждом сохранении (причина ``always``, если проверять нечего).
+    """
+    mode = str(mode or "unverified").strip().lower()
+    if mode == "off":
+        return False, "off"
+    if mode != "always" and verified:
+        return False, "verified"
     if prop is not None:
         return True, "proposal"
     if is_suspect(str(current.get("title") or ""), str(current.get("author") or ""), stem):
         return True, "suspect"
     if ai_meta_edits:
         return True, "pipeline_ai"
+    if mode == "always":
+        return True, "always"
     return False, "none"
 
 

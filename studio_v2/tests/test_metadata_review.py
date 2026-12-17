@@ -292,8 +292,14 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         plain_bytes = out.read_bytes()
         t1 = bridge.get_metadata_proposal(item_id)["token"]
         self.assertTrue(bridge.confirm_metadata_and_save(item_id, t1, self._vals(), "sidecar")["ok"])
+        # подтверждённый паспорт: кэш предложения сброшен, в режиме «пока не подтверждена» окна нет
+        self.assertNotIn("_meta_proposal", item)
         item.pop("_meta_review_resolved", None)
-        t2 = item["_meta_proposal"]["token"]
+        self.assertEqual(bridge.get_metadata_proposal(item_id)["reason"], "verified")
+        bridge._settings = bridge._store.save({"metadata_review_on_save": "always"})
+        p2 = bridge.get_metadata_proposal(item_id)
+        self.assertTrue(p2["needs_review"], p2)
+        t2 = p2["token"]
         r2 = bridge.confirm_metadata_and_save(item_id, t2, self._vals(title="Зона дремлет. Часть 2"), "sidecar")
         self.assertTrue(r2["ok"], r2)
         fix = bridge._library.get_entry(item["library_id"])["metadata_fix"]
@@ -370,7 +376,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         self.assertEqual(bridge.confirm_metadata_and_save(a_id, pb["token"], self._vals(), "sidecar")["code"],
                          "stale_proposal")
 
-    def test_library_mode_writes_in_place(self):
+    def test_library_mode_moves_folder_to_new_passport(self):
         bridge = self._bridge()
         lib_root = self.tmp / "Библиотека"
         bridge._settings = bridge._store.save({"library_dir": str(lib_root)})
@@ -378,12 +384,29 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         first = bridge.save_item_edits(item_id, None, "library")
         self.assertTrue(first["ok"], first)
         path_before = Path(first["path"])
+        old_author_dir = path_before.parent.parent
         token = bridge.get_metadata_proposal(item_id)["token"]
         res = bridge.confirm_metadata_and_save(item_id, token, self._vals(), "library")
         self.assertTrue(res["ok"], res)
-        self.assertEqual(Path(res["path"]), path_before)
-        self.assertFalse((lib_root / "Иван Петров").exists())  # новая папка не создана
-        self.assertIn("Зона дремлет", path_before.read_text(encoding="utf-8"))
+        new_path = Path(res["path"])
+        # файл и копия исходника переехали в <Автор>/<Название>, старая мусорная папка удалена
+        self.assertEqual(new_path, lib_root / "Иван Петров" / "Зона дремлет" / "Зона дремлет_fixed.fb2")
+        self.assertTrue(new_path.is_file())
+        self.assertIn("Зона дремлет", new_path.read_text(encoding="utf-8"))
+        self.assertFalse(path_before.exists())
+        self.assertFalse(old_author_dir.exists())
+        self.assertEqual(Path(item["save_target"]), new_path)
+        entry = bridge._library.get_entry(item["library_id"])
+        self.assertEqual(Path(entry["output_path"]), new_path)
+        self.assertEqual(Path(entry["book_dir"]), new_path.parent)
+        self.assertTrue(Path(entry["backup_path"]).is_file())
+        self.assertEqual(Path(entry["backup_path"]).parent, new_path.parent / "backup")
+        self.assertTrue(entry["metadata_verified"])
+        # следующее обычное сохранение попадает в ту же папку, новых папок не появляется
+        again = bridge.save_item_edits(item_id, None, "library")
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(Path(again["path"]), new_path)
+        self.assertEqual(sorted(p.name for p in lib_root.iterdir()), ["Иван Петров"])
 
     def test_pipeline_ai_proposal_validated(self):
         bridge = self._bridge()
@@ -403,18 +426,27 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         self.assertEqual(prop["fields"]["author"]["proposed"], "")  # заглушка = «без автора»
         self.assertEqual(prop["fields"]["author"]["current"], "")
 
-    def test_library_fix_without_file_write_does_not_leak_into_book(self):
+    def test_library_fix_goes_into_book_file_and_save_dialog(self):
+        # Паспорт один: правка из библиотеки сразу в файле, в editor_xml и в окне сохранения
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
         bridge.save_item_edits(item_id, None, "sidecar")
-        editor_before = item["editor_xml"]
+        stale = bridge.get_metadata_proposal(item_id)
+        self.assertTrue(stale["needs_review"])
         res = bridge._apply_one_metadata_fix(item["library_id"], {"title": "Зона дремлет", "method": "clean"})
-        self.assertTrue(res["ok"])
-        self.assertEqual(item["editor_xml"], editor_before)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["file_written"], res)
+        self.assertIn("<book-title>Зона дремлет", item["editor_xml"])
         self.assertFalse(item["_unsaved"])
-        bridge.save_item_edits(item_id, None, "sidecar")
-        self.assertNotIn("<book-title>Зона дремлет", out.read_text(encoding="utf-8"))
-        self.assertEqual(bridge._library.get_entry(item["library_id"])["title"], "Зона дремлет")
+        self.assertNotIn("_meta_proposal", item)
+        self.assertIn("<book-title>Зона дремлет", out.read_text(encoding="utf-8"))
+        entry = bridge._library.get_entry(item["library_id"])
+        self.assertEqual(entry["title"], "Зона дремлет")
+        self.assertTrue(entry["metadata_verified"])
+        self.assertEqual(bridge.get_metadata_proposal(item_id)["reason"], "verified")
+        bridge._settings = bridge._store.save({"metadata_review_on_save": "always"})
+        shown = bridge.get_metadata_proposal(item_id)
+        self.assertEqual(shown["fields"]["title"]["current"], "Зона дремлет")
 
     def test_library_fix_with_write_blocked_marks_unsaved(self):
         bridge = self._bridge()
@@ -462,11 +494,13 @@ class FrontendContractTests(unittest.TestCase):
     def test_setting_default_and_sanitize(self):
         from app.core import config
 
-        self.assertEqual(config.DEFAULT_SETTINGS_V2["metadata_review_on_save"], "ask")
+        self.assertEqual(config.DEFAULT_SETTINGS_V2["metadata_review_on_save"], "unverified")
         store = config.SettingsStoreV2(Path(tempfile.mkdtemp()) / "s.json")
         self.assertEqual(store.save({"metadata_review_on_save": "OFF"})["metadata_review_on_save"], "off")
-        self.assertEqual(store.save({"metadata_review_on_save": "maybe"})["metadata_review_on_save"], "ask")
-        self.assertEqual(config.SettingsStoreV2._sanitize({})["metadata_review_on_save"], "ask")
+        self.assertEqual(store.save({"metadata_review_on_save": "ALWAYS"})["metadata_review_on_save"], "always")
+        self.assertEqual(store.save({"metadata_review_on_save": "ask"})["metadata_review_on_save"], "unverified")
+        self.assertEqual(store.save({"metadata_review_on_save": "maybe"})["metadata_review_on_save"], "unverified")
+        self.assertEqual(config.SettingsStoreV2._sanitize({})["metadata_review_on_save"], "unverified")
 
 
 if __name__ == "__main__":

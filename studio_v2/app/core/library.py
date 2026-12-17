@@ -21,13 +21,14 @@ from typing import Callable
 from .author_merge import AuthorAliasStore, build_author_map, suggest_duplicates
 from .diagnostics import LOGGER_NAME
 from .formats import registry as fmt_registry
+from .formats._staging import win_long_path
 
 _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
 # Значения меньше этого порога считаем Unix-секундами, больше — миллисекундами.
 _MS_THRESHOLD = 100_000_000_000
 # Поля записи, которые переносятся из прежней записи при повторном сохранении книги
-PRESERVED_ENTRY_FIELDS = ("metadata_fix", "series", "series_no")
+PRESERVED_ENTRY_FIELDS = ("metadata_fix", "series", "series_no", "metadata_verified", "metadata_verified_at")
 _WIN_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -315,6 +316,195 @@ def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Pa
     return bak if bak.is_file() else None
 
 
+def _norm_abs(path: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _has_link(path: Path | str) -> bool:
+    """True, если путь (существующая его часть) проходит через ссылку или junction.
+
+    Проверяется каждый компонент через ``lstat`` (а не сравнение с ``resolve()``: короткие
+    имена 8.3 вроде ``RUNNER~1`` в TEMP не должны считаться ссылкой).
+    """
+    import stat as _stat
+
+    # Облачные папки (OneDrive) тоже reparse point, но это не ссылка: смотрим только на тег.
+    link_tags = {getattr(_stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+                 getattr(_stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)}
+    cur = Path(os.path.abspath(str(path)))
+    try:
+        while True:
+            if os.path.lexists(win_long_path(cur)):
+                st = os.lstat(win_long_path(cur))
+                if _stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) in link_tags:
+                    return True
+            if cur.parent == cur:
+                return False
+            cur = cur.parent
+    except (OSError, ValueError):
+        return True
+
+
+def _within(child: Path | str, parent: Path | str, *, strict: bool = True) -> bool:
+    c, p = _norm_abs(child), _norm_abs(parent)
+    if c == p:
+        return not strict
+    return c.startswith(p.rstrip("\\/") + os.sep)
+
+
+def relocate_book_dir(
+    library_root: Path | str,
+    old_dir: Path | str,
+    new_dir: Path | str,
+    *,
+    output_path: Path | str = "",
+    backup_path: Path | str = "",
+    out_format: str | None = None,
+    protected_paths: tuple | list = (),
+) -> dict:
+    """Безопасно переносит папку книги внутри библиотеки (``<автор>/<название>`` → новые имена).
+
+    Контракт:
+    - обе папки строго внутри ``library_root``; ни старый, ни новый путь не проходят через
+      ссылки/junction (ничего не разыменовываем); новая не вложена в старую и наоборот;
+    - занятое имя новой папки не перезаписывается: добавляется суффикс ``_2``, ``_3``…;
+    - если в старой папке лежат чужие файлы из ``protected_paths`` (исходник, файлы других книг),
+      переносятся только ``output_path`` и ``backup_path`` этой книги, иначе папка целиком
+      (``os.rename``, без копирования);
+    - готовый файл с типовым именем ``<старая папка>_fixed.<ext>`` переименовывается под новую папку;
+    - опустевшие родительские папки (старый автор) удаляются вверх до ``library_root``;
+    - при ошибке (файл занят другой программой и т.п.) всё, что успели перенести, возвращается
+      назад, и результат ``ok=False`` с прежними путями.
+
+    Возвращает ``{"ok", "moved", "code", "message", "book_dir", "output_path", "backup_path",
+    "removed_dirs"}``; пути — строки (пустые, если не были заданы).
+    """
+    root = Path(library_root)
+    old = Path(old_dir)
+    new = Path(new_dir)
+    out_s = str(output_path or "")
+    bak_s = str(backup_path or "")
+    res = {"ok": False, "moved": False, "code": "", "message": "", "book_dir": str(old),
+           "output_path": out_s, "backup_path": bak_s, "removed_dirs": []}
+
+    def fail(code: str, message: str) -> dict:
+        res.update(code=code, message=message)
+        return res
+
+    if not str(library_root or "").strip() or not win_long_path(root).is_dir() or _has_link(root):
+        return fail("no_root", "Папка библиотеки не найдена")
+    if not win_long_path(old).is_dir() or win_long_path(old).is_symlink() or _has_link(old):
+        return fail("bad_source", "Папка книги не найдена или это ссылка")
+    if not _within(old, root) or not _within(new, root):
+        return fail("outside", "Перенос возможен только внутри папки библиотеки")
+    if _norm_abs(old) == _norm_abs(new) and str(old) == str(new):
+        res.update(ok=True)
+        return res
+    if _within(new, old) or (_within(old, new) and _norm_abs(old) != _norm_abs(new)):
+        return fail("nested", "Новая папка не может быть внутри старой")
+    anc = new.parent
+    while not win_long_path(anc).exists() and anc != anc.parent:
+        anc = anc.parent
+    if _has_link(anc) or not _within(anc, root, strict=False):
+        return fail("outside", "Перенос возможен только внутри папки библиотеки")
+
+    case_only = _norm_abs(old) == _norm_abs(new)
+    if not case_only:
+        base_name = new.name
+        n = 2
+        while win_long_path(new).exists():
+            if n > 99:
+                return fail("collision", "Не удалось подобрать свободное имя папки")
+            new = new.with_name(f"{base_name}_{n}")
+            n += 1
+
+    own = [Path(p) for p in (out_s, bak_s) if p]
+    shared = any(
+        _within(p, old) and _norm_abs(p) not in {_norm_abs(o) for o in own}
+        for p in (Path(str(x)) for x in protected_paths if x)
+    )
+    if shared and case_only:
+        return fail("shared", "В папке книги есть чужие файлы")
+    created_parents: list[Path] = []
+    p = new.parent
+    while not win_long_path(p).exists():
+        created_parents.append(p)
+        p = p.parent
+
+    def undo_parents() -> None:
+        for d in created_parents:
+            try:
+                os.rmdir(win_long_path(d))
+            except OSError:
+                pass
+
+    moved_files: list[tuple[Path, Path]] = []
+    try:
+        win_long_path(new.parent).mkdir(parents=True, exist_ok=True)
+        if not shared:
+            if case_only:
+                tmp = old.with_name(f".{old.name}.relocate")
+                os.rename(win_long_path(old), win_long_path(tmp))
+                try:
+                    os.rename(win_long_path(tmp), win_long_path(new))
+                except OSError:
+                    os.rename(win_long_path(tmp), win_long_path(old))
+                    raise
+            else:
+                os.rename(win_long_path(old), win_long_path(new))
+        else:
+            win_long_path(new).mkdir()
+            created_parents.insert(0, new)
+            for src_p in own:
+                if not win_long_path(src_p).is_file() or win_long_path(src_p).is_symlink() or not _within(src_p, old):
+                    continue
+                dst = new / Path(os.path.relpath(src_p, old))
+                win_long_path(dst.parent).mkdir(parents=True, exist_ok=True)
+                if dst.parent != new and dst.parent not in created_parents:
+                    created_parents.insert(0, dst.parent)
+                os.rename(win_long_path(src_p), win_long_path(dst))
+                moved_files.append((src_p, dst))
+    except OSError as exc:
+        for src_p, dst in reversed(moved_files):
+            try:
+                os.rename(win_long_path(dst), win_long_path(src_p))
+            except OSError:
+                pass
+        undo_parents()
+        return fail("locked", f"Не удалось перенести папку книги: {exc}")
+
+    def mapped(path_s: str) -> str:
+        if not path_s:
+            return ""
+        p_ = Path(path_s)
+        if not _within(p_, old):
+            return path_s
+        if shared and not any(_norm_abs(p_) == _norm_abs(s) for s, _d in moved_files):
+            return path_s
+        return str(new / Path(os.path.relpath(p_, old)))
+
+    new_out = mapped(out_s)
+    new_bak = mapped(bak_s)
+    if new_out and not case_only:
+        fmt = out_format or fmt_registry.format_from_output_path(new_out)
+        cur = Path(new_out)
+        if cur.parent == new and cur.name == fmt_registry.result_name(old.name, fmt):
+            renamed = new / fmt_registry.result_name(new.name, fmt)
+            if not win_long_path(renamed).exists():
+                try:
+                    os.rename(win_long_path(cur), win_long_path(renamed))
+                    new_out = str(renamed)
+                except OSError:
+                    pass  # имя файла не главное: книга уже в новой папке
+    removed: list[str] = []
+    if shared:
+        removed.extend(LibraryStore._prune_empty_parents(old / "backup", root))
+    removed.extend(LibraryStore._prune_empty_parents(old if shared else old.parent, root))
+    res.update(ok=True, moved=True, book_dir=str(new), output_path=new_out, backup_path=new_bak,
+               removed_dirs=removed)
+    return res
+
+
 class LibraryStore:
     """Постоянный индекс библиотеки книг (library.json) и сжатых сессий правок (sessions/*.json.gz)."""
 
@@ -418,6 +608,14 @@ class LibraryStore:
         out["work_exists"] = bool(work_s and Path(work_s).is_file())
         # У старых записей поля нет — это обработка через FB2.
         out["pipeline_mode"] = fmt_registry.normalize_pipeline_mode(out.get("pipeline_mode"))
+
+        # Паспорт книги (аддитивные поля): у старых записей их нет. Книга, у которой готовый файл
+        # уже лежит на диске, считается сохранённой («финализированной»).
+        if "finalized" not in out:
+            out["finalized"] = out_exists
+        out["finalized"] = bool(out.get("finalized"))
+        out["metadata_verified"] = bool(out.get("metadata_verified"))
+        out["metadata_verified_at"] = normalize_library_timestamp_ms(out.get("metadata_verified_at"))
 
         out["output_exists"] = out_exists
         out["source_exists"] = src_exists
