@@ -10,13 +10,14 @@ import shutil
 import sys
 from pathlib import Path
 
+from . import i18n
 from . import library as lib_store
 from .formats import registry as fmt_registry
 from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.15.1"
+APP_VERSION = "2.15.2"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -269,6 +270,9 @@ class SettingsStoreV2:
         if "ui_lang" in raw:
             raw_lang = str(raw.get("ui_lang") or "").strip().lower()
             out["ui_lang"] = "en" if raw_lang.startswith("en") else "ru"
+        else:
+            # Язык ещё не выбран (первый запуск / настройки от версии без языка): язык системы.
+            out["ui_lang"] = i18n.detect_system_lang()
         migrating_v1 = _raw_settings_version(raw) < 2
         try:
             c_val = int(raw.get("ai_concurrency", out["ai_concurrency"]))
@@ -336,6 +340,9 @@ class SettingsStoreV2:
             except Exception:
                 pass
         self._data = copy.deepcopy(DEFAULT_SETTINGS_V2)
+        if self.path is not None:
+            # Нет файла настроек (свежая установка): язык интерфейса — по системе.
+            self._data["ui_lang"] = i18n.detect_system_lang()
         return copy.deepcopy(self._data)
 
     def save(self, patch: dict) -> dict:

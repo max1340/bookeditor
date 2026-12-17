@@ -456,9 +456,9 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
     items.push(`<div class="lib-menu-info" role="presentation">${escapeHtml(t("lib.menuBackupPresent"))}</div>`);
   }
   items.push(
-    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="open">${escapeHtml(t("lib.openBook"))}</button>`,
-    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder">${escapeHtml(t("rev.openFolder"))}</button>`,
-    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file">${escapeHtml(t("lib.menuOpenFile"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="open" title="${escapeHtml(t("lib.menuOpenBookTitle"))}">${escapeHtml(t("lib.menuOpenBook"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder" title="${escapeHtml(t("lib.menuShowFolderTitle"))}">${escapeHtml(t("lib.menuShowFolder"))}</button>`,
+    `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file" title="${escapeHtml(t("lib.menuOpenExternalTitle"))}">${escapeHtml(t("lib.menuOpenExternal"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">${escapeHtml(t("lib.menuStats"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">${escapeHtml(t("lib.menuUsage"))}</button>`,
     ...(canConvertEntry(entry)

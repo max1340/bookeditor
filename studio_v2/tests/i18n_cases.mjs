@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import ru from "../frontend/js/locales/ru.js";
 import en from "../frontend/js/locales/en.js";
-import { getLang, normalizeLang, pluralFormEn, pluralFormRu, setLang, t, tp } from "../frontend/js/i18n.js";
+import { detectSystemLang, getLang, initLangFromStorage, normalizeLang, pluralFormEn, pluralFormRu, setLang, t, tp } from "../frontend/js/i18n.js";
 import { formatBytes, formatDuration, formatNumber } from "../frontend/js/messages.js";
 import { formatEtaRu, formatProofreadModeRu, formatSaveModeRu, normalizeAuthorDisplay } from "../frontend/js/utils.js";
 
@@ -64,6 +64,23 @@ assert.deepEqual(missingUsedEn, [], `Used keys missing in en.js: ${missingUsedEn
 assert.equal(normalizeLang("en-US"), "en");
 assert.equal(normalizeLang("ru-RU"), "ru");
 assert.equal(normalizeLang("de"), "ru");
+
+// 5a. Язык по системе: русский только для ru*, любой другой — английский (как в установщике)
+function withNavigator(languages, fn) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { languages, language: languages[0] }, configurable: true });
+  try {
+    return fn();
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "navigator", saved);
+    else delete globalThis.navigator;
+  }
+}
+assert.equal(withNavigator(["ru-RU", "en-US"], detectSystemLang), "ru");
+assert.equal(withNavigator(["en-US", "ru"], detectSystemLang), "en");
+assert.equal(withNavigator(["de-DE"], detectSystemLang), "en");
+assert.equal(withNavigator(["en-GB"], () => initLangFromStorage()), "en"); // без localStorage — язык системы
+setLang("ru");
 
 assert.equal(pluralFormRu(1), "one");
 assert.equal(pluralFormRu(2), "few");

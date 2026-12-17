@@ -318,7 +318,7 @@ class ModelPrefsFrontendContractTests(unittest.TestCase):
             'data-model-act="add-open"',
             't("qm.resetPinned")',
             't("qm.addModel")',
-            'subParts.push(t("qm.customTag"))',
+            'nameParts.push(t("qm.customTag"))',
             "save_settings({ model_prefs: { [pid]:",
             'ensureModelPrefsBinding(listEl, "quick")',
             'ensureModelPrefsBinding(listEl, "settings")',

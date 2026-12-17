@@ -2,12 +2,15 @@
 """Тесты мультиязычности (ru/en) для бэкенда и фронтенда Studio v2."""
 from __future__ import annotations
 
+import ctypes
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from studio_v2.app.core import i18n
 from studio_v2.app.core import messages as msg_catalog
 from studio_v2.app.core.config import SettingsStoreV2
 from studio_v2.app.core.formats.output import describe_available
@@ -35,8 +38,40 @@ class FrontendI18nTests(unittest.TestCase):
 
 
 class BackendI18nTests(unittest.TestCase):
+    def test_settings_store_follows_system_language_until_chosen(self):
+        for system_lang in ("ru", "en"):
+            with self.subTest(system=system_lang), mock.patch.object(
+                i18n, "detect_system_lang", return_value=system_lang
+            ), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "settings.json"
+                # Свежая установка: файла нет.
+                self.assertEqual(SettingsStoreV2(path).load()["ui_lang"], system_lang)
+                # Обновление: старый файл настроек без выбранного языка.
+                path.write_text('{"settings_version": 2, "use_ai": true}', encoding="utf-8")
+                self.assertEqual(SettingsStoreV2(path).load()["ui_lang"], system_lang)
+                # Явный выбор пользователя сильнее языка системы.
+                path.write_text('{"settings_version": 2, "ui_lang": "en"}', encoding="utf-8")
+                self.assertEqual(SettingsStoreV2(path).load()["ui_lang"], "en")
+                path.write_text('{"settings_version": 2, "ui_lang": "ru"}', encoding="utf-8")
+                self.assertEqual(SettingsStoreV2(path).load()["ui_lang"], "ru")
+
+    def test_detect_system_lang_maps_windows_ui_language(self):
+        class _Kernel:
+            def __init__(self, lang_id):
+                self._id = lang_id
+
+            def GetUserDefaultUILanguage(self):
+                return self._id
+
+        for lang_id, expected in ((0x0419, "ru"), (0x0409, "en"), (0x0809, "en"), (0x0407, "en")):
+            fake = mock.Mock(kernel32=_Kernel(lang_id))
+            with self.subTest(lang_id=hex(lang_id)), mock.patch.object(ctypes, "windll", fake, create=True):
+                self.assertEqual(i18n.detect_system_lang(), expected)
+
     def test_settings_store_ui_lang_default_and_sanitize(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            i18n, "detect_system_lang", return_value="ru"
+        ):
             store = SettingsStoreV2(Path(tmp) / "settings.json")
             loaded = store.load()
             self.assertEqual(loaded["ui_lang"], "ru")
@@ -66,7 +101,7 @@ class BackendI18nTests(unittest.TestCase):
         self.assertTrue(any(f["id"] == "fb2" for f in fmts))
 
     def test_studio_service_switches_language(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(i18n, "detect_system_lang", return_value="ru"):
             tmp_path = Path(tmp)
             service = StudioService(config_path=tmp_path / "settings.json")
             init_ru = service.get_initial_state()

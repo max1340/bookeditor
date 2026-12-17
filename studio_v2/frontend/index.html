@@ -913,6 +913,12 @@
       <div class="settings-shell">
         <nav id="settings-tabs" class="settings-sidebar" role="tablist" aria-orientation="vertical" aria-label="Разделы настроек" data-i18n-aria="set.tabsAria">
           <span class="settings-nav-indicator" id="settings-nav-indicator" aria-hidden="true"></span>
+          <button class="settings-nav-btn" type="button" data-settings-tab="general" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/>
+            </svg>
+            <span data-i18n="set.tabGeneral">Общие</span>
+          </button>
           <button class="settings-nav-btn is-active" type="button" data-settings-tab="providers" role="tab" aria-selected="true">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>
@@ -946,6 +952,25 @@
         </nav>
 
         <div class="settings-content">
+          <!-- Раздел 0: Общие (язык интерфейса) -->
+          <div id="settings-panel-general" class="settings-tab-panel hidden">
+            <section class="set-sec">
+              <h3 class="set-sec-title" data-i18n="set.generalSection">Интерфейс</h3>
+              <div class="setting-rows">
+                <div class="setting-row setting-row-lang">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title" data-i18n="set.uiLangTitle">Язык интерфейса</span>
+                    <span class="setting-row-desc" data-i18n="set.uiLangDesc">Переключает язык кнопок, подсказок и уведомлений</span>
+                  </div>
+                  <div id="set-ui-lang" class="pr-seg lang-seg" role="radiogroup" aria-label="Выбор языка интерфейса" data-i18n-aria="set.uiLangAria">
+                    <button class="pr-seg-btn is-active" type="button" role="radio" aria-checked="true" data-ui-lang="ru">Русский</button>
+                    <button class="pr-seg-btn" type="button" role="radio" aria-checked="false" data-ui-lang="en">English</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
           <!-- Раздел 1: Подключение -->
           <div id="settings-panel-providers" class="settings-tab-panel">
             <div class="field-group">
@@ -1246,16 +1271,6 @@
             <section class="set-sec">
               <h3 class="set-sec-title" data-i18n="set.advAppSection">Приложение</h3>
               <div class="setting-rows">
-                <div class="setting-row setting-row-lang">
-                  <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.uiLangTitle">Язык интерфейса</span>
-                    <span class="setting-row-desc" data-i18n="set.uiLangDesc">Переключает язык кнопок, подсказок и уведомлений</span>
-                  </div>
-                  <div id="set-ui-lang" class="pr-seg lang-seg" role="radiogroup" aria-label="Выбор языка интерфейса" data-i18n-aria="set.uiLangAria">
-                    <button class="pr-seg-btn is-active" type="button" role="radio" aria-checked="true" data-ui-lang="ru">Русский</button>
-                    <button class="pr-seg-btn" type="button" role="radio" aria-checked="false" data-ui-lang="en">English</button>
-                  </div>
-                </div>
                 <label class="setting-row">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.autoconnect">Автоподключение</span>

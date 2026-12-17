@@ -1430,7 +1430,10 @@
 .qm-list {
   max-height: 248px;
   overflow-y: auto;
-  padding: 6px;
+  /* Место под полосу прокрутки резервируется всегда: она не заезжает на «Сбросить закреплённые» и цены */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  padding: 6px 4px 6px 6px;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -1488,11 +1491,22 @@
   white-space: nowrap;
 }
 .qm-item-sub {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   font-size: var(--text-2xs);
   color: var(--ink-2);
+  white-space: pre;
+}
+/* Длинное название обрезается многоточием, «1,05M контекст» остаётся целиком */
+.qm-sub-name {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.qm-sub-ctx {
+  flex: 0 0 auto;
 }
 /* Цена: обычный текст, две колонки «вход / выход» с tabular-nums, без капсулы */
 .qm-price {
@@ -1989,7 +2003,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 2px 6px;
+  padding: 0 4px 6px 2px;
   margin-bottom: 2px;
   border-bottom: 1px solid var(--border);
 }
@@ -2962,15 +2976,29 @@
   text-transform: inherit;
   color: var(--ink-3);
   cursor: pointer;
-  padding: 0 0 0 8px;
+  padding: 0;
 }
-.usage-sort:first-child {
-  padding-left: 0;
+/* Сортировка: «Дата» стоит рядом с «Книга», «Сумма» — над суммами; активная помечена стрелкой */
+.usage-table th:first-child > .usage-sort {
+  margin-left: 8px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: var(--fw-regular);
+}
+.usage-sort::after {
+  content: "";
+  display: inline-block;
+  width: 0.9em;
+  text-align: center;
+}
+.usage-sort:hover {
+  color: var(--ink-2);
 }
 .usage-sort.is-active {
   color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+}
+.usage-sort.is-active::after {
+  content: "\2193";
 }
 /* --- Исправление названий и авторов (этап 3) --- */
 .metafix-count {

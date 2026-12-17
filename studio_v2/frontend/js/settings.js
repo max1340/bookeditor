@@ -367,10 +367,15 @@ export function buildModelRowsHtml(list, pdef, selectedId, attrName, opts = {}) 
     const selected = Boolean(selectedId) && m.id === selectedId;
     const price = formatCompactPriceTag(m, pdef.is_local);
     // Метаданные одной строкой обычного текста: «Универсальная · 1,05M контекст»
-    const subParts = [];
-    if (m.custom) subParts.push(t("qm.customTag"));
-    if (m.name && m.name !== m.id) subParts.push(m.name);
-    if (m.context_length) subParts.push(t("qm.contextSuffix", { tokens: formatTokensCompact(m.context_length) }));
+    // Название может быть длинным и обрезается многоточием; подпись контекста всегда остаётся целой.
+    const nameParts = [];
+    if (m.custom) nameParts.push(t("qm.customTag"));
+    if (m.name && m.name !== m.id) nameParts.push(m.name);
+    const ctxLabel = m.context_length ? t("qm.contextSuffix", { tokens: formatTokensCompact(m.context_length) }) : "";
+    const subTitle = [...nameParts, ctxLabel].filter(Boolean).join(" · ");
+    const subHtml = (nameParts.length || ctxLabel)
+      ? `<span class="qm-item-sub" title="${escapeHtml(subTitle)}">${nameParts.length ? `<span class="qm-sub-name">${escapeHtml(nameParts.join(" · "))}</span>` : ""}${ctxLabel ? `<span class="qm-sub-ctx">${nameParts.length ? " · " : ""}${escapeHtml(ctxLabel)}</span>` : ""}</span>`
+      : "";
     const priceCols = !price.free && price.text.includes(" / ") ? price.text.split(" / ") : null;
     const priceHtml = !price.text ? ""
       : priceCols
@@ -379,7 +384,7 @@ export function buildModelRowsHtml(list, pdef, selectedId, attrName, opts = {}) 
     const itemHtml = `<button class="qm-item ${selected ? "is-selected" : ""}" type="button" role="option" aria-selected="${String(selected)}" ${attrName}="${escapeHtml(m.id)}">
       <span class="qm-item-main">
         <span class="qm-item-id" title="${escapeHtml(m.id)}">${escapeHtml(m.id)}</span>
-        ${subParts.length ? `<span class="qm-item-sub">${escapeHtml(subParts.join(" · "))}</span>` : ""}
+        ${subHtml}
       </span>
       ${priceHtml}
       ${selected ? icon("check", "sm", "qm-check") : '<span class="qm-check" aria-hidden="true"></span>'}
@@ -715,7 +720,7 @@ export function toggleModelSwitcher(forceOpen = null) {
 // Рендер очереди (обложка или инициалы + короткие человеческие статусы)
 
 export function setSettingsTab(tabId) {
-  const valid = ["providers", "proofread", "dictionary", "library", "advanced"];
+  const valid = ["general", "providers", "proofread", "dictionary", "library", "advanced"];
   const clean = valid.includes(tabId) ? tabId : "providers";
   state.settingsTab = clean;
   toggleSettingsModelDropdown(false);

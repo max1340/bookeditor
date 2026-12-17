@@ -31,8 +31,20 @@ function fmtMoney(v) {
   return formatCostUsdShort(n, false) || "$0.00";
 }
 
+// Сводка над таблицей: короткая запись («12k», «1,05M»).
 function fmtTokens(n) {
   return formatTokensCompact(n);
+}
+
+// Колонки таблиц: везде точное число с разделителем разрядов, чтобы значения были одного формата
+// и сравнимы между собой (раньше смешивались «850», «1,5k» и «12k»).
+function fmtTokensCell(n) {
+  const v = Math.max(0, Math.round(Number(n) || 0));
+  try {
+    return v.toLocaleString(getLang() === "en" ? "en-US" : "ru-RU");
+  } catch (_e) {
+    return String(v);
+  }
 }
 
 function tzOffsetMin() {
@@ -233,9 +245,9 @@ function renderTable() {
       .map(
         (r) => `<tr>
           <td class="usage-cell-main">${escapeHtml(r.model || "—")}<span class="usage-sub">${escapeHtml(r.provider || "")}</span></td>
-          <td class="usage-num">${escapeHtml(fmtTokens(r.tokens_in))}</td>
-          <td class="usage-num">${escapeHtml(fmtTokens(r.tokens_out))}</td>
-          <td class="usage-num">${escapeHtml(fmtTokens(r.tokens_cached))}</td>
+          <td class="usage-num">${escapeHtml(fmtTokensCell(r.tokens_in))}</td>
+          <td class="usage-num">${escapeHtml(fmtTokensCell(r.tokens_out))}</td>
+          <td class="usage-num">${escapeHtml(fmtTokensCell(r.tokens_cached))}</td>
           <td class="usage-num usage-cost">${costCell(r)}</td>
         </tr>`
       )
@@ -252,18 +264,17 @@ function renderTable() {
       (r) => `<tr class="usage-row-book" data-usage-book="${escapeHtml(r.book_id)}" tabindex="0" title="${escapeHtml(t("usage.rowBookTitle"))}">
         <td class="usage-cell-main">${escapeHtml(r.title || t("lib.untitled"))}<span class="usage-sub">${escapeHtml(fmtDate(r.last_ts))}</span></td>
         <td class="usage-num">${r.edits ? escapeHtml(String(r.edits)) : "—"}</td>
-        <td class="usage-num">${escapeHtml(fmtTokens((r.tokens_in || 0) + (r.tokens_out || 0)))}</td>
+        <td class="usage-num">${escapeHtml(fmtTokensCell((r.tokens_in || 0) + (r.tokens_out || 0)))}</td>
         <td class="usage-num usage-cost">${costCell(r)}</td>
       </tr>`
     )
     .join("");
   host.innerHTML = `<table class="usage-table">
     <thead><tr>
-      <th>${escapeHtml(t("usage.colBook"))}</th>
+      <th aria-sort="${view.sort === "date" ? "descending" : "none"}">${escapeHtml(t("usage.colBook"))}<button class="usage-sort${view.sort === "date" ? " is-active" : ""}" type="button" data-usage-sort="date" title="${escapeHtml(t("usage.colDateTitle"))}" aria-pressed="${String(view.sort === "date")}">${escapeHtml(t("usage.colDate"))}</button></th>
       <th class="usage-num">${escapeHtml(t("usage.colEdits"))}</th>
-      <th class="usage-num">${escapeHtml(t("usage.colTokens"))}</th>
-      <th class="usage-num"><button class="usage-sort${view.sort === "cost" ? " is-active" : ""}" type="button" data-usage-sort="cost">${escapeHtml(t("usage.colSum"))}</button>
-        <button class="usage-sort${view.sort === "date" ? " is-active" : ""}" type="button" data-usage-sort="date" title="${escapeHtml(t("usage.colDateTitle"))}">${escapeHtml(t("usage.colDate"))}</button></th>
+      <th class="usage-num" title="${escapeHtml(t("usage.colTokensTitle"))}">${escapeHtml(t("usage.colTokens"))}</th>
+      <th class="usage-num" aria-sort="${view.sort === "cost" ? "descending" : "none"}"><button class="usage-sort${view.sort === "cost" ? " is-active" : ""}" type="button" data-usage-sort="cost" title="${escapeHtml(t("usage.colSumTitle"))}" aria-pressed="${String(view.sort === "cost")}">${escapeHtml(t("usage.colSum"))}</button></th>
     </tr></thead>
     <tbody>${rows}</tbody></table>`;
 }

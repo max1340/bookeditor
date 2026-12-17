@@ -26,19 +26,37 @@ export function getLang() {
   return currentLang;
 }
 
-export function initLangFromStorage() {
+/** Язык системы/браузера: русский — только если системный язык русский, иначе английский. */
+export function detectSystemLang() {
   try {
-    if (typeof localStorage !== "undefined") {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        currentLang = normalizeLang(saved);
-        if (typeof document !== "undefined" && document.documentElement) {
-          document.documentElement.lang = currentLang;
-        }
-      }
+    if (typeof navigator !== "undefined") {
+      const list = Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language];
+      const first = String(list[0] || "").trim().toLowerCase();
+      if (first) return first.startsWith("ru") ? "ru" : "en";
     }
   } catch (_e) {
+    // navigator may be unavailable (Node tests).
+  }
+  return DEFAULT_LANG;
+}
+
+export function initLangFromStorage() {
+  let saved = "";
+  try {
+    if (typeof localStorage !== "undefined") saved = localStorage.getItem(STORAGE_KEY) || "";
+  } catch (_e) {
     // Ignore storage access errors in restricted environments.
+  }
+  // Нет сохранённого выбора (первый запуск, обновление, новый порт локального сервера) — берём язык системы.
+  currentLang = saved ? normalizeLang(saved) : detectSystemLang();
+  try {
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.lang = currentLang;
+    }
+  } catch (_e) {
+    // Ignore DOM errors.
   }
   return currentLang;
 }

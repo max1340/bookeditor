@@ -20,6 +20,44 @@ def normalize_lang(lang: str | None) -> str:
     return DEFAULT_LANG
 
 
+_LANGID_RUSSIAN = 0x19  # primary language id (LANG_RUSSIAN)
+
+
+def detect_system_lang() -> str:
+    """Язык интерфейса Windows/ОС: ``'ru'`` для русского, иначе ``'en'``.
+
+    Совпадает с логикой установщика (Inno Setup, ``LanguageDetectionMethod=uilanguage``:
+    русский язык интерфейса -> русский, всё остальное -> английский).
+    Ничего не бросает: при любой ошибке возвращает ``DEFAULT_LANG``.
+    """
+    import os
+
+    try:
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is not None:
+            lang_id = int(windll.kernel32.GetUserDefaultUILanguage())
+            return "ru" if (lang_id & 0x3FF) == _LANGID_RUSSIAN else "en"
+    except Exception:
+        pass
+    try:
+        import locale
+
+        for raw in (
+            os.environ.get("LC_ALL"),
+            os.environ.get("LC_MESSAGES"),
+            os.environ.get("LANG"),
+            (locale.getlocale()[0] if locale.getlocale() else None),
+        ):
+            clean = str(raw or "").strip().lower()
+            if clean:
+                return "ru" if clean.startswith("ru") else "en"
+    except Exception:
+        pass
+    return DEFAULT_LANG
+
+
 def plural_ru(n: int, one: str, few: str, many: str) -> str:
     abs_n = abs(int(n))
     m10, m100 = abs_n % 10, abs_n % 100
