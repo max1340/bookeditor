@@ -235,7 +235,7 @@
 .passport-chip {
   display: inline-flex;
   align-items: center;
-  max-width: 360px;
+  max-width: clamp(180px, 28vw, 360px);
   min-width: 0;
   height: 28px;
   padding: 0 var(--sp-2);
@@ -246,13 +246,23 @@
   font: inherit;
   font-size: var(--text-xs);
   cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .passport-chip.hidden {
   display: none;
 }
+.passport-chip.is-verified {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok);
+}
 .passport-chip:hover:not(:disabled) {
   color: var(--ink);
   border-color: var(--border-strong);
+}
+.passport-chip.is-verified:hover:not(:disabled) {
+  color: var(--ok);
+  border-color: var(--ok);
 }
 .passport-chip:disabled {
   cursor: default;

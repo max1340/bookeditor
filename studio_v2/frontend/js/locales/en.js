@@ -1368,7 +1368,9 @@ const EN = {
   // --- Main, Library, Import Extras ---
   "lib.dirUpdated": "Library folder updated",
   "lib.backupTooltip": "Original file saved as a backup",
-  "lib.statusReview": "Review: {count}",
+  "lib.statusReview": "Needs review: {count}",
+  "lib.statusDraft": "Draft",
+  "lib.statusDraftTitle": "Draft in app storage — open the book and click Save book to finalize",
   "lib.statusRunning": "Working",
   "lib.statusDone": "Done",
   "lib.statusError": "Error",

@@ -1375,7 +1375,9 @@ const RU = {
   // --- Main, Library, Import Extras ---
   "lib.dirUpdated": "Папка библиотеки обновлена",
   "lib.backupTooltip": "Исходный файл сохранён в резервной копии",
-  "lib.statusReview": "Проверить: {count}",
+  "lib.statusReview": "На проверке: {count}",
+  "lib.statusDraft": "Черновик",
+  "lib.statusDraftTitle": "Черновик в папке приложения — откройте книгу и нажмите «Сохранить книгу»",
   "lib.statusRunning": "В работе",
   "lib.statusDone": "Готово",
   "lib.statusError": "Ошибка",

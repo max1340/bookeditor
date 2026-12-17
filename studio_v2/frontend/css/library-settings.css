@@ -3869,7 +3869,7 @@
 .authors-foot {
   flex-shrink: 0;
   margin: 0;
-  padding: 14px 28px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
   background: var(--bg-sidebar);
   font-size: var(--text-xs);
@@ -3914,6 +3914,8 @@
   font: inherit;
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
@@ -3926,7 +3928,7 @@
 
 /* Единое окно «Порядок в библиотеке»: вкладки и панели */
 .lib-order-tabs {
-  padding: 10px 28px;
+  padding: 10px 20px;
 }
 .lib-order-tabs .seg-btn {
   display: inline-flex;
@@ -3945,4 +3947,14 @@
 }
 .lib-order-panel.hidden {
   display: none;
+}
+.pending-choice {
+  min-width: 260px;
+  max-width: min(360px, calc(100vw - 16px));
+}
+.pending-choice .lib-menu-info {
+  font-weight: var(--fw-semibold);
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 2px;
 }

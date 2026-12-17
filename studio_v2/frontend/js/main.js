@@ -284,13 +284,13 @@ export function renderLibraryCardHtml(e, opts = {}) {
   if (isProcessing) {
     badges.push(statusLabelHtml({ cls: "is-running", lead: progressRing(procPct, { size: "sm" }), text: t("lib.statusRunning"), pct: procPct }));
   } else if (e.status === "done") {
-    const doneAt = state.libJustDone.get(e.id) || 0;
-    const elapsed = Date.now() - doneAt;
-    if (doneAt && elapsed >= 0 && elapsed < LIB_JUST_DONE_MS) {
-      // Короткое «Готово» сразу после завершения обработки; затем метка плавно исчезает
-      badges.push(statusLabelHtml({ tone: "ok", cls: "is-just-done", lead: icon("check", "sm"), text: t("lib.statusDone"), style: `--el:-${Math.round(elapsed)}ms` }));
+    if (pendingN > 0) {
+      badges.push(reviewLabel());
+    } else if (e.is_draft) {
+      badges.push(statusLabelHtml({ tone: "warn", cls: "is-draft", lead: icon("pencil", "sm"), text: t("lib.statusDraft"), title: t("lib.statusDraftTitle") }));
+    } else if (savedCurrent) {
+      badges.push(statusLabelHtml({ tone: "ok", cls: "is-ready", lead: icon("check", "sm"), text: t("lib.statusDone") }));
     }
-    if (pendingN > 0) badges.push(reviewLabel());
   } else if (e.status === "error") {
     badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("lib.statusError") }));
     if (pendingN > 0) badges.push(reviewLabel());
@@ -298,7 +298,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
     badges.push(statusLabelHtml({ tone: "warn", cls: "is-paused", lead: progressRing(pct, { size: "sm", paused: true }), text: t("lib.statusPaused"), pct }));
     if (pendingN > 0) badges.push(reviewLabel());
   }
-  if (!savedCurrent && fileSaved && unsaved) {
+  if (!savedCurrent && fileSaved && unsaved && !e.is_draft) {
     badges.push(statusLabelHtml({ tone: "warn", cls: "is-unsaved", lead: icon("unsaved", "sm"), text: t("lib.statusUnsaved"), title: t("lib.statusUnsavedTitle") }));
   }
   if (e.missing_files) {
