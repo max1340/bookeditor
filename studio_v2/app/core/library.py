@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from .author_merge import AuthorAliasStore, build_author_map, suggest_duplicates
+from .author_merge import AuthorAiCache, AuthorAliasStore, build_author_map, suggest_duplicates
 from .diagnostics import LOGGER_NAME
 from .formats import registry as fmt_registry
 from .formats._staging import win_long_path
@@ -522,6 +522,7 @@ class LibraryStore:
         self._lock = threading.RLock()
         # Слияния авторов лежат отдельным файлом: формат library.json не меняется.
         self.author_aliases = AuthorAliasStore(self.data_dir)
+        self.author_ai_cache = AuthorAiCache(self.data_dir)
 
     def work_copy_path(self, entry_id: str) -> Path:
         """Путь рабочей FB2-копии книги (``work/<entry_id>.fb2``); файл может ещё не существовать."""

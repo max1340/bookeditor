@@ -1,32 +1,39 @@
 """Слияние одного автора, записанного по-разному («Николай Грошев» / «Грошев Н.Г.»).
 
-Чистый Python без сети и UI. Файлы книг и поле ``author`` записей библиотеки не меняются:
-сливается только *показ* на полке (поле ``author_group``), поэтому всё обратимо.
+Чистый Python без сети и UI. При подтверждении слияния обновляются паспорта затронутых книг
+(через единую точку записи), а ``author_aliases.json`` хранит правило автоподстановки для будущих
+импортов и батч-историю для реального отката (``unmerge``).
 
 Три уровня:
 
 1. **Безопасное слияние** — тот же набор полных слов в другом порядке или регистре:
    «Николай Грошев», «Грошев Николай», «грошев, николай», «Грошев Николай» (с ё/е).
    Выполняется автоматически.
-2. **Подсказки** — «Николай Грошев» и «Грошев Н.Г.»: совпадают фамилия и первая буква
-   имени, но это могут быть и разные люди. Только предлагаются, решает пользователь.
-3. **Таблица псевдонимов** — подтверждённые пользователем слияния (``AuthorAliasStore``).
+2. **Подсказки** — «Николай Грошев» и «Грошев Н.Г.» или близкие варианты имени при той же фамилии
+   («Джоан Роулинг» / «Джоанн Роулинг»). Только предлагаются, решает пользователь.
+3. **Таблица псевдонимов и батч-история** — подтверждённые пользователем слияния (``AuthorAliasStore``)
+   и персистентный кэш ИИ-проверки (``AuthorAiCache``).
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 import re
 import threading
+import time
+import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable, Mapping
 
 NO_AUTHOR = "Без автора"
 ALIASES_FILE = "author_aliases.json"
-ALIASES_VERSION = 1
+ALIASES_VERSION = 2
+AI_CACHE_FILE = "author_ai_cache.json"
+AI_CACHE_VERSION = 1
 
 # Сокращение — до трёх букв с точкой, не хвост длинного слова: «Н.», «Дж.», «Ю.»
 _INITIAL_DOT_RE = re.compile(r"(?<![^\W\d_])([^\W\d_]{1,3})\.")
@@ -169,14 +176,47 @@ def build_author_map(
     return {name: canonical[effective[name]] for name in counts}
 
 
+def _levenshtein(a: str, b: str) -> int:
+    """Расстояние Левенштейна между двумя строками."""
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def _first_names_fuzzy_match(fa: str, fb: str) -> bool:
+    """Нечёткое совпадение полных имён при общей фамилии («Джоан» / «Джоанн»)."""
+    if fa == fb:
+        return True
+    if not fa or not fb or fa[0] != fb[0]:
+        return False
+    if min(len(fa), len(fb)) < 4:
+        return False
+    if _levenshtein(fa, fb) <= 1:
+        return True
+    return difflib.SequenceMatcher(None, fa, fb).ratio() >= 0.80
+
+
 def suggest_duplicates(
     groups: Mapping[str, int],
     dismissed: Iterable[Iterable[str]] = (),
 ) -> list[dict]:
-    """Пары групп, похожие на одного автора (фамилия + первая буква имени).
+    """Пары групп, похожие на одного автора (фамилия + первая буква имени / близкое имя).
 
     ``groups`` — имя группы (после :func:`build_author_map`) → число книг. Если у обеих
-    сторон полное имя и оно разное («Николай Грошев» / «Наталья Грошев»), пару не
+    сторон полное имя и оно явно разное («Николай Грошев» / «Наталья Грошев»), пару не
     предлагаем. Пары, отклонённые пользователем, пропускаются.
     """
     skip = {frozenset(alias_key(x) for x in pair) for pair in dismissed}
@@ -196,7 +236,7 @@ def suggest_duplicates(
         for i in range(len(members)):
             for j in range(i + 1, len(members)):
                 (a, fa), (b, fb) = members[i], members[j]
-                if a == b or (fa and fb and fa != fb):
+                if a == b or (fa and fb and not _first_names_fuzzy_match(fa, fb)):
                     continue
                 pair = frozenset((alias_key(a), alias_key(b)))
                 if pair in skip or pair in found:
@@ -233,11 +273,13 @@ _AI_REASON_MAX = 160
 
 
 def _case_similar(fa: str, fb: str) -> bool:
-    """Близкие основы с одной первой буквой (падежные формы, которые pymorphy мог не свести: «жюль»/«жюля»)."""
+    """Близкие основы с одной первой буквой (падежные формы или опечатка: «жюль»/«жюля», «джоан»/«джоанн»)."""
     if fa == fb:
         return True
     if not fa or not fb or fa[0] != fb[0]:
         return False
+    if _first_names_fuzzy_match(fa, fb):
+        return True
     if min(len(fa), len(fb)) >= 4 and difflib.SequenceMatcher(None, fa, fb).ratio() >= 0.75:
         return True
     return False
@@ -384,11 +426,86 @@ def ai_suggestions(
     return sorted(found.values(), key=lambda s: (-s["confidence"], s["into"], s["source"]))
 
 
+def author_names_hash(names: Iterable[str]) -> str:
+    """Стабильный SHA-256 хэш набора имён авторов для персистентного кэша ИИ-проверки."""
+    cleaned = sorted({
+        " ".join(str(n or "").split()).casefold()
+        for n in names
+        if str(n or "").strip() and str(n or "").strip() != NO_AUTHOR
+    })
+    return hashlib.sha256("\n".join(cleaned).encode("utf-8")).hexdigest()
+
+
+class AuthorAiCache:
+    """Персистентный кэш результатов ИИ-проверки авторов по хэшу набора имён."""
+
+    def __init__(self, data_dir: Path | str):
+        self.path = Path(data_dir) / AI_CACHE_FILE
+        self._lock = threading.RLock()
+
+    def get(self, names_hash: str) -> dict | None:
+        if not names_hash:
+            return None
+        with self._lock:
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+            if not isinstance(raw, dict):
+                return None
+            if raw.get("version") != AI_CACHE_VERSION or raw.get("names_hash") != names_hash:
+                return None
+            groups = raw.get("groups")
+            if not isinstance(groups, list):
+                return None
+            clean_groups = [
+                {
+                    "names": [str(x) for x in g.get("names", []) if str(x).strip()],
+                    "confidence": float(g.get("confidence") or 0.0),
+                    "reason": str(g.get("reason") or ""),
+                }
+                for g in groups
+                if isinstance(g, dict) and isinstance(g.get("names"), list) and len(g.get("names")) >= 2
+            ]
+            return {
+                "names_hash": names_hash,
+                "model": str(raw.get("model") or ""),
+                "checked_at": int(raw.get("checked_at") or 0),
+                "groups": clean_groups,
+            }
+
+    def save(self, names_hash: str, groups: list[dict], *, model: str = "") -> None:
+        if not names_hash:
+            return
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            payload = {
+                "version": AI_CACHE_VERSION,
+                "names_hash": names_hash,
+                "model": str(model or ""),
+                "checked_at": int(time.time() * 1000),
+                "groups": list(groups or []),
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.path)
+
+    def clear(self) -> None:
+        with self._lock:
+            try:
+                if self.path.is_file():
+                    self.path.unlink()
+            except OSError:
+                pass
+
+
 class AuthorAliasStore:
-    """Подтверждённые слияния и отклонённые подсказки: ``author_aliases.json`` рядом с индексом.
+    """Подтверждённые слияния, отклонённые подсказки и история батчей: ``author_aliases.json``.
 
     Отдельный файл: формат ``library.json`` не меняется. Ключ — :func:`alias_key`.
     """
+
+    MAX_HISTORY = 200
 
     def __init__(self, data_dir: Path | str):
         self.path = Path(data_dir) / ALIASES_FILE
@@ -403,6 +520,7 @@ class AuthorAliasStore:
             raw = {}
         aliases = raw.get("aliases") if isinstance(raw.get("aliases"), dict) else {}
         dismissed = raw.get("dismissed") if isinstance(raw.get("dismissed"), list) else []
+        history = raw.get("history") if isinstance(raw.get("history"), list) else []
         clean_aliases = {
             str(k): {"from": str(v.get("from") or k), "to": str(v.get("to") or "")}
             for k, v in aliases.items()
@@ -413,7 +531,27 @@ class AuthorAliasStore:
             for pair in dismissed
             if isinstance(pair, list) and len(pair) >= 2
         ]
-        return {"aliases": clean_aliases, "dismissed": clean_dismissed}
+        clean_history = [
+            {
+                "id": str(b.get("id") or ""),
+                "sources": [str(s) for s in (b.get("sources") or []) if str(s).strip()],
+                "into": str(b.get("into") or ""),
+                "created_at": int(b.get("created_at") or 0),
+                "books": [
+                    {
+                        "entry_id": str(bk.get("entry_id") or ""),
+                        "prev_author": str(bk.get("prev_author") or ""),
+                        "new_author": str(bk.get("new_author") or ""),
+                        "prev_verified": bool(bk.get("prev_verified")),
+                    }
+                    for bk in (b.get("books") or [])
+                    if isinstance(bk, dict) and bk.get("entry_id")
+                ],
+            }
+            for b in history
+            if isinstance(b, dict) and b.get("id") and b.get("into")
+        ]
+        return {"aliases": clean_aliases, "dismissed": clean_dismissed, "history": clean_history}
 
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -494,3 +632,79 @@ class AuthorAliasStore:
                 return
             data["dismissed"].append([a, b])
             self._write(data)
+
+    def record_batch(self, sources: Iterable[str], target: str, books: list[dict]) -> dict:
+        """Сохраняет батч реального слияния книг для отката в ``unmerge``."""
+        target = str(target or "").strip()
+        src_list = [str(s or "").strip() for s in sources if str(s or "").strip()]
+        clean_books = [
+            {
+                "entry_id": str(b.get("entry_id") or ""),
+                "prev_author": str(b.get("prev_author") or ""),
+                "new_author": str(b.get("new_author") or target),
+                "prev_verified": bool(b.get("prev_verified")),
+            }
+            for b in books
+            if isinstance(b, dict) and b.get("entry_id")
+        ]
+        batch = {
+            "id": uuid.uuid4().hex[:12],
+            "sources": src_list,
+            "into": target,
+            "created_at": int(time.time() * 1000),
+            "books": clean_books,
+        }
+        with self._lock:
+            data = self._read()
+            data["history"].append(batch)
+            if len(data["history"]) > self.MAX_HISTORY:
+                data["history"] = data["history"][-self.MAX_HISTORY:]
+            self._write(data)
+        return batch
+
+    def batches(self) -> list[dict]:
+        with self._lock:
+            return list(self._read()["history"])
+
+    def find_batches_for(self, name: str) -> list[dict]:
+        """Батчи слияния, где ``name`` — цель или источник (от новых к старым)."""
+        key = alias_key(str(name or ""))
+        if not key:
+            return []
+        with self._lock:
+            out = []
+            for b in reversed(self._read()["history"]):
+                if alias_key(b.get("into", "")) == key or any(alias_key(s) == key for s in (b.get("sources") or [])):
+                    out.append(b)
+            return out
+
+    def remove_batches(
+        self,
+        batch_ids: Iterable[str],
+        *,
+        remaining_books: Mapping[str, list[dict]] | None = None,
+    ) -> int:
+        """Удаляет завершённые батчи или оставляет только книги, пропущенные из-за обработки."""
+        ids = {str(x) for x in batch_ids if str(x)}
+        if not ids:
+            return 0
+        rem = remaining_books or {}
+        with self._lock:
+            data = self._read()
+            new_hist: list[dict] = []
+            changed = 0
+            for b in data["history"]:
+                bid = b.get("id")
+                if bid not in ids:
+                    new_hist.append(b)
+                    continue
+                changed += 1
+                left = rem.get(bid)
+                if left:
+                    nb = dict(b)
+                    nb["books"] = list(left)
+                    new_hist.append(nb)
+            if changed:
+                data["history"] = new_hist
+                self._write(data)
+            return changed

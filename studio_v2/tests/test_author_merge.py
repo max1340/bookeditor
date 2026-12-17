@@ -213,19 +213,18 @@ class ContractTests(unittest.TestCase):
 
     def test_modal_markup_and_shelf_grouping(self):
         html = self._read("frontend/index.html")
-        for dom_id in ("btn-lib-authors", "lib-authors-count", "modal-authors", "authors-body", "btn-close-authors"):
+        for dom_id in ("btn-lib-order", "lib-order-count", "modal-lib-order", "authors-body", "btn-close-lib-order"):
             self.assertIn(f'id="{dom_id}"', html)
         main_js = self._read("frontend/js/main.js")
         self.assertIn("item.author_group || item.author_display || item.author", main_js)
         self.assertIn("initAuthorsUi", main_js)
 
-    def test_shelf_merge_does_not_rewrite_book_files(self):
-        # слияние — только показ: ни один метод слияния не трогает запись книги/файл
+    def test_real_merge_uses_ssot_passport_writer(self):
         state_py = self._read("app/server/state.py")
         start = state_py.index("def merge_authors(")
-        body = state_py[start:start + 1200]
-        self.assertNotIn("patch_entry", body)
-        self.assertNotIn("write_text", body)
+        body = state_py[start:start + 3000]
+        self.assertIn("_apply_book_metadata_locked", body)
+        self.assertIn("record_batch", body)
 
 
 if __name__ == "__main__":

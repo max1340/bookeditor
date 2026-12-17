@@ -33,6 +33,7 @@ function sourceLabel(src) {
 const view = {
   itemId: "",
   data: null,
+  mode: "save", // "save" | "edit"
   saveMode: "",
   resolve: null,
   busy: false,
@@ -75,6 +76,7 @@ function rowHtml(def) {
       <div class="metareview-input-line">
         <input id="${id}" class="input metareview-input${def.numeric ? " is-numeric" : ""}" type="text"
           ${def.numeric ? 'inputmode="numeric" autocomplete="off"' : 'autocomplete="off"'}
+          ${def.key === "author" ? 'list="lib-authors-datalist"' : ""}
           maxlength="${def.numeric ? 4 : MAX_LEN + 20}" spellcheck="false"
           placeholder="${escapeHtml(ph)}" value="${escapeHtml(val)}" data-metareview-input="${def.key}">
         <button class="btn btn-ghost btn-xs metareview-undo hidden" type="button" data-metareview-undo="${def.key}" title="${escapeHtml(t("mrev.undoTitle"))}">${escapeHtml(t("mrev.undoBtn"))}</button>
@@ -153,7 +155,10 @@ function setBusy(busy) {
     if (b) b.disabled = busy;
   }
   const c = $("btn-metareview-confirm");
-  if (c) c.textContent = busy ? t("mrev.saving") : t("mrev.confirm");
+  if (c) {
+    const idleLabel = view.mode === "edit" ? t("mrev.applyPassport") : t("mrev.confirm");
+    c.textContent = busy ? t("mrev.saving") : idleLabel;
+  }
 }
 
 function setFootError(text) {
@@ -177,17 +182,29 @@ function render() {
   if (!body) return;
   body.innerHTML = FIELD_KEYS.map(rowHtml).join("");
   const sub = $("metareview-sub");
+  const isEdit = view.mode === "edit";
   if (sub) {
-    sub.textContent = d.reason === "suspect" || d.reason === "pipeline_ai"
-      ? t("mrev.subSuspect")
-      : t("mrev.subDefault");
+    if (isEdit) sub.textContent = t("mrev.subEditOnly");
+    else {
+      sub.textContent = d.reason === "suspect" || d.reason === "pipeline_ai"
+        ? t("mrev.subSuspect")
+        : t("mrev.subDefault");
+    }
   }
+  const plainBtn = $("btn-metareview-plain");
+  if (plainBtn) plainBtn.classList.toggle("hidden", isEdit);
+  const aux = document.querySelector("#modal-metareview .metareview-aux");
+  if (aux) aux.classList.toggle("hidden", isEdit);
   const notes = [];
-  const fileName = d.target && d.target.file_name ? `«${d.target.file_name}»` : t("mrev.noteFileFallback");
-  notes.push(t("mrev.noteFile", { file: fileName }));
-  if (d.ai && d.ai.used && d.ai.failed) notes.push(t("mrev.noteAiFailed"));
-  else if (d.ai && d.ai.used) notes.push(t("mrev.noteAiOk"));
-  for (const n of d.notes || []) notes.push(String(n));
+  if (isEdit) {
+    notes.push(t("mrev.noteEditOnly"));
+  } else {
+    const fileName = d.target && d.target.file_name ? `«${d.target.file_name}»` : t("mrev.noteFileFallback");
+    notes.push(t("mrev.noteFile", { file: fileName }));
+    if (d.ai && d.ai.used && d.ai.failed) notes.push(t("mrev.noteAiFailed"));
+    else if (d.ai && d.ai.used) notes.push(t("mrev.noteAiOk"));
+    for (const n of d.notes || []) notes.push(String(n));
+  }
   const note = $("metareview-note");
   if (note) note.innerHTML = notes.map((txt) => `<p>${escapeHtml(txt)}</p>`).join("");
   showErrors({});
@@ -229,6 +246,7 @@ export function openMetaReview(itemId, data, opts) {
   if (view.resolve) finish({ action: "cancel" });
   view.itemId = String(itemId || "");
   view.data = data || {};
+  view.mode = (opts && opts.mode) === "edit" ? "edit" : "save";
   view.saveMode = (opts && opts.saveMode) || "";
   view.prevMode = view.data.setting === "always" ? "always" : "unverified";
   view.noAsk = false;
@@ -256,19 +274,24 @@ async function confirmSave() {
   setFootError("");
   setBusy(true);
   let res = null;
+  const payload = {
+    title: values.title,
+    author: values.author,
+    series: values.series,
+    series_no: values.series_no === "" ? null : Number(values.series_no),
+  };
   try {
-    res = await api().confirm_metadata_and_save(view.itemId, view.data.token, {
-      title: values.title,
-      author: values.author,
-      series: values.series,
-      series_no: values.series_no === "" ? null : Number(values.series_no),
-    }, view.saveMode);
+    if (view.mode === "edit") {
+      res = await api().update_item_passport(view.itemId, payload);
+    } else {
+      res = await api().confirm_metadata_and_save(view.itemId, view.data.token, payload, view.saveMode);
+    }
   } catch (_e) {
     res = null;
   }
   setBusy(false);
   if (res && res.ok) {
-    finish({ action: "confirmed", res });
+    finish({ action: view.mode === "edit" ? "edited" : "confirmed", res });
     return;
   }
   if (res && res.code === "invalid_values") {

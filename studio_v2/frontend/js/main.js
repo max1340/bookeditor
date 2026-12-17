@@ -16,8 +16,8 @@ import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
 import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
-import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix } from "./metafix.js";
-import { closeAuthorsModal, initAuthorsUi, openAuthorsModal, rerenderAuthorsIfOpen, syncAuthorsButton } from "./authors.js";
+import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix, startMetaFixTab, stopMetaFixPoll } from "./metafix.js";
+import { closeAuthorsModal, initAuthorsUi, loadAuthorsTab, openAuthorsModal, rerenderAuthorsIfOpen, stopAuthorsPoll, syncAuthorsButton } from "./authors.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview, rerenderMetaReviewIfOpen } from "./metareview.js";
 import { closeBookEdit, initBookEditUi, openBookEdit, rerenderBookEditIfOpen } from "./bookedit.js";
 
@@ -304,6 +304,12 @@ export function renderLibraryCardHtml(e, opts = {}) {
   if (e.missing_files) {
     badges.push(statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("lib.statusMissing"), title: t("lib.statusMissingTitle") }));
   }
+  const hasFormatConflict = Boolean(e.format_conflict && e.format_conflict.conflict_id);
+  if (hasFormatConflict) {
+    const cFmts = Array.isArray(e.format_conflict.formats) ? e.format_conflict.formats.join(" · ") : "";
+    const cTitle = cFmts ? `${t("lib.formatConflictTitle")} (${cFmts})` : t("lib.formatConflictTitle");
+    badges.push(`<button class="lib-conflict-badge" type="button" data-lib-action="fix-conflict" title="${escapeHtml(cTitle)}">${icon("alert", "xs")}<span>${escapeHtml(t("lib.formatConflictBadge"))}</span></button>`);
+  }
   // «Исправлено» — не метка состояния, а карандаш после названия (подсказка «Было: …»)
   let fixedMark = "";
   if (entryHasMetaFix(e)) {
@@ -336,15 +342,19 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const subText = subParts.join(" · ");
   const showSub = Boolean(subText);
 
+  const fmtLabel = entryFormatLabel(e);
+  const fmtBadgeHtml = fmtLabel ? `<span class="lib-fmt-badge">${escapeHtml(fmtLabel)}</span>` : "";
+
   if (view === "grid") {
     const tileLabel = pendingN > 0
       ? t("lib.reviewBook", { count: pendingN })
       : (isProcessing ? t("lib.btnProgressShort") : (isPaused ? t("lib.resumeBook") : t("lib.btnEditsShort")));
     const tileBtnHtml = `<button class="btn btn-secondary btn-xs btn-lib-main lib-tile-open" type="button" data-lib-action="${mainAction}" aria-label="${escapeHtml(mainLabel)}" title="${escapeHtml(mainLabel)}">${escapeHtml(tileLabel)}</button>`;
     return `
-    <article class="lib-card lib-tile${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
+    <article class="lib-card lib-tile${isProcessing ? " is-processing" : ""}${hasFormatConflict ? " has-format-conflict" : ""}" data-lib-id="${escapeHtml(e.id)}">
       <div class="lib-tile-cover">
         ${cover}
+        ${fmtBadgeHtml}
         <div class="lib-tile-dock">
           ${tileBtnHtml}
           ${moreBtnHtml}
@@ -361,10 +371,10 @@ export function renderLibraryCardHtml(e, opts = {}) {
   }
 
   return `
-    <article class="lib-card lib-row${isProcessing ? " is-processing" : ""}" data-lib-id="${escapeHtml(e.id)}">
+    <article class="lib-card lib-row${isProcessing ? " is-processing" : ""}${hasFormatConflict ? " has-format-conflict" : ""}" data-lib-id="${escapeHtml(e.id)}">
       ${cover}
       <div class="lib-row-main">
-        <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
+        <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}${fmtBadgeHtml}</div>
         ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
       </div>
       <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
@@ -760,6 +770,22 @@ function animateLibraryCards(grid, oldRects, view) {
   });
 }
 
+function syncAuthorDatalist(items) {
+  const dl = $("lib-authors-datalist");
+  if (!dl) return;
+  const counts = new Map();
+  for (const e of items || []) {
+    const a = String((e && (e.author_group || e.author_display || e.author)) || "").trim();
+    if (!a || isPlaceholderAuthor(a)) continue;
+    counts.set(a, (counts.get(a) || 0) + 1);
+  }
+  const sorted = Array.from(counts.keys()).sort((a, b) => {
+    const diff = (counts.get(b) || 0) - (counts.get(a) || 0);
+    return diff !== 0 ? diff : a.localeCompare(b, "ru");
+  });
+  dl.innerHTML = sorted.slice(0, 200).map((name) => `<option value="${escapeHtml(name)}"></option>`).join("");
+}
+
 export function renderLibraryShelf() {
   // Книги, ожидающие окончания тоста «Отменить», на полке не показываем
   const all = Array.isArray(state.library) ? state.library : [];
@@ -781,14 +807,23 @@ export function renderLibraryShelf() {
     $("btn-lib-clear").disabled = Boolean(state.running);
   }
   syncAuthorsButton(items);
+  syncAuthorDatalist(items);
   const suspectN = countSuspectBooks(items);
-  if ($("btn-lib-fix-meta")) {
-    $("btn-lib-fix-meta").classList.toggle("hidden", suspectN === 0);
-    if ($("lib-fix-meta-count")) $("lib-fix-meta-count").textContent = String(suspectN);
+  const dupN = Number(state.authorSuggestions || 0);
+  const totalOrderN = suspectN + dupN;
+  if ($("btn-lib-order")) {
+    $("btn-lib-order").classList.toggle("hidden", items.length === 0);
+  }
+  if ($("lib-order-count")) {
+    $("lib-order-count").textContent = String(totalOrderN);
+    $("lib-order-count").classList.toggle("hidden", totalOrderN === 0);
+  }
+  if ($("tab-order-passports-count")) {
+    $("tab-order-passports-count").textContent = String(suspectN);
+    $("tab-order-passports-count").classList.toggle("hidden", suspectN === 0);
   }
   const tidyBanner = $("lib-tidy-banner");
   const tidyMsg = $("lib-tidy-msg");
-  const dupN = Number(state.authorSuggestions || 0);
   const showTidy = !state.tidyBannerDismissed && items.length > 0 && (suspectN > 0 || dupN > 0);
   if (tidyBanner) tidyBanner.classList.toggle("hidden", !showTidy);
   if (showTidy && tidyMsg) {
@@ -2290,6 +2325,8 @@ export function bindEvents() {
         }
       } else if (action === "return") {
         await returnToProcessing();
+      } else if (action === "fix-conflict") {
+        openLibOrderModal("passports");
       }
     });
     // Правый клик по карточке открывает то же меню у курсора
@@ -2729,6 +2766,7 @@ export function bindEvents() {
       closeGuideModal();
       closeBookStatsModal();
       closeUsageModal();
+      closeLibOrderModal();
       closeMetaFixModal();
       closeAuthorsModal();
       closeMetaReview();
@@ -2755,6 +2793,54 @@ export function bindEvents() {
       renderLibraryShelf();
     },
   });
+  const switchLibOrderTab = (tab, opts = {}) => {
+    const active = tab === "authors" ? "authors" : "passports";
+    const modal = $("modal-lib-order");
+    if (!modal) return;
+    if (active === "authors") stopMetaFixPoll();
+    else stopAuthorsPoll();
+    modal.querySelectorAll("[data-order-tab]").forEach((btn) => {
+      const on = btn.dataset.orderTab === active;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if ($("panel-order-passports")) $("panel-order-passports").classList.toggle("hidden", active !== "passports");
+    if ($("panel-order-authors")) $("panel-order-authors").classList.toggle("hidden", active !== "authors");
+    if (active === "authors") loadAuthorsTab(opts);
+    else startMetaFixTab(opts);
+  };
+  const openLibOrderModal = (tab = "passports", opts = {}) => {
+    const modal = $("modal-lib-order");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    switchLibOrderTab(tab, opts);
+  };
+  const closeLibOrderModal = () => {
+    const modal = $("modal-lib-order");
+    if (modal) modal.classList.add("hidden");
+    stopMetaFixPoll();
+    stopAuthorsPoll();
+  };
+  window.__openLibOrderModal = openLibOrderModal;
+  if ($("btn-close-lib-order")) $("btn-close-lib-order").addEventListener("click", closeLibOrderModal);
+  if ($("modal-lib-order")) {
+    $("modal-lib-order").addEventListener("click", (e) => {
+      if (e.target === $("modal-lib-order")) closeLibOrderModal();
+      const tabBtn = e.target.closest("[data-order-tab]");
+      if (tabBtn && !tabBtn.disabled) {
+        switchLibOrderTab(tabBtn.dataset.orderTab);
+      }
+    });
+  }
+  if ($("btn-lib-order")) {
+    $("btn-lib-order").addEventListener("click", () => {
+      const items = Array.isArray(state.library) ? state.library : [];
+      const suspectN = countSuspectBooks(items);
+      const dupN = Number(state.authorSuggestions || 0);
+      openLibOrderModal(suspectN > 0 || dupN === 0 ? "passports" : "authors", { wizard: suspectN > 0 && dupN > 0 });
+    });
+  }
+
   initAuthorsUi({
     toast: (text, kind) => showToast(text, kind),
     onLibrary: (lib) => {
@@ -2762,6 +2848,7 @@ export function bindEvents() {
       state.libForceFlip = true;
       renderLibraryShelf();
     },
+    onOpenTab: (tab, opts) => openLibOrderModal(tab, opts),
   });
   initBatchPassportUi({
     toast: (text, kind) => showToast(text, kind),
@@ -2785,15 +2872,16 @@ export function bindEvents() {
       state.libForceFlip = true;
       renderLibraryShelf();
     },
-    onOpenAuthors: (opts) => openAuthorsModal(opts),
+    onOpenAuthors: (opts) => openLibOrderModal("authors", opts),
+    onOpenTab: (tab, opts) => openLibOrderModal(tab, opts),
   });
   if ($("btn-lib-tidy")) {
     $("btn-lib-tidy").addEventListener("click", () => {
       const items = Array.isArray(state.library) ? state.library : [];
       const suspectN = countSuspectBooks(items);
       const dupN = Number(state.authorSuggestions || 0);
-      if (suspectN > 0) openMetaFixModal({ wizard: dupN > 0 });
-      else if (dupN > 0) openAuthorsModal();
+      if (suspectN > 0) openLibOrderModal("passports", { wizard: dupN > 0 });
+      else if (dupN > 0) openLibOrderModal("authors");
     });
   }
   if ($("btn-lib-tidy-dismiss")) {
@@ -3114,10 +3202,40 @@ export function bindEvents() {
     const res = await api().save_item_edits(idNow, null, state.saveMode);
     handleSaveResult(res, idNow);
   };
+  const editActiveBookPassport = async () => {
+    if (!api() || !state.activeId || saveBookBusy) return;
+    if (!api().get_metadata_proposal) return;
+    saveBookBusy = true;
+    try {
+      const idNow = state.activeId;
+      const prop = await api().get_metadata_proposal(idNow, true);
+      if (!prop || !prop.ok || !prop.needs_review) {
+        showToast((prop && prop.message) || t("rev.prepareSaveFail"), "warn");
+        return;
+      }
+      const choice = await openMetaReview(idNow, prop, { mode: "edit" });
+      if (choice.action === "edited" && choice.res) {
+        const res = choice.res;
+        if (res.preview) applyPreviewPayload(res.preview);
+        if (Array.isArray(res.queue)) {
+          state.queue = res.queue;
+          renderQueue();
+        }
+        if (Array.isArray(res.library)) {
+          state.library = res.library;
+          renderLibraryShelf();
+        }
+        syncActiveBookHeader();
+        if (res.message) showToast(res.message, "ok");
+      }
+    } finally {
+      saveBookBusy = false;
+    }
+  };
   $("btn-save-book").addEventListener("click", saveBookWithReview);
-  // Плашка паспорта: то же сохранение, но окно «Данные книги» открывается всегда.
+  // Плашка паспорта: режим «только правка» (обновляет паспорт и ставит verified, без финализации).
   if ($("btn-passport-chip")) {
-    $("btn-passport-chip").addEventListener("click", () => saveBookWithReview({ forceMeta: true }));
+    $("btn-passport-chip").addEventListener("click", editActiveBookPassport);
   }
   // Итог «Сохранить все готовые». Книги с неподтверждённым паспортом не пропускаются молча:
   // открывается «Паспорт пачки», после «Подтвердить и сохранить» они сохраняются (needs_passport).

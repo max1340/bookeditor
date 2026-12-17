@@ -286,9 +286,10 @@ class WebBridge:
         # Одна запись книги/метаданных за раз: сохранение, диалог метаданных, исправление и откат.
         self._book_save_lock = threading.RLock()
         self._meta_seq = 0
-        self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "ai_used": False,
-                                 "model": "", "error": "", "seq": 0}
-        # Проверка авторов через ИИ: найденные группы живут в памяти до перезапуска, на полку не влияют
+        self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "conflicts": [],
+                                 "ai_used": False, "model": "", "error": "", "seq": 0}
+        self._lib_head_cache: dict[tuple[str, int], dict] = {}
+        # Проверка авторов через ИИ: найденные группы кэшируются в %APPDATA% по хэшу набора имён
         self._author_ai_lock = threading.Lock()
         self._author_ai: dict = {"running": False, "done": 0, "total": 0, "groups": [], "error": "",
                                  "model": "", "checked": False, "seq": 0}
@@ -637,22 +638,105 @@ class WebBridge:
             return {"ok": False, "message": message}
         return None
 
+    def _lib_entry_head(self, entry: dict) -> dict:
+        """Кэшированное чтение начала книги для детектора конфликтов форматов библиотеки."""
+        eid = str(entry.get("id") or "")
+        upd = int(entry.get("updated_at") or 0)
+        key = (eid, upd)
+        cached = self._lib_head_cache.get(key)
+        if cached is not None:
+            return cached
+        path = self._meta_entry_file(entry)
+        if path is None:
+            for k in ("output_path", "source_path", "backup_path"):
+                raw = str(entry.get(k) or "")
+                if raw and Path(raw).is_file():
+                    path = Path(raw)
+                    break
+        head = maudit.read_book_head(path) if path is not None else {"fmt": "", "sample": "", "text_head": "", "cover_sha": ""}
+        if len(self._lib_head_cache) > 500:
+            self._lib_head_cache.clear()
+        self._lib_head_cache[key] = head
+        return head
+
+    def _library_format_conflicts(self, entries: list[dict]) -> list[maudit.BookDuplicateConflict]:
+        """Находит одинаковые книги в разных форматах с расходящимися метаданными (без O(n²))."""
+        if len(entries) < 2:
+            return []
+        by_title: dict[str, list[dict]] = {}
+        for e in entries:
+            tk = maudit.title_key(str(e.get("title") or ""))
+            if len(tk) >= 3:
+                by_title.setdefault(tk, []).append(e)
+        cand_ids: set[str] = set()
+        for grp in by_title.values():
+            if len(grp) < 2:
+                continue
+            fmts = {str(x.get("out_format") or "").lower() for x in grp}
+            authors = {str(x.get("author") or "").strip().casefold() for x in grp}
+            if len(fmts) >= 2 or len(authors) >= 2:
+                for x in grp:
+                    cand_ids.add(str(x.get("id") or ""))
+        if len(cand_ids) < 2:
+            return []
+        inputs: list[maudit.AuditBookInput] = []
+        for e in entries:
+            eid = str(e.get("id") or "")
+            if eid not in cand_ids:
+                continue
+            head = self._lib_entry_head(e)
+            fmt = str(e.get("out_format") or head.get("fmt") or "").lower()
+            src = str(e.get("source_path") or e.get("output_path") or "")
+            inputs.append(maudit.AuditBookInput(
+                book_id=eid,
+                title=str(e.get("title") or ""),
+                author=str(e.get("author") or ""),
+                series=str(e.get("series") or ""),
+                series_no=e.get("series_no"),
+                fmt=fmt,
+                filename=Path(src).name if src else "",
+                sample=str(head.get("sample") or ""),
+                text_head=str(head.get("text_head") or ""),
+                cover_sha=str(head.get("cover_sha") or ""),
+                source="library",
+            ))
+        return [c for c in maudit.find_library_format_conflicts(inputs) if c.has_conflict]
+
     def _list_library(self) -> list[dict]:
         entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         try:
             ledger_costs = usage_ledger.costs_by_book(self._ledger.read_events())
         except Exception:
             ledger_costs = {}
+        try:
+            conflicts = self._library_format_conflicts(entries)
+        except Exception:
+            conflicts = []
+        conflict_by_id: dict[str, dict] = {}
+        for c in conflicts:
+            fmts = sorted({str(f or "").upper() for f in c.formats.values() if f})
+            fields = sorted(c.fields.keys())
+            for bid in c.book_ids:
+                conflict_by_id[bid] = {
+                    "conflict_id": c.conflict_id,
+                    "formats": fmts,
+                    "fields": fields,
+                    "peer_ids": [x for x in c.book_ids if x != bid],
+                }
         for entry in entries:
-            lc = ledger_costs.get(str(entry.get("id") or ""))
+            eid = str(entry.get("id") or "")
+            lc = ledger_costs.get(eid)
             if lc is not None:
                 # Только в ответе API (в индекс библиотеки не пишется)
                 entry["ledger_cost_usd"] = lc["cost_usd"]
                 entry["ledger_cost_estimate"] = lc["has_estimate"]
+            fc = conflict_by_id.get(eid)
+            if fc is not None:
+                entry["format_conflict"] = fc
             pct = WebBridge._normalize_pct_value(entry.get("checkpoint_pct"))
             if self._running:
                 item = self._processing_entry_match(
-                    str(entry.get("id") or ""),
+                    eid,
                     str(entry.get("source_path") or ""),
                 )
                 if item is not None:
@@ -661,7 +745,10 @@ class WebBridge:
                     entry["processing_pct"] = pct
             fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
             entry["metadata_suspect"] = bool(
-                mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem)
+                (
+                    mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem)
+                    or fc is not None
+                )
                 and not entry.get("is_processing")
                 and str(entry.get("status") or "") == "done"
             )
@@ -2284,7 +2371,7 @@ class WebBridge:
             meta = pv.extract_metadata(root)
             item["book_title"] = meta.get("title") or ""
             author = " ".join(p for p in (meta.get("first_name"), meta.get("last_name")) if p).strip()
-            item["book_author"] = author
+            item["book_author"] = str(item.get("_alias_author_target") or author)
             if not item.get("cover_url"):
                 raw_url = bc.extract_cover_data_url(root)
                 if raw_url and "," in raw_url:
@@ -2915,6 +3002,16 @@ class WebBridge:
                         )
                     else:
                         default_target = str(resolved_path.with_name(fmt_registry.result_name(stem, default_fmt)))
+                    raw_author = str(probe_info.get("book_author") or "")
+                    alias_target = ""
+                    if raw_author:
+                        try:
+                            aliases = self._library.author_aliases.aliases()
+                            resolved_author = author_merge.resolve_alias(raw_author, aliases)
+                            if resolved_author and resolved_author != raw_author and resolved_author != author_merge.NO_AUTHOR:
+                                alias_target = resolved_author
+                        except Exception:
+                            alias_target = ""
                     item = {
                         "id": item_id,
                         "path": resolved,
@@ -2926,7 +3023,7 @@ class WebBridge:
                         "stage_detail": "",
                         "encoding": str(probe_info.get("encoding") or "—"),
                         "book_title": str(probe_info.get("book_title") or ""),
-                        "book_author": str(probe_info.get("book_author") or ""),
+                        "book_author": alias_target or raw_author,
                         "original_full_xml": "",
                         "current_full_xml": "",
                         "baseline_editor_xml": "",
@@ -2944,6 +3041,8 @@ class WebBridge:
                     }
                     if source_sha256:
                         item["source_sha256"] = source_sha256
+                    if alias_target:
+                        item["_alias_author_target"] = alias_target
                     self._queue.append(item)
                     self._items_by_id[item_id] = item
                     queue_norm_paths.add(norm)
@@ -4276,7 +4375,7 @@ class WebBridge:
         return len(self._library.author_overview(rows)["suggestions"])
 
     def _maybe_auto_merge_authors(self) -> int:
-        """При включённой авто-нормализации объединяет очевидные дубли авторов на полке."""
+        """При включённой авто-нормализации объединяет очевидные дубли авторов на полке и в паспортах."""
         if not self._settings.get("auto_normalize_authors"):
             return 0
         entries = self._library.list_entries()
@@ -4290,16 +4389,24 @@ class WebBridge:
             into = str(s.get("into") or "").strip()
             if not src or not into or src == "Без автора" or into == "Без автора":
                 continue
-            merged += self._library.author_aliases.merge([src], into)
+            res = self.merge_authors([src], into)
+            if res.get("ok"):
+                merged += int(res.get("merged") or 0)
         return merged
 
     def get_library(self) -> dict:
         entries = self._list_library()
+        conflict_ids = {
+            str(e["format_conflict"].get("conflict_id"))
+            for e in entries
+            if isinstance(e.get("format_conflict"), dict) and e["format_conflict"].get("conflict_id")
+        }
         return {
             "ok": True,
             "library": entries,
             "library_dir": self._settings.get("library_dir", ""),
             "author_suggestions": self._count_author_suggestions(entries),
+            "format_conflicts": len(conflict_ids),
         }
 
     # -- Пакетный аудит паспортов очереди («Приёмка») ---------------------------------
@@ -4573,6 +4680,54 @@ class WebBridge:
         item["_pending_passport"] = pend
         return False
 
+    def _apply_author_alias_after_run(self, item: dict) -> bool:
+        """Применяет правило автоподстановки автора из ``author_aliases.json`` к новой книге."""
+        hint = str(item.pop("_alias_author_target", "") or "").strip()
+        entry_id = str(item.get("library_id") or "")
+        if not entry_id:
+            return False
+        entry = self._library.get_entry(entry_id)
+        if entry is None:
+            return False
+        cur_author = str(entry.get("author") or "").strip()
+        try:
+            aliases = self._library.author_aliases.aliases()
+        except Exception:
+            aliases = {}
+        resolved = ""
+        if cur_author and cur_author != author_merge.NO_AUTHOR:
+            cand = author_merge.resolve_alias(cur_author, aliases)
+            if cand and cand != cur_author and cand != author_merge.NO_AUTHOR:
+                resolved = cand
+        if not resolved and hint and hint != cur_author:
+            resolved = hint
+        if not resolved:
+            return False
+        if author_merge.alias_key(resolved) == author_merge.alias_key(cur_author) and resolved == cur_author:
+            return False
+        parts = mfix.split_author(resolved)
+        fn, mn, ln = parts
+        first = f"{fn} {mn}".strip() if mn else fn
+        prop = {
+            "title": str(entry.get("title") or ""),
+            "first_name": first,
+            "last_name": ln,
+            "series": str(entry.get("series") or ""),
+            "series_no": entry.get("series_no"),
+            "exact": True,
+            "author_parts": parts,
+            "method": "alias",
+            "confidence": 1.0,
+        }
+        with self._book_save_lock:
+            res = self._apply_book_metadata_locked(
+                entry_id, prop, verified=bool(entry.get("metadata_verified"))
+            )
+        if res.get("ok"):
+            item["book_author"] = resolved
+            return True
+        return False
+
     def _qaudit_apply_row(self, row: dict) -> dict:
         lang = self._lang()
         item_id = str(row.get("item_id") or "")
@@ -4684,10 +4839,33 @@ class WebBridge:
         }
 
     def _author_ai_snapshot(self, overview: dict) -> dict:
-        """Состояние проверки ИИ + подсказки, актуальные после уже сделанных слияний."""
+        """Состояние проверки ИИ + подсказки, актуальные после уже сделанных слияний (с кэшем на диске)."""
+        cur_names = {str(a["name"]).casefold() for a in overview["authors"] if str(a.get("name") or "").strip()}
+        names_hash = author_merge.author_names_hash(a["name"] for a in overview["authors"])
         with self._author_ai_lock:
             st = dict(self._author_ai)
             groups = list(st.pop("groups"))
+            checked_names = set(st.pop("checked_names", ()) or ())
+            if st.get("checked") and checked_names and not (cur_names <= checked_names):
+                st["checked"] = False
+                groups = []
+                self._author_ai.update({"checked": False, "groups": [], "checked_names": set()})
+        if not st.get("running") and not st.get("checked") and names_hash:
+            cached = self._library.author_ai_cache.get(names_hash)
+            if cached is not None:
+                groups = list(cached.get("groups") or [])
+                st["checked"] = True
+                st["model"] = str(cached.get("model") or "")
+                st["error"] = ""
+                with self._author_ai_lock:
+                    if not self._author_ai.get("running") and not self._author_ai.get("checked"):
+                        self._author_ai.update({
+                            "checked": True,
+                            "model": st["model"],
+                            "groups": list(groups),
+                            "error": "",
+                            "checked_names": set(cur_names),
+                        })
         counts = {a["name"]: a["count"] for a in overview["authors"]}
         st.pop("seq", None)
         st["suggestions"] = author_merge.ai_suggestions(
@@ -4760,31 +4938,172 @@ class WebBridge:
                 pass
             with self._author_ai_lock:
                 if self._author_ai.get("seq") == seq:
-                    self._author_ai.update({"running": False, "error": error, "checked": not error,
-                                            "groups": list(found)})
+                    self._author_ai.update({
+                        "running": False, "error": error, "checked": not error,
+                        "groups": list(found),
+                        "checked_names": {str(n).casefold() for n in by_name} if not error else set(),
+                    })
+            if not error:
+                try:
+                    self._library.author_ai_cache.save(
+                        author_merge.author_names_hash(by_name.keys()), found, model=ai["model"]
+                    )
+                except Exception:
+                    pass
 
     def get_author_overview(self) -> dict:
         """Окно «Авторы»: подсказки дублей, список авторов, уже сделанные слияния."""
         return self._authors_reply()
 
+    def _entry_matches_author_source(self, entry: dict, source_keys: set[str], source_safe_keys: set[str]) -> bool:
+        for raw in (entry.get("author_group"), entry.get("author_display"), entry.get("author")):
+            s = str(raw or "").strip()
+            if not s or s == author_merge.NO_AUTHOR:
+                continue
+            if author_merge.alias_key(s) in source_keys:
+                return True
+            sk = author_merge.safe_key(s)
+            if sk and sk in source_safe_keys:
+                return True
+        return False
+
     def merge_authors(self, sources: list | None, into: str) -> dict:
-        """Объединяет авторов на полке; файлы книг не меняются."""
+        """Реальное слияние авторов: обновляет паспорта книг через SSOT, хранит батч-историю и правило на будущее."""
         names = [str(s or "").strip() for s in (sources or []) if str(s or "").strip()]
         target = str(into or "").strip()
         if not names or not target:
             return {"ok": False, "message": "Выберите, кого с кем объединить"}
         if target == "Без автора" or "Без автора" in names:
             return {"ok": False, "message": "«Без автора» объединять нельзя"}
-        changed = self._library.author_aliases.merge(names, target)
-        if not changed:
+
+        source_keys = {author_merge.alias_key(s) for s in names}
+        source_safe_keys = {sk for s in names if (sk := author_merge.safe_key(s))}
+        target_key = author_merge.alias_key(target)
+        parts = mfix.split_author(target)
+        fn, mn, ln = parts
+        first = f"{fn} {mn}".strip() if mn else fn
+
+        entries = self._list_library()
+        batch_books: list[dict] = []
+        skipped_processing: list[dict] = []
+        failed: list[dict] = []
+
+        for entry in entries:
+            eid = str(entry.get("id") or "")
+            if not eid or not self._entry_matches_author_source(entry, source_keys, source_safe_keys):
+                continue
+            prev_author = str(entry.get("author") or "").strip()
+            if prev_author == target or (prev_author and author_merge.alias_key(prev_author) == target_key and not author_merge._is_oblique_display(prev_author)):
+                continue
+            if self._entry_is_processing(eid, entry):
+                skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+                continue
+            prop = {
+                "title": str(entry.get("title") or ""),
+                "first_name": first,
+                "last_name": ln,
+                "series": str(entry.get("series") or ""),
+                "series_no": entry.get("series_no"),
+                "exact": True,
+                "author_parts": parts,
+                "method": "merge",
+                "confidence": 1.0,
+            }
+            with self._book_save_lock:
+                res = self._apply_book_metadata_locked(eid, prop, verified=True)
+            if res.get("code") == "processing":
+                skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+            elif res.get("ok"):
+                batch_books.append({
+                    "entry_id": eid,
+                    "prev_author": prev_author,
+                    "new_author": target,
+                    "prev_verified": bool(entry.get("metadata_verified")),
+                })
+            else:
+                failed.append({"id": eid, "title": str(entry.get("title") or ""), "message": str(res.get("message") or "")})
+
+        alias_changed = self._library.author_aliases.merge(names, target)
+        if batch_books:
+            self._library.author_aliases.record_batch(names, target, batch_books)
+        if not alias_changed and not batch_books and not skipped_processing:
             return {"ok": False, "message": "Эти авторы уже объединены"}
-        return self._authors_reply(merged=changed)
+        return self._authors_reply(
+            merged=max(alias_changed, len(batch_books)),
+            updated_books=len(batch_books),
+            skipped_processing=skipped_processing,
+            failed=failed,
+        )
 
     def unmerge_author(self, name: str) -> dict:
-        removed = self._library.author_aliases.unmerge(str(name or ""))
-        if not removed:
+        """Реальный откат слияния: возвращает паспорта книг по батч-истории и снимает правило псевдонима."""
+        target_name = str(name or "").strip()
+        batches = self._library.author_aliases.find_batches_for(target_name)
+        restored_books = 0
+        skipped_processing: list[dict] = []
+        failed: list[dict] = []
+        remaining_books: dict[str, list[dict]] = {}
+        restored_ids: set[str] = set()
+
+        for batch in batches:
+            bid = str(batch.get("id") or "")
+            for bk in (batch.get("books") or []):
+                eid = str(bk.get("entry_id") or "")
+                if not eid or eid in restored_ids:
+                    continue
+                entry = self._library.get_entry(eid, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+                if entry is None:
+                    continue
+                if self._entry_is_processing(eid, entry):
+                    skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+                    remaining_books.setdefault(bid, []).append(bk)
+                    continue
+                cur_author = str(entry.get("author") or "").strip()
+                if cur_author and author_merge.alias_key(cur_author) != author_merge.alias_key(bk.get("new_author", "")):
+                    continue
+                prev_author = str(bk.get("prev_author") or "").strip()
+                if prev_author:
+                    parts = mfix.split_author(prev_author)
+                    fn, mn, ln = parts
+                    first = f"{fn} {mn}".strip() if mn else fn
+                else:
+                    parts = None
+                    first, ln = "", ""
+                prop = {
+                    "title": str(entry.get("title") or ""),
+                    "first_name": first,
+                    "last_name": ln,
+                    "series": str(entry.get("series") or ""),
+                    "series_no": entry.get("series_no"),
+                    "exact": True,
+                    "author_parts": parts,
+                    "method": "unmerge",
+                    "confidence": 1.0,
+                }
+                with self._book_save_lock:
+                    res = self._apply_book_metadata_locked(eid, prop, verified=bool(bk.get("prev_verified", False)))
+                if res.get("code") == "processing":
+                    skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+                    remaining_books.setdefault(bid, []).append(bk)
+                elif res.get("ok"):
+                    restored_ids.add(eid)
+                    restored_books += 1
+                else:
+                    failed.append({"id": eid, "title": str(entry.get("title") or ""), "message": str(res.get("message") or "")})
+
+        if batches:
+            self._library.author_aliases.remove_batches(
+                [b["id"] for b in batches], remaining_books=remaining_books
+            )
+        removed = self._library.author_aliases.unmerge(target_name)
+        if not removed and not restored_books and not skipped_processing:
             return {"ok": False, "message": "Для этого автора нет объединений"}
-        return self._authors_reply(removed=removed)
+        return self._authors_reply(
+            removed=max(removed, restored_books),
+            restored_books=restored_books,
+            skipped_processing=skipped_processing,
+            failed=failed,
+        )
 
     def dismiss_author_suggestion(self, a: str, b: str) -> dict:
         """«Это разные люди»: пару больше не предлагаем."""
@@ -4930,7 +5249,7 @@ class WebBridge:
         }
 
     def _meta_candidates(self, ids: list[str] | None) -> list[dict]:
-        entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        entries = self._list_library()
         out = []
         for e in entries:
             eid = str(e.get("id") or "")
@@ -4941,7 +5260,8 @@ class WebBridge:
             fix = e.get("metadata_fix") if isinstance(e.get("metadata_fix"), dict) else None
             if ids is None:
                 stem = Path(str(e.get("source_path") or "")).stem
-                if not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem):
+                has_conflict = isinstance(e.get("format_conflict"), dict)
+                if not has_conflict and not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem):
                     continue
             out.append(e)
         return out
@@ -4978,7 +5298,7 @@ class WebBridge:
             self._meta_seq += 1
             seq = self._meta_seq
             self._meta_scan = {
-                "running": True, "done": 0, "total": len(candidates), "results": [],
+                "running": True, "done": 0, "total": len(candidates), "results": [], "conflicts": [],
                 "ai_used": bool(ai), "model": (ai or {}).get("model", ""), "error": "", "seq": seq,
             }
         threading.Thread(target=self._meta_scan_worker, args=(seq, candidates, ai), daemon=True).start()
@@ -4987,6 +5307,7 @@ class WebBridge:
     def _meta_scan_snapshot_unlocked(self) -> dict:
         s = dict(self._meta_scan)
         s["results"] = list(s.get("results") or [])
+        s["conflicts"] = list(s.get("conflicts") or [])
         s["write_to_file"] = bool(self._settings.get("metadata_write_to_file"))
         return s
 
@@ -4997,6 +5318,46 @@ class WebBridge:
     def get_metadata_scan(self) -> dict:
         return {"ok": True, **self._meta_scan_snapshot()}
 
+    @staticmethod
+    def _audit_sug_to_meta_result(entry: dict, sug: maudit.AuditSuggestion, *, ai_failed: bool = False) -> dict:
+        p = sug.proposed or {}
+        title = str(p.get("title") or entry.get("title") or "")
+        author = str(p.get("author") or "").strip()
+        fn, mn, ln = mfix.split_author(author) if author else ("", "", "")
+        first = f"{fn} {mn}".strip() if mn else fn
+        series = str(p.get("series") or "").strip()
+        series_no = p.get("series_no")
+        if sug.origin == maudit.ORIGIN_AI:
+            method = "ai"
+            auto = float(sug.confidence or 0.0) >= 0.8
+        elif sug.origin == maudit.ORIGIN_DUPLICATE:
+            method = "duplicate"
+            auto = False
+        else:
+            method = "clean"
+            auto = False
+        notes = [sug.reason] if sug.reason else []
+        return {
+            **StudioService._meta_view(entry),
+            "kind": sug.kind,
+            "origin": sug.origin,
+            "reason": sug.reason,
+            "conflict_id": sug.conflict_id,
+            "proposal": {
+                "title": title,
+                "first_name": first,
+                "last_name": ln,
+                "author": author,
+                "series": series,
+                "series_no": series_no,
+                "confidence": round(float(sug.confidence or 0.0), 2),
+                "method": method,
+                "notes": notes,
+            },
+            "auto": auto,
+            "ai_failed": ai_failed,
+        }
+
     def _meta_scan_worker(self, seq: int, candidates: list[dict], ai: dict | None) -> None:
         error = ""
         engine = None
@@ -5006,6 +5367,12 @@ class WebBridge:
                 lib_entries = self._library.list_entries()
             except Exception:
                 lib_entries = []
+            by_eid = {str(e.get("id") or ""): e for e in candidates}
+            inputs_by_id: dict[str, maudit.AuditBookInput] = {}
+            cand_inputs: list[maudit.AuditBookInput] = []
+            local_map: dict[str, maudit.AuditSuggestion] = {}
+            lib_author_fallback: dict[str, dict] = {}
+
             for entry in candidates:
                 with self._meta_lock:
                     if self._meta_scan.get("seq") != seq:
@@ -5015,92 +5382,192 @@ class WebBridge:
                 author = str(entry.get("author") or "")
                 series = str(entry.get("series") or "")
                 stem = Path(str(entry.get("source_path") or "")).stem
+                head = self._lib_entry_head(entry)
+                sample = str(head.get("sample") or "") or (self._meta_sample(entry) if ai else "")
+                fmt = str(entry.get("out_format") or head.get("fmt") or "").lower()
+                inp = maudit.AuditBookInput(
+                    book_id=eid,
+                    title=title,
+                    author=author,
+                    series=series,
+                    series_no=entry.get("series_no"),
+                    fmt=fmt,
+                    filename=Path(str(entry.get("source_path") or entry.get("output_path") or "")).name,
+                    sample=sample,
+                    text_head=str(head.get("text_head") or ""),
+                    cover_sha=str(head.get("cover_sha") or ""),
+                    source="library",
+                )
+                inputs_by_id[eid] = inp
+                cand_inputs.append(inp)
+                loc = maudit.local_suggestion(inp)
+                if loc is not None:
+                    local_map[eid] = loc
                 library_author = self._find_library_author_match(author)
                 if not library_author and (mfix.blank_author(author) or mfix.has_oblique_author(author)):
                     library_author = mfix.find_library_author_for_book(
                         lib_entries, title=title, series=series, stem=stem, exclude_id=eid
                     )
-                ai_res = None
-                raw = None
-                sample = ""
-                ai_failed = False
-                if ai:
-                    try:
-                        if engine is None:
-                            engine = bc.FB2RepairEngineV2()
-                            engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
-                            client = engine.make_client(
-                                ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"], provider_id=ai["provider_id"]
-                            )
-                        # приёмник расходов привязан к текущей книге
-                        engine._usage_sink = self._make_ledger_sink(
-                            {"library_id": eid, "book_title": title, "path": str(entry.get("source_path") or "")}
-                        )
-                        sample = self._meta_sample(entry)
-                        raw = engine.suggest_book_metadata(
-                            client, ai["model"], filename=Path(str(entry.get("source_path") or "")).name,
-                            title=title, author=author, sample=sample, fast_no_think=ai["fast_no_think"],
-                        )
-                        extra = [library_author] if library_author else ()
-                        ai_res = mfix.validate_ai_result(
-                            raw, sample=sample, filename_text=stem + " " + title, extra_authors=extra
-                        )
-                    except Exception as exc:
-                        ai_failed = True
-                        _log.warning("Запрос метаданных к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
-                web_author = ""
-                can_fix_author = (
-                    mfix.blank_author(author) or mfix.is_abbreviated_author(author) or mfix.has_oblique_author(author)
-                )
-                if can_fix_author and not library_author and not (ai_res and ai_res.get("last_name")):
-                    effective_title = (ai_res or {}).get("title") or mfix.clean_title(title or stem).title
-                    llm_web = None
-                    if (
-                        ai and engine is not None and client is not None
-                        and ai["provider_id"] == "openrouter"
-                        and self._settings.get("metadata_web_ai", True)
-                    ):
-                        def llm_web(t, a, _e=engine, _c=client, _m=ai["model"], _f=Path(str(entry.get("source_path") or "")).name):
-                            data, sources = _e.find_author_via_web(_c, _m, title=t, author=a, filename=_f)
-                            return mfix.author_confirmed_by_sources(data, sources)[0]
-                    web_author, _web_src = mfix.resolve_author_via_web(
-                        effective_title, author, stem, llm_web=llm_web
+                if library_author:
+                    prop = mfix.build_proposal(
+                        current_title=title, current_author=author, stem=stem, ai=None,
+                        library_author=library_author, web_author="",
                     )
-                    if web_author and raw is not None and (ai_res is None or "author" in (ai_res.get("dropped") or [])):
-                        ai_res = mfix.validate_ai_result(
-                            raw, sample=sample, filename_text=stem + " " + title, extra_authors=[web_author]
-                        )
-                prop = mfix.build_proposal(
-                    current_title=title, current_author=author, stem=stem, ai=ai_res,
-                    library_author=library_author, web_author=web_author,
+                    if prop is not None:
+                        lib_author_fallback[eid] = {
+                            **self._meta_view(entry),
+                            "kind": maudit.KIND_AUTHOR_VARIANT,
+                            "origin": maudit.ORIGIN_LOCAL,
+                            "reason": "Автор найден в библиотеке",
+                            "conflict_id": "",
+                            "proposal": {
+                                "title": prop.title, "first_name": prop.first_name, "last_name": prop.last_name,
+                                "author": prop.author, "series": prop.series, "series_no": prop.series_no,
+                                "confidence": round(prop.confidence, 2), "method": prop.method, "notes": prop.notes,
+                            },
+                            "auto": mfix.is_auto_applicable(prop),
+                            "ai_failed": False,
+                        }
+
+            # Конфликты форматов по всей библиотеке (для кандидатов)
+            all_lib_conflicts = self._library_format_conflicts(lib_entries) if lib_entries else []
+            cand_id_set = set(by_eid)
+            relevant_conflicts = [c for c in all_lib_conflicts if any(bid in cand_id_set for bid in c.book_ids)]
+            all_lib_inputs: list[maudit.AuditBookInput] = list(cand_inputs)
+            for e in lib_entries:
+                eid = str(e.get("id") or "")
+                if eid in inputs_by_id:
+                    continue
+                if not any(eid in c.book_ids for c in relevant_conflicts):
+                    continue
+                all_lib_inputs.append(maudit.AuditBookInput(
+                    book_id=eid,
+                    title=str(e.get("title") or ""),
+                    author=str(e.get("author") or ""),
+                    series=str(e.get("series") or ""),
+                    series_no=e.get("series_no"),
+                    fmt=str(e.get("out_format") or "").lower(),
+                    filename=Path(str(e.get("source_path") or "")).name,
+                    source="library",
+                ))
+            conflict_sugs = {
+                s.book_id: s
+                for s in maudit.conflict_suggestions(relevant_conflicts, all_lib_inputs, sources=("library",))
+                if s.book_id in cand_id_set
+            }
+
+            ai_map: dict[str, maudit.AuditSuggestion] = {}
+            ai_failed_ids: set[str] = set()
+            if ai and cand_inputs:
+                canon_authors = maudit.canonical_author_list(
+                    [str(e.get("author_group") or e.get("author") or "") for e in lib_entries]
                 )
-                if prop is None:
-                    prev_fix = entry.get("metadata_fix")
-                    if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
-                        # автор не нашёлся: не перепроверяем эту книгу при каждом открытии окна
+                try:
+                    engine = bc.FB2RepairEngineV2()
+                    engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
+                    client = engine.make_client(
+                        ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"], provider_id=ai["provider_id"]
+                    )
+                    for batch in maudit.chunk_books(cand_inputs):
+                        with self._meta_lock:
+                            if self._meta_scan.get("seq") != seq:
+                                return
+                        first_e = by_eid.get(batch[0].book_id, {})
+                        engine._usage_sink = self._make_ledger_sink({
+                            "library_id": batch[0].book_id,
+                            "book_title": f"Паспорта книг ({len(batch)})" if len(batch) > 1 else str(first_e.get("title") or ""),
+                            "path": str(first_e.get("source_path") or ""),
+                        })
                         try:
-                            self._library.patch_entry(
-                                eid, {"metadata_fix": {**prev_fix, "author_checked_at": int(time.time() * 1000)}}
+                            sugs, _usage = engine.audit_books_metadata_batch(
+                                client, ai["model"], batch, canonical_authors=canon_authors,
+                                fast_no_think=ai["fast_no_think"],
                             )
-                        except Exception:
-                            pass
-                if prop is not None:
-                    result = {
-                        **self._meta_view(entry),
-                        "proposal": {
-                            "title": prop.title, "first_name": prop.first_name, "last_name": prop.last_name,
-                            "author": prop.author, "series": prop.series, "series_no": prop.series_no,
-                            "confidence": round(prop.confidence, 2), "method": prop.method, "notes": prop.notes,
-                        },
-                        "auto": mfix.is_auto_applicable(prop),
-                        "ai_failed": ai_failed,
-                    }
-                    with self._meta_lock:
-                        if self._meta_scan.get("seq") == seq:
-                            self._meta_scan["results"].append(result)
+                            for s in sugs:
+                                ai_map[s.book_id] = s
+                        except Exception as exc:
+                            for b in batch:
+                                ai_failed_ids.add(b.book_id)
+                            _log.warning("Пакетный аудит библиотеки не удался: %s", diag.mask_secrets(str(exc))[:200])
+                except Exception as exc:
+                    for b in cand_inputs:
+                        ai_failed_ids.add(b.book_id)
+                    _log.warning("Инициализация ИИ для аудита библиотеки не удалась: %s", diag.mask_secrets(str(exc))[:200])
+
+            results: list[dict] = []
+            for entry in candidates:
+                with self._meta_lock:
+                    if self._meta_scan.get("seq") != seq:
+                        return
+                eid = str(entry.get("id") or "")
+                merged = maudit.merge_suggestions(local_map.get(eid), ai_map.get(eid))
+                if merged is None and eid in conflict_sugs:
+                    merged = conflict_sugs[eid]
+                if merged is not None:
+                    results.append(self._audit_sug_to_meta_result(entry, merged, ai_failed=eid in ai_failed_ids))
+                elif eid in lib_author_fallback:
+                    res_row = dict(lib_author_fallback[eid])
+                    res_row["ai_failed"] = eid in ai_failed_ids
+                    results.append(res_row)
+                else:
+                    author = str(entry.get("author") or "")
+                    title = str(entry.get("title") or "")
+                    stem = Path(str(entry.get("source_path") or "")).stem
+                    can_fix_author = (
+                        mfix.blank_author(author) or mfix.is_abbreviated_author(author) or mfix.has_oblique_author(author)
+                    )
+                    web_prop = None
+                    if can_fix_author:
+                        effective_title = mfix.clean_title(title or stem).title
+                        llm_web = None
+                        if (
+                            ai and engine is not None and client is not None
+                            and ai["provider_id"] == "openrouter"
+                            and self._settings.get("metadata_web_ai", True)
+                        ):
+                            def llm_web(t, a, _e=engine, _c=client, _m=ai["model"], _f=Path(str(entry.get("source_path") or "")).name):
+                                data, sources = _e.find_author_via_web(_c, _m, title=t, author=a, filename=_f)
+                                return mfix.author_confirmed_by_sources(data, sources)[0]
+                        web_author, _web_src = mfix.resolve_author_via_web(
+                            effective_title, author, stem, llm_web=llm_web
+                        )
+                        if web_author:
+                            web_prop = mfix.build_proposal(
+                                current_title=title, current_author=author, stem=stem, ai=None,
+                                library_author="", web_author=web_author,
+                            )
+                    if web_prop is not None:
+                        results.append({
+                            **self._meta_view(entry),
+                            "kind": maudit.KIND_MISSING_AUTHOR if mfix.blank_author(author) else maudit.KIND_AUTHOR_VARIANT,
+                            "origin": maudit.ORIGIN_LOCAL,
+                            "reason": "Автор найден в интернете",
+                            "conflict_id": "",
+                            "proposal": {
+                                "title": web_prop.title, "first_name": web_prop.first_name, "last_name": web_prop.last_name,
+                                "author": web_prop.author, "series": web_prop.series, "series_no": web_prop.series_no,
+                                "confidence": round(web_prop.confidence, 2), "method": web_prop.method, "notes": web_prop.notes,
+                            },
+                            "auto": mfix.is_auto_applicable(web_prop),
+                            "ai_failed": eid in ai_failed_ids,
+                        })
+                    else:
+                        prev_fix = entry.get("metadata_fix")
+                        if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
+                            try:
+                                self._library.patch_entry(
+                                    eid, {"metadata_fix": {**prev_fix, "author_checked_at": int(time.time() * 1000)}}
+                                )
+                            except Exception:
+                                pass
                 with self._meta_lock:
                     if self._meta_scan.get("seq") == seq:
                         self._meta_scan["done"] += 1
+
+            with self._meta_lock:
+                if self._meta_scan.get("seq") == seq:
+                    self._meta_scan["results"] = results
+                    self._meta_scan["conflicts"] = [c.to_dict() for c in relevant_conflicts]
         except Exception as exc:
             error = diag.mask_secrets(str(exc))[:200]
             _log.warning("Сбой поиска исправлений метаданных: %s", error)
@@ -7388,7 +7855,117 @@ class WebBridge:
         if blocked:
             return {**blocked, "code": "processing"}
         with self._book_save_lock:
-            state = item.get("_meta_proposal")
+            return self._confirm_metadata_and_save_locked(item_id, token, values, save_mode)
+
+    def update_item_passport(self, item_id: str, values: dict | None = None) -> dict:
+        """Режим «только правка» для плашки паспорта в шапке ревью (без финализации книги)."""
+        lang = self._lang()
+        item_id = str(item_id or "")
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "code": "not_found", "message": i18n.tr("state.item_not_in_queue", lang)}
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_edit_running", lang))
+        if blocked:
+            return {**blocked, "code": "processing"}
+        with self._book_save_lock:
+            self._cancel_lib_sync_timer(item_id)
+            self._materialize_pending_xml_decisions(item)
+            self._ensure_item_loaded(item)
+            root0 = self._editor_root(item)
+            entry_id = str(item.get("library_id") or "")
+            entry = self._library.get_entry(entry_id) if entry_id else None
+            if root0 is not None:
+                cur = fb2_meta.read_title_info(root0)
+            else:
+                cur = self._passport_current(item, entry)
+            vals, errors = mfix.sanitize_user_values(values, current_author=cur.get("author") or "", lang=lang)
+            if errors or vals is None:
+                return {"ok": False, "code": "invalid_values", "errors": errors, "message": "Проверьте поля"}
+            norm = mfix.clean_user_text
+            author_changed = bool(vals["author"]) and vals["author"] != norm(cur.get("author"))[0]
+            unchanged = (
+                vals["title"] == norm(cur.get("title"))[0]
+                and not author_changed
+                and vals["series"] == norm(cur.get("series"))[0]
+                and str(vals["series_no"] or "") == str(cur.get("series_no") or "")
+            )
+            now_ms = int(time.time() * 1000)
+            if entry is not None:
+                if unchanged:
+                    self._library.patch_entry(entry_id, {"metadata_verified": True, "metadata_verified_at": now_ms})
+                    item["metadata_verified"] = True
+                    item["_meta_review_resolved"] = True
+                    item.pop("_meta_proposal", None)
+                    return {
+                        "ok": True,
+                        "changed": False,
+                        "message": i18n.tr("state.passport_updated", lang),
+                        "preview": self._build_preview_payload(item),
+                        "queue": self._serialize_queue(),
+                        "library": self._list_library(),
+                    }
+                eff_author = vals["author"] or str(cur.get("author") or "").strip()
+                parts = mfix.split_author(eff_author) if eff_author else None
+                fn, mn, ln = parts if parts else ("", "", "")
+                first = f"{fn} {mn}".strip() if mn else fn
+                prop = {
+                    "title": vals["title"],
+                    "first_name": first,
+                    "last_name": ln,
+                    "series": vals["series"],
+                    "series_no": vals["series_no"],
+                    "exact": True,
+                    "author_parts": parts,
+                    "method": "user",
+                    "confidence": 1.0,
+                }
+                res = self._apply_book_metadata_locked(entry_id, prop, verified=True)
+                if not res.get("ok"):
+                    return res
+                item["_meta_review_resolved"] = True
+                return {
+                    "ok": True,
+                    "changed": True,
+                    "file_written": bool(res.get("file_written")),
+                    "relocated": bool(res.get("relocated")),
+                    "message": str(res.get("message") or i18n.tr("state.passport_updated", lang)),
+                    "preview": self._build_preview_payload(item),
+                    "queue": self._serialize_queue(),
+                    "library": self._list_library(),
+                }
+            # Книга в очереди без записи в библиотеке: правим XML в памяти
+            if root0 is not None:
+                eff_author = vals["author"] or str(cur.get("author") or "").strip()
+                parts = mfix.split_author(eff_author) if eff_author else None
+                root1 = copy.deepcopy(root0)
+                fb2_meta.set_title_info(
+                    root1, title=vals["title"], author=parts, series=vals["series"], series_no=vals["series_no"],
+                )
+                patched = fbs._serialize_root(root1)
+                item["editor_xml"] = patched
+                try:
+                    item["current_full_xml"] = pv.restore_binaries_from_editor(patched, item.get("bin_map") or {})
+                except Exception:
+                    pass
+            item["book_title"] = vals["title"]
+            if vals["author"]:
+                item["book_author"] = vals["author"]
+            item["metadata_verified"] = True
+            item["_meta_review_resolved"] = True
+            item.pop("_meta_proposal", None)
+            return {
+                "ok": True,
+                "changed": not unchanged,
+                "message": i18n.tr("state.passport_updated", lang),
+                "preview": self._build_preview_payload(item),
+                "queue": self._serialize_queue(),
+                "library": self._list_library(),
+            }
+
+    def _confirm_metadata_and_save_locked(self, item_id: str, token: str = "", values: dict | None = None,
+                                          save_mode: str = "sidecar") -> dict:
+            item = self._items_by_id.get(item_id)
+            state = item.get("_meta_proposal") if item is not None else None
             if not isinstance(state, dict) or not token or str(token) != str(state.get("token") or ""):
                 return {"ok": False, "code": "stale_proposal",
                         "message": "Данные книги изменились. Откройте окно сохранения ещё раз."}
@@ -8743,6 +9320,12 @@ class WebBridge:
                     if item.get("_pending_passport") and item["status"] == "done":
                         # паспорт, подтверждённый в «Паспорте пачки» до обработки (этап 3)
                         if self._apply_pending_passport(item):
+                            try:
+                                final_preview = self._build_preview_payload(item)
+                            except Exception:
+                                pass
+                    elif item["status"] == "done":
+                        if self._apply_author_alias_after_run(item):
                             try:
                                 final_preview = self._build_preview_payload(item)
                             except Exception:

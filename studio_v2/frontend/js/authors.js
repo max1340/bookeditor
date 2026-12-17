@@ -140,7 +140,12 @@ function render() {
   const baseSub = n
     ? t("auth.subSuggest", { count: n })
     : t("auth.subShelf", { authors: tp("plural.authors", d.authors.length) });
-  $("authors-subtitle").textContent = view.wizardStep2 ? t("auth.step2", { sub: baseSub }) : baseSub;
+  const sub = $("lib-order-subtitle");
+  const panel = $("panel-order-authors");
+  const authorsActive = !panel || !panel.classList.contains("hidden");
+  if (sub && authorsActive) {
+    sub.textContent = view.wizardStep2 ? t("auth.step2", { sub: baseSub }) : baseSub;
+  }
 
   const parts = [];
   if (n) {
@@ -206,29 +211,43 @@ function applyReply(res) {
 }
 
 export function isAuthorsOpen() {
-  const m = $("modal-authors");
-  return Boolean(m && !m.classList.contains("hidden"));
+  const m = $("modal-lib-order");
+  const p = $("panel-order-authors");
+  return Boolean(m && !m.classList.contains("hidden") && (!p || !p.classList.contains("hidden")));
 }
 
-export async function openAuthorsModal(opts = {}) {
+export async function loadAuthorsTab(opts = {}) {
   if (!api() || !api().get_author_overview) return;
   view.wizardStep2 = Boolean(opts && opts.wizardStep2);
-  $("modal-authors").classList.remove("hidden");
   view.data = null;
   render();
   const res = await api().get_author_overview();
   if (!applyReply(res)) view.hooks.toast(t("auth.loadFailToast"), "warn");
 }
 
+export async function openAuthorsModal(opts = {}) {
+  if (view.hooks.onOpenTab) {
+    view.hooks.onOpenTab("authors", opts);
+    return;
+  }
+  const m = $("modal-lib-order");
+  if (m) m.classList.remove("hidden");
+  await loadAuthorsTab(opts);
+}
+
 export function rerenderAuthorsIfOpen() {
   if (isAuthorsOpen()) render();
 }
 
-export function closeAuthorsModal() {
-  const m = $("modal-authors");
-  if (m) m.classList.add("hidden");
+export function stopAuthorsPoll() {
   view.wizardStep2 = false;
   stopPoll();
+}
+
+export function closeAuthorsModal() {
+  const m = $("modal-lib-order");
+  if (m) m.classList.add("hidden");
+  stopAuthorsPoll();
 }
 
 async function run(call, okText) {
@@ -238,6 +257,10 @@ async function run(call, okText) {
     const res = await call();
     if (applyReply(res)) {
       if (okText) view.hooks.toast(okText, "ok");
+      const skipped = Array.isArray(res.skipped_processing) ? res.skipped_processing.length : 0;
+      if (skipped > 0) {
+        view.hooks.toast(t("auth.skippedProcessingToast", { count: skipped }), "warn");
+      }
     } else {
       view.hooks.toast((res && res.message) || t("auth.actionFailToast"), "warn");
     }
@@ -248,25 +271,17 @@ async function run(call, okText) {
 
 export function initAuthorsUi(hooks) {
   view.hooks = { ...view.hooks, ...(hooks || {}) };
-  const open = $("btn-lib-authors");
-  if (open) open.addEventListener("click", () => openAuthorsModal());
-  const close = $("btn-close-authors");
-  if (close) close.addEventListener("click", closeAuthorsModal);
-  const modal = $("modal-authors");
-  if (!modal) return;
-  modal.addEventListener("change", (e) => {
+  const body = $("authors-body");
+  if (!body) return;
+  body.addEventListener("change", (e) => {
     if (e.target.closest("[data-authors-src]") || e.target.closest("[data-authors-dst]")) {
       updateManualPreview();
     }
   });
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) {
-      closeAuthorsModal();
-      return;
-    }
+  body.addEventListener("click", (e) => {
     if (e.target.closest("[data-authors-swap]")) {
-      const srcEl = modal.querySelector("[data-authors-src]");
-      const dstEl = modal.querySelector("[data-authors-dst]");
+      const srcEl = body.querySelector("[data-authors-src]");
+      const dstEl = body.querySelector("[data-authors-dst]");
       if (srcEl && dstEl) {
         const tmp = srcEl.value;
         srcEl.value = dstEl.value;
@@ -277,8 +292,8 @@ export function initAuthorsUi(hooks) {
     }
     const manual = e.target.closest("#btn-authors-manual");
     if (manual) {
-      const src = modal.querySelector("[data-authors-src]").value;
-      const dst = modal.querySelector("[data-authors-dst]").value;
+      const src = body.querySelector("[data-authors-src]").value;
+      const dst = body.querySelector("[data-authors-dst]").value;
       if (src === dst) {
         view.hooks.toast(t("auth.pickTwo"), "warn");
         return;
@@ -304,20 +319,19 @@ export function initAuthorsUi(hooks) {
   });
 }
 
-// Кнопка «Авторы» в шапке библиотеки: видна, когда есть из чего выбирать; счётчик — число подсказок.
+// Кнопка «Порядок в библиотеке» и счётчики на вкладках.
 export function syncAuthorsButton(items) {
-  const btn = $("btn-lib-authors");
-  if (!btn) return;
   const names = new Set();
   for (const e of items || []) {
     const g = String((e && (e.author_group || e.author_display)) || "");
     if (g && !isPlaceholderAuthor(g)) names.add(g);
   }
-  btn.classList.toggle("hidden", names.size < 2);
-  const n = Number(state.authorSuggestions || 0);
-  const badge = $("lib-authors-count");
-  if (badge) {
-    badge.textContent = String(n);
-    badge.classList.toggle("hidden", n === 0);
+  const dupN = Number(state.authorSuggestions || 0);
+  const authBadge = $("tab-order-authors-count");
+  if (authBadge) {
+    authBadge.textContent = String(dupN);
+    authBadge.classList.toggle("hidden", dupN === 0);
   }
+  const authTab = $("tab-order-authors");
+  if (authTab) authTab.disabled = names.size < 2 && dupN === 0;
 }

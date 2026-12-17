@@ -279,34 +279,17 @@ def _link_reasons(a: AuditBookInput, b: AuditBookInput) -> list[str]:
     return reasons
 
 
-def find_duplicate_conflicts(batch: Sequence[AuditBookInput],
-                             library: Sequence[AuditBookInput] = ()) -> list[BookDuplicateConflict]:
-    """Группы «одна и та же книга» среди пачки и библиотеки (минимум одна книга пачки в группе).
-
-    Связь: совпадение нормализованного названия при непротиворечивых авторах, совпадение начала
-    текста (шинглы ~1000 символов) или обложки вместе с одним из них. Книги библиотеки между собой
-    не сравниваются — это работа этапа 4 (там же список для бейджей форматов).
-    """
-    books = list(batch) + [b for b in library if b.book_id not in {x.book_id for x in batch}]
-    n_batch = len(batch)
-    dsu = _DSU(len(books))
-    pair_reasons: dict[tuple[int, int], list[str]] = {}
-    for i in range(n_batch):
-        for j in range(len(books)):
-            if j <= i and j < n_batch:
-                continue
-            if j == i:
-                continue
-            rs = _link_reasons(books[i], books[j])
-            if rs:
-                dsu.union(i, j)
-                pair_reasons[(i, j)] = rs
+def _build_conflicts(books: Sequence[AuditBookInput], dsu: _DSU,
+                     pair_reasons: dict[tuple[int, int], list[str]],
+                     *, require_below: int | None = None) -> list[BookDuplicateConflict]:
     groups: dict[int, list[int]] = {}
     for idx in range(len(books)):
         groups.setdefault(dsu.find(idx), []).append(idx)
     out: list[BookDuplicateConflict] = []
     for members in groups.values():
-        if len(members) < 2 or not any(m < n_batch for m in members):
+        if len(members) < 2:
+            continue
+        if require_below is not None and not any(m < require_below for m in members):
             continue
         members.sort()
         ids = [books[m].book_id for m in members]
@@ -329,14 +312,75 @@ def find_duplicate_conflicts(batch: Sequence[AuditBookInput],
     return out
 
 
+def find_duplicate_conflicts(batch: Sequence[AuditBookInput],
+                             library: Sequence[AuditBookInput] = ()) -> list[BookDuplicateConflict]:
+    """Группы «одна и та же книга» среди пачки и библиотеки (минимум одна книга пачки в группе).
+
+    Связь: совпадение нормализованного названия при непротиворечивых авторах, совпадение начала
+    текста (шинглы ~1000 символов) или обложки вместе с одним из них. Книги библиотеки между собой
+    сравниваются отдельной функцией :func:`find_library_format_conflicts`.
+    """
+    books = list(batch) + [b for b in library if b.book_id not in {x.book_id for x in batch}]
+    n_batch = len(batch)
+    dsu = _DSU(len(books))
+    pair_reasons: dict[tuple[int, int], list[str]] = {}
+    for i in range(n_batch):
+        for j in range(len(books)):
+            if j <= i and j < n_batch:
+                continue
+            if j == i:
+                continue
+            rs = _link_reasons(books[i], books[j])
+            if rs:
+                dsu.union(i, j)
+                pair_reasons[(i, j)] = rs
+    return _build_conflicts(books, dsu, pair_reasons, require_below=n_batch)
+
+
+def find_library_format_conflicts(library: Sequence[AuditBookInput]) -> list[BookDuplicateConflict]:
+    """Группы «одна и та же книга» внутри библиотеки (без O(n²): бакеты по названию и обложке)."""
+    books = list(library)
+    if len(books) < 2:
+        return []
+    buckets: dict[str, list[int]] = {}
+    for idx, b in enumerate(books):
+        tk = title_key(b.title)
+        if len(tk) >= 3:
+            buckets.setdefault(f"t:{tk}", []).append(idx)
+        if b.cover_sha:
+            buckets.setdefault(f"c:{b.cover_sha}", []).append(idx)
+    dsu = _DSU(len(books))
+    pair_reasons: dict[tuple[int, int], list[str]] = {}
+    checked: set[tuple[int, int]] = set()
+    for idxs in buckets.values():
+        if len(idxs) < 2:
+            continue
+        for pos_a in range(len(idxs)):
+            for pos_b in range(pos_a + 1, len(idxs)):
+                i, j = idxs[pos_a], idxs[pos_b]
+                if i > j:
+                    i, j = j, i
+                if (i, j) in checked:
+                    continue
+                checked.add((i, j))
+                rs = _link_reasons(books[i], books[j])
+                if rs:
+                    dsu.union(i, j)
+                    pair_reasons[(i, j)] = rs
+    return _build_conflicts(books, dsu, pair_reasons)
+
+
 def conflict_suggestions(conflicts: Iterable[BookDuplicateConflict],
-                         books: Sequence[AuditBookInput]) -> list[AuditSuggestion]:
-    """``format_conflict`` для каждой книги пачки из группы с расхождением метаданных.
+                         books: Sequence[AuditBookInput],
+                         *,
+                         sources: tuple[str, ...] | set[str] = ("queue",)) -> list[AuditSuggestion]:
+    """``format_conflict`` для каждой книги из ``sources`` в группе с расхождением метаданных.
 
     Предлагается паспорт «самой полной» книги группы (больше заполненных полей; при равенстве — первая),
     чтобы форматы одной книги показывали одно и то же. Применяется только по выбору пользователя.
     """
     by_id = {b.book_id: b for b in books}
+    allowed = set(sources)
     out: list[AuditSuggestion] = []
     for c in conflicts:
         if not c.has_conflict:
@@ -354,7 +398,7 @@ def conflict_suggestions(conflicts: Iterable[BookDuplicateConflict],
 
         best = max(members, key=score)
         for m in members:
-            if m.book_id == best.book_id or m.source != "queue":
+            if m.book_id == best.book_id or m.source not in allowed:
                 continue
             proposed = best.passport()
             sug = AuditSuggestion(

@@ -349,6 +349,14 @@ def _metadata_confirm(service, p, body, q):
     )
 
 
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/passport")
+def _item_passport_update(service, p, body, q):
+    b = _body_dict(body)
+    raw = b.get("values") if isinstance(b.get("values"), dict) else {}
+    values = {k: raw.get(k) for k in ("title", "author", "series", "series_no")}
+    return service.update_item_passport(p["item_id"], values)
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/revert")
 def _revert_item(service, p, body, q):
     return service.revert_item_edits(p["item_id"])

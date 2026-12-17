@@ -484,8 +484,8 @@ class FrontendContractTests(unittest.TestCase):
                       '$("btn-save-book").addEventListener("click", saveBookWithReview)',
                       '$("btn-xml-save").addEventListener("click", saveCurrent)'):
             self.assertIn(token, main)
-        # окно открывается только из обработчика кнопки «Сохранить»
-        self.assertEqual(main.count("openMetaReview("), 1)
+        # окно открывается из обработчика кнопки «Сохранить» или плашки паспорта (режим «только правка»)
+        self.assertEqual(main.count("openMetaReview("), 2)
         self.assertIn("metadata_review_on_save", self._read("js/settings.js"))
         mr = self._read("js/metareview.js")
         self.assertIn("confirm_metadata_and_save", mr)

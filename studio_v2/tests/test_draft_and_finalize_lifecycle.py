@@ -451,7 +451,7 @@ def test_frontend_contract_single_save_button():
     for el in ("btn-save-book", "btn-passport-chip", "btn-save-all-ready"):
         assert f'id="{el}"' in html
     for token in ("askPendingBeforeSave", "finalize_all_ready", "resolve_pending_edits", "pv.finalized",
-                  "rev.saveBook", "forceMeta: true"):
+                  "rev.saveBook", "editActiveBookPassport"):
         assert token in main
     assert "export function askPendingBeforeSave" in review
     for token in ("rev.pendingAccept", "rev.pendingReject", "rev.pendingCancel"):

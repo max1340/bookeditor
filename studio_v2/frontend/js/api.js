@@ -376,6 +376,7 @@ const httpFacade = {
   finalize_all_ready: (save_mode) => post("/api/library/finalize-all", { save_mode: save_mode || "" }),
   get_metadata_proposal: (item_id, force) => post(`/api/items/${encodeURIComponent(item_id)}/metadata-proposal`, { force: Boolean(force) }),
   confirm_metadata_and_save: (item_id, token, values, save_mode) => post(`/api/items/${encodeURIComponent(item_id)}/metadata-confirm`, { token: token || "", values: values || {}, save_mode: save_mode || "sidecar" }),
+  update_item_passport: (item_id, values) => post(`/api/items/${encodeURIComponent(item_id)}/passport`, { values: values || {} }),
   revert_item_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/revert`, {}),
   revert_unmappable_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/revert-unmappable`, {}),
   discard_item_checkpoint: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/checkpoint/discard`, {}),

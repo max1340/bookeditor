@@ -3875,3 +3875,74 @@
   font-size: var(--text-xs);
   color: var(--ink-3);
 }
+
+/* Бейдж формата на карточке библиотеки + подсветка конфликта форматов */
+.lib-fmt-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  flex-shrink: 0;
+  user-select: none;
+}
+.lib-tile-cover .lib-fmt-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-xs);
+}
+.lib-conflict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font: inherit;
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.lib-conflict-badge:hover {
+  border-color: var(--warn);
+}
+.lib-card.has-format-conflict {
+  border-color: var(--warn-border);
+}
+
+/* Единое окно «Порядок в библиотеке»: вкладки и панели */
+.lib-order-tabs {
+  padding: 10px 28px;
+}
+.lib-order-tabs .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lib-order-tabs .seg-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.lib-order-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lib-order-panel.hidden {
+  display: none;
+}

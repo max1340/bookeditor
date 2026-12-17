@@ -53,6 +53,7 @@ function rowHtml(def) {
       <div class="metareview-input-line">
         <input id="${id}" class="input metareview-input${def.numeric ? " is-numeric" : ""}" type="text"
           ${def.numeric ? 'inputmode="numeric" autocomplete="off"' : 'autocomplete="off"'}
+          ${def.key === "author" ? 'list="lib-authors-datalist"' : ""}
           maxlength="${def.numeric ? 4 : MAX_LEN + 20}" spellcheck="false"
           placeholder="${escapeHtml(ph)}" value="${escapeHtml(cur)}" data-bookedit-input="${def.key}">
         <button class="btn btn-ghost btn-xs metareview-undo hidden" type="button" data-bookedit-undo="${def.key}" title="${escapeHtml(t("bedit.undoTitle"))}">${escapeHtml(t("mrev.undoBtn"))}</button>

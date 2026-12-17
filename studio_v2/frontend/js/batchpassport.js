@@ -124,7 +124,7 @@ function rowHtml(r) {
     will = `<div class="metafix-will metafix-inline-edit" data-bpass-editor="${escapeHtml(key)}">`
       + `<input type="text" class="input input-xs metafix-inline-input" data-bpass-field="title" value="${escapeHtml(v.title)}" placeholder="${escapeHtml(t("mfix.fieldTitlePh"))}">`
       + `<div class="metafix-inline-row">`
-      + `<input type="text" class="input input-xs metafix-inline-input" data-bpass-field="author" value="${escapeHtml(v.author)}" placeholder="${escapeHtml(t("mfix.fieldAuthorPh"))}">`
+      + `<input type="text" class="input input-xs metafix-inline-input" data-bpass-field="author" list="lib-authors-datalist" value="${escapeHtml(v.author)}" placeholder="${escapeHtml(t("mfix.fieldAuthorPh"))}">`
       + `<button type="button" class="btn btn-primary btn-xs" data-bpass-edit-save="${escapeHtml(key)}" title="${escapeHtml(t("mfix.editSaveTitle"))}" aria-label="${escapeHtml(t("mfix.editSaveTitle"))}">${icon("check", "xs")}</button>`
       + `<button type="button" class="btn btn-ghost btn-xs" data-bpass-edit-cancel="${escapeHtml(key)}" title="${escapeHtml(t("mfix.editCancelTitle"))}" aria-label="${escapeHtml(t("mfix.editCancelTitle"))}">${icon("close", "xs")}</button>`
       + `</div></div>`;

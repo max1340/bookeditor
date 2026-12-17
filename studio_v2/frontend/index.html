@@ -384,15 +384,10 @@
                 <span class="lib-sub" data-i18n="lib.sub">Готовые книги, резервные копии и сохранённые правки</span>
               </div>
               <div class="lib-head-actions">
-                <button id="btn-lib-fix-meta" class="btn btn-secondary btn-sm hidden" type="button" title="Найти книги с названием из имени файла или без автора и предложить исправления" data-i18n-title="lib.fixMetaTitle">
+                <button id="btn-lib-order" class="btn btn-secondary btn-sm hidden" type="button" title="Порядок в библиотеке: паспорта книг и объединение авторов" data-i18n-title="lib.orderTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-                  <span data-i18n="lib.fixMeta">Исправить названия</span>
-                  <span id="lib-fix-meta-count" class="metafix-count">0</span>
-                </button>
-                <button id="btn-lib-authors" class="btn btn-secondary btn-sm hidden" type="button" title="Один автор под разными именами: объединить на полке" data-i18n-title="lib.authorsTitle">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                  <span data-i18n="lib.authors">Авторы</span>
-                  <span id="lib-authors-count" class="metafix-count hidden">0</span>
+                  <span data-i18n="lib.orderBtn">Порядок в библиотеке</span>
+                  <span id="lib-order-count" class="metafix-count hidden">0</span>
                 </button>
                 <button id="btn-lib-add" class="btn btn-secondary btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" title="Добавить книги в очередь (можно перетащить файлы в окно)" data-i18n-title="lib.addTitle">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -1700,26 +1695,46 @@
     </div>
   </div>
 
-  <!-- Модальное окно: Исправление названий, авторов и серий -->
-  <div id="modal-metafix" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metafix-title">
+  <!-- Модальное окно: Порядок в библиотеке (вкладки: Паспорта книг и Авторы) -->
+  <div id="modal-lib-order" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lib-order-title">
     <div class="modal-card modal-metafix-card">
       <div class="modal-head settings-head">
         <div>
-          <h2 id="metafix-title" data-i18n="mfix.title">Исправить названия</h2>
-          <p id="metafix-subtitle" class="modal-sub"></p>
+          <h2 id="lib-order-title" data-i18n="order.title">Порядок в библиотеке</h2>
+          <p id="lib-order-subtitle" class="modal-sub"></p>
         </div>
-        <button id="btn-close-metafix" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <button id="btn-close-lib-order" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
-      <div id="metafix-note" class="metafix-note hidden"></div>
-      <div id="metafix-body" class="metafix-body"></div>
-      <div class="metafix-foot">
-        <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span data-i18n="mfix.selectAll">Выбрать все</span></label>
-        <span id="metafix-foot-info" class="metafix-foot-info"></span>
-        <button id="btn-metafix-next-authors" class="btn btn-secondary btn-sm hidden" type="button"><span data-metafix-next-label data-i18n="mfix.nextAuthors">Объединить похожих авторов</span><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
-        <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" data-i18n="mfix.apply" disabled>Применить</button>
+      <div class="guide-tabs-bar lib-order-tabs" role="tablist" aria-label="Разделы порядка в библиотеке">
+        <div class="seg-group">
+          <button id="tab-order-passports" class="seg-btn is-active" type="button" role="tab" aria-selected="true" data-order-tab="passports">
+            <span data-i18n="order.tabPassports">Паспорта книг</span>
+            <span id="tab-order-passports-count" class="metafix-count hidden">0</span>
+          </button>
+          <button id="tab-order-authors" class="seg-btn" type="button" role="tab" aria-selected="false" data-order-tab="authors">
+            <span data-i18n="order.tabAuthors">Авторы</span>
+            <span id="tab-order-authors-count" class="metafix-count hidden">0</span>
+          </button>
+        </div>
+      </div>
+      <div id="panel-order-passports" class="lib-order-panel" role="tabpanel" aria-labelledby="tab-order-passports">
+        <div id="metafix-note" class="metafix-note hidden"></div>
+        <div id="metafix-body" class="metafix-body"></div>
+        <div class="metafix-foot">
+          <label class="metafix-all"><input id="metafix-select-all" type="checkbox"><span data-i18n="mfix.selectAll">Выбрать все</span></label>
+          <span id="metafix-foot-info" class="metafix-foot-info"></span>
+          <button id="btn-metafix-next-authors" class="btn btn-secondary btn-sm hidden" type="button"><span data-metafix-next-label data-i18n="mfix.nextAuthors">Объединить похожих авторов</span><svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></button>
+          <button id="btn-metafix-apply" class="btn btn-primary btn-sm" type="button" data-i18n="mfix.apply" disabled>Применить</button>
+        </div>
+      </div>
+      <div id="panel-order-authors" class="lib-order-panel hidden" role="tabpanel" aria-labelledby="tab-order-authors">
+        <div id="authors-body" class="authors-body"></div>
+        <p class="authors-foot" data-i18n="auth.footReal">Обновляются паспорта, файлы и папки книг, а правило запоминается для будущих добавлений. Объединение можно отменить.</p>
       </div>
     </div>
   </div>
+
+  <datalist id="lib-authors-datalist"></datalist>
 
   <!-- Модальное окно: «Паспорт пачки» (результат фонового аудита очереди и подтверждение перед «Сохранить все готовые») -->
   <div id="modal-batchpass" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="batchpass-title">
@@ -1742,20 +1757,7 @@
     </div>
   </div>
 
-  <!-- Модальное окно: объединение авторов, записанных по-разному -->
-  <div id="modal-authors" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authors-title">
-    <div class="modal-card modal-authors-card">
-      <div class="modal-head settings-head">
-        <div>
-          <h2 id="authors-title" data-i18n="auth.title">Авторы</h2>
-          <p id="authors-subtitle" class="modal-sub"></p>
-        </div>
-        <button id="btn-close-authors" class="btn-icon" type="button" aria-label="Закрыть"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-      </div>
-      <div id="authors-body" class="authors-body"></div>
-      <p class="authors-foot" data-i18n="auth.foot">Меняется только показ на полке. Файлы книг не затрагиваются, объединение можно отменить.</p>
-    </div>
-  </div>
+
 
   <!-- Модальное окно: данные книги перед сохранением (открывается только кнопкой «Сохранить») -->
   <div id="modal-metareview" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metareview-title">

@@ -449,7 +449,7 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_ui_elements_wired(self):
         html = self._read("index.html")
-        for el in ("btn-lib-fix-meta", "modal-metafix", "metafix-body", "btn-metafix-apply"):
+        for el in ("btn-lib-order", "modal-lib-order", "metafix-body", "btn-metafix-apply"):
             self.assertIn(f'id="{el}"', html)
         # v3: переключателя «писать в файл» нет — паспорт всегда идёт в файл
         self.assertNotIn('id="set-meta-write"', html)

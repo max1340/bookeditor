@@ -23,6 +23,26 @@ function sourceLabel(key) {
   return map[key] ? t(map[key]) : "";
 }
 
+function kindLabel(kind) {
+  const map = {
+    clean_title: "bpass.kind.cleanTitle",
+    wrong_author: "bpass.kind.wrongAuthor",
+    missing_author: "bpass.kind.missingAuthor",
+    author_variant: "bpass.kind.authorVariant",
+    series_detected: "bpass.kind.series",
+    format_conflict: "bpass.kind.formatConflict",
+  };
+  return map[kind] ? t(map[kind]) : "";
+}
+
+function conflictBadge(r) {
+  if (!r.conflict_id || !view.scan || !Array.isArray(view.scan.conflicts)) return "";
+  const c = view.scan.conflicts.find((x) => x.conflict_id === r.conflict_id);
+  if (!c) return "";
+  const fmts = Array.from(new Set(Object.values(c.formats || {}).filter(Boolean))).map((f) => String(f).toUpperCase());
+  return `<span class="bpass-badge" title="${escapeHtml(t("bpass.conflictTitle"))}">${escapeHtml(fmts.join(" · ") || t("bpass.conflictShort"))}</span>`;
+}
+
 const view = {
   scan: null,
   checked: new Set(),
@@ -82,7 +102,7 @@ function rowHtml(r) {
     will = `<div class="metafix-will metafix-inline-edit" data-metafix-editor="${escapeHtml(r.id)}">`
       + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="title" value="${escapeHtml(propTitle)}" placeholder="${escapeHtml(t("mfix.fieldTitlePh"))}">`
       + `<div class="metafix-inline-row">`
-      + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="author" value="${escapeHtml(propAuthor || "")}" placeholder="${escapeHtml(t("mfix.fieldAuthorPh"))}">`
+      + `<input type="text" class="input input-xs metafix-inline-input" data-metafix-field="author" list="lib-authors-datalist" value="${escapeHtml(propAuthor || "")}" placeholder="${escapeHtml(t("mfix.fieldAuthorPh"))}">`
       + `<button type="button" class="btn btn-primary btn-xs" data-metafix-edit-save="${escapeHtml(r.id)}" title="${escapeHtml(t("mfix.editSaveTitle"))}" aria-label="${escapeHtml(t("mfix.editSaveTitle"))}">${icon("check", "xs")}</button>`
       + `<button type="button" class="btn btn-ghost btn-xs" data-metafix-edit-cancel="${escapeHtml(r.id)}" title="${escapeHtml(t("mfix.editCancelTitle"))}" aria-label="${escapeHtml(t("mfix.editCancelTitle"))}">${icon("close", "xs")}</button>`
       + `</div></div>`;
@@ -95,16 +115,22 @@ function rowHtml(r) {
       + `</div>`;
   }
   const srcText = sourceBadgeText(r);
+  const kLabel = kindLabel(r.kind);
+  const cBadge = conflictBadge(r);
+  const reasonText = String(r.reason || "").trim();
   const checked = view.checked.has(r.id) ? " checked" : "";
-  return `<div class="metafix-row" data-metafix-id="${escapeHtml(r.id)}">
+  return `<div class="metafix-row${reasonText ? " bpass-row" : ""}" data-metafix-id="${escapeHtml(r.id)}">
     <input type="checkbox" class="metafix-check" data-metafix-check="${escapeHtml(r.id)}"${checked}>
     ${was}
     <span class="metafix-arrow" aria-hidden="true">${icon("chevron-right", "sm")}</span>
     ${will}
     <div class="metafix-meta-col">
+      ${kLabel ? `<span class="bpass-kind">${escapeHtml(kLabel)}</span>` : ""}
       <span class="metafix-conf${r.auto ? "" : " is-weak"}" title="${escapeHtml((p.notes || []).join("; "))}">${escapeHtml(confidenceText(r))}</span>
-      ${srcText ? `<span class="metafix-source">${escapeHtml(srcText)}</span>` : ""}
+      ${cBadge}
+      ${srcText && !kLabel ? `<span class="metafix-source">${escapeHtml(srcText)}</span>` : ""}
     </div>
+    ${reasonText ? `<div class="bpass-note">${escapeHtml(reasonText)}</div>` : ""}
   </div>`;
 }
 
@@ -112,20 +138,26 @@ function render() {
   const s = view.scan || { running: true, done: 0, total: 0, results: [] };
   const results = s.results || [];
   const body = $("metafix-body");
-  const sub = $("metafix-subtitle");
+  const sub = $("lib-order-subtitle");
   const note = $("metafix-note");
   if (!body) return;
 
-  let subText = "";
-  if (s.running) {
-    subText = s.total ? t("mfix.checkedProgress", { done: s.done, total: s.total }) : t("mfix.searchingBooks");
-  } else if (results.length) {
-    subText = t("mfix.foundProposals", { proposals: tp("plural.proposals", results.length) });
+  const panel = $("panel-order-passports");
+  const passportsActive = !panel || !panel.classList.contains("hidden");
+  if (sub && passportsActive) {
+    let subText = "";
+    if (s.running) {
+      subText = s.total ? t("mfix.checkedProgress", { done: s.done, total: s.total }) : t("mfix.searchingBooks");
+    } else if (results.length) {
+      subText = t("mfix.foundProposals", { proposals: tp("plural.proposals", results.length) });
+    } else {
+      subText = t("order.subDefault");
+    }
+    if (subText && view.wizardMode && Number(state.authorSuggestions || 0) > 0) {
+      subText = `${t("mfix.step1")}${subText}`;
+    }
+    sub.textContent = subText;
   }
-  if (subText && view.wizardMode && Number(state.authorSuggestions || 0) > 0) {
-    subText = `${t("mfix.step1")}${subText}`;
-  }
-  sub.textContent = subText;
 
   const notes = [];
   if (!s.running || results.length) {
@@ -196,18 +228,18 @@ async function poll() {
 }
 
 export function isMetaFixOpen() {
-  const m = $("modal-metafix");
-  return Boolean(m && !m.classList.contains("hidden"));
+  const m = $("modal-lib-order");
+  const p = $("panel-order-passports");
+  return Boolean(m && !m.classList.contains("hidden") && (!p || !p.classList.contains("hidden")));
 }
 
-export async function openMetaFixModal(opts = {}) {
+export async function startMetaFixTab(opts = {}) {
   if (!api() || !api().start_metadata_scan) return;
   view.checked = new Set();
   view.edits = new Map();
   view.editingId = null;
   view.wizardMode = Boolean(opts && opts.wizard);
-  view.scan = { running: true, done: 0, total: 0, results: [] };
-  $("modal-metafix").classList.remove("hidden");
+  view.scan = { running: true, done: 0, total: 0, results: [], conflicts: [] };
   render();
   const res = await api().start_metadata_scan(null);
   if (res && res.ok) applyScan(res);
@@ -218,13 +250,27 @@ export async function openMetaFixModal(opts = {}) {
   }
 }
 
-export function closeMetaFixModal() {
-  const m = $("modal-metafix");
-  if (m) m.classList.add("hidden");
+export async function openMetaFixModal(opts = {}) {
+  if (view.hooks.onOpenTab) {
+    view.hooks.onOpenTab("passports", opts);
+    return;
+  }
+  const m = $("modal-lib-order");
+  if (m) m.classList.remove("hidden");
+  await startMetaFixTab(opts);
+}
+
+export function stopMetaFixPoll() {
   view.editingId = null;
   view.wizardMode = false;
   clearTimeout(view.timer);
   view.timer = 0;
+}
+
+export function closeMetaFixModal() {
+  const m = $("modal-lib-order");
+  if (m) m.classList.add("hidden");
+  stopMetaFixPoll();
 }
 
 async function applySelected() {
@@ -262,7 +308,6 @@ async function applySelected() {
       const running = Boolean(view.scan && view.scan.running);
       if (!left && !running) {
         if (view.wizardMode && dupN > 0) {
-          closeMetaFixModal();
           view.hooks.onOpenAuthors({ wizardStep2: true });
         } else if (dupN <= 0) {
           closeMetaFixModal();
@@ -289,16 +334,6 @@ export async function revertMetaFix(entryId) {
 
 export function initMetaFixUi(hooks) {
   view.hooks = { ...view.hooks, ...(hooks || {}) };
-  const open = $("btn-lib-fix-meta");
-  if (open) open.addEventListener("click", () => openMetaFixModal());
-  const close = $("btn-close-metafix");
-  if (close) close.addEventListener("click", closeMetaFixModal);
-  const modal = $("modal-metafix");
-  if (modal) {
-    modal.addEventListener("click", (e) => {
-      if (e.target === modal) closeMetaFixModal();
-    });
-  }
   const body = $("metafix-body");
   if (body) {
     const saveInlineEdit = (id) => {
@@ -374,7 +409,6 @@ export function initMetaFixUi(hooks) {
   if (nextAuth) {
     nextAuth.addEventListener("click", () => {
       const wiz = view.wizardMode;
-      closeMetaFixModal();
       view.hooks.onOpenAuthors({ wizardStep2: wiz });
     });
   }
