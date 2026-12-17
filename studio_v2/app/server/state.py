@@ -1877,7 +1877,7 @@ class WebBridge:
         # Обработанная книга — режим, в котором она собрана; ещё не запущенная — тот, что будет.
         mode = (
             fmt_registry.normalize_pipeline_mode(it.get("pipeline_mode"))
-            if it.get("pipeline_mode")
+            if it.get("pipeline_mode") and it.get("status") != "pending"
             else self._item_pipeline_mode(it, for_run=True)
         )
         return self._serialize_queue_item(
@@ -2201,7 +2201,22 @@ class WebBridge:
     def _ensure_item_loaded(self, item: dict) -> None:
         if item["current_full_xml"]:
             return
-        full_xml, enc = FB2Document.load(Path(item["path"])).xml_with_encoding()
+        path = Path(item["path"])
+        if path.suffix.lower() == ".epub" and self._item_pipeline_mode(item, for_run=True) == fmt_registry.PIPELINE_NATIVE_EPUB:
+            from app.core.formats.epub_native import NativeEpubDocument, NativeEpubError
+
+            try:
+                doc = NativeEpubDocument.load(path)
+                full_xml = doc.projection_xml()
+                item["native_sha256"] = doc.sha256
+                item["pipeline_mode"] = fmt_registry.PIPELINE_NATIVE_EPUB
+                enc = i18n.tr("epub.native.label", self._lang())
+            except NativeEpubError as exc:
+                if exc.code in ("not_zip", "drm", "too_big"):
+                    raise
+                full_xml, enc = FB2Document.load(path).xml_with_encoding()
+        else:
+            full_xml, enc = FB2Document.load(path).xml_with_encoding()
         item["encoding"] = enc
         item["original_full_xml"] = full_xml
         item["current_full_xml"] = full_xml
@@ -3181,7 +3196,7 @@ class WebBridge:
             applied_map = item.setdefault("_applied_decisions", {})
             for c in item.get("edits") or []:
                 cid = str(c.get("id") or "")
-                if not cid or cid not in id_set:
+                if not cid or cid not in id_set or c.get("native_skipped"):
                     continue
                 cur_dec = str(c.get("decision") or "accepted")
                 applied_map.setdefault(cid, cur_dec)
@@ -3295,7 +3310,7 @@ class WebBridge:
             applied_map = item.setdefault("_applied_decisions", {})
             for c in item.get("edits") or []:
                 cid = str(c.get("id") or "")
-                if cid not in mapping:
+                if cid not in mapping or c.get("native_skipped"):
                     continue
                 target = str(mapping[cid] or "").strip().lower()
                 if target not in ("accepted", "rejected", "pending"):
@@ -3357,6 +3372,8 @@ class WebBridge:
             return {"ok": False, "message": "Правка не найдена"}
         if card.get("decision", "accepted") == dec:
             return {"ok": True, "unchanged": True, "card": dict(card)}
+        if card.get("native_skipped"):
+            return {"ok": False, "message": card["reason"]}
 
         self._mark_unsaved(item)
         self._cancel_lib_sync_timer(item_id)
@@ -3423,7 +3440,7 @@ class WebBridge:
         self._materialize_pending_xml_decisions(item)
 
         id_set = set(str(x) for x in (edit_ids or []))
-        matches = [c for c in item["edits"] if c.get("id") in id_set]
+        matches = [c for c in item["edits"] if c.get("id") in id_set and not c.get("native_skipped")]
         if not matches:
             return {"ok": True, "updated": 0, "skipped_non_revertible": 0, "preview": self._build_preview_payload(item)}
 
@@ -3547,8 +3564,8 @@ class WebBridge:
         file_saved = bool(out_path and Path(out_path).is_file())
         unsaved = bool(item.get("_unsaved"))
         saved_current = bool(file_saved and not unsaved)
-        bak_path = str(st.get("backup_path") or item.get("backup_path") or "")
-        book_dir = str(st.get("book_dir") or item.get("book_dir") or (Path(out_path).parent if out_path else ""))
+        bak_path = str(item.get("backup_path") or st.get("backup_path") or "")
+        book_dir = str(item.get("book_dir") or st.get("book_dir") or (Path(out_path).parent if out_path else ""))
         edits_list = item.get("edits") or []
         counts = WebBridge._get_decision_counts(item)
         accepted_cnt = counts["accepted"]
@@ -3617,6 +3634,7 @@ class WebBridge:
                 item.get("pipeline_mode") or st.get("pipeline_mode")
             ),
             "native_sha256": str(item.get("native_sha256") or st.get("native_sha256") or ""),
+            "native_overwrite_sha256": str(item.get("native_overwrite_sha256") or ""),
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
             "file_saved": file_saved,
@@ -4473,8 +4491,10 @@ class WebBridge:
         parts = o_author.split(" ", 1)
         o_first, o_last = (parts[0], parts[1]) if len(parts) == 2 else ("", o_author)
         o_series = str(orig.get("series") or "")
+        pending_native = bool(note and entry.get("pipeline_mode") == fmt_registry.PIPELINE_NATIVE_EPUB)
         sess = self._sync_fix_to_session(
             entry_id, title=o_title, first_name=o_first, last_name=o_last, series=o_series,
+            mark_unsaved=pending_native,
             series_no=orig.get("series_no"), overwrite=True,
             patch_xml=bool(fix.get("session_patched", True)), donor_root=donor,
         )
@@ -4483,6 +4503,8 @@ class WebBridge:
         new_fix["file_written"] = False if not note else fix.get("file_written")
         fields = {"title": o_title, "author": o_author, "series": o_series, "series_no": orig.get("series_no"),
                   "metadata_fix": new_fix}
+        if pending_native:
+            fields["unsaved"] = True
         if fix.get("file_written") and not note:
             try:
                 fields["size_bytes"] = int(Path(str(entry.get("output_path"))).stat().st_size)
@@ -4649,15 +4671,32 @@ class WebBridge:
             # Остановленная нативная книга: рабочей копии ещё нет, показываем разбор исходного EPUB.
             from app.core.formats.epub_native import NativeEpubDocument, find_baseline
 
-            base_p = find_baseline([bak_s, src_s], str(entry.get("native_sha256") or ""))
+            base_p = find_baseline([bak_s, src_s, src_s + ".bak" if src_s else None],
+                                   str(entry.get("native_sha256") or ""))
             if base_p is None:
                 return {"ok": False, "message": i18n.tr("epub.native.baseline_missing", self._lang())}
             full_xml, enc = NativeEpubDocument.load(base_p).projection_xml(), "utf-8"
+        elif native_entry:
+            full_xml, enc = load_p.read_text(encoding="utf-8"), "utf-8"
         else:
             full_xml, enc = FB2Document.load(load_p).xml_with_encoding()
         disk_stripped, bin_map = pv.strip_binaries_for_editor(full_xml)
 
         sess_editor_xml = str(sess.get("editor_xml") or "")
+        if native_entry:
+            from app.core.formats.epub_native.projection import ATTR_SIG, make_sig
+            from app.core.formats.epub_native.writer import _parse_projection
+
+            def matches_projection(xml):
+                try:
+                    return _parse_projection(xml).get(ATTR_SIG) == make_sig(entry["native_sha256"])
+                except (KeyError, ValueError, etree.XMLSyntaxError):
+                    return False
+
+            if not matches_projection(full_xml):
+                return {"ok": False, "message": i18n.tr("epub.issue.projection_stale", self._lang())}
+            if sess_editor_xml and not matches_projection(sess_editor_xml):
+                sess_editor_xml = ""
         if sess_editor_xml.strip():
             editor_xml = sess_editor_xml
             try:
@@ -4670,6 +4709,8 @@ class WebBridge:
             cur_full_xml = full_xml
 
         baseline_xml = str(sess.get("baseline_editor_xml") or "")
+        if native_entry and not matches_projection(baseline_xml):
+            baseline_xml = ""
         if not baseline_xml.strip():
             orig_cand = next(
                 (
@@ -4707,7 +4748,8 @@ class WebBridge:
             open_mode = "review"
 
         try:
-            size_b = int(load_p.stat().st_size)
+            size_path = next((Path(p) for p in (src_s, out_s) if p and Path(p).is_file()), load_p)
+            size_b = int(size_path.stat().st_size)
         except OSError:
             size_b = int(entry.get("size_bytes") or 0)
 
@@ -4747,10 +4789,11 @@ class WebBridge:
             "path": src_s or str(load_p),
             "name": src_path_obj.name,
             "ext": str(entry.get("ext") or (src_path_obj.suffix.lstrip(".") or "FB2").upper()[:5]),
-            "out_format": str(entry.get("out_format") or ""),
+            "out_format": fmt_registry.EPUB if native_entry else str(entry.get("out_format") or ""),
             "work_path": work_s,
             "pipeline_mode": fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")),
             "native_sha256": str(entry.get("native_sha256") or ""),
+            "native_overwrite_sha256": str(entry.get("native_overwrite_sha256") or ""),
             "size_bytes": size_b,
             "status": st_code,
             "status_label": st_label,
@@ -5058,7 +5101,10 @@ class WebBridge:
                     "message": "Рабочая копия книги не найдена. Запустите обработку заново.",
                 }
             try:
-                xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
+                if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
+                    xml_text = (item.get("stats") or {}).get("result_xml") or work_p.read_text(encoding="utf-8")
+                else:
+                    xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
             except Exception:
                 return {
                     "ok": False,
@@ -5143,6 +5189,8 @@ class WebBridge:
             if not chosen and self._native_epub_enabled() and Path(str(item.get("path") or "")).suffix.lower() == ".epub":
                 return fmt_registry.EPUB  # EPUB в очереди по умолчанию остаётся EPUB без пересборки
             return fmt_output.effective_format(chosen or self._settings.get("output_format"))
+        if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
+            return fmt_registry.EPUB
         built = str(item.get("out_format") or "")
         return fmt_output.effective_format(built or chosen or self._settings.get("output_format"))
 
@@ -5168,9 +5216,9 @@ class WebBridge:
         """Исходный EPUB книги: сам источник или резервная копия — тот, чей SHA-256 совпал."""
         from app.core.formats.epub_native import find_baseline
 
-        return find_baseline(
-            [item.get("backup_path"), item.get("path")], str(item.get("native_sha256") or "")
-        )
+        source = str(item.get("path") or "")
+        return find_baseline([item.get("backup_path"), source, source + ".bak" if source else None],
+                             str(item.get("native_sha256") or ""))
 
     def _item_work_path(self, item: dict) -> Path:
         """Рабочая FB2-копия книги (для EPUB/AZW3)."""
@@ -5182,31 +5230,34 @@ class WebBridge:
         """Запись книги в формат книги (FB2 проверяется XSD; для EPUB/AZW3 — через рабочую копию)."""
         fmt = self._item_output_format(item)
         if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB:
-            baseline = self._native_baseline_path(item)
-            try:
-                if baseline is not None and Path(target).resolve() == baseline.resolve() == Path(item["path"]).resolve():
-                    # «Заменить» с экрана проверки: оригинал должен остаться в .bak, иначе
-                    # следующее сохранение уже не найдёт основу для сборки.
-                    bak = baseline.with_name(baseline.name + ".bak")
-                    if not bak.exists():
-                        import shutil
+            from app.core.formats.epub_native.document import backup_original, file_sha256
 
-                        shutil.copy2(baseline, bak)
-                    item["backup_path"] = str(bak)
-                    baseline = self._native_baseline_path(item)
-                    if baseline is not None and baseline.resolve() == Path(item["path"]).resolve():
-                        baseline = None  # .bak оказалась чужой — основы нет, исходник не трогаем
+            baseline = self._native_baseline_path(item)
+            expected_target_sha = ""
+            msg = i18n.tr("epub.native.baseline_missing", self._lang())
+            try:
+                src = Path(item["path"])
+                if baseline is not None and target.resolve() == src.resolve():
+                    expected_target_sha = file_sha256(src)
+                    if expected_target_sha == item["native_sha256"]:
+                        baseline = backup_original(src, expected_target_sha)
+                        item["backup_path"] = str(baseline)
+                    elif expected_target_sha != item.get("native_overwrite_sha256"):
+                        msg = i18n.tr("epub.native.changed", self._lang())
+                        baseline = None
             except OSError:
                 baseline = None
             if baseline is None:
-                msg = i18n.tr("epub.native.baseline_missing", self._lang())
                 return fbs.Fb2SaveResult(
                     ok=False, valid=True, path=None, target_path=target, errors=(msg,), message=msg,
                 )
             save_result, _native = fmt_output.write_native_book(
                 xml_data, target, baseline=baseline, work_path=self._item_work_path(item),
                 fallback_title=fallback_title, lang=self._lang(),
+                expected_target_sha=expected_target_sha, allow_skipped=bool(item.get("export_failed")),
             )
+            if save_result.ok and expected_target_sha:
+                item["native_overwrite_sha256"] = _native.output_sha256
             return save_result
         return fmt_output.write_book(
             xml_data, target, fmt=fmt,
@@ -5254,7 +5305,8 @@ class WebBridge:
                 )
             target.parent.mkdir(parents=True, exist_ok=True)
             if bool(self._settings.get("backup_source", True)):
-                created_bak = lib_store.ensure_source_backup(src, bak_p)
+                original = self._native_baseline_path(item) if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else src
+                created_bak = lib_store.ensure_source_backup(original, bak_p) if original else None
                 if created_bak is not None:
                     item["backup_path"] = str(created_bak)
             item["book_dir"] = str(book_dir)
@@ -5264,7 +5316,8 @@ class WebBridge:
         ):
             target = src
         else:
-            target = Path(item["save_target"] or src.with_name(fmt_registry.result_name(stem, fmt)))
+            adjacent = src.with_name(fmt_registry.result_name(stem, fmt))
+            target = adjacent if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else Path(item["save_target"] or adjacent)
             if target.suffix.lower() != ext:
                 target = src.with_name(fmt_registry.result_name(stem, fmt))
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -5288,7 +5341,8 @@ class WebBridge:
         src = Path(item["path"])
         saved_target = save_result.path or target
         saved_xml = save_result.xml_text or full_xml
-        bc.clear_proofread_checkpoint(src)
+        if item.get("status") != "stopped" and self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
+            bc.clear_proofread_checkpoint(src)
         self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
         fmt_built = self._item_output_format(item)
@@ -5298,7 +5352,8 @@ class WebBridge:
         stripped_saved, saved_bin_map = pv.strip_binaries_for_editor(saved_xml)
         item["editor_xml"] = stripped_saved
         item["bin_map"] = saved_bin_map
-        item["baseline_editor_xml"] = stripped_saved
+        if self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
+            item["baseline_editor_xml"] = stripped_saved
         item["_unsaved"] = False
         item["_xml_dirty_decisions"] = False
         if isinstance(item.get("stats"), dict):
@@ -5339,6 +5394,7 @@ class WebBridge:
         if explicit_xml:
             item["editor_xml"] = candidate_xml
             item["_xml_dirty_decisions"] = False
+            self._mark_unsaved(item)
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
@@ -6781,6 +6837,9 @@ class WebBridge:
                     if stats.get("backup_path"):
                         item["backup_path"] = stats["backup_path"]
                     item["pipeline_mode"] = fmt_registry.normalize_pipeline_mode(stats.get("pipeline_mode"))
+                    if item["pipeline_mode"] == fmt_registry.PIPELINE_NATIVE_EPUB:
+                        item["out_format"] = fmt_registry.EPUB
+                        item["native_overwrite_sha256"] = str(stats.get("native_overwrite_sha256") or "")
                     if stats.get("native_sha256"):
                         item["native_sha256"] = str(stats["native_sha256"])
                         item["native_sig"] = str(stats.get("native_sig") or "")
@@ -6821,6 +6880,19 @@ class WebBridge:
                         if stats.get("fixed_path")
                         else (stats.get("error") or item["status_label"])
                     )
+                    if st_val == "done" and stats.get("native_skipped"):
+                        skipped = stats["native_skipped"]
+                        item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped))
+                        by_index = {s["p_idx"]: s for s in skipped if s.get("p_idx") is not None}
+                        with self._edits_lock:
+                            for card in item.get("edits") or []:
+                                skip = by_index.get(card.get("p_idx"))
+                                if skip and card.get("decision") == "accepted":
+                                    message = i18n.tr("epub.native.skipped_summary", self._lang(), n=1)
+                                    card.update(decision="rejected", revertible=False, native_skipped=skip,
+                                                reason=message, summary=message)
+                                    item.setdefault("_applied_decisions", {})[card["id"]] = "rejected"
+                            self._bump_edits_version(item)
                     if stats.get("error_detail"):
                         item["error_detail"] = diag.mask_secrets(str(stats.get("error_detail") or ""))
 

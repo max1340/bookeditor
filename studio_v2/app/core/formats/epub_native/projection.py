@@ -18,7 +18,7 @@ from lxml import etree
 
 from .archive import EpubArchive, safe_xml_parser
 from .errors import WARNING, ImportIssue
-from .opf import OpfData, is_placeholder
+from .opf import OpfData, _fmt_index as _series_number, is_placeholder
 from .xhtml import Block, decode_document, extract_blocks
 
 EXTRACTOR_VERSION = 1
@@ -104,15 +104,6 @@ def _toc_labels(archive: EpubArchive, opf: OpfData) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # Метаданные title-info
 # ---------------------------------------------------------------------------
-
-def _series_number(value: str) -> str:
-    v = str(value or "").strip().replace(",", ".")
-    try:
-        f = float(v)
-    except ValueError:
-        return ""
-    return str(int(f)) if f == int(f) else str(f)
-
 
 def _root_series(ti) -> tuple[str, str]:
     seq = ti.find(f"{F}sequence")
@@ -210,7 +201,7 @@ def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str 
         seq = etree.SubElement(ti, f"{F}sequence")
         seq.set("name", " ".join(opf.metadata.series.split()))
         num = _series_number(opf.metadata.series_index)
-        if num.isdigit():
+        if num:
             seq.set("number", num)
 
     body = etree.SubElement(fb2, f"{F}body")

@@ -1166,7 +1166,7 @@ class StudioV2EpubAndSchemaTests(unittest.TestCase):
             )
             zf.writestr(
                 "OPS/ch3.xhtml",
-                "<html><body><p>Продолжение первой главы из следующего файла.</p></body></html>",
+                "<html><body><p>Продолжение<!-- ignored --> первой главы<?test ignored?> из следующего файла.</p></body></html>",
             )
             zf.writestr(
                 "OPS/ch4.xhtml",
@@ -2116,7 +2116,10 @@ class StudioV2PartAStage2GuardTests(unittest.TestCase):
                 }
 
             with _MockLLMServer(expected_key="k", proofread_handler=evil_and_good_handler) as srv:
-                bridge.save_settings({"base_url": srv.base_url, "api_key": "k", "model": "qwen-test"})
+                bridge.save_settings({
+                    "library_dir": str(Path(tmp) / "library-out"),
+                    "base_url": srv.base_url, "api_key": "k", "model": "qwen-test",
+                })
                 bridge.test_connection(srv.base_url, "k", 5)
                 bridge.start_processing({
                     "use_ai": True, "fix_typography": False, "fix_structure": False,
@@ -2217,7 +2220,10 @@ class StudioV2PartAStage3Tests(unittest.TestCase):
             fp = Path(tmp) / "review.fb2"
             fp.write_text(fb2, encoding="utf-8")
             bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
-            bridge.save_settings({"base_url": srv.base_url, "api_key": "k", "model": "qwen-test"})
+            bridge.save_settings({
+                "library_dir": str(Path(tmp) / "library-out"),
+                "base_url": srv.base_url, "api_key": "k", "model": "qwen-test",
+            })
             bridge.test_connection(srv.base_url, "k", 5)
             add_r = bridge.add_paths([str(fp)])
             item_id = add_r["active_id"]
@@ -2356,7 +2362,10 @@ class StudioV2SpeedupTests(unittest.TestCase):
             fp = Path(tmp) / "batch.fb2"
             fp.write_text(fb2, encoding="utf-8")
             bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
-            bridge.save_settings({"base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 25})
+            bridge.save_settings({
+                "library_dir": str(Path(tmp) / "library-out"),
+                "base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 25,
+            })
             bridge.test_connection(srv.base_url, "k", 5)
             add_r = bridge.add_paths([str(fp)])
             item_id = add_r["active_id"]
@@ -2618,7 +2627,10 @@ class StudioV2TelemetryTests(unittest.TestCase):
 
             # 2) Проверяем, что WebBridge пробрасывает pct_exact, item_stats и ai_phase
             bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
-            bridge.save_settings({"base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 25})
+            bridge.save_settings({
+                "library_dir": str(Path(tmp) / "library-out"),
+                "base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 25,
+            })
             bridge.test_connection(srv.base_url, "k", 5)
             bridge.add_paths([str(fp)])
             bridge.start_processing({
@@ -3309,6 +3321,7 @@ class StudioV2CloudProvidersAndCostTests(unittest.TestCase):
                 self.assertTrue(qsel["ok"])
                 self.assertEqual(qsel["active_pricing"]["input_per_1m"], 0.75)
 
+                bridge.save_settings({"library_dir": str(tmp_dir / "library-out")})
                 src = tmp_dir / "cloud_book.fb2"
                 src.write_text(
                     '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -3737,6 +3750,7 @@ class StudioV2PersistentStatsTests(unittest.TestCase):
                 self.assertTrue(conn["ok"])
                 bridge.select_quick_model("openrouter", "google/gemini-3.8-flash")
 
+                bridge.save_settings({"library_dir": str(tmp_dir / "library-out")})
                 src = tmp_dir / "stats_book.fb2"
                 src.write_text(
                     '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -3929,7 +3943,10 @@ class StudioV2MemoryLeakAndChannelTests(unittest.TestCase):
             fp.write_text(fb2, encoding="utf-8")
 
             bridge = wu.WebBridge(config_path=cfg)
-            bridge.save_settings({"base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 3})
+            bridge.save_settings({
+                "library_dir": str(Path(tmp) / "library-out"),
+                "base_url": srv.base_url, "api_key": "k", "model": "qwen-test", "batch_size": 3,
+            })
             bridge.test_connection(srv.base_url, "k", 5)
             add_r = bridge.add_paths([str(fp)])
             item_id = add_r["active_id"]

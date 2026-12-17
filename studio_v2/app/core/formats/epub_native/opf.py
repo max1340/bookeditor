@@ -6,6 +6,7 @@ from __future__ import annotations
 import posixpath
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from xml.sax.saxutils import escape
 
 from lxml import etree
@@ -68,30 +69,64 @@ class OpfData:
     issues: list[ImportIssue] = field(default_factory=list)
 
 
-def _read_series(md, meta: OpfMetadata) -> None:
-    """Серия из ``calibre:series`` (+ ``series_index``) или EPUB3 ``belongs-to-collection`` (+ ``group-position``)."""
-    calibre_name = calibre_idx = ""
-    for el in md.iter("{*}meta"):
-        nm = (el.get("name") or "").strip().lower()
-        if nm == "calibre:series" and not calibre_name:
-            calibre_name = " ".join((el.get("content") or "").split())
-        elif nm == "calibre:series_index" and not calibre_idx:
-            calibre_idx = (el.get("content") or "").strip()
-    if calibre_name:
-        meta.series, meta.series_index = calibre_name, calibre_idx
-        return
-    refs: dict[str, dict[str, str]] = {}
-    for el in md.iter("{*}meta"):
-        ref = (el.get("refines") or "").lstrip("#")
-        if ref and el.get("property"):
-            refs.setdefault(ref, {})[el.get("property").strip()] = _txt(el)
-    for el in md.iter("{*}meta"):
-        if (el.get("property") or "").strip() != "belongs-to-collection" or not _txt(el):
+_DC = "http://purl.org/dc/elements/1.1/"
+_OPF = "http://www.idpf.org/2007/opf"
+
+
+def _metadata(root):
+    return next((el for el in root.findall("{*}metadata")
+                 if etree.QName(el).namespace in (None, _OPF)), None)
+
+
+def _dc_fields(md, name):
+    return [el for el in md.findall("{*}" + name)
+            if etree.QName(el).namespace in (_DC, None, _OPF)]
+
+
+def _metas(md):
+    return [el for el in md.findall("{*}meta") if etree.QName(el).namespace in (None, _OPF)]
+
+
+def _refinements(md, el):
+    ref = el.get("id")
+    return [m for m in _metas(md) if ref and m.get("refines") == "#" + ref]
+
+
+def _series_fields(md):
+    """Чтение и запись используют одни и те же элементы, включая связь по id."""
+    metas = _metas(md)
+
+    def calibre(key):
+        fields = [m for m in metas if m.get("name", "").strip().lower() == "calibre:" + key]
+        return next((m for m in fields if m.get("content", "").strip()), fields[0] if fields else None)
+
+    name, number = calibre("series"), calibre("series_index")
+    if name is not None and name.get("content", "").strip():
+        return name, number, False
+    refs = {}
+    for m in metas:
+        if m.get("refines"):
+            refs.setdefault(m.get("refines"), {})[m.get("property", "").strip()] = m
+    fallback = None
+    for m in metas:
+        if m.get("property", "").strip() != "belongs-to-collection" or m.get("refines") or not _txt(m):
             continue
-        extra = refs.get(el.get("id") or "", {})
-        if extra.get("collection-type", "series") == "series":
-            meta.series, meta.series_index = _txt(el), extra.get("group-position", "")
-            return
+        extra = refs.get("#" + m.get("id", ""), {})
+        kind = extra.get("collection-type")
+        if _txt(kind) == "series":
+            return m, extra.get("group-position"), True
+        if kind is None and fallback is None:
+            fallback = m, extra.get("group-position"), True
+    return fallback or (name, number, False)
+
+
+def _read_series(md, meta: OpfMetadata) -> None:
+    name, number, collection = _series_fields(md)
+    if name is None:
+        return
+    meta.series = _txt(name) if collection else " ".join(name.get("content", "").split())
+    if meta.series and number is not None:
+        meta.series_index = _txt(number) if collection else number.get("content", "").strip()
 
 
 def parse_opf(archive: EpubArchive) -> OpfData:
@@ -136,16 +171,16 @@ def parse_opf(archive: EpubArchive) -> OpfData:
         issues.append(ImportIssue("spine_empty", ERROR, member))
 
     meta = OpfMetadata()
-    md = next(iter(root.iter("{*}metadata")), None)
+    md = _metadata(root)
     if md is not None:
         for el in md:
-            if not isinstance(el.tag, str):
+            if not isinstance(el.tag, str) or etree.QName(el).namespace not in (_DC, None, _OPF):
                 continue
             ln = etree.QName(el).localname.lower()
             if ln == "title" and not meta.title:
                 meta.title = _txt(el)
             elif ln == "creator":
-                file_as = next((v for k, v in el.attrib.items() if etree.QName(k).localname == "file-as"), "")
+                file_as = el.get(f"{{{_OPF}}}file-as") or el.get("file-as") or ""
                 role = next((v for k, v in el.attrib.items() if etree.QName(k).localname == "role"), "")
                 # Пустой dc:creator тоже занимает место: индексы авторов должны совпадать с элементами файла
                 meta.creators.append(Creator(_txt(el), " ".join(file_as.split()), role))
@@ -188,142 +223,235 @@ def parse_opf(archive: EpubArchive) -> OpfData:
 # ---------------------------------------------------------------------------
 
 def _decode(raw: bytes) -> tuple[str, str] | None:
-    m = re.match(rb'\s*<\?xml[^>]*encoding=["\']([\w.\-]+)["\']', raw)
+    m = re.match(rb'\s*<\?xml[^>]*encoding\s*=\s*["\']([\w.\-]+)["\']', raw)
     enc = m.group(1).decode("ascii") if m else "utf-8"
     if raw.startswith(b"\xef\xbb\xbf"):
         enc = "utf-8-sig"
     try:
         return raw.decode(enc), enc
-    except (UnicodeDecodeError, LookupError):
+    except (UnicodeError, LookupError):
         return None
 
 
-def _element_re(name: str) -> re.Pattern:
-    return re.compile(
-        r"(<(?:[\w.\-]+:)?" + name + r"(?:\s[^>]*?)?(?<!/)>)(.*?)(</(?:[\w.\-]+:)?" + name + r"\s*>)", re.S | re.I
-    )
-
-
 def _fmt_index(value: str) -> str:
-    v = str(value or "").strip().replace(",", ".")
     try:
-        f = float(v)
-    except ValueError:
+        num = Decimal(str(value or "").strip().replace(",", "."))
+    except InvalidOperation:
         return ""
-    return str(int(f)) if f == int(f) else str(f)
+    if not num.is_finite() or abs(num.adjusted()) > 100:
+        return ""
+    s = format(num, "f")
+    return s.rstrip("0").rstrip(".") if "." in s else s
 
 
-def _set_attr(tag: str, attr: str, value: str) -> str:
-    return re.sub(
-        r"(\b" + attr + r"\s*=\s*)([\"']).*?\2",
-        lambda m: f"{m.group(1)}{m.group(2)}{escape(value, {chr(34): '&quot;'})}{m.group(2)}", tag, count=1,
-    )
+# XML проверяет lxml. Лексический проход даёт лишь координаты элементов
+# исходного текста, чтобы при записи не сериализовать всё дерево заново.
+_TOKEN = re.compile(r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?:[^'">]|"[^"]*"|'[^']*')*>""", re.S)
+_ATTR = re.compile(r"""([^\s=]+)\s*=\s*("[^"]*"|'[^']*')""")
 
 
-def _patch_series(block: str, text: str, series, written: list[str]) -> str:
-    """Меняет существующие записи серии; если их нет — добавляет пару ``calibre:series``/``series_index``."""
-    name = " ".join(str(series[0] or "").split())
-    index = _fmt_index(series[1]) if len(series) > 1 else ""
-    if not name or is_placeholder(name):
-        return block
-    changed = False
-    metas = list(re.finditer(r"<(?:[\w.\-]+:)?meta\b[^>]*?/>|<(?:[\w.\-]+:)?meta\b[^>]*?[^/]>.*?</(?:[\w.\-]+:)?meta\s*>", block, re.S))
-    found_calibre = found_collection = False
-    out, pos = [], 0
-    for m in metas:
-        tag = m.group(0)
-        nm = re.search(r"\bname\s*=\s*([\"'])(.*?)\1", tag)
-        prop = re.search(r"\bproperty\s*=\s*([\"'])(.*?)\1", tag)
-        new = tag
-        if nm and nm.group(2).strip().lower() == "calibre:series":
-            found_calibre = True
-            new = _set_attr(tag, "content", name)
-        elif nm and nm.group(2).strip().lower() == "calibre:series_index" and index:
-            new = _set_attr(tag, "content", index + (".0" if "." not in index else ""))
-        elif prop and prop.group(2).strip() == "belongs-to-collection":
-            found_collection = True
-            new = re.sub(r">(.*?)</", lambda mm: ">" + escape(name) + "</", tag, count=1, flags=re.S)
-        elif prop and prop.group(2).strip() == "group-position" and index:
-            new = re.sub(r">(.*?)</", lambda mm: ">" + escape(index) + "</", tag, count=1, flags=re.S)
-        if new != tag:
-            changed = True
-            out.append(block[pos:m.start()]); out.append(new); pos = m.end()
-    out.append(block[pos:])
-    block = "".join(out)
-    if not found_calibre and not found_collection:
-        close = re.search(r"</(?:[\w.\-]+:)?metadata\s*>\s*$", block, re.I)
-        if close:
-            ins = f'<meta name="calibre:series" content="{escape(name, {chr(34): "&quot;"})}"/>\n  '
-            if index:
-                ins += f'<meta name="calibre:series_index" content="{index}.0"/>\n  ' if "." not in index else f'<meta name="calibre:series_index" content="{index}"/>\n  '
-            block = block[:close.start()] + ins + block[close.start():]
-            changed = True
-    if changed:
-        written.append("series")
-    return block
+def _bounds(text, root):
+    elements = iter(el for el in root.iter() if isinstance(el.tag, str))
+    spans, stack = {}, []
+    for token in _TOKEN.finditer(text):
+        tag = token.group()
+        if tag.startswith(("<!--", "<![CDATA[", "<?")):
+            continue
+        if tag.startswith("<!"):
+            raise ValueError("DTD")
+        if tag.startswith("</"):
+            if not stack:
+                raise ValueError("closing tag")
+            el, opening = stack.pop()
+            spans[el] = opening, token
+        else:
+            el = next(elements, None)
+            if el is None:
+                raise ValueError("opening tag")
+            if tag.endswith("/>"):
+                spans[el] = token, None
+            else:
+                stack.append((el, token))
+    if stack or next(elements, None) is not None:
+        raise ValueError("element count")
+    return spans
+
+
+def _quoted(value):
+    return escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
+class _Patcher:
+    def __init__(self, text, root, md):
+        self.text = text
+        self.md = md
+        self.spans = _bounds(text, root)
+        self.edits = []
+        self.meta_tag = f"{md.prefix}:meta" if md.prefix else "meta"
+        ids = [el.get("id") for el in md.iter() if el.get("id")]
+        if len(ids) != len(set(ids)):
+            raise ValueError("ambiguous metadata id")
+        self.ids = {el.get("id") for el in root.iter() if el.get("id")}
+
+    def insert(self, markup):
+        _, close = self.spans[self.md]
+        if close is None:
+            raise ValueError("empty metadata")
+        self.edits.append((close.start(), close.start(), markup + "\n  "))
+
+    def remove(self, el, *, with_refs=False):
+        if len(el) or (not with_refs and _refinements(self.md, el)):
+            raise ValueError("nested metadata")
+        opening, close = self.spans[el]
+        self.edits.append((opening.start(), (close or opening).end(), ""))
+
+    def attr(self, el, key, value):
+        opening, _ = self.spans[el]
+        tag = opening.group()
+        for match in _ATTR.finditer(tag):
+            name = match[1]
+            if ":" in name:
+                prefix, local = name.split(":", 1)
+                name = f"{{{el.nsmap.get(prefix)}}}{local}"
+            if name == key:
+                if el.get(key) != value:
+                    self.edits.append((opening.start() + match.start(2) + 1,
+                                       opening.start() + match.end(2) - 1, _quoted(value)))
+                return
+        pos = opening.end() - (2 if tag.endswith("/>") else 1)
+        self.edits.append((pos, pos, f' {key}="{_quoted(value)}"'))
+
+    def content(self, el, value):
+        if _txt(el) == value:
+            return
+        if len(el):
+            raise ValueError("mixed content")
+        opening, close = self.spans[el]
+        if close is None:
+            tag = opening.group()[1:-2].split()[0]
+            self.edits.append((opening.end() - 2, opening.end(), f">{escape(value)}</{tag}>"))
+        else:
+            old = self.text[opening.end():close.start()]
+            replacement = escape(value)
+            if old.startswith("<![CDATA[") and old.endswith("]]>") and "]]>" not in value:
+                replacement = "<![CDATA[" + value + "]]>"
+            self.edits.append((opening.end(), close.start(), replacement))
+
+    def field(self, key, value, idx=0):
+        value = " ".join(str(value or "").split())
+        if is_placeholder(value):
+            return
+        fields = _dc_fields(self.md, key)
+        if idx >= len(fields):
+            prefix = next((p for p, uri in self.md.nsmap.items() if uri == _DC), None)
+            tag = f"{prefix}:{key}" if prefix else key
+            ns = "" if prefix or self.md.nsmap.get(None) == _DC else f' xmlns="{_DC}"'
+            self.insert(f"<{tag}{ns}>{escape(value)}</{tag}>")
+            return
+        el = fields[idx] if key == "creator" else next((f for f in fields if _txt(f)), fields[0])
+        self.content(el, value)
+        if key == "creator":
+            parts = value.rsplit(" ", 1)
+            file_as = ", ".join(reversed(parts))
+            for attr in ("file-as", f"{{{_OPF}}}file-as"):
+                if attr in el.attrib:
+                    self.attr(el, attr, file_as)
+            for ref in _refinements(self.md, el):
+                if ref.get("property") == "file-as":
+                    self.content(ref, file_as)
+
+    def series(self, series):
+        name = " ".join(str(series[0] or "").split())
+        raw = str(series[1] or "").strip() if len(series) > 1 else ""
+        index = _fmt_index(raw)
+        title, number, collection = _series_fields(self.md)
+        if tuple(series) == ("", ""):
+            if title is not None:
+                for ref in _refinements(self.md, title):
+                    if not collection or ref.get("property") not in ("collection-type", "group-position"):
+                        raise ValueError("dependent metadata")
+                    self.remove(ref)
+                self.remove(title, with_refs=True)
+            if number is not None and not collection:
+                self.remove(number)
+            return
+        if is_placeholder(name) or (raw and not index):
+            return
+        tag = self.meta_tag
+        if collection:
+            self.content(title, name)
+        elif title is not None:
+            self.attr(title, "content", name)
+        else:
+            self.insert(f'<{tag} name="calibre:series" content="{_quoted(name)}"/>')
+        if not index:
+            if number is not None:
+                self.remove(number)
+            return
+        if number is not None:
+            old = _txt(number) if collection else number.get("content")
+            if _fmt_index(old) == index:
+                return
+        if collection:
+            if number is not None:
+                self.content(number, index)
+            else:
+                ref = title.get("id")
+                if not ref:
+                    ref = next(f"series{i}" for i in range(len(self.ids) + 1) if f"series{i}" not in self.ids)
+                    self.attr(title, "id", ref)
+                self.insert(f'<{tag} refines="#{_quoted(ref)}" property="group-position">{index}</{tag}>')
+        else:
+            value = index if "." in index else index + ".0"
+            if number is None:
+                self.insert(f'<{tag} name="calibre:series_index" content="{value}"/>')
+            else:
+                self.attr(number, "content", value)
+
+    def render(self):
+        chunks, pos = [], 0
+        for start, end, value in sorted(self.edits, key=lambda edit: edit[:2]):
+            if start < pos:
+                raise ValueError("overlapping metadata")
+            chunks.extend((self.text[pos:start], value))
+            pos = end
+        chunks.append(self.text[pos:])
+        return "".join(chunks)
 
 
 def patch_opf_metadata(
-    opf_bytes: bytes, changes: dict[str, str], *, creators: list[str] | None = None
+    opf_bytes: bytes, changes: dict[str, str | tuple[str, str]], *, creators: list[str] | None = None
 ) -> tuple[bytes, list[str]]:
-    """Меняет текст ``dc:title`` / ``dc:description`` / ``dc:creator`` и больше ничего.
-
-    Пустые и шаблонные («Unknown», «Неизвестен») значения не пишутся и не затирают
-    корректные; совпадающие со старыми — тоже. Возвращает (байты, записанные поля).
-    """
+    """Точечная запись OPF. Только явная пара пустых строк удаляет серию."""
     dec = _decode(opf_bytes)
     if dec is None:
         return opf_bytes, []
     text, enc = dec
-    mblock = re.search(r"<(?:[\w.\-]+:)?metadata\b[^>]*>.*?</(?:[\w.\-]+:)?metadata\s*>", text, re.S | re.I)
-    if not mblock:
-        return opf_bytes, []
-    head, block, tail = text[:mblock.start()], mblock.group(0), text[mblock.end():]
-    written: list[str] = []
-
-    def replace_nth(name: str, value: str, nth: int, field_name: str) -> None:
-        nonlocal block
-        value = " ".join(str(value or "").split())
-        if is_placeholder(value):
-            return
-        matches = list(_element_re(name).finditer(block))
-        if nth < len(matches):
-            m = matches[nth]
-            old = " ".join(re.sub(r"<[^>]+>", "", m.group(2)).split())
-            if old == value:
-                return
-            block = block[:m.start(2)] + escape(value) + block[m.end(2):]
-            written.append(field_name)
-            return
-        prefix_m = re.search(r"<([\w.\-]+):(?:title|creator|language|identifier)\b", block)
-        prefix = prefix_m.group(1) if prefix_m else "dc"
-        if f"xmlns:{prefix}" not in text:
-            return
-        close = re.search(r"</(?:[\w.\-]+:)?metadata\s*>\s*$", block, re.I)
-        if close:
-            ins = f"<{prefix}:{name}>{escape(value)}</{prefix}:{name}>\n  "
-            block = block[:close.start()] + ins + block[close.start():]
-            written.append(field_name)
-
-    if "title" in changes:
-        replace_nth("title", changes["title"], 0, "title")
-    if "description" in changes:
-        replace_nth("description", changes["description"], 0, "description")
-    if changes.get("series"):
-        block = _patch_series(block, text, changes["series"], written)
-    for idx, name in enumerate(creators or []):
-        replace_nth("creator", name, idx, "author" if idx == 0 else f"author{idx + 1}")
-        if "author" in written and idx == 0:
-            m = _element_re("creator").search(block)
-            if m and "file-as" in m.group(1) and " " in " ".join(str(name).split()):
-                parts = " ".join(str(name).split()).rsplit(" ", 1)
-                fa = f"{parts[1]}, {parts[0]}"
-                opening = re.sub(r'(file-as\s*=\s*)(["\']).*?\2', lambda mm: f'{mm.group(1)}{mm.group(2)}{escape(fa)}{mm.group(2)}', m.group(1), count=1)
-                block = block[:m.start(1)] + opening + block[m.end(1):]
-
-    if not written:
-        return opf_bytes, []
-    out = (head + block + tail).encode(enc if enc != "utf-8-sig" else "utf-8")
-    if enc == "utf-8-sig":
-        out = b"\xef\xbb\xbf" + out
-    return out, written
+    try:
+        root = etree.fromstring(opf_bytes, safe_xml_parser())
+        md = _metadata(root)
+        if md is None or text.encode(enc) != opf_bytes:
+            return opf_bytes, []
+        patch = _Patcher(text, root, md)
+        written = []
+        for key in ("title", "description", "series"):
+            before = len(patch.edits)
+            if key == "series":
+                if isinstance(changes.get(key), (tuple, list)) and changes[key]:
+                    patch.series(changes[key])
+            elif key in changes:
+                patch.field(key, changes[key])
+            if len(patch.edits) > before:
+                written.append(key)
+        for i, name in enumerate(creators or []):
+            before = len(patch.edits)
+            patch.field("creator", name, i)
+            if len(patch.edits) > before:
+                written.append("author" if i == 0 else f"author{i + 1}")
+        if written:
+            out = patch.render().encode(enc)
+            etree.fromstring(out, safe_xml_parser())
+            return out, written
+    except (ValueError, etree.XMLSyntaxError):
+        pass
+    return opf_bytes, []

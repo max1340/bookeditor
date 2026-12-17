@@ -4934,6 +4934,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         if native:
             stats["native_sha256"] = str(native_info.get("sha") or "")
             stats["native_sig"] = str(native_info.get("sig") or "")
+            stats["out_format"] = fmt_registry.EPUB
         if not getattr(self, "_checkpoint_runtime_active", False):
             self._init_checkpoint_runtime()
         self._checkpoint_runtime_active = True
@@ -5401,7 +5402,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     out_fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(path, out_fmt)
                 ):
                     bak = path.with_name(path.name + ".bak")
-                    shutil.copy2(path, bak)
+                    if native:
+                        from ..formats.epub_native.document import backup_original
+
+                        bak = backup_original(path, stats["native_sha256"])
+                    else:
+                        shutil.copy2(path, bak)
                     stats["backup_path"] = str(bak)
                     out_path = path
                 else:
@@ -5431,7 +5437,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 baseline = find_baseline(baseline_candidates, str(native_info.get("sha") or ""))
                 if baseline is None:
                     _msg = tr("epub.native.baseline_missing", self._ui_lang)
-                    fmt_output.save_projection(work_path, xml_text)
+                    if not work_path.exists():
+                        fmt_output.save_projection(work_path, xml_text)
                     save_result = fbs.Fb2SaveResult(
                         ok=False, valid=True, path=None, target_path=out_path,
                         errors=(_msg,), message=_msg,
@@ -5444,11 +5451,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         work_path=work_path,
                         fallback_title=final_title or stem,
                         lang=self._ui_lang,
+                        expected_target_sha=stats["native_sha256"] if out_path == path else "",
                     )
+                    if native_res.ok and out_path == path:
+                        stats["native_overwrite_sha256"] = native_res.output_sha256
                     stats["native_changed"] = int(native_res.changed_blocks)
                     stats["native_merged"] = int(native_res.merged_blocks)
+                    indices = {}
+                    if native_res.skipped:
+                        from ..formats.epub_native.projection import ATTR_REF
+                        indices = {p.get(ATTR_REF): i for i, p in enumerate(iter_editable_paragraphs(root))}
                     stats["native_skipped"] = [
-                        {"ref": s.ref, "chapter": s.chapter, "reason": s.reason}
+                        {"ref": s.ref, "chapter": s.chapter, "reason": s.reason, "p_idx": indices.get(s.ref)}
                         for s in native_res.skipped
                     ]
                     for _w in native_res.warnings:
@@ -5531,6 +5545,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._emit_preview("Требуется проверка структуры", tree, stats)
         except core.StopRequested:
             stats["status"] = "stopped"
+            if native:
+                stats["result_xml"] = self._serialize_tree_with_binaries(tree)
             self.warn("Обработка остановлена по запросу пользователя")
         except Exception as e:
             stats["status"] = "error"
@@ -5690,6 +5706,16 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             ai_arbiter_enabled=ai_arbiter_enabled,
             concurrency=workers,
         )
+        if suffix == ".epub":
+            # Старые версии использовали общий ключ для двух несовместимых деревьев.
+            # Оставляем старый снимок на месте, а второй режим получает отдельный ключ.
+            previous = load_resume_checkpoint(path, checkpoint_dir, preset_sig=preset_sig)
+            old_native = bool(previous and previous.get("pipeline_mode") == fmt_registry.PIPELINE_NATIVE_EPUB)
+            separate = hashlib.sha256(f"{pipeline_mode}:{preset_sig}".encode()).hexdigest()
+            if native != old_native or (not previous and load_resume_checkpoint(
+                path, checkpoint_dir, preset_sig=separate
+            )):
+                preset_sig = separate
         self._init_checkpoint_runtime()
 
         resume_ckpt = None
@@ -5742,8 +5768,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             # Честный Resume: продолжаем только если исходный EPUB и разбор книги те же.
             if str(resume_ckpt.get("native_sig") or "") != native_info["sig"]:
                 try:
-                    clear_proofread_checkpoint(path, checkpoint_dir)
-                    self._purge_source_checkpoints(path, checkpoint_dir)
+                    clear_proofread_checkpoint(path, checkpoint_dir, preset_sig=preset_sig)
                 except Exception:
                     pass
                 resume_ckpt, restored_tree, restored_enc = None, None, ""

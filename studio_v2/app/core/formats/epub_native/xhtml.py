@@ -37,7 +37,7 @@ _TOKEN = re.compile(
 )
 _ENTITY = re.compile(r"&(#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);")
 _EPUB_TYPE = re.compile(r"""epub:type\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_ID_ATTR = re.compile(r"""(?:^|\s)id\s*=\s*["'][^"']+["']""", re.I)
+_ID_ATTR = re.compile(r"(?:^|\s)(?:xml:)?id\s*=", re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -49,8 +49,10 @@ def decode_document(raw: bytes) -> tuple[str, str, list[ImportIssue]]:
     issues: list[ImportIssue] = []
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig"), "utf-8-sig", issues
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16"), "utf-16", issues
+    for bom, enc in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if raw.startswith(bom):
+            # Оставляем BOM символом в строке, чтобы encode(enc) сохранил порядок байтов.
+            return raw.decode(enc), enc, issues
     head = raw[:1024]
     m = re.match(rb'\s*<\?xml[^>]*encoding=["\']([\w.\-]+)["\']', head)
     if m is None:
@@ -176,7 +178,7 @@ class TextSlot:
     protected: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CharRef:
     ch: str
     slot: int | None  # None — виртуальный символ (<br/>), править нельзя
@@ -196,26 +198,39 @@ class Block:
     has_id: bool
     parent_key: int
     slots: list[TextSlot]
-    chars: list[CharRef]
+    _parts: list[int | CharRef]  # индексы слотов и виртуальные <br/>
     text: str
 
+    @property
+    def chars(self) -> list[CharRef]:
+        """Посимвольная карта нужна только на время переноса правки."""
+        chars = []
+        for part in self._parts:
+            if isinstance(part, int):
+                slot = self.slots[part]
+                chars.extend(_decode_chars(slot.raw, slot.start, part))
+            else:
+                chars.append(part)
+        return _trim(_collapse(chars))
 
-def _decode_chars(raw: str, base: int, slot_idx: int, protected: bool) -> list[CharRef]:
+
+def _decode_entity(m: re.Match) -> str:
+    name = m.group(1)
+    if not name.startswith("#") and (name + ";") not in html.entities.html5:
+        return m.group(0)
+    return html.unescape(m.group(0))
+
+
+def _decode_chars(raw: str, base: int, slot_idx: int) -> list[CharRef]:
     out: list[CharRef] = []
     pos = 0
     for m in _ENTITY.finditer(raw):
         for k in range(pos, m.start()):
             out.append(CharRef(raw[k], slot_idx, base + k, base + k + 1))
-        name = m.group(1)
-        dec = html.unescape(m.group(0))
-        if not name.startswith("#") and (name + ";") not in html.entities.html5:
-            dec = m.group(0)  # не настоящая сущность (html5-«префикс» вроде &copyright;) — литерал
-        if dec == m.group(0):  # неизвестная сущность — оставляем литералом
-            for k in range(m.start(), m.end()):
-                out.append(CharRef(raw[k], slot_idx, base + k, base + k + 1))
-        else:
-            for ch in dec:
-                out.append(CharRef(ch, slot_idx, base + m.start(), base + m.end()))
+        dec = _decode_entity(m)
+        # Даже у неизвестной сущности весь литерал — один неделимый диапазон.
+        for ch in dec:
+            out.append(CharRef(ch, slot_idx, base + m.start(), base + m.end()))
         pos = m.end()
     for k in range(pos, len(raw)):
         out.append(CharRef(raw[k], slot_idx, base + k, base + k + 1))
@@ -243,23 +258,28 @@ def _collapse(chars: list[CharRef]) -> list[CharRef]:
     return out
 
 
-def _scan_block(doc: str, el: _El) -> tuple[list[TextSlot], list[CharRef]]:
+def _scan_block(doc: str, el: _El) -> tuple[list[TextSlot], list[int | CharRef], str]:
     slots: list[TextSlot] = []
-    chars: list[CharRef] = []
+    parts: list[int | CharRef] = []
+    text: list[str] = []
     stack: list[tuple[str, bool]] = []  # (тег, skip)
     pos = el.open_end
     inner_end = el.close_start
+    ancestor = el.parent
+    while ancestor is not None and ancestor.tag not in PROTECTED_TAGS:
+        ancestor = ancestor.parent
 
     def add_text(a: int, b: int) -> None:
         if b <= a:
             return
         if any(s for _t, s in stack):
             return
-        protected = any(t in PROTECTED_TAGS for t, _s in stack)
+        protected = ancestor is not None or any(t in PROTECTED_TAGS for t, _s in stack)
         raw = doc[a:b]
         idx = len(slots)
         slots.append(TextSlot(a, b, raw, protected))
-        chars.extend(_decode_chars(raw, a, idx, protected))
+        parts.append(idx)
+        text.append(re.sub(r"[ \t\r\n\f]+", " ", _ENTITY.sub(_decode_entity, raw)))
 
     for m in _TOKEN.finditer(doc, el.open_end, inner_end):
         add_text(pos, m.start())
@@ -274,13 +294,14 @@ def _scan_block(doc: str, el: _El) -> tuple[list[TextSlot], list[CharRef]]:
                     del stack[i:]
                     break
         elif name == "br":
-            chars.append(CharRef("\n", None, m.start(), m.end()))
+            parts.append(CharRef("\n", None, m.start(), m.end()))
+            text.append("\n")
         elif name in VOID_TAGS or attrs.rstrip().endswith("/"):
             continue
         else:
             stack.append((name, name in SKIP_TAGS))
     add_text(pos, inner_end)
-    return slots, _collapse(chars)
+    return slots, parts, "".join(text).strip(" \n")
 
 
 def _trim(chars: list[CharRef]) -> list[CharRef]:
@@ -312,16 +333,14 @@ def extract_blocks(doc: str) -> list[Block]:
     for el in block_set:
         if has_block_descendant(el):
             continue
-        slots, chars = _scan_block(doc, el)
-        chars = _trim(chars)
-        text = "".join(c.ch for c in chars)
+        slots, parts, text = _scan_block(doc, el)
         if not text.strip():
             continue
         blocks.append(Block(
             ordinal=len(blocks), tag=el.tag, open_start=el.start, open_end=el.open_end,
             close_start=el.close_start, close_end=el.end, attrs=el.attrs,
             has_id=bool(_ID_ATTR.search(el.attrs)), parent_key=id(el.parent) if el.parent else 0,
-            slots=slots, chars=chars, text=text,
+            slots=slots, _parts=parts, text=text,
         ))
     return blocks
 
@@ -345,7 +364,17 @@ def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> Patch
     old = block.text
     if new_text == old:
         return PatchPlan()
-    sm = difflib.SequenceMatcher(None, old, new_text, autojunk=False)
+    # На длинных повторах полный поиск совпадений квадратичен. Отсекаем
+    # неизменные края и включаем фильтр частых символов для больших остатков.
+    start, end, new_end = 0, len(old), len(new_text)
+    if max(end, new_end) > 1024:
+        while start < min(end, new_end) and old[start] == new_text[start]:
+            start += 1
+        while end > start and new_end > start and old[end - 1] == new_text[new_end - 1]:
+            end -= 1
+            new_end -= 1
+    sm = difflib.SequenceMatcher(None, old[start:end], new_text[start:new_end],
+                                 autojunk=max(end, new_end) - start > 1024)
     patches: list[tuple[int, int, str]] = []
     cs = block.chars
 
@@ -357,6 +386,7 @@ def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> Patch
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             continue
+        i1, i2, j1, j2 = i1 + start, i2 + start, j1 + start, j2 + start
         if cuts_entity(i1) or cuts_entity(i2):
             return PatchPlan(reason="crosses_markup")
         new_seg = new_text[j1:j2]
@@ -391,13 +421,18 @@ def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> Patch
 def apply_patches(doc: str, patches: list[tuple[int, int, str]]) -> str:
     """Применяет непересекающиеся правки ``(start, end, text)``."""
     ordered = sorted(patches, key=lambda p: (p[0], p[1]))
-    for prev, cur in zip(ordered, ordered[1:]):
-        if cur[0] < prev[1]:
+    parts = []
+    pos = 0
+    for start, end, repl in ordered:
+        if start < pos:
             raise ValueError("overlapping patches")
-    out = doc
-    for start, end, repl in reversed(ordered):
-        out = out[:start] + repl + out[end:]
-    return out
+        if not start <= end <= len(doc):
+            raise ValueError("invalid patch range")
+        parts.append(doc[pos:start])
+        parts.append(repl)
+        pos = end
+    parts.append(doc[pos:])
+    return "".join(parts)
 
 
 def tag_skeleton(doc: str) -> list[str]:

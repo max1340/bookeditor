@@ -199,6 +199,8 @@ def test_resume_is_not_offered_after_switching_to_conversion(epub, tmp_path):
     stats, _ = _run(epub, tmp_path, pipeline_mode="fb2_pipeline")
     assert stats["status"] == "done" and not stats.get("resume")
     assert stats["pipeline_mode"] == "fb2_pipeline"
+    resumed, _ = _run(epub, tmp_path)
+    assert resumed["status"] == "done" and resumed["resume"]["pipeline_mode"] == NATIVE
 
 
 def test_resume_with_replaced_source_starts_over(epub, tmp_path):

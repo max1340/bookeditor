@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -107,3 +108,27 @@ def find_baseline(candidates: Iterable[Path | str], expected_sha: str) -> Path |
         except OSError:
             continue
     return None
+
+
+def backup_original(source: Path, expected_sha: str) -> Path:
+    """Сохраняет именно прочитанный EPUB, не затирая предыдущие версии .bak."""
+    if file_sha256(source) != expected_sha:
+        raise OSError("EPUB source changed")
+    for suffix in (".bak", f".{expected_sha[:16]}.bak"):
+        target = source.with_name(source.name + suffix)
+        try:
+            dest = target.open("xb")
+        except FileExistsError:
+            if not target.is_symlink() and find_baseline([target], expected_sha):
+                return target
+            continue
+        try:
+            with dest, source.open("rb") as src:
+                shutil.copyfileobj(src, dest)
+            if file_sha256(target) != expected_sha:
+                raise OSError("EPUB backup verification failed")
+            return target
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
+    raise OSError("EPUB backup already exists with different content")

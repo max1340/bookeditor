@@ -123,6 +123,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "format.azw3.hint": "для Kindle",
         # --- Нативный EPUB → EPUB ---
         "epub.native.label": "EPUB → EPUB · вёрстка сохраняется",
+        "epub.native.saved": "Сохранено в {name}",
+        "epub.native.changed": "Файл изменился после открытия. Замена отменена. Сохраните книгу рядом с исходником.",
+        "epub.native.work_failed": "Не удалось записать рабочую копию. Закройте файл и повторите сохранение.",
+        "epub.native.unmapped": "Сохранение отменено. Исправьте или отмените правки, которые нельзя перенести в EPUB ({n}). Первая глава с такой правкой — {chapter}.",
         "epub.native.stage_headings": "Главы и оглавление остаются как в оригинале",
         "epub.native.stage_structure": "Разметка книги не меняется, правится только текст",
         "epub.native.stage_encoding": "Файл читается как есть",
@@ -254,6 +258,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "format.azw3.hint": "for Kindle",
         # --- Native EPUB → EPUB ---
         "epub.native.label": "EPUB → EPUB · layout preserved",
+        "epub.native.saved": "Saved to {name}",
+        "epub.native.changed": "The file changed after it was opened. Replacement cancelled. Save a separate copy next to the original.",
+        "epub.native.work_failed": "Could not write the working copy. Close the file and try saving again.",
+        "epub.native.unmapped": "Save cancelled. Revise or undo the edits that cannot be applied to the EPUB ({n}). First affected chapter — {chapter}.",
         "epub.native.stage_headings": "Chapters and the table of contents stay as in the original",
         "epub.native.stage_structure": "The book's markup is untouched; only the text is edited",
         "epub.native.stage_encoding": "The file is read as it is",

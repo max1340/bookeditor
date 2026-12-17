@@ -37,6 +37,13 @@ def _names_are_unflagged_utf8(zf: zipfile.ZipFile) -> bool:
     return seen
 
 
+def check_archive_size(zf: zipfile.ZipFile) -> None:
+    """Apply the same limits before reading members in either EPUB pipeline."""
+    total = sum(i.file_size for i in zf.infolist())
+    if total > MAX_TOTAL_BYTES or any(i.file_size > MAX_MEMBER_BYTES for i in zf.infolist()):
+        raise NativeEpubError(ImportIssue("too_big", ERROR, detail=str(total)))
+
+
 def safe_xml_parser() -> etree.XMLParser:
     return etree.XMLParser(resolve_entities=False, no_network=True, recover=False, huge_tree=False)
 
@@ -94,10 +101,11 @@ class EpubArchive:
                 zf = zipfile.ZipFile(p, metadata_encoding="utf-8")
         except (zipfile.BadZipFile, OSError, NotImplementedError) as exc:
             raise NativeEpubError(ImportIssue("not_zip", ERROR, detail=type(exc).__name__)) from exc
-        total = sum(i.file_size for i in zf.infolist())
-        if total > MAX_TOTAL_BYTES or any(i.file_size > MAX_MEMBER_BYTES for i in zf.infolist()):
+        try:
+            check_archive_size(zf)
+        except NativeEpubError:
             zf.close()
-            raise NativeEpubError(ImportIssue("too_big", ERROR, detail=str(total)))
+            raise
         arch = cls(p, zf, sha)
         dup = next((i for i in arch.issues if i.code == "duplicate_member"), None)
         if dup is not None:
@@ -105,7 +113,11 @@ class EpubArchive:
             # неизвестно, поэтому без пересборки такую книгу не трогаем.
             arch.close()
             raise NativeEpubError(ImportIssue("duplicate_member", ERROR, dup.member))
-        arch._check_drm()
+        try:
+            arch._check_drm()
+        except Exception:
+            arch.close()
+            raise
         return arch
 
     def close(self) -> None:
@@ -153,6 +165,9 @@ class EpubArchive:
             root = etree.fromstring(self.read(enc), safe_xml_parser())
         except Exception:
             raise NativeEpubError(ImportIssue("drm", ERROR, enc, "unreadable"))
+        for data in root.iter("{*}EncryptedData"):
+            if data.find("{*}EncryptionMethod") is None:
+                raise NativeEpubError(ImportIssue("drm", ERROR, enc, "missing EncryptionMethod"))
         for method in root.iter("{*}EncryptionMethod"):
             alg = (method.get("Algorithm") or "").strip()
             if alg not in _FONT_OBFUSCATION:

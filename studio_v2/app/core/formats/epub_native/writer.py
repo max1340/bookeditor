@@ -16,9 +16,10 @@ from pathlib import Path
 from lxml import etree
 
 from ...i18n import tr
-from .archive import EpubArchive, is_unsafe_name
+from .._staging import discard_part, new_part
+from .archive import EpubArchive, file_sha256, is_unsafe_name, safe_xml_parser
 from .errors import ERROR, WARNING, ImportIssue, NativeEpubError
-from .opf import parse_opf, patch_opf_metadata
+from .opf import is_placeholder, parse_opf, patch_opf_metadata
 from .reconcile import SkippedEdit, reconcile
 from .xhtml import apply_patches, decode_document, tag_skeleton
 
@@ -37,6 +38,7 @@ class NativeExportResult:
     skipped: tuple[SkippedEdit, ...] = ()
     metadata_written: tuple[str, ...] = ()
     issues: tuple[ImportIssue, ...] = field(default_factory=tuple)
+    output_sha256: str = ""
 
 
 def _parse_projection(xml_text: str):
@@ -46,24 +48,41 @@ def _parse_projection(xml_text: str):
 
 
 def _expected_skeleton(original: str, removed: list[tuple[int, int]]) -> list[str]:
-    out = original
-    for a, b in sorted(removed, reverse=True):
-        out = out[:a] + out[b:]
-    return tag_skeleton(out)
+    return tag_skeleton(apply_patches(original, [(a, b, "") for a, b in removed]))
+
+
+def _verify_xhtml(original: bytes, result: bytes) -> None:
+    """Не требуем XML от исходного HTML, но не допускаем новых ошибок XML или потери якорей."""
+    try:
+        before = etree.fromstring(original, safe_xml_parser())
+    except etree.XMLSyntaxError:
+        return
+    after = etree.fromstring(result, safe_xml_parser())
+
+    def anchors(root):
+        return [(k, v) for el in root.iter() for k, v in el.attrib.items()
+                if k in ("id", "{http://www.w3.org/XML/1998/namespace}id", "name")]
+
+    if anchors(before) != anchors(after):
+        raise ValueError("XHTML anchors changed")
 
 
 def write_native_epub(
     baseline_path: Path | str, projection_xml: str, target: Path | str, *, fallback_title: str = "",
-    lang: str = "ru",
+    lang: str = "ru", expected_target_sha: str = "", allow_skipped: bool = True,
 ) -> NativeExportResult:
     target_p = Path(target)
-    part = target_p.with_name(target_p.name + ".part")
+    part = None
     try:
         root = _parse_projection(projection_xml)
         target_p.parent.mkdir(parents=True, exist_ok=True)
         with EpubArchive.open(baseline_path) as arch:
             opf = parse_opf(arch)
             rec = reconcile(arch, opf, root, fallback_title=fallback_title)
+            if rec.skipped and not allow_skipped:
+                msg = tr("epub.native.unmapped", lang, n=len(rec.skipped),
+                         chapter=rec.skipped[0].chapter or rec.skipped[0].ref)
+                return NativeExportResult(False, message=msg, errors=(msg,), skipped=tuple(rec.skipped))
             issues: list[ImportIssue] = list(arch.issues) + list(opf.issues) + list(rec.issues)
 
             replaced: dict[str, bytes] = {}
@@ -78,6 +97,11 @@ def write_native_epub(
             written: list[str] = []
             if rec.meta_changes or rec.creators:
                 new_opf, written = patch_opf_metadata(arch.read(opf.member), rec.meta_changes, creators=rec.creators)
+                required = set(rec.meta_changes)
+                required.update("author" if i == 0 else f"author{i + 1}"
+                                for i, name in enumerate(rec.creators or []) if not is_placeholder(name))
+                if required.difference(written):
+                    raise ValueError("OPF metadata could not be safely updated")
                 if written:
                     etree.fromstring(new_opf, etree.XMLParser(resolve_entities=False, no_network=True))
                     replaced[opf.member] = new_opf
@@ -91,6 +115,7 @@ def write_native_epub(
             if fixed_mt:
                 issues.append(ImportIssue("mimetype_fixed", WARNING))
 
+            part = new_part(target_p)
             with zipfile.ZipFile(part, "w") as out:
                 zi = zipfile.ZipInfo("mimetype", arch.infos[mt_name].date_time if mt_name else (1980, 1, 1, 0, 0, 0))
                 zi.compress_type = zipfile.ZIP_STORED
@@ -121,16 +146,23 @@ def write_native_epub(
                 for n, data in replaced.items():
                     if n == opf.member:
                         continue
-                    back, _enc, _iss = decode_document(built.read(n))
+                    raw = built.read(n)
+                    _verify_xhtml(arch.read(n), raw)
+                    back, _enc, _iss = decode_document(raw)
                     if back != apply_patches_text.get(n):
                         raise ValueError(f"encoding changed: {n}")
+            output_sha = built.sha256
+        if expected_target_sha and file_sha256(target_p) != expected_target_sha:
+            return NativeExportResult(False, message=tr("epub.native.changed", lang), errors=("target_changed",))
         os.replace(part, target_p)
+        part = None
         summary = []
         if rec.skipped:
             n = len(rec.skipped)
             summary.append(tr("epub.native.skipped_summary", lang, n=n))
         return NativeExportResult(
-            ok=True, path=target_p, message=f"Сохранено в {target_p.name}",
+            ok=True, path=target_p, message=tr("epub.native.saved", lang, name=target_p.name),
+            output_sha256=output_sha,
             warnings=tuple(summary) + tuple(i.text(lang) for i in issues if i.severity == WARNING and i.code not in ("duplicate_member",)),
             changed_blocks=rec.changed_blocks, merged_blocks=rec.merged_blocks,
             skipped=tuple(rec.skipped), metadata_written=tuple(written), issues=tuple(issues),
@@ -143,7 +175,4 @@ def write_native_epub(
         return NativeExportResult(False, None, tr("epub.native.verify_failed", lang),
                                   (f"{type(exc).__name__}: {exc}",))
     finally:
-        try:
-            part.unlink(missing_ok=True)
-        except OSError:
-            pass
+        discard_part(part)

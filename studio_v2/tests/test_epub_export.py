@@ -493,3 +493,40 @@ def test_note_section_with_id_and_wrapped_paragraph_keeps_its_anchor(tmp_path):
     with zipfile.ZipFile(tmp_path / "n.epub") as z:
         notes = z.read([n for n in z.namelist() if "notes" in n][0]).decode("utf-8")
     assert 'id="n_1"' in notes and "Сама сноска." in notes
+
+
+@pytest.mark.parametrize("parent_id", ["", "group"])
+def test_nested_note_targets_across_bodies(tmp_path, parent_id):
+    from app.core.formats.export.azw3 import export_azw3, validate_azw3
+
+    parent_attr = f' id="{parent_id}"' if parent_id else ""
+    refs = [key for key in (parent_id, "one", "two", "three") if key]
+    links = "".join(f'<a type="note" l:href="#{key}">{key}</a>' for key in refs)
+    fb2 = (
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">'
+        f'<body><section><p>Text {links}</p></section></body>'
+        f'<body name="notes"><section{parent_attr}><title><p>Group</p></title>'
+        '<section id="one"><p>First</p></section>'
+        '<section id="two"><p>Second</p></section></section></body>'
+        '<body name="comments"><section id="one"><p>Duplicate</p></section>'
+        '<section id="three"><p>Third</p></section></body></FictionBook>'
+    )
+    epub = tmp_path / "notes.epub"
+    result = export_epub(fb2, epub)
+    assert result.ok, result.errors
+    with zipfile.ZipFile(epub) as archive:
+        docs = [etree.fromstring(archive.read(f"OEBPS/text/notes{i}.xhtml")) for i in (1, 2)]
+        chapter = etree.fromstring(archive.read("OEBPS/text/ch001.xhtml"))
+    assert [a.get("href") for a in chapter.iter(XH + "a")] == [
+        f"notes{2 if key == 'three' else 1}.xhtml#{key}" for key in refs
+    ]
+    if parent_id:
+        assert docs[0].find(f".//{XH}section[@id='group']") is not None
+    notes = [aside for doc in docs for aside in doc.iter(XH + "aside")]
+    assert [note.get("id") for note in notes[:2]] == ["one", "two"]
+    assert len({note.get("id") for note in notes}) == 4
+    assert ["".join(note.itertext()).strip() for note in notes] == ["First", "Second", "Duplicate", "Third"]
+    azw3 = tmp_path / "notes.azw3"
+    result = export_azw3(fb2, azw3)
+    assert result.ok, result.errors
+    assert validate_azw3(azw3).ok

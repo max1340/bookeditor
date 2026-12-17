@@ -628,77 +628,90 @@ class LibraryStore:
         return removed_dirs
 
     @classmethod
+    def _protected_paths(cls, entries: list[dict], fields: tuple[str, ...]) -> set[Path]:
+        """Пути, которые нужно сохранить, включая цели ссылок из других записей."""
+        return {
+            path for entry in entries for field in fields
+            if entry.get(field) and (path := cls._safe_resolve(str(entry[field]))) is not None
+        }
+
+    @staticmethod
+    def _matches_generated_name(path: Path, source: Path, field: str) -> bool:
+        stem, ext = _split_source_name(source.name)
+        if field == "output_path":
+            fmt = fmt_registry.format_from_output_path(path)
+            return (
+                path == source.with_name(fmt_registry.result_name(stem, fmt))
+                or path.name == fmt_registry.result_name(path.parent.name, fmt)
+            )
+        if path == source.with_name(source.name + ".bak"):
+            return True
+        if path.parent.name != "backup":
+            return False
+        if path.name == source.name:
+            return True
+        # ensure_source_backup добавляет хэш и при необходимости номер.
+        prefix = re.escape(f"{stem}_{_source_hash(source)}")
+        return bool(re.fullmatch(prefix + r"(?:_\d+)?" + re.escape(ext), path.name))
+
+    @classmethod
     def _delete_entry_files_unlocked(
         cls,
         entry: dict,
         library_dir: Path | str | None,
+        protected: set[Path] | None = None,
     ) -> dict:
-        """Безопасно удаляет файлы и папку книги строго внутри library_dir."""
+        """Удаляет только результаты и копии. book_dir может быть общей папкой."""
         deleted_files: list[str] = []
         deleted_dirs: list[str] = []
         skipped_outside: list[str] = []
         errors: list[str] = []
-
-        if not library_dir:
-            return {
-                "deleted_files": deleted_files,
-                "deleted_dirs": deleted_dirs,
-                "skipped_outside": skipped_outside,
-                "errors": errors,
-            }
-
-        root_res = cls._safe_resolve(library_dir)
-        if root_res is None or not root_res.is_dir():
-            return {
-                "deleted_files": deleted_files,
-                "deleted_dirs": deleted_dirs,
-                "skipped_outside": skipped_outside,
-                "errors": errors,
-            }
-
-        book_dir_raw = str(entry.get("book_dir") or "").strip()
-        out_raw = str(entry.get("output_path") or "").strip()
-        bak_raw = str(entry.get("backup_path") or "").strip()
-
-        # 1. Сначала пробуем удалить папку книги целиком (если она строго внутри library_dir)
-        if book_dir_raw:
-            bdir = Path(book_dir_raw)
-            if not cls._is_strictly_within(bdir, root_res):
-                skipped_outside.append(book_dir_raw)
-            else:
-                bdir_res = cls._safe_resolve(bdir)
-                if bdir_res is not None and bdir_res.is_dir():
-                    try:
-                        shutil.rmtree(bdir_res)
-                        deleted_dirs.append(str(bdir_res))
-                        deleted_dirs.extend(cls._prune_empty_parents(bdir_res.parent, root_res))
-                    except OSError as exc:
-                        errors.append(f"{bdir_res}: {exc}")
-
-        # 2. Отдельно проверяем output_path и backup_path (на случай старых записей без book_dir
-        #    или если они лежали в другой подпапке внутри library_dir)
-        for raw_p in (out_raw, bak_raw):
-            if not raw_p:
-                continue
-            p = Path(raw_p)
-            if not cls._is_strictly_within(p, root_res):
-                skipped_outside.append(raw_p)
-                continue
-            p_res = cls._safe_resolve(p)
-            if p_res is not None and p_res.is_file():
-                try:
-                    p_res.unlink()
-                    deleted_files.append(str(p_res))
-                    deleted_dirs.extend(cls._prune_empty_parents(p_res.parent, root_res))
-                except OSError as exc:
-                    errors.append(f"{p_res}: {exc}")
-
-        return {
+        result = {
             "deleted_files": deleted_files,
             "deleted_dirs": deleted_dirs,
             "skipped_outside": skipped_outside,
             "errors": errors,
         }
+        root = cls._safe_resolve(library_dir) if library_dir else None
+        if root is None or not root.is_dir():
+            return result
+
+        book_dir = str(entry.get("book_dir") or "")
+        if book_dir and not cls._is_strictly_within(book_dir, root):
+            skipped_outside.append(book_dir)
+
+        source = Path(str(entry.get("source_path") or ""))
+        src_res = cls._safe_resolve(source)
+        if not source.is_absolute() or not source.name or src_res is None:
+            return result
+
+        for field in ("output_path", "backup_path"):
+            raw = str(entry.get(field) or "")
+            if not raw:
+                continue
+            path = Path(raw)
+            resolved = cls._safe_resolve(path)
+            # Не разыменовываем ссылки и junction даже внутри библиотеки.
+            if resolved != path or path == root or not path.is_relative_to(root):
+                skipped_outside.append(raw)
+                continue
+            if path == src_res or (protected and path in protected):
+                continue
+            if book_dir and path.parent != Path(book_dir) and not (
+                field == "backup_path" and path.parent == Path(book_dir) / "backup"
+            ):
+                continue
+            if not cls._matches_generated_name(path, source, field):
+                continue
+            try:
+                if not path.is_file() or path.is_symlink() or path.stat().st_nlink > 1:
+                    continue
+                path.unlink()
+                deleted_files.append(str(path))
+                deleted_dirs.extend(cls._prune_empty_parents(path.parent, root))
+            except OSError as exc:
+                errors.append(f"{path}: {exc}")
+        return result
 
     def delete_entry(
         self,
@@ -732,7 +745,10 @@ class LibraryStore:
                     pass
             self._remove_work_copy(eid)
             file_res = (
-                self._delete_entry_files_unlocked(target_entry, library_dir)
+                self._delete_entry_files_unlocked(
+                    target_entry, library_dir,
+                    self._protected_paths(filtered, ("source_path", "output_path", "backup_path")),
+                )
                 if (delete_files and target_entry is not None)
                 else {
                     "deleted_files": [],
@@ -763,8 +779,9 @@ class LibraryStore:
             errors: list[str] = []
 
             if delete_files and library_dir:
+                sources = self._protected_paths(entries, ("source_path",))
                 for entry in entries:
-                    res = self._delete_entry_files_unlocked(entry, library_dir)
+                    res = self._delete_entry_files_unlocked(entry, library_dir, sources)
                     deleted_files.extend(res["deleted_files"])
                     deleted_dirs.extend(res["deleted_dirs"])
                     skipped_outside.extend(res["skipped_outside"])

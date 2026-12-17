@@ -541,12 +541,15 @@ export async function handleEditDecision(editId, decision) {
   }
   const feed = $("edits-feed");
   const prevScroll = feed ? feed.scrollTop : 0;
-  const res = await api().accept_edits_batch(state.activeId, [editId], decision);
+  const itemId = state.activeId;
+  const res = await api().accept_edits_batch(itemId, [editId], decision);
+  if (state.activeId !== itemId) return;
   if (res && res.ok) {
     if (decision === "rejected" && Number(res.skipped_non_revertible || 0) > 0) {
       showToast(t("rev.irreversibleEdit"), "warn");
       return;
     }
+    if (!res.updated) return;
     applyLocalDecisions([editId], decision);
     state.bookCompareDirty = true;
     recomputePreviewPending(state.activePreview);
@@ -589,6 +592,7 @@ export async function handleFastBatch(ids) {
   if (!res || !res.ok) return;
   const prev = res.prev_decisions || {};
   requestAnimationFrame(() => {
+    if (state.activeId !== itemId) return;
     applyLocalDecisions(Object.keys(prev), "accepted");
     state.bookCompareDirty = true;
     recomputePreviewPending(state.activePreview);
@@ -600,15 +604,7 @@ export async function handleFastBatch(ids) {
     label: t("rev.undo"),
     onClick: async () => {
       const r = await api().restore_decisions_batch(itemId, prev);
-      if (r && r.ok) {
-        for (const c of (state.activePreview && state.activePreview.edits) || []) {
-          if (prev[c.id]) c.decision = prev[c.id];
-        }
-        recomputePreviewPending(state.activePreview);
-        renderEditsFeed();
-        syncActiveQueueReviewCount();
-        applyLibraryFromResponse(r);
-      }
+      applyUndoResult(itemId, prev, r);
     },
   });
 }
@@ -644,15 +640,32 @@ export function updateAcceptAllButton(list, precomputedN) {
   btn.classList.toggle("btn-secondary", n === 0);
 }
 
+function applyUndoResult(itemId, prev, result) {
+  if (!result || !result.ok) return;
+  applyLibraryFromResponse(result);
+  const pv = state.activePreview;
+  if (!result.updated || state.activeId !== itemId || !pv || pv.id !== itemId) return;
+  for (const c of pv.edits || []) {
+    if (prev[c.id]) c.decision = prev[c.id];
+  }
+  pv.unsaved = true;
+  pv.saved_current = false;
+  state.bookCompareDirty = true;
+  recomputePreviewPending(pv);
+  renderEditsFeed();
+  syncActiveQueueReviewCount();
+}
+
 export function applyLocalDecisions(ids, decision) {
   const pv = state.activePreview;
-  if (!pv || !pv.edits) return;
+  if (!ids.length || !pv || !pv.edits) return;
   const set = new Set(ids);
   for (const c of pv.edits) {
     if (set.has(c.id)) c.decision = decision;
   }
   // Решение изменилось — файл на диске уже не соответствует экрану: кнопка снова «Сохранить».
   pv.unsaved = true;
+  pv.saved_current = false;
   syncActiveBookHeader();
 }
 
@@ -667,6 +680,7 @@ export async function handleAcceptAll() {
   const prev = res.prev_decisions || {};
   const ids = Object.keys(prev);
   requestAnimationFrame(() => {
+    if (state.activeId !== itemId) return;
     applyLocalDecisions(ids, "accepted");
     state.bookCompareDirty = true;
     recomputePreviewPending(state.activePreview);
@@ -682,15 +696,7 @@ export async function handleAcceptAll() {
     label: t("rev.undo"),
     onClick: async () => {
       const r = await api().restore_decisions_batch(itemId, prev);
-      if (r && r.ok) {
-        for (const c of (state.activePreview && state.activePreview.edits) || []) {
-          if (prev[c.id]) c.decision = prev[c.id];
-        }
-        recomputePreviewPending(state.activePreview);
-        renderEditsFeed();
-        syncActiveQueueReviewCount();
-        applyLibraryFromResponse(r);
-      }
+      applyUndoResult(itemId, prev, r);
     },
   });
 }

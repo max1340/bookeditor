@@ -553,15 +553,13 @@ def _notes_html(body, ctx: _Ctx, heading: str) -> str:
     out.append(h or f'<h1 class="title">{escape(heading)}</h1>')
 
     def emit(sec) -> None:
-        kids = _children(sec, "section")
-        direct = [c for c in sec if _ln(c) and _ln(c) not in ("title", "section")]
-        if kids and not direct and not sec.get("id"):
-            # Обёртка без собственного id — спускаемся. Секция с id (адресат ссылки на сноску) остаётся
-            # заметкой целиком: иначе якорь пропадёт, и EPUB не пройдёт проверку ссылок.
-            for k in kids:
-                emit(k)
-            return
-        out.append(f'<aside class="note" epub:type="footnote"{ctx.id_attr(sec)}>')
+        # У группы свой якорь, а у каждой адресуемой сноски — собственный aside.
+        # Анонимная вложенная секция с текстом остаётся частью родительской сноски.
+        group = any(_ln(child) == "section" and child.get("id") for child in sec.iterdescendants())
+        if not group and not sec.get("id") and _children(sec, "section"):
+            group = all(_ln(c) in ("", "title", "section") for c in sec)
+        anchor = ctx.id_attr(sec)
+        out.append(f'<section{anchor}>' if group else f'<aside class="note" epub:type="footnote"{anchor}>')
         t = _child(sec, "title")
         if t is not None:
             label = _text(t)
@@ -571,10 +569,13 @@ def _notes_html(body, ctx: _Ctx, heading: str) -> str:
             tag = _ln(c)
             if not tag or tag == "title":
                 continue
+            if tag == "section" and group:
+                emit(c)
+                continue
             html = _section_html(c, ctx, 2) if tag == "section" else _block(c, ctx, 2)
             if html:
                 out.append(html)
-        out.append("</aside>")
+        out.append("</section>" if group else "</aside>")
 
     for ch in body:
         tag = _ln(ch)

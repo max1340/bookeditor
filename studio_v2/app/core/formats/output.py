@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 from typing import Callable
 
+from ..i18n import tr
+from ._staging import discard_part, new_part
 from . import registry as fmt_registry
 from . import xsd as fbs
 from .export.azw3 import export_azw3
@@ -78,12 +80,14 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
     target_p = Path(target)
     # Сначала собираем рядом, и только готовый проверенный файл заменяет прежний результат:
     # неудачный экспорт не должен портить уже сохранённую книгу.
-    staging = target_p.with_name(target_p.name + ".part")
+    staging = None
     try:
+        staging = new_part(target_p)
         res = exporter(Path(source), staging, fallback_title=fallback_title)
         if not res.ok:
             return res
         os.replace(staging, target_p)
+        staging = None
         return dataclasses.replace(res, path=target_p)
     except Exception as exc:  # экспорт не должен ронять сохранение книги
         _log.warning("Экспорт в %s не удался: %s", fid, type(exc).__name__)
@@ -93,28 +97,24 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
             errors=(f"{type(exc).__name__}: {exc}",),
         )
     finally:
-        try:
-            staging.unlink(missing_ok=True)
-        except OSError:
-            pass
+        discard_part(staging)
 
 
 def save_projection(path: Path | str, text: str) -> bool:
-    """Атомарно пишет рабочую копию нативного EPUB (слепок правок). Ошибка записи не фатальна."""
+    """Атомарно пишет рабочую копию нативного EPUB."""
     target = Path(path)
-    part = target.with_name(target.name + ".part")
+    part = None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        part.write_text(text, encoding="utf-8")
+        part = new_part(target)
+        part.write_bytes(text.encode("utf-8"))
         os.replace(part, target)
+        part = None
         return True
     except OSError as exc:
         _log.warning("Не удалось записать рабочую копию нативного EPUB: %s", type(exc).__name__)
-        try:
-            part.unlink(missing_ok=True)
-        except OSError:
-            pass
         return False
+    finally:
+        discard_part(part)
 
 
 def write_native_book(
@@ -125,6 +125,8 @@ def write_native_book(
     work_path: Path | str,
     fallback_title: str = "",
     lang: str = "ru",
+    expected_target_sha: str = "",
+    allow_skipped: bool = True,
 ):
     """Нативный EPUB → EPUB: правки проекции вносятся в копию исходного архива.
 
@@ -136,34 +138,61 @@ def write_native_book(
     нельзя перенести в разметку, возвращаются в проекции к исходному тексту: экран
     проверки всегда совпадает с тем, что лежит в файле.
     """
-    from .epub_native import revert_skipped, write_native_epub
+    from .epub_native import NativeExportResult, file_sha256, revert_skipped, write_native_epub
     from .epub_native.document import projection_to_xml
     from .epub_native.writer import _parse_projection
 
     target_p, work = Path(target), Path(work_path)
-    # Слепок правок кладём в рабочую папку до сборки: если сборка не удалась, его хватит
-    # для повторного сохранения, и правки пользователя не пропадут.
-    save_projection(work, projection_xml)
-    res = write_native_epub(baseline, projection_xml, target_p, fallback_title=fallback_title, lang=lang)
-    if not res.ok:
+    staged = None
+    previous = None
+    work_written = False
+    xml_text = projection_xml
+
+    def failure(res):
         return fbs.Fb2SaveResult(
             ok=False, valid=True, path=None, target_path=target_p,
             errors=tuple(res.errors) or (res.message,), message=res.message,
         ), res
-    xml_text = projection_xml
-    reverted = list(res.skipped)
-    if reverted:
-        try:
+
+    try:
+        # Сначала проверяем всю книгу. Прошлая версия work нужна до успешной замены EPUB.
+        staged = new_part(target_p)
+        res = write_native_epub(baseline, projection_xml, staged, fallback_title=fallback_title,
+                                lang=lang, allow_skipped=allow_skipped)
+        if not res.ok:
+            return failure(res)
+        if res.skipped:
             root = _parse_projection(projection_xml)
-            revert_skipped(root, reverted)
+            revert_skipped(root, list(res.skipped))
             xml_text = projection_to_xml(root.getroottree())
-            save_projection(work, xml_text)
-        except Exception as exc:  # рабочая копия вторична: собранный файл уже на месте
-            _log.warning("Не удалось обновить рабочую копию нативного EPUB: %s", type(exc).__name__)
-    return fbs.Fb2SaveResult(
-        ok=True, valid=True, path=target_p, target_path=target_p, xml_text=xml_text,
-        message=res.message, actions=list(res.warnings),
-    ), res
+        if work.exists():
+            previous = work.read_bytes()
+        if not save_projection(work, xml_text):
+            return failure(NativeExportResult(False, message=tr("epub.native.work_failed", lang)))
+        work_written = True
+        if expected_target_sha and file_sha256(target_p) != expected_target_sha:
+            return failure(NativeExportResult(False, message=tr("epub.native.changed", lang)))
+        os.replace(staged, target_p)
+        staged = None
+        res.path = target_p
+        res.message = tr("epub.native.saved", lang, name=target_p.name)
+        return fbs.Fb2SaveResult(
+            ok=True, valid=True, path=target_p, target_path=target_p, xml_text=xml_text,
+            message=res.message, actions=list(res.warnings),
+        ), res
+    except (OSError, ValueError) as exc:
+        return failure(NativeExportResult(False, message=tr("epub.native.verify_failed", lang),
+                                          errors=(f"{type(exc).__name__}: {exc}",)))
+    finally:
+        if staged is not None and work_written and previous is not None:
+            # При первой ошибке экспорта оставляем черновик для Retry. Если уже была
+            # рабочая версия, восстанавливаем её, а новый XML остаётся в памяти очереди.
+            try:
+                if not save_projection(work, previous.decode("utf-8")):
+                    _log.error("Не удалось восстановить рабочую копию EPUB")
+            except UnicodeDecodeError:
+                _log.error("Неверная кодировка предыдущей рабочей копии EPUB")
+        discard_part(staged)
 
 
 def write_book(

@@ -2344,6 +2344,9 @@ def _epub_to_fb2_v2(
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except (zipfile.BadZipFile, OSError) as exc:
         raise ValueError(f"Повреждённый архив EPUB: {exc}") from exc
+    from app.core.formats.epub_native.archive import check_archive_size, safe_xml_parser
+
+    check_archive_size(zf)
     names = zf.namelist()
     exact_names = set(names)
     lower_map = {n.lower(): n for n in names}
@@ -2358,7 +2361,7 @@ def _epub_to_fb2_v2(
     container_member = lower_map.get("meta-inf/container.xml")
     if container_member:
         try:
-            cont = etree.fromstring(read_zip(container_member))
+            cont = etree.fromstring(read_zip(container_member), parser=safe_xml_parser())
             for rf in cont.iter():
                 v = rf.get("full-path")
                 if v and v.lower().endswith(".opf"):
@@ -2383,7 +2386,7 @@ def _epub_to_fb2_v2(
     if opf_name and opf_name in exact_names:
         opf_dir = posixpath.dirname(opf_name)
         try:
-            opf = etree.fromstring(read_zip(opf_name))
+            opf = etree.fromstring(read_zip(opf_name), parser=safe_xml_parser())
             cover_meta_id = ""
             for el in opf.iter():
                 ln = _local_name(el.tag)
@@ -2504,7 +2507,7 @@ def _epub_to_fb2_v2(
     if ncx_path and ncx_path in exact_names:
         ncx_dir = posixpath.dirname(ncx_path)
         try:
-            ncx_root = etree.fromstring(read_zip(ncx_path))
+            ncx_root = etree.fromstring(read_zip(ncx_path), parser=safe_xml_parser())
             for np_el in ncx_root.findall(".//{*}navPoint"):
                 nl = np_el.find("{*}navLabel")
                 ct = np_el.find("{*}content")

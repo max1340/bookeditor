@@ -3,6 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { setLang, t } from "../frontend/js/i18n.js";
+
+for (const key of [
+  "proc.importAddFail", "imp.folderReadFail", "imp.title", "proc.importDetails",
+  "api.err500", "api.err404", "api.err400", "api.err413", "api.offline", "api.timeout", "api.uploadTimeout",
+]) {
+  setLang("ru");
+  const ru = t(key);
+  setLang("en");
+  const en = t(key);
+  assert.ok(ru && en && ru !== key && en !== key && ru !== en, `missing translation for ${key}`);
+}
+setLang("ru");
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontend = path.resolve(here, "../frontend");
 const main = fs.readFileSync(path.join(frontend, "js/main.js"), "utf8");
@@ -27,7 +41,7 @@ const pickFilesBlock = block(
 assert.ok(pickFilesBlock.includes("res = await api().pick_files()"), "pick_files must be awaited");
 assert.ok(pickFilesBlock.includes("catch (_e)"), "pick_files must be wrapped in try/catch");
 assert.ok(
-  pickFilesBlock.includes('showToast("Не удалось добавить книги", "warn")'),
+  pickFilesBlock.includes('showToast(t("proc.importAddFail"), "warn")'),
   "pick_files catch must show warn toast"
 );
 const pickFilesErrorIdx = pickFilesBlock.indexOf("if (res.ok === false)");
@@ -38,7 +52,7 @@ const pickFilesErrorBranch = block(
   "const summary = buildImportSummary(res)"
 );
 assert.ok(
-  pickFilesErrorBranch.includes('showToast(res.message || "Не удалось добавить книги", "warn")'),
+  pickFilesErrorBranch.includes('showToast(res.message || t("proc.importAddFail"), "warn")'),
   "res.ok === false must show warn toast"
 );
 assert.ok(pickFilesErrorBranch.includes("return;"), "res.ok === false must return early");
@@ -74,7 +88,7 @@ assert.ok(
   "server error must not clear state.queue"
 );
 assert.ok(
-  folderErrorBranch.includes('showToast(res.message || "Не удалось прочитать папку", "warn")'),
+  folderErrorBranch.includes('showToast(res.message || t("imp.folderReadFail"), "warn")'),
   "server error must show warn toast"
 );
 assert.ok(
@@ -96,7 +110,7 @@ assert.ok(
 );
 assert.ok(queueDroppedBlock.includes("if (ev.ok === false)"), "queue_dropped must handle ev.ok === false");
 assert.ok(
-  queueDroppedBlock.includes('showToast(ev.message || "Не удалось добавить книги", "warn")'),
+  queueDroppedBlock.includes('showToast(ev.message || tr("proc.importAddFail"), "warn")'),
   "ev.ok === false must show warn toast"
 );
 const addedZeroIssuesBranch = block(
@@ -128,7 +142,7 @@ const renderReportBlock = block(
 assert.ok(renderReportBlock.includes("const summary = buildImportSummary(result)"));
 assert.ok(renderReportBlock.includes("if (!issues.length) return null"));
 assert.ok(renderReportBlock.includes('box.id = "import-report"'));
-assert.ok(renderReportBlock.includes('title.textContent = "Отчёт об импорте"'));
+assert.ok(renderReportBlock.includes('title.textContent = t("imp.title")'));
 assert.ok(renderReportBlock.includes("importSummaryLine(summary)"));
 // Обновлено (аудит F4/3.3): группы по виду, человеческий текст, технический detail в «Подробности»,
 // без inline-стилей и без вывода кода причины (reason).
@@ -136,7 +150,7 @@ assert.ok(renderReportBlock.includes("for (const item of group)"));
 assert.ok(renderReportBlock.includes('li.dataset.kind = importGroupKey(item)'));
 assert.ok(renderReportBlock.includes("item.name || item.path"));
 assert.ok(renderReportBlock.includes("item.message || importItemFallback(item.kind)"));
-assert.ok(renderReportBlock.includes('"Подробности"'));
+assert.ok(renderReportBlock.includes('t("proc.importDetails")'));
 assert.ok(!renderReportBlock.includes('item.reason || String(item.kind || "error")'), "reason не выводится");
 assert.ok(!renderReportBlock.includes(".style."), "нет inline-стилей");
 assert.ok(renderReportBlock.includes("insertBefore(box, footer)"), "отчёт встраивается над футером сайдбара");
@@ -296,24 +310,24 @@ globalThis.fetch = (url, opts) => fetchHandler(url, opts);
 fetchHandler = async () => ({ ok: false, status: 500, json: async () => ({}) });
 let res = await api().get_system_info();
 assert.equal(res.ok, false, "HTTP 500 must return ok:false");
-assert.equal(res.message, "Приложение не смогло выполнить действие. Подробности записаны в журнал.");
+assert.equal(res.message, t("api.err500"));
 assert.equal(res.status, 500);
 
 fetchHandler = async () => ({ ok: false, status: 404, json: async () => ({}) });
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Нужный раздел приложения не найден. Перезапустите приложение.");
+assert.equal(res.message, t("api.err404"));
 
 fetchHandler = async () => ({ ok: false, status: 400, json: async () => ({}) });
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Запрос не принят приложением. Попробуйте ещё раз.");
+assert.equal(res.message, t("api.err400"));
 assert.ok(!/\(\d{3}\)/.test(res.message), "user-facing messages must not carry bare HTTP codes");
 
 fetchHandler = async () => ({ ok: false, status: 413, json: async () => ({}) });
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Файл слишком большой");
+assert.equal(res.message, t("api.err413"));
 
 // 6b. requestJson: сетевая ошибка -> ok:false.
 fetchHandler = async () => {
@@ -321,7 +335,7 @@ fetchHandler = async () => {
 };
 res = await api().get_system_info();
 assert.equal(res.ok, false);
-assert.equal(res.message, "Нет связи с приложением. Попробуйте ещё раз.");
+assert.equal(res.message, t("api.offline"));
 
 // 6c. requestJson: таймаут -> ok:false + timeout:true.
 globalThis.setTimeout = (fn, delay, ...args) =>
@@ -334,7 +348,7 @@ fetchHandler = (_url, opts) =>
 res = await api().get_system_info();
 assert.equal(res.ok, false);
 assert.equal(res.timeout, true);
-assert.equal(res.message, "Время ожидания истекло: приложение не ответило. Попробуйте ещё раз.");
+assert.equal(res.message, t("api.timeout"));
 globalThis.setTimeout = realSetTimeout;
 
 // 6d. uploadViaInput: отмена диалога -> cancelled-результат.
@@ -376,7 +390,7 @@ fetchHandler = (url, opts) => {
 res = await api().pick_files();
 assert.equal(res.ok, false, "upload timeout must return ok:false");
 assert.equal(res.timeout, true, "upload timeout must set timeout:true");
-assert.equal(res.message, "Время ожидания истекло: файлы не загрузились. Попробуйте ещё раз.");
+assert.equal(res.message, t("api.uploadTimeout"));
 assert.equal(res.source, "upload");
 globalThis.setTimeout = realSetTimeout;
 globalThis.clearTimeout = realClearTimeout;
