@@ -786,6 +786,19 @@
 }
 
 /* Индикатор импорта в шапке очереди и в hero-dropzone */
+/* «Сохранить все готовые»: пакетная финализация черновиков очереди */
+.queue-save-all-bar {
+  display: flex;
+  margin-bottom: 6px;
+}
+.queue-save-all-bar.hidden {
+  display: none;
+}
+.queue-save-all-bar .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 .queue-import-bar {
   display: flex;
   flex-direction: column;

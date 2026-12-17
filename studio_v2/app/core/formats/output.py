@@ -205,6 +205,98 @@ def write_native_book(
         discard_part(staged)
 
 
+def ensure_native_baseline(source: Path | str, expected_sha: str, dest: Path | str) -> Path | None:
+    """Эталон исходного EPUB книги в служебной папке приложения (``baselines/<entry_id>.epub``).
+
+    Черновик нативного EPUB живёт до «Сохранить» сколько угодно: исходник пользователя за это
+    время могут переместить или изменить. Копия проверяется по SHA-256 и пишется атомарно;
+    уже лежащая копия с тем же SHA не переписывается. ``None`` — копию сделать не удалось.
+    """
+    from .epub_native import file_sha256, find_baseline
+
+    sha = str(expected_sha or "")
+    dest_p = Path(dest)
+    if not sha:
+        return None
+    if find_baseline([win_long_path(dest_p)], sha) is not None:
+        return dest_p
+    part = None
+    try:
+        src_p = win_long_path(source)
+        if file_sha256(src_p) != sha:
+            return None
+        part = new_part(win_long_path(dest_p))
+        with open(src_p, "rb") as fin, open(part, "wb") as fout:
+            for chunk in iter(lambda: fin.read(1024 * 1024), b""):
+                fout.write(chunk)
+        if file_sha256(part) != sha:
+            return None
+        os.replace(part, win_long_path(dest_p))
+        part = None
+        return dest_p
+    except OSError as exc:
+        _log.warning("Не удалось сохранить эталон EPUB для черновика: %s", type(exc).__name__)
+        return None
+    finally:
+        discard_part(part)
+
+
+def draft_native_book(
+    projection_xml: str,
+    *,
+    baseline: Path | str,
+    work_path: Path | str,
+    fallback_title: str = "",
+    lang: str = "ru",
+):
+    """Черновик нативного EPUB: пробная сборка без итогового файла.
+
+    EPUB собирается тем же кодом, что и при сохранении, во временный ``.part`` в служебной
+    папке и сразу удаляется: так непереносимые правки (``skipped``) находятся на этапе
+    черновика. Они возвращаются в проекции к исходному тексту, проекция пишется в
+    ``.draft.fb2`` рядом с ``work_path``. Возвращает ``(Fb2SaveResult, NativeExportResult)``;
+    у успешного результата ``path is None`` (итогового файла нет), ``xml_text`` — проекция.
+    """
+    from .epub_native import NativeExportResult, revert_skipped, write_native_epub
+    from .epub_native.document import projection_to_xml
+    from .epub_native.writer import _parse_projection
+
+    work = Path(work_path)
+    draft = draft_projection_path(work)
+    staged = None
+    xml_text = projection_xml
+
+    def failure(res):
+        return fbs.Fb2SaveResult(
+            ok=False, valid=True, path=None, target_path=None,
+            errors=tuple(res.errors) or (res.message,), message=res.message,
+        ), res
+
+    try:
+        staged = new_part(win_long_path(draft))
+        res = write_native_epub(baseline, projection_xml, staged, fallback_title=fallback_title,
+                                lang=lang, allow_skipped=True)
+        if not res.ok:
+            save_projection(draft, projection_xml)  # правки не теряются: Retry/«Сохранить» начнут отсюда
+            return failure(res)
+        if res.skipped:
+            root = _parse_projection(projection_xml)
+            revert_skipped(root, list(res.skipped))
+            xml_text = projection_to_xml(root.getroottree())
+        if not save_projection(draft, xml_text):
+            return failure(NativeExportResult(False, message=tr("epub.native.work_failed", lang)))
+        res.path = None
+        return fbs.Fb2SaveResult(
+            ok=True, valid=True, path=None, target_path=None, xml_text=xml_text,
+            message=tr("engine.draft_ready", lang), actions=list(res.warnings),
+        ), res
+    except (OSError, ValueError) as exc:
+        return failure(NativeExportResult(False, message=tr("epub.native.verify_failed", lang),
+                                          errors=(f"{type(exc).__name__}: {exc}",)))
+    finally:
+        discard_part(staged)
+
+
 def write_book(
     xml_data,
     target: Path | str,

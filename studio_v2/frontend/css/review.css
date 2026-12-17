@@ -231,6 +231,38 @@
   gap: var(--sp-2);
   flex-wrap: wrap;
 }
+/* Плашка паспорта книги: «Автор · Название · Серия · Формат», по клику — «Данные книги» */
+.passport-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 360px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.passport-chip.hidden {
+  display: none;
+}
+.passport-chip:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+.passport-chip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.passport-chip-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .subview-title {
   font-size: var(--text-sm);
   font-weight: var(--fw-bold);

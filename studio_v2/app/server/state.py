@@ -728,7 +728,34 @@ class WebBridge:
         return snap
 
     def _has_unsaved_changes(self) -> bool:
-        return any(isinstance(it, dict) and it.get("_unsaved") for it in self._items_by_id.values())
+        """Есть правки, которых нет ни в итоговом файле, ни в сохранённом черновике приложения.
+
+        Черновик (обработан, ещё не «Сохранить книгу») хранится в ``sessions/`` + ``work/`` и
+        переживает перезапуск и обновление — он не мешает установке обновления, если отложенная
+        запись его сессии уже выполнена (её сбрасывает ``_cancel_all_lib_sync_timers(flush=True)``).
+        """
+        return any(
+            isinstance(it, dict) and it.get("_unsaved") and not self._is_persisted_draft(it)
+            for it in list(self._items_by_id.values())
+        )
+
+    def _is_persisted_draft(self, item: dict) -> bool:
+        """Черновик книги целиком лежит в служебной папке (сессия записана, отложенных записей нет)."""
+        if item.get("status") != "done" or item.get("finalized") is not False:
+            return False
+        entry_id = str(item.get("library_id") or "")
+        if not entry_id or item.get("_xml_dirty_decisions"):
+            return False
+        if str(item.get("id") or "") in self._lib_sync_timers:
+            return False
+        with _PENDING_SESSION_LOCK:
+            if entry_id in _PENDING_SESSION_FLUSH:
+                return False
+        try:
+            return (self._library.sessions_dir / f"{entry_id}.json.gz").is_file() and \
+                self._library.get_entry(entry_id) is not None
+        except Exception:
+            return False
 
     def _update_busy(self) -> bool:
         with self._update_lock:
@@ -916,6 +943,7 @@ class WebBridge:
                             "update_install_deferred",
                             "Обработка книги не остановилась вовремя — установка отложена, прогресс сохранён",
                         )
+                self._cancel_all_lib_sync_timers(flush=True)  # черновики — в sessions/ до проверки
                 if self._has_unsaved_changes():
                     raise _UpdateStepError(
                         "update_install_deferred",
@@ -1197,6 +1225,8 @@ class WebBridge:
             )
         if not armed or not Path(path_s).is_file():
             return {"ok": False, "skipped": True}
+        if not self._running:
+            self._cancel_all_lib_sync_timers(flush=True)
         if self._running or self._has_unsaved_changes():
             _log.info("OTA: установка при закрытии пропущена (идёт обработка или есть несохранённые правки)")
             return {"ok": False, "skipped": True}
@@ -1285,6 +1315,7 @@ class WebBridge:
             }
         if not ready or not dl_path_s or not Path(dl_path_s).is_file():
             return {"ok": False, "message": "Сначала скачайте и проверьте обновление"}
+        self._cancel_all_lib_sync_timers(flush=True)  # черновики — в sessions/ до проверки
         if self._has_unsaved_changes():
             return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
 
@@ -2009,6 +2040,9 @@ class WebBridge:
             "checkpoint_total": int(ckpt_info.get("total_batches") or 0) if ckpt_info else 0,
             "checkpoint_text": str(ckpt_info.get("text") or "") if ckpt_info else "",
             "pending_review_count": pending_rev,
+            # Черновик / финализация (кнопка «Сохранить все готовые» считает книги по ним).
+            "unsaved": bool(it.get("_unsaved")),
+            "finalized": bool(it.get("finalized")),
             "resumed": bool(it.get("resumed")),
             "completed_stages": list(it.get("completed_stages") or []),
             "stage_states": dict(it.get("stage_states") or {}),
@@ -2516,6 +2550,11 @@ class WebBridge:
         pending_rev = sum(1 for c in item["edits"] if c.get("decision") == "pending")
         decision_counts = self._get_decision_counts(item)
         item_pct = WebBridge._unified_item_pct(item)
+        target_s = str(item.get("save_target") or "")
+        target_exists = bool(target_s and not self._is_app_service_path(target_s) and Path(target_s).is_file())
+        finalized = self._item_finalized(item, file_saved=target_exists)
+        unsaved = bool(item.get("_unsaved"))
+        passport = self._item_passport(item, root)
         return {
             "ok": True,
             "id": item["id"],
@@ -2530,12 +2569,12 @@ class WebBridge:
             "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "pending_review_count": pending_rev,
             "decision_counts": decision_counts,
-            "unsaved": bool(item.get("_unsaved")),
-            "saved_current": bool(
-                item.get("save_target")
-                and Path(item["save_target"]).is_file()
-                and not item.get("_unsaved")
-            ),
+            "unsaved": unsaved,
+            # «Сохранено ✓» — книга финализирована, итоговый файл на месте, правок после нет.
+            "saved_current": bool(finalized and target_exists and not unsaved),
+            "finalized": finalized,
+            "is_draft": bool(item.get("status") == "done" and not finalized),
+            "passport": passport,
             "status": item["status"],
             "status_label": item["status_label"],
             "stage_detail": item["stage_detail"],
@@ -2567,6 +2606,29 @@ class WebBridge:
             "run_stats": self._build_book_stats_summary(item),
             "logs": list(item["logs"][-MAX_LOG_ENTRIES:]),
             "log_entries": list(item.get("log_entries", [])[-MAX_LOG_ENTRIES:]),
+        }
+
+    def _item_passport(self, item: dict, root) -> dict:
+        """Плашка паспорта в шапке ревью: «Автор · Название · Серия · Формат» (по XML книги)."""
+        try:
+            info = fb2_meta.read_title_info(root) if root is not None else {}
+        except Exception:
+            info = {}
+        author = str(info.get("author") or item.get("book_author") or "").strip()
+        if mfix.blank_author(author):
+            author = ""
+        try:
+            fmt = self._item_output_format(item, for_run=item.get("status") == "pending")
+        except Exception:
+            fmt = fmt_registry.FB2
+        return {
+            "title": str(info.get("title") or item.get("book_title") or "").strip(),
+            "author": author,
+            "series": str(info.get("series") or "").strip(),
+            "series_no": info.get("series_no"),
+            "format": fmt,
+            "format_label": fmt_registry.output_label(fmt),
+            "verified": bool(item.get("metadata_verified")),
         }
 
     def add_paths(
@@ -3474,8 +3536,18 @@ class WebBridge:
         for iid in ids:
             self._cancel_lib_sync_timer(iid)
         if flush:
+            # Отложенные записи сессии (таймеры и индекс без gzip) тоже сбрасываются: правки
+            # черновика должны пережить закрытие окна и установку обновления.
+            with _PENDING_SESSION_LOCK:
+                pending_eids = set(_PENDING_SESSION_FLUSH.keys())
             for it in list(self._items_by_id.values()):
-                if it.get("_xml_dirty_decisions"):
+                if (
+                    it.get("_xml_dirty_decisions")
+                    or str(it.get("id") or "") in ids
+                    or str(it.get("library_id") or "") in pending_eids
+                ):
+                    if self._is_item_in_current_run(str(it.get("id") or "")):
+                        continue
                     try:
                         self._materialize_pending_xml_decisions(it)
                         self._sync_library_if_tracked(it)
@@ -3958,6 +4030,41 @@ class WebBridge:
 
         return NativeBridge.open_path_in_explorer(target, select_file=select_file)
 
+    def _is_app_service_path(self, path_s: str) -> bool:
+        """Путь внутри служебной папки библиотеки (work/, baselines/, sessions/) — не файл книги."""
+        data_dir = Path(self._library.data_dir)
+        try:
+            return any(
+                lib_store.LibraryStore._is_strictly_within(Path(path_s), data_dir / sub)
+                for sub in ("work", "baselines", "sessions")
+            )
+        except Exception:
+            return False
+
+    def _item_finalized(self, item: dict, *, file_saved: bool | None = None, entry_id: str = "") -> bool:
+        """Записан ли итоговый файл книги по «Сохранить» (а не только черновик в служебной папке).
+
+        Флаг книги ставит обработка (черновик → ``False``) и сохранение (``True``). Если флага нет
+        (книга из старой версии), берётся запись библиотеки; у старых записей без поля —
+        «готовый файл существует».
+        """
+        if "finalized" in item:
+            return bool(item.get("finalized"))
+        eid = str(entry_id or item.get("library_id") or "")
+        if eid:
+            try:
+                prev = self._library.get_entry(eid)
+            except Exception:
+                prev = None
+            if prev is not None and "finalized" in prev:
+                return bool(prev.get("finalized"))
+        if item.get("status") != "done":
+            return False  # книга очереди до обработки: save_target — лишь будущий путь (часто сам исходник)
+        if file_saved is None:
+            out_s = str((item.get("stats") or {}).get("fixed_path") or item.get("save_target") or "")
+            file_saved = bool(out_s and not self._is_app_service_path(out_s) and Path(out_s).is_file())
+        return bool(file_saved)
+
     def _save_item_to_library(
         self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True,
         extra_fields: dict | None = None,
@@ -3971,9 +4078,12 @@ class WebBridge:
 
         st = item.get("stats") or {}
         out_path = str(st.get("fixed_path") or item.get("save_target") or "")
+        if out_path and self._is_app_service_path(out_path):
+            out_path = ""  # рабочая копия черновика — не итоговый файл книги
         file_saved = bool(out_path and Path(out_path).is_file())
         unsaved = bool(item.get("_unsaved"))
-        saved_current = bool(file_saved and not unsaved)
+        finalized = self._item_finalized(item, file_saved=file_saved, entry_id=entry_id)
+        saved_current = bool(finalized and file_saved and not unsaved)
         bak_path = str(item.get("backup_path") or st.get("backup_path") or "")
         book_dir = str(item.get("book_dir") or st.get("book_dir") or (Path(out_path).parent if out_path else ""))
         edits_list = item.get("edits") or []
@@ -4048,9 +4158,9 @@ class WebBridge:
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
             "file_saved": file_saved,
-            # Паспорт книги (этап 1): пока любое сохранение сразу пишет файл, «финализирована» =
-            # готовый файл есть. Черновики без файла появятся на этапе 2.
-            "finalized": file_saved,
+            # Жизненный цикл: «черновик» (обработана, итоговый файл не записан или устарел) →
+            # «финализирована» (файл записан по «Сохранить книгу» / «Сохранить все готовые»).
+            "finalized": finalized,
             "unsaved": unsaved,
             "saved_current": saved_current,
             "status": status if status in ("done", "stopped", "error") else "done",
@@ -4986,7 +5096,12 @@ class WebBridge:
         elif not blocked and (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
             blocked = "обработка книги не завершена"
         is_native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
-        if blocked:
+        # Черновик (этап 2): итогового файла по последней обработке ещё нет — паспорт уходит в
+        # XML, сессию и рабочие копии, а в файл попадёт при «Сохранить книгу». Это не ошибка.
+        draft_entry = entry.get("status") == "done" and not entry.get("finalized")
+        if draft_entry:
+            blocked = ""
+        elif blocked:
             note = i18n.tr("meta.not_written", lang, reason=blocked)
         elif is_native:
             cur_author = str(entry.get("author") or "")
@@ -5404,7 +5519,8 @@ class WebBridge:
             # Остановленная нативная книга: рабочей копии ещё нет, показываем разбор исходного EPUB.
             from app.core.formats.epub_native import NativeEpubDocument, find_baseline
 
-            base_p = find_baseline([bak_s, src_s, src_s + ".bak" if src_s else None],
+            base_p = find_baseline([bak_s, src_s, src_s + ".bak" if src_s else None,
+                                    self._library.baseline_path(entry_id)],
                                    str(entry.get("native_sha256") or ""))
             if base_p is None:
                 return {"ok": False, "message": i18n.tr("epub.native.baseline_missing", self._lang())}
@@ -5538,8 +5654,12 @@ class WebBridge:
             "status": st_code,
             "status_label": st_label,
             "stage_detail": (
-                i18n.tr("state.saved_arrow", self._lang(), name=Path(out_s).name)
-                if out_s and Path(out_s).is_file() else ""
+                i18n.tr("state.draft_ready", self._lang())
+                if st_code == "done" and not entry.get("finalized")
+                else (
+                    i18n.tr("state.saved_arrow", self._lang(), name=Path(out_s).name)
+                    if out_s and Path(out_s).is_file() else ""
+                )
             ),
             "encoding": enc,
             "last_pct": item_pct,
@@ -5549,8 +5669,12 @@ class WebBridge:
             "baseline_editor_xml": baseline_xml,
             "editor_xml": editor_xml,
             "bin_map": bin_map,
-            "save_target": out_s or str(load_p),
-            "book_dir": str(entry.get("book_dir") or str(load_p.parent)),
+            # Черновик открыт из служебной копии (work/): это не итоговый файл книги.
+            "save_target": out_s or ("" if self._is_app_service_path(str(load_p)) else str(load_p)),
+            "book_dir": str(entry.get("book_dir") or (
+                "" if self._is_app_service_path(str(load_p)) else str(load_p.parent)
+            )),
+            "finalized": bool(entry.get("finalized")),
             "backup_path": bak_s,
             "book_title": str(entry.get("title") or ""),
             "book_author": str(entry.get("author") or ""),
@@ -5928,6 +6052,192 @@ class WebBridge:
             out["format"] = fmt_built
             return out
 
+    # -- Черновик → финализация (этап 2) ------------------------------------------------
+
+    def resolve_pending_edits(self, item_id: str, action: str) -> dict:
+        """Разбирает все оставшиеся спорные правки одним решением перед сохранением книги.
+
+        ``accept`` — «Принять оставшиеся (N) и сохранить»; ``reject`` — «Сохранить без них»:
+        спорная правка ещё не внесена в текст (там оригинал), поэтому отклонение XML не меняет.
+        """
+        act = str(action or "").strip().lower()
+        if act == "accept":
+            return self.accept_all_pending(item_id, "review")
+        if act != "reject":
+            return {"ok": False, "code": "bad_action", "message": i18n.tr("state.invalid_action", self._lang())}
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", self._lang()))
+        if blocked:
+            return blocked
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
+        self._cancel_lib_sync_timer(item_id)
+        self._materialize_pending_xml_decisions(item)
+        prev: dict[str, str] = {}
+        with self._edits_lock:
+            applied_map = item.setdefault("_applied_decisions", {})
+            for c in item.get("edits") or []:
+                cid = str(c.get("id") or "")
+                if cid and c.get("decision") == "pending":
+                    c["decision"] = "rejected"
+                    applied_map[cid] = "rejected"
+                    prev[cid] = "pending"
+            if prev:
+                self._bump_edits_version(item)
+        if prev:
+            self._mark_unsaved(item)
+        res_pv = self._build_preview_payload(item)
+        lib_list = self._sync_library_index_if_tracked(item)
+        if prev:
+            self._schedule_lib_sync(item)
+        out = {"ok": True, "updated": len(prev), "prev_decisions": prev,
+               "edits": list(item["edits"]), "preview": res_pv}
+        if lib_list is not None:
+            out["library"] = lib_list
+        return out
+
+    def _finalize_save_mode(self, item: dict, save_mode: str = "") -> str:
+        return str(save_mode or item.get("save_mode") or self._settings.get("save_mode") or "library")
+
+    def finalize_item(self, item_id: str, pending_action: str = "", save_mode: str = "") -> dict:
+        """«Сохранить книгу»: черновик записывается в итоговый файл (папка — по актуальному паспорту).
+
+        Если остались спорные правки, без ``pending_action`` (``accept`` | ``reject``) ничего не
+        пишется: ответ ``code="pending_review"`` с их числом — интерфейс спрашивает пользователя.
+        Окно «Данные книги» сюда не входит: его показывает интерфейс до вызова (как и раньше).
+        """
+        lang = self._lang()
+        item_id = str(item_id or "")
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "code": "not_found", "message": i18n.tr("state.file_not_found", lang)}
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_save_running", lang))
+        if blocked:
+            return {**blocked, "code": "processing"}
+        if item.get("status") != "done":
+            return {"ok": False, "code": "not_ready", "message": i18n.tr("state.finalize_not_ready", lang)}
+        pending = self._get_decision_counts(item)["pending"]
+        if pending > 0:
+            act = str(pending_action or "").strip().lower()
+            if act not in ("accept", "reject"):
+                return {"ok": False, "code": "pending_review", "pending": pending,
+                        "message": i18n.tr("state.finalize_pending", lang, n=pending)}
+            res = self.resolve_pending_edits(item_id, act)
+            if not res.get("ok"):
+                return res
+        with self._book_save_lock:
+            out = self._save_item_edits_locked(item, item_id, None, self._finalize_save_mode(item, save_mode))
+        out["finalized"] = bool(out.get("ok"))
+        return out
+
+    def _finalize_candidate_reason(self, item: dict) -> str:
+        """Почему книгу нельзя сохранить пакетом («» — можно)."""
+        if item.get("status") != "done":
+            return "not_ready"
+        if self._is_item_in_current_run(str(item.get("id") or "")):
+            return "processing"
+        if self._get_decision_counts(item)["pending"] > 0:
+            return "pending_review"
+        return ""
+
+    def finalize_all_ready(self, save_mode: str = "") -> dict:
+        """«Сохранить все готовые»: финализирует черновики очереди и библиотеки без спорных правок.
+
+        Пропускаются книги со спорными правками (``pending_review``), с данными книги, которые
+        по настройке нужно показать пользователю (``needs_metadata``), и книги в обработке —
+        их пользователь сохраняет по одной. Книги библиотеки, которые не открыты, ненадолго
+        загружаются из черновика и после сохранения закрываются.
+        """
+        lang = self._lang()
+        results: list[dict] = []
+        seen_entries: set[str] = set()
+        candidates: list[tuple[dict, bool]] = []
+        for it in list(self._items_by_id.values()):
+            if it.get("library_id"):
+                seen_entries.add(str(it["library_id"]))
+            if it.get("status") == "done" and (not self._item_finalized(it) or it.get("_unsaved")):
+                candidates.append((it, False))
+        try:
+            entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        except Exception:
+            entries = []
+        for e in entries:
+            eid = str(e.get("id") or "")
+            if not eid or eid in seen_entries:
+                continue
+            if e.get("status") != "done" or e.get("has_checkpoint"):
+                continue
+            if e.get("finalized") and not e.get("unsaved"):
+                continue
+            if int(e.get("pending_review_count") or 0) > 0:
+                results.append({"entry_id": eid, "title": str(e.get("title") or ""), "ok": False,
+                                "code": "pending_review"})
+                continue
+            if self._running and self._processing_entry_match(eid, str(e.get("source_path") or "")) is not None:
+                continue
+            opened = self.open_from_library(eid, review_only=True)
+            item = None
+            if opened.get("ok"):
+                rid = str((opened.get("review_item") or {}).get("id") or "")
+                item = self._items_by_id.get(rid)
+            if item is None:
+                results.append({"entry_id": eid, "title": str(e.get("title") or ""), "ok": False,
+                                "code": "open_failed", "message": str(opened.get("message") or "")})
+                continue
+            candidates.append((item, True))
+
+        saved = 0
+        for item, temp_open in candidates:
+            iid = str(item.get("id") or "")
+            row = {"item_id": iid, "entry_id": str(item.get("library_id") or ""),
+                   "title": str(item.get("book_title") or item.get("name") or "")}
+            try:
+                reason = self._finalize_candidate_reason(item)
+                if not reason:
+                    prop = self.get_metadata_proposal(iid)
+                    if prop.get("ok") and prop.get("needs_review"):
+                        reason = "needs_metadata"
+                if reason:
+                    results.append({**row, "ok": False, "code": reason})
+                    continue
+                with self._book_save_lock:
+                    out = self._save_item_edits_locked(item, iid, None, self._finalize_save_mode(item, save_mode))
+                if out.get("ok"):
+                    saved += 1
+                    results.append({**row, "ok": True, "path": str(out.get("path") or "")})
+                else:
+                    results.append({**row, "ok": False, "code": "save_failed",
+                                    "message": str(out.get("message") or "")})
+            except Exception as exc:
+                _log.warning("Пакетное сохранение книги не удалось: %s", type(exc).__name__)
+                results.append({**row, "ok": False, "code": "save_failed",
+                                "message": i18n.tr("state.save_failed", lang)})
+            finally:
+                if temp_open and iid and iid != self._active_id and iid not in {q.get("id") for q in self._queue}:
+                    self._items_by_id.pop(iid, None)
+
+        skipped = [r for r in results if not r.get("ok") and r.get("code") != "save_failed"]
+        failed = [r for r in results if r.get("code") == "save_failed"]
+        out = {
+            "ok": True,
+            "saved": saved,
+            "skipped": len(skipped),
+            "failed": len(failed),
+            "needs_review": sum(1 for r in skipped if r.get("code") in ("pending_review", "needs_metadata")),
+            "results": results,
+            "message": i18n.tr("state.finalize_all_done", lang, n=saved),
+            "queue": self._serialize_queue(),
+            "active_id": self._active_id,
+            "library": self._list_library(),
+        }
+        active = self._items_by_id.get(str(self._active_id or ""))
+        if active is not None and active.get("status") == "done":
+            try:
+                out["preview"] = self._build_preview_payload(active)
+            except Exception:
+                pass
+        return out
+
     def _default_output_format(self) -> str:
         """Формат готовых книг из настроек (недоступный формат откатывается на FB2)."""
         return fmt_output.effective_format(self._settings.get("output_format"))
@@ -5971,7 +6281,10 @@ class WebBridge:
         from app.core.formats.epub_native import find_baseline
 
         source = str(item.get("path") or "")
-        return find_baseline([item.get("backup_path"), source, source + ".bak" if source else None],
+        entry_id = str(item.get("library_id") or (lib_store.make_entry_id(Path(source)) if source else ""))
+        app_copy = self._library.baseline_path(entry_id) if entry_id else None
+        # Последним — эталон черновика в служебной папке приложения (baselines/<id>.epub).
+        return find_baseline([item.get("backup_path"), source, source + ".bak" if source else None, app_copy],
                              str(item.get("native_sha256") or ""))
 
     def _item_work_path(self, item: dict) -> Path:
@@ -6220,11 +6533,24 @@ class WebBridge:
             item["baseline_editor_xml"] = stripped_saved
         item["_unsaved"] = False
         item["_xml_dirty_decisions"] = False
+        # Книга записана целиком в итоговый файл — это и есть финализация черновика.
+        item["finalized"] = True
         if isinstance(item.get("stats"), dict):
             item["stats"]["xsd_valid"] = True
             item["stats"]["xsd_fixed"] = bool(save_result.fixed)
             item["stats"]["xsd_errors"] = []
             item["stats"]["fixed_path"] = str(saved_target)
+            item["stats"]["draft"] = False
+            if fmt_built == fmt_registry.FB2:
+                item["stats"]["work_path"] = ""
+        if fmt_built == fmt_registry.FB2 and self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
+            # Рабочая копия черновика FB2 больше не нужна: итоговый FB2 и есть книга.
+            work_p = self._item_work_path(item)
+            try:
+                if work_p.is_file() and work_p.resolve() != Path(saved_target).resolve():
+                    work_p.unlink(missing_ok=True)
+            except OSError:
+                pass
         payload = self._build_preview_payload(item)
         lib_list = None
         if item.get("library_id") or item.get("status") in ("done", "stopped"):
@@ -6241,6 +6567,33 @@ class WebBridge:
         if lib_list is not None:
             out["library"] = lib_list
         return out
+
+    def _relocate_before_finalize_locked(self, item: dict, root) -> None:
+        """Перед записью в библиотеку: папка уже сохранённой книги переезжает под актуальный паспорт.
+
+        Иначе повторное «Сохранить» после смены автора/названия (новая обработка, правка XML)
+        положило бы новый файл в новую папку, а прежний остался бы в старой. Перенос — тот же,
+        что у правки паспорта (``_relocate_book_for_passport_locked``): без файла, вне библиотеки,
+        при коллизии или блокировке ничего не двигается, и файл просто пишется по паспорту.
+        """
+        entry_id = str(item.get("library_id") or "")
+        if not entry_id:
+            return
+        try:
+            entry = self._library.get_entry(entry_id)
+        except Exception:
+            entry = None
+        if entry is None:
+            return
+        try:
+            moved, _note = self._relocate_book_for_passport_locked(
+                entry, root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
+            )
+        except Exception as exc:
+            _log.warning("Перенос папки перед сохранением не удался: %s", type(exc).__name__)
+            return
+        if moved:
+            self._library.patch_entry(entry_id, moved)
 
     def _save_item_edits_locked(self, item: dict, item_id: str, editor_xml: str | None, save_mode: str) -> dict:
         self._cancel_lib_sync_timer(item_id)
@@ -6262,6 +6615,8 @@ class WebBridge:
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
+        if save_mode == "library":
+            self._relocate_before_finalize_locked(item, root)
         target = self._resolve_save_target(item, save_mode, root)
         save_result = self._write_item_book(
             item, full_xml, target, fallback_title=str(item.get("book_title") or stem),
@@ -6495,12 +6850,13 @@ class WebBridge:
             return False
         return bool(entry and entry.get("metadata_verified"))
 
-    def get_metadata_proposal(self, item_id: str) -> dict:
+    def get_metadata_proposal(self, item_id: str, force: bool = False) -> dict:
         """Нужен ли диалог метаданных для «Сохранить» и что в нём показать.
 
         Режимы (``metadata_review_on_save``): ``off`` — не спрашивать; ``unverified`` — спрашивать,
         пока паспорт книги не подтверждён (окно открывается, только если есть что проверить);
         ``always`` — окно при каждом сохранении готовой книги, даже без предложений.
+        ``force`` — пользователь сам открыл «Данные книги» (плашка паспорта): как ``always``.
         """
         item_id = str(item_id or "")
         item = self._items_by_id.get(item_id)
@@ -6509,8 +6865,9 @@ class WebBridge:
         blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
         if blocked:
             return {**blocked, "code": "processing"}
-        setting = self._meta_review_mode()
-        base = {"ok": True, "item_id": item_id, "setting": setting, "needs_review": False}
+        real_setting = self._meta_review_mode()
+        setting = "always" if force else real_setting
+        base = {"ok": True, "item_id": item_id, "setting": real_setting, "needs_review": False}
         if setting == "off":
             return {**base, "reason": "off"}
         reason = self._meta_review_state_block(item)
@@ -7711,6 +8068,10 @@ class WebBridge:
                         usage_sink=self._make_ledger_sink(item),
                     )
                     engine.ui_lang = self._lang()
+                    # «Библиотека»: обработка даёт черновик в служебной папке приложения, а в
+                    # «Документы\FB2 Repair Library» книга попадает только по «Сохранить книгу».
+                    draft_run = save_mode == "library"
+                    was_finalized = self._item_finalized(item) if draft_run else False
                     try:
                         stats = engine.process_file(
                             item["path"],
@@ -7739,6 +8100,7 @@ class WebBridge:
                             output_format=self._item_output_format(item, for_run=True),
                             work_dir=str(self._library.work_dir),
                             pipeline_mode=self._item_pipeline_mode(item, for_run=True),
+                            write_output=not draft_run,
                             **flags,
                         )
                     except Exception as exc:
@@ -7832,14 +8194,34 @@ class WebBridge:
                             pass
 
                     st_val = stats.get("status")
-                    item["_unsaved"] = False
+                    is_draft = bool(stats.get("draft"))
                     item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
+                    if is_draft:
+                        # Черновик: текст книги лежит в work/ + sessions/ (%APPDATA%), итогового
+                        # файла по новой обработке ещё нет. Прежний финализированный файл (повторная
+                        # обработка) остаётся на месте и в записи библиотеки, но уже не «сохранено».
+                        cur_target = str(item.get("save_target") or "")
+                        keep_old = bool(
+                            was_finalized and cur_target and Path(cur_target).is_file()
+                            and not self._is_app_service_path(cur_target)
+                        )
+                        if not keep_old:
+                            item["save_target"] = ""
+                        item["finalized"] = False
+                        item["_unsaved"] = item["status"] == "done"
+                    else:
+                        item["_unsaved"] = False
+                        if item["status"] == "done" and stats.get("fixed_path"):
+                            item["finalized"] = True
                     item["status_label"] = msg_catalog.status_label(item["status"], lang=self._lang())
-                    item["stage_detail"] = (
-                        i18n.tr("state.saved_arrow", self._lang(), name=Path(stats["fixed_path"]).name)
-                        if stats.get("fixed_path")
-                        else (stats.get("error") or item["status_label"])
-                    )
+                    if is_draft and item["status"] == "done":
+                        item["stage_detail"] = i18n.tr("state.draft_ready", self._lang())
+                    else:
+                        item["stage_detail"] = (
+                            i18n.tr("state.saved_arrow", self._lang(), name=Path(stats["fixed_path"]).name)
+                            if stats.get("fixed_path")
+                            else (stats.get("error") or item["status_label"])
+                        )
                     if st_val == "done" and stats.get("native_skipped"):
                         skipped = stats["native_skipped"]
                         item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped))

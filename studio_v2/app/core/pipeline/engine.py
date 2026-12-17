@@ -4845,8 +4845,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         work_dir: Path | str | None = None,
         pipeline_mode: str = fmt_registry.PIPELINE_FB2,
         native_info: dict | None = None,
+        write_output: bool = True,
     ) -> dict:
         native = fmt_registry.normalize_pipeline_mode(pipeline_mode) == fmt_registry.PIPELINE_NATIVE_EPUB
+        # Черновик (``write_output=False``): книга проверяется и сохраняется только в служебной
+        # папке приложения (work/, baselines/), итоговый файл пишет финализация («Сохранить»).
+        draft = not bool(write_output)
         native_info = native_info if (native and isinstance(native_info, dict)) else {}
         self._native_mode = native
         eff_pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
@@ -5409,10 +5413,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "сохраняю в FB2"
                 )
             work_path: Path | None = None
-            if out_fmt != fmt_registry.FB2:
-                wdir = Path(work_dir) if work_dir else lib_store.get_library_data_dir() / "work"
+            wdir = Path(work_dir) if work_dir else lib_store.get_library_data_dir() / "work"
+            if out_fmt != fmt_registry.FB2 or draft:
                 work_path = wdir / f"{lib_store.sanitize_fs_name(lib_store.make_entry_id(path), 'book')}.fb2"
-            if save_mode == "library":
+            if draft:
+                # Черновик: в папку библиотеки / рядом с исходником ничего не пишем.
+                out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
+                stats["book_dir"] = ""
+            elif save_mode == "library":
                 lib_root = Path(library_dir) if library_dir else lib_store.get_default_library_output_dir()
                 book_dir, out_path, bak_path = lib_store.resolve_library_book_paths(
                     lib_root,
@@ -5454,7 +5462,19 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             stats["out_format"] = out_fmt
             stats["work_path"] = str(work_path) if work_path is not None else ""
-            if native:
+            stats["draft"] = bool(draft)
+            if draft and native:
+                save_result, native_res = self._save_native_draft(
+                    path, xml_text, root, stats, native_info,
+                    work_path=work_path, data_dir=wdir.parent, fallback_title=final_title or stem,
+                )
+                stats["native_sha256"] = str(native_info.get("sha") or "")
+                stats["native_sig"] = str(native_info.get("sig") or "")
+            elif draft:
+                # FB2 — рабочий формат: проверенная XSD копия ложится в work/, итоговый
+                # FB2/EPUB/AZW3 соберёт из неё финализация.
+                save_result = fbs.write_fb2_file(xml_text, work_path, fallback_title=final_title or stem)
+            elif native:
                 from ..formats.epub_native import find_baseline
 
                 baseline_candidates = [
@@ -5532,7 +5552,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stats["xsd_errors"] = list(save_result.errors)
             stats["xsd_actions"] = list(getattr(save_result, "actions", []) or [])
             if save_result.ok:
-                stats["fixed_path"] = str(save_result.path or out_path)
+                stats["fixed_path"] = None if draft else str(save_result.path or out_path)
                 stats["invalid_path"] = None
                 stats["xsd_report_path"] = None
                 stats["export_failed"] = False
@@ -5553,7 +5573,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         f"Итого по книге: токены рассуждений — {int(usage_final['reasoning_tokens'])} (ответа: {int(usage_final.get('completion_tokens') or 0)})",
                         detail=f"Промпт: {int(usage_final.get('prompt_tokens') or 0)}, кэш: {int(usage_final.get('cached_tokens') or 0)}",
                     )
-                self.info(f"Файл обработан → {(save_result.path or out_path).name}")
+                if draft:
+                    self.info(tr("engine.draft_ready", self._ui_lang))
+                else:
+                    self.info(f"Файл обработан → {(save_result.path or out_path).name}")
             else:
                 stats["fixed_path"] = None
                 stats["invalid_path"] = str(save_result.path) if save_result.path else None
@@ -5613,6 +5636,52 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 except Exception:
                     pass
         return stats
+
+    def _save_native_draft(self, path: Path, xml_text: str, root, stats: dict, native_info: dict, *,
+                           work_path: Path, data_dir: Path, fallback_title: str):
+        """Черновик нативного EPUB: эталон исходника в ``baselines/`` + пробная сборка (dry-run).
+
+        Непереносимые правки попадают в ``stats["native_skipped"]`` уже сейчас (в ревью), а не
+        сюрпризом при «Сохранить». Итоговый EPUB не создаётся.
+        """
+        from ..formats.epub_native import find_baseline
+
+        sha = str(native_info.get("sha") or "")
+        app_baseline = lib_store.native_baseline_path(data_dir, lib_store.make_entry_id(path))
+        kept = fmt_output.ensure_native_baseline(path, sha, app_baseline)
+        if kept is not None:
+            stats["baseline_path"] = str(kept)
+        baseline = find_baseline([kept, path, path.with_name(path.name + ".bak")], sha)
+        if baseline is None:
+            _msg = tr("epub.native.baseline_missing", self._ui_lang)
+            fmt_output.save_projection(fmt_output.draft_projection_path(work_path), xml_text)
+            return fbs.Fb2SaveResult(
+                ok=False, valid=True, path=None, target_path=None, errors=(_msg,), message=_msg,
+            ), None
+        save_result, native_res = fmt_output.draft_native_book(
+            xml_text, baseline=baseline, work_path=work_path,
+            fallback_title=fallback_title, lang=self._ui_lang,
+        )
+        stats["native_changed"] = int(native_res.changed_blocks)
+        stats["native_merged"] = int(native_res.merged_blocks)
+        indices = {}
+        if native_res.skipped:
+            from ..formats.epub_native.projection import ATTR_REF
+            indices = {p.get(ATTR_REF): i for i, p in enumerate(iter_editable_paragraphs(root))}
+        stats["native_skipped"] = [
+            {
+                "ref": s.ref,
+                "chapter": s.chapter,
+                "reason": s.reason,
+                "before": s.before,
+                "after": s.after,
+                "p_idx": indices.get(s.ref),
+            }
+            for s in native_res.skipped
+        ]
+        for _w in native_res.warnings:
+            self.warn(_w)
+        return save_result, native_res
 
     def _native_load_error(self, path: Path, exc: Exception, issue_texts: list[str]) -> dict:
         """Результат для EPUB, который не удалось открыть в нативном режиме (DRM, не архив…)."""
@@ -5694,7 +5763,15 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         output_format: str = "fb2",
         work_dir: Path | str | None = None,
         pipeline_mode: str = fmt_registry.PIPELINE_FB2,
+        write_output: bool = True,
     ) -> dict:
+        """Обрабатывает книгу.
+
+        ``write_output=False`` — черновик: XSD-проверка (или пробная сборка нативного EPUB),
+        рабочая копия ``work/<id>.fb2`` (``.draft.fb2`` для нативного EPUB) и эталон исходника в
+        ``baselines/`` — только в служебной папке приложения; итоговый файл и папка книги в
+        библиотеке не создаются (``stats["draft"] = True``, ``fixed_path = None``).
+        """
         path = Path(path)
         suffix = path.suffix.lower()
         if suffix not in ALL_EXTS:
@@ -5995,6 +6072,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             work_dir=work_dir,
             pipeline_mode=pipeline_mode,
             native_info=native_info,
+            write_output=write_output,
         )
         if native:
             stats["converted_from"] = None

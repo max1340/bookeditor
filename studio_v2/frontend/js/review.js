@@ -770,6 +770,75 @@ function applyUndoResult(itemId, prev, result) {
   syncActiveBookHeader();
 }
 
+/**
+ * «Сохранить книгу» при оставшихся спорных правках: компактный выбор у кнопки.
+ * Возвращает Promise: "accept" | "reject" | null (отмена, Esc или клик мимо).
+ */
+let pendingChoiceEl = null;
+export function askPendingBeforeSave(anchorEl, n) {
+  if (pendingChoiceEl) pendingChoiceEl.dispatchEvent(new CustomEvent("pending-choice-close"));
+  return new Promise((resolve) => {
+    const menu = document.createElement("div");
+    menu.className = "lib-menu pending-choice";
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", t("rev.pendingChoiceTitle", { n }));
+    menu.innerHTML = `<div class="lib-menu-info" role="presentation">${escapeHtml(t("rev.pendingChoiceTitle", { n }))}</div>`
+      + `<button class="lib-menu-item" type="button" data-pending-pick="accept"><span>${escapeHtml(t("rev.pendingAccept", { n }))}</span></button>`
+      + `<button class="lib-menu-item" type="button" data-pending-pick="reject"><span>${escapeHtml(t("rev.pendingReject"))}</span></button>`
+      + `<button class="lib-menu-item" type="button" data-pending-pick="cancel"><span>${escapeHtml(t("rev.pendingCancel"))}</span></button>`;
+    document.body.appendChild(menu);
+    pendingChoiceEl = menu;
+    const rect = menu.getBoundingClientRect();
+    const a = anchorEl ? anchorEl.getBoundingClientRect() : { left: 16, bottom: 16, top: 16, width: 0 };
+    const x = Math.max(8, Math.min(a.left, window.innerWidth - rect.width - 8));
+    let y = a.bottom + 4;
+    if (y + rect.height > window.innerHeight - 8) y = Math.max(8, a.top - rect.height - 4);
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    requestAnimationFrame(() => menu.classList.add("is-open"));
+    const first = menu.querySelector("[data-pending-pick]");
+    if (first) first.focus({ preventScroll: true });
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("mousedown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      if (pendingChoiceEl === menu) pendingChoiceEl = null;
+      menu.classList.remove("is-open");
+      setTimeout(() => menu.remove(), 140);
+      resolve(val);
+    };
+    const onOutside = (ev) => {
+      if (!menu.contains(ev.target) && !(anchorEl && anchorEl.contains(ev.target))) finish(null);
+    };
+    const onKey = (ev) => { if (ev.key === "Escape") finish(null); };
+    document.addEventListener("mousedown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    menu.addEventListener("pending-choice-close", () => finish(null));
+    menu.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-pending-pick]");
+      if (!btn) return;
+      const pick = btn.getAttribute("data-pending-pick");
+      finish(pick === "accept" || pick === "reject" ? pick : null);
+    });
+  });
+}
+
+/** Текст плашки паспорта: «Автор · Название · Серия №N · Формат». */
+export function passportChipText(passport) {
+  if (!passport) return "";
+  const parts = [];
+  parts.push(passport.author || t("rev.passportNoAuthor"));
+  if (passport.title) parts.push(passport.title);
+  if (passport.series) {
+    const no = passport.series_no != null && passport.series_no !== "" ? ` ${t("rev.passportSeriesNo", { n: passport.series_no })}` : "";
+    parts.push(`${passport.series}${no}`);
+  }
+  if (passport.format_label) parts.push(passport.format_label);
+  return parts.join(" · ");
+}
+
 export function applyLocalDecisions(ids, decision) {
   const pv = state.activePreview;
   if (!ids.length || !pv || !pv.edits) return;

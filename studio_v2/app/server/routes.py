@@ -285,8 +285,32 @@ def _retry_save_item(service, p, body, q):
     return service.retry_item_save(p["item_id"])
 
 
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/finalize")
+def _finalize_item(service, p, body, q):
+    b = _body_dict(body)
+    return service.finalize_item(
+        p["item_id"], str(b.get("pending_action") or ""), str(b.get("save_mode") or ""),
+    )
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/resolve-pending")
+def _resolve_pending(service, p, body, q):
+    b = _body_dict(body)
+    return service.resolve_pending_edits(p["item_id"], str(b.get("action") or ""))
+
+
+@route("POST", r"/api/library/finalize-all")
+def _finalize_all(service, p, body, q):
+    b = _body_dict(body)
+    return service.finalize_all_ready(str(b.get("save_mode") or ""))
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/metadata-proposal")
 def _metadata_proposal(service, p, body, q):
+    b = _body_dict(body)
+    if b.get("force") is True:
+        # Плашка паспорта в шапке ревью: окно «Данные книги» при любой настройке
+        return service.get_metadata_proposal(p["item_id"], force=True)
     return service.get_metadata_proposal(p["item_id"])
 
 

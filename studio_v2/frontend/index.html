@@ -137,6 +137,11 @@
             </div>
             <progress id="queue-import-progress" class="import-progress hidden" value="0" max="1"></progress>
           </div>
+          <div id="queue-save-all-bar" class="queue-save-all-bar hidden">
+            <button id="btn-save-all-ready" class="btn btn-secondary btn-sm" type="button" title="Записать в библиотеку все обработанные книги без спорных правок" data-i18n-title="sidebar.saveAllReadyTitle">
+              <span id="btn-save-all-ready-label" data-i18n="sidebar.saveAllReady">Сохранить все готовые</span>
+            </button>
+          </div>
           <div id="queue-list" class="queue-list">
             <button id="queue-empty-add" class="queue-empty" type="button" data-i18n="sidebar.queueEmpty">
               Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл
@@ -667,8 +672,8 @@
                   <span id="tab-book-badge" class="seg-badge tabular">0</span>
                 </button>
               </div>
-              <button id="btn-save-book" class="btn btn-primary btn-sm" type="button" data-i18n="rev.save">Сохранить</button>
-              <button id="btn-save-now" class="btn btn-secondary btn-sm hidden" type="button" title="Записать уже принятые правки в итоговый файл, не дожидаясь разбора оставшихся спорных мест" data-i18n="rev.saveNow" data-i18n-title="rev.saveNowTitle">Сохранить сейчас</button>
+              <button id="btn-passport-chip" class="passport-chip hidden" type="button" title="Данные книги: автор, название, серия, формат" data-i18n-title="rev.passportTitle"><span id="passport-chip-text" class="passport-chip-text"></span></button>
+              <button id="btn-save-book" class="btn btn-primary btn-sm" type="button" data-i18n="rev.saveBook">Сохранить книгу</button>
               <button id="btn-open-folder" class="btn btn-ghost btn-sm" type="button" title="Открыть папку с книгой" data-i18n="rev.openFolder" data-i18n-title="rev.openFolderTitle">Показать в папке</button>
             </div>
 

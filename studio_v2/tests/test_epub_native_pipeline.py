@@ -336,7 +336,8 @@ def test_service_overwrite_from_review_keeps_original_in_bak(bridge, epub):
 def test_service_native_entry_without_work_copy_is_not_opened_as_fb2(bridge, epub):
     item_id, item = _process(bridge, epub, save_mode="library")
     lib_id = item["library_id"]
-    Path(bridge._library.work_copy_path(lib_id)).unlink()
+    # Этап 2: после обработки в «Библиотеку» у книги черновик проекции (.draft.fb2), а не work/<id>.fb2
+    bridge._library._remove_work_copy(lib_id)
     bridge.remove_item(item_id)
     opened = bridge.open_from_library(lib_id, review_only=True)
     assert opened["ok"] is False and "Рабочая копия" in opened["message"]
@@ -359,7 +360,7 @@ def test_service_stopped_native_entry_opens_from_source_without_work_copy(bridge
     """Остановленная на вычитке нативная книга: рабочей копии ещё нет, но открыть её для продолжения можно."""
     item_id, item = _process(bridge, epub, save_mode="library")
     lib_id = item["library_id"]
-    Path(bridge._library.work_copy_path(lib_id)).unlink()
+    bridge._library._remove_work_copy(lib_id)  # и work/<id>.fb2, и черновик .draft.fb2 (этап 2)
     entry = bridge._library.get_entry(lib_id)
     entry["status"] = "stopped"
     bridge._library.upsert_entry(entry)

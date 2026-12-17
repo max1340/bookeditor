@@ -156,6 +156,11 @@ def get_library_data_dir() -> Path:
     return Path.home() / ".fb2_repair_studio" / "library"
 
 
+def native_baseline_path(data_dir: Path | str, entry_id: str) -> Path:
+    """Эталон исходного EPUB черновика нативной книги: ``<data_dir>/baselines/<entry_id>.epub``."""
+    return Path(data_dir) / "baselines" / f"{sanitize_fs_name(entry_id, 'book')}.epub"
+
+
 def get_default_library_output_dir() -> Path:
     """Возвращает общую папку для готовых книг по умолчанию (Документы\\FB2 Repair Library)."""
     docs = Path.home() / "Documents"
@@ -522,6 +527,19 @@ class LibraryStore:
         """Путь рабочей FB2-копии книги (``work/<entry_id>.fb2``); файл может ещё не существовать."""
         return self.work_dir / f"{sanitize_fs_name(entry_id, 'book')}.fb2"
 
+    def baseline_path(self, entry_id: str) -> Path:
+        """Эталон исходного EPUB нативной книги (``baselines/<entry_id>.epub``); может не существовать."""
+        return native_baseline_path(self.data_dir, entry_id)
+
+    def _remove_baseline(self, entry_id: str) -> None:
+        """Удаляет служебный эталон EPUB книги (копия приложения, не файл пользователя)."""
+        p = self.baseline_path(entry_id)
+        try:
+            if p.exists() and not p.is_symlink():
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _remove_work_copy(self, entry_id: str) -> None:
         """Удаляет рабочую FB2-копию книги и её черновик (служебные файлы приложения)."""
         work = self.work_copy_path(entry_id)
@@ -609,11 +627,13 @@ class LibraryStore:
         # У старых записей поля нет — это обработка через FB2.
         out["pipeline_mode"] = fmt_registry.normalize_pipeline_mode(out.get("pipeline_mode"))
 
-        # Паспорт книги (аддитивные поля): у старых записей их нет. Книга, у которой готовый файл
-        # уже лежит на диске, считается сохранённой («финализированной»).
+        # Жизненный цикл (этап 2): «черновик» живёт в служебной папке приложения, «финализирована» —
+        # итоговый файл записан по «Сохранить». У старых записей поля нет: книга, у которой готовый
+        # файл уже лежит на диске, считается финализированной (полная обратная совместимость).
         if "finalized" not in out:
             out["finalized"] = out_exists
-        out["finalized"] = bool(out.get("finalized"))
+        finalized = bool(out.get("finalized"))
+        out["finalized"] = finalized
         out["metadata_verified"] = bool(out.get("metadata_verified"))
         out["metadata_verified_at"] = normalize_library_timestamp_ms(out.get("metadata_verified_at"))
 
@@ -622,8 +642,12 @@ class LibraryStore:
         out["backup_exists"] = bak_exists
         out["book_dir_exists"] = bdir_exists
         out["file_saved"] = out_exists
-        out["saved_current"] = bool(out_exists and not out.get("unsaved"))
-        out["missing_files"] = not (out_exists or src_exists or bak_exists)
+        # «Сохранено» — только финализированная книга без правок после сохранения.
+        out["saved_current"] = bool(finalized and out_exists and not out.get("unsaved"))
+        draft_copy = bool(out["work_exists"] or (
+            work_s and Path(work_s).with_name(Path(work_s).stem + ".draft.fb2").is_file()
+        ))
+        out["missing_files"] = not (out_exists or src_exists or bak_exists or draft_copy)
         out["session_exists"] = (self.sessions_dir / f"{out['id']}.json.gz").is_file()
 
         if checkpoint_pct_fn is not None and src_s:
@@ -638,6 +662,8 @@ class LibraryStore:
                     out["status"] = "stopped"
         else:
             out["has_checkpoint"] = bool(out.get("status") == "stopped")
+        # Обработанная, но ещё не сохранённая книга (итоговый файл не записан или устарел).
+        out["is_draft"] = bool(out.get("status") == "done" and not finalized)
         return out
 
     def list_entries(
@@ -945,6 +971,7 @@ class LibraryStore:
                 except OSError:
                     pass
             self._remove_work_copy(eid)
+            self._remove_baseline(eid)
             file_res = (
                 self._delete_entry_files_unlocked(
                     target_entry, library_dir,

@@ -196,6 +196,8 @@ def test_service_library_edit_writes_opf_session_and_moves_folder(bridge, tmp_pa
     src = make_epub(tmp_path / "11_Novyj_vektor.epub", opf=_opf(title="11_Novyj_vektor", creator="Велес"))
     item_id, item = _process(bridge, src, save_mode="library")
     lib_id = item["library_id"]
+    # Этап 2: обработка даёт черновик, в папку библиотеки книга попадает по «Сохранить книгу»
+    assert bridge.finalize_item(item_id)["ok"]
     entry = bridge._library.get_entry(lib_id)
     assert entry["pipeline_mode"] == "native_epub"
     old_out = Path(entry["output_path"])

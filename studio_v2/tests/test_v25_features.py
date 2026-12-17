@@ -274,18 +274,17 @@ class FrontendV25ContractTests(unittest.TestCase):
         review_js = self._read("frontend/js/review.js")
         lib_css = self._read("frontend/css/library-settings.css")
 
-        self.assertIn('id="btn-save-now"', html)
-        self.assertIn("Сохранить сейчас", html)
+        # Этап 2 (черновик → финализация): «Сохранить сейчас» убрана, кнопка сохранения одна.
+        self.assertNotIn('id="btn-save-now"', html)
+        self.assertNotIn("btn-save-now", main_js)
         ru_js = self._read("frontend/js/locales/ru.js")
         for marker in (
-            "btn-save-now",
             "saved_current",
             't("lib.statusUnsaved")',
             "is-unsaved",
             "res.library",
             "renderLibraryShelf",
             "pendingCount",
-            "decidedCount",
         ):
             self.assertIn(marker, main_js)
         self.assertIn("Не сохранено", ru_js)

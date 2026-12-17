@@ -2936,6 +2936,14 @@ class StudioV2LibraryTests(unittest.TestCase):
                 time.sleep(0.05)
             self.assertIsNotNone(done_ev)
 
+            # Этап 2: после обработки книга — черновик, файла в библиотеке ещё нет
+            draft = bridge.get_library()["library"][0]
+            self.assertFalse(draft["finalized"])
+            self.assertFalse(lib_out.exists() and any(p.is_file() for p in lib_out.rglob("*")))
+            # «Сохранить книгу» (спорная правка пока остаётся спорной — как прежнее «Сохранить сейчас»)
+            fin = bridge.save_item_edits(add_r["active_id"], None, "library")
+            self.assertTrue(fin["ok"], fin)
+
             lib_list = bridge.get_library()["library"]
             self.assertEqual(len(lib_list), 1)
             entry = lib_list[0]

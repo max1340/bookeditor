@@ -9,6 +9,7 @@ import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
+import { askPendingBeforeSave, passportChipText } from "./review.js";
 import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
@@ -1145,9 +1146,17 @@ export function updateWorkspaceVisibility() {
 }
 
 export function syncActiveBookHeader() {
+  {
+    // Флаги черновика активной книги в очереди следуют за предпросмотром (сохранение, правки).
+    const q0 = state.queue.find((x) => x.id === state.activeId);
+    const pv0 = state.activePreview;
+    if (q0 && pv0 && pv0.id === q0.id && typeof pv0.finalized === "boolean") {
+      q0.finalized = pv0.finalized;
+      q0.unsaved = Boolean(pv0.unsaved);
+    }
+  }
+  syncSaveAllReadyButton();
   if (state.running) {
-    const saveNowBtnRunning = $("btn-save-now");
-    if (saveNowBtnRunning) saveNowBtnRunning.classList.add("hidden");
     const activeQRunning = state.queue.find((x) => x.id === state.activeId);
     const isViewingRunning = isActiveBookProcessing();
     $("telemetry-strip").classList.remove("hidden");
@@ -1196,39 +1205,37 @@ export function syncActiveBookHeader() {
   const saveBtn = $("btn-save-book");
   const unsaved = Boolean(pv && pv.unsaved);
   let pendingCount = 0;
-  let decidedCount = 0;
   if (pv && Array.isArray(pv.edits)) {
     for (const c of pv.edits) {
-      if (!c) continue;
-      if (c.decision === "pending") pendingCount += 1;
-      else decidedCount += 1;
+      if (c && c.decision === "pending") pendingCount += 1;
     }
   } else if (pv) {
     pendingCount = Number(pv.pending_review_count || 0);
   }
-  // У кнопки сохранения постоянное место в панели: состав панели не «прыгает».
+  // Единственная кнопка сохранения, три состояния:
+  //  • «Сохранить книгу» (акцент) — черновик, правки не в файле или остались спорные правки;
+  //  • «Сохранить книгу ●» — книга уже сохранена, но после этого появились правки;
+  //  • «Сохранено» с галочкой (спокойная) — только финализирована, без правок после и без спорных мест.
+  const finalized = Boolean(pv && pv.finalized);
+  const savedState = Boolean(pv && canSave && finalized && pv.saved_current && !unsaved && pendingCount === 0);
   saveBtn.classList.remove("hidden");
   saveBtn.disabled = !canSave || !activeQ || isActiveBookProcessing();
   saveBtn.setAttribute("aria-disabled", String(saveBtn.disabled));
-  saveBtn.classList.toggle("btn-primary", canSave && (unsaved || !pv));
-  saveBtn.classList.toggle("btn-secondary", !unsaved && Boolean(pv));
-  saveBtn.classList.toggle("is-dirty", unsaved);
-  saveBtn.innerHTML = unsaved
-    ? t("rev.saveDot")
-    : (pv && canSave ? `${t("rev.savedCheck")}${icon("check", "xs")}` : t("rev.save"));
+  saveBtn.classList.toggle("btn-primary", !savedState);
+  saveBtn.classList.toggle("btn-secondary", savedState);
+  saveBtn.classList.toggle("is-dirty", Boolean(finalized && unsaved));
+  saveBtn.classList.toggle("is-saved", savedState);
+  saveBtn.innerHTML = savedState
+    ? `${t("rev.savedCheck")}${icon("check", "xs")}`
+    : escapeHtml(finalized && unsaved ? t("rev.saveBookDot") : t("rev.saveBook"));
   saveBtn.title = !canSave
     ? t("rev.saveNeedRunTitle")
-    : (unsaved ? t("rev.saveUnsavedTitle") : t("rev.saveAllWrittenTitle"));
-  const saveNowBtn = $("btn-save-now");
-  if (saveNowBtn) {
-    const showSaveNow = Boolean(activeQ && pv && pendingCount > 0 && decidedCount > 0 && !isActiveBookProcessing());
-    saveNowBtn.classList.toggle("hidden", !showSaveNow);
-    saveNowBtn.disabled = !canSave || !activeQ || isActiveBookProcessing();
-    saveNowBtn.setAttribute("aria-disabled", String(saveNowBtn.disabled));
-    saveNowBtn.title = showSaveNow
-      ? t("rev.saveNowTip")
-      : "";
-  }
+    : (savedState
+      ? t("rev.saveAllWrittenTitle")
+      : (pendingCount > 0
+        ? t("rev.savePendingTitle", { n: pendingCount })
+        : (finalized ? t("rev.saveChangedAfterTitle") : t("rev.saveDraftTitle"))));
+  syncPassportChip(activeQ, pv);
   $("btn-tel-save").classList.add("hidden");
   updateStatsButtonVisibility();
 
@@ -1282,6 +1289,37 @@ export function syncActiveBookHeader() {
   $("tel-stepper-collapse").classList.add("hidden");
   $("btn-tel-stages").setAttribute("aria-expanded", "false");
   syncIdleStepper();
+}
+
+/** Плашка паспорта в шапке ревью: «Автор · Название · Серия · Формат»; по клику — окно «Данные книги». */
+function syncPassportChip(activeQ, pv) {
+  const chip = $("btn-passport-chip");
+  if (!chip) return;
+  const passport = pv && pv.passport;
+  const show = Boolean(activeQ && pv && passport && activeQ.status === "done");
+  chip.classList.toggle("hidden", !show);
+  if (!show) return;
+  const text = passportChipText(passport);
+  const label = $("passport-chip-text");
+  if (label) label.textContent = text;
+  chip.title = `${text}\n${t("rev.passportTitle")}`;
+  chip.disabled = isActiveBookProcessing();
+  chip.classList.toggle("is-verified", Boolean(passport.verified));
+}
+
+/** Книги очереди, которые можно сохранить пакетом: обработаны, не сохранены, без спорных правок. */
+function readyToSaveCount() {
+  return (state.queue || []).filter((q) => q && q.status === "done" && !q.in_current_run
+    && (!q.finalized || q.unsaved) && Number(q.pending_review_count || 0) === 0).length;
+}
+
+function syncSaveAllReadyButton() {
+  const bar = $("queue-save-all-bar");
+  if (!bar) return;
+  const n = readyToSaveCount();
+  bar.classList.toggle("hidden", n < 1);
+  const lbl = $("btn-save-all-ready-label");
+  if (lbl) lbl.textContent = n > 1 ? t("sidebar.saveAllReadyN", { n }) : t("sidebar.saveAllReady");
 }
 
 const TOAST_KINDS = new Set(["info", "ok", "warn", "error"]);
@@ -2962,18 +3000,38 @@ export function bindEvents() {
   // Только кнопка «Сохранить»: перед записью сервер говорит, нужна ли проверка названия/автора.
   // Окно метаданных никогда не открывается само — только из этого обработчика.
   let saveBookBusy = false;
-  const saveBookWithReview = async () => {
-    if (!api() || !state.activeId || saveBookBusy) return;
-    const reviewOn = !(state.settings && state.settings.metadata_review_on_save === "off");
-    if (!reviewOn || !api().get_metadata_proposal) {
-      await saveCurrent();
-      return;
+  // Спорные правки перед сохранением: «Принять оставшиеся и сохранить» / «Сохранить без них» / «Отмена».
+  const resolvePendingBeforeSave = async (idNow) => {
+    const pv = state.activePreview && state.activePreview.id === idNow ? state.activePreview : null;
+    const pending = pv ? ((pv.edits || []).filter((c) => c && c.decision === "pending").length
+      || Number(pv.pending_review_count || 0)) : 0;
+    if (pending < 1) return true;
+    const choice = await askPendingBeforeSave($("btn-save-book"), pending);
+    if (!choice) return false;
+    const res = api().resolve_pending_edits ? await api().resolve_pending_edits(idNow, choice) : null;
+    if (!res || !res.ok) {
+      showToast((res && res.message) || t("rev.pendingResolveFail"), "warn");
+      return false;
     }
+    if (res.preview) applyPreviewPayload(res.preview);
+    if (Array.isArray(res.library)) state.library = res.library;
+    return true;
+  };
+  // opts.forceMeta — плашка паспорта: окно «Данные книги» показывается даже для подтверждённой книги.
+  const saveBookWithReview = async (opts) => {
+    if (!api() || !state.activeId || saveBookBusy) return;
+    const forceMeta = Boolean(opts && opts.forceMeta === true);
     saveBookBusy = true;
     try {
       const idNow = state.activeId;
       if (!(await flushXmlBeforeSave(idNow))) return;
-      const prop = await api().get_metadata_proposal(idNow);
+      if (!(await resolvePendingBeforeSave(idNow))) return;
+      const reviewOn = forceMeta || !(state.settings && state.settings.metadata_review_on_save === "off");
+      if (!reviewOn || !api().get_metadata_proposal) {
+        handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode), idNow);
+        return;
+      }
+      const prop = await api().get_metadata_proposal(idNow, forceMeta);
       if (!prop || !prop.ok) {
         showToast((prop && prop.message) || t("rev.prepareSaveFail"), "warn");
         return;
@@ -3041,15 +3099,49 @@ export function bindEvents() {
     handleSaveResult(res, idNow);
   };
   $("btn-save-book").addEventListener("click", saveBookWithReview);
-  // «Сохранить сейчас» и «Сохранить XML» — как раньше, без окна метаданных
-  if ($("btn-save-now")) {
-    $("btn-save-now").addEventListener("click", () => {
-      const activeQ = state.queue.find((x) => x.id === state.activeId);
-      const metaSetting = (state.settings && state.settings.metadata_review_on_save) || "ask";
-      if (metaSetting !== "off" && activeQ && activeQ.status === "done") {
-        return saveBookWithReview();
+  // Плашка паспорта: то же сохранение, но окно «Данные книги» открывается всегда.
+  if ($("btn-passport-chip")) {
+    $("btn-passport-chip").addEventListener("click", () => saveBookWithReview({ forceMeta: true }));
+  }
+  // «Сохранить все готовые»: черновики очереди и библиотеки без спорных правок одним действием.
+  let saveAllBusy = false;
+  if ($("btn-save-all-ready")) {
+    $("btn-save-all-ready").addEventListener("click", async () => {
+      if (!api() || !api().finalize_all_ready || saveAllBusy) return;
+      saveAllBusy = true;
+      $("btn-save-all-ready").disabled = true;
+      try {
+        if (state.activeId && !(await flushXmlBeforeSave(state.activeId))) return;
+        const res = await api().finalize_all_ready(state.saveMode);
+        if (!res || !res.ok) {
+          showToast((res && res.message) || t("rev.saveShortFail"), "warn");
+          return;
+        }
+        if (Array.isArray(res.queue)) {
+          state.queue = res.queue;
+          renderQueue();
+        }
+        if (res.preview && res.preview.id === state.activeId) applyPreviewPayload(res.preview);
+        if (Array.isArray(res.library)) {
+          state.library = res.library;
+          renderLibraryShelf();
+        }
+        const saved = Number(res.saved || 0);
+        const skipped = Number(res.needs_review || 0);
+        if (Number(res.failed || 0) > 0) {
+          showToast(t("sidebar.saveAllFailed", { n: res.failed }), "warn");
+        } else if (skipped > 0) {
+          showToast(t("sidebar.saveAllSkipped", { saved, skipped }), saved > 0 ? "ok" : "info");
+        } else if (saved > 0) {
+          showToast(t("sidebar.saveAllDone", { n: saved }), "ok");
+        } else {
+          showToast(t("sidebar.saveAllNothing"), "info");
+        }
+        syncActiveBookHeader();
+      } finally {
+        saveAllBusy = false;
+        $("btn-save-all-ready").disabled = false;
       }
-      return saveCurrent();
     });
   }
   $("btn-xml-save").addEventListener("click", saveCurrent);
