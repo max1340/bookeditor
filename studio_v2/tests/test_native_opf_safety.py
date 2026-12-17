@@ -93,3 +93,120 @@ def test_fractional_projection(tmp_path):
     extra = '<meta name="calibre:series" content="S"/><meta name="calibre:series_index" content="2.50"/>'
     _, root = _proj(make_epub(tmp_path / "book.epub", opf=_opf(extra=extra)))
     assert next(root.iter(f"{F}sequence")).get("number") == "2.5"
+
+
+def test_mixed_series_schemas_update_and_delete():
+    raw = _raw(
+        OTHER
+        + SERIES
+        + '<p:meta refines="#s" property="group-position">1</p:meta>'
+        + '<p:meta name="calibre:series" content="Cycle"/>'
+        + '<p:meta name="calibre:series_index" content="1.0"/>'
+    )
+    out, written = patch_opf_metadata(raw, {"series": ("New Cycle", "2,5")})
+    assert written == ["series"]
+    assert b"New Cycle" in out
+    assert b">2.5<" in out
+    assert b'content="2.5"' in out
+    assert b">Cycle<" not in out
+    assert b'content="Cycle"' not in out
+    # Удаление номера убирает и group-position, и calibre:series_index
+    out_no_num, _ = patch_opf_metadata(out, {"series": ("New Cycle", "")})
+    assert b"group-position" in out_no_num  # из OTHER
+    assert b'refines="#s" property="group-position"' not in out_no_num
+    assert b"calibre:series_index" not in out_no_num
+    assert OTHER.encode() in out_no_num
+    # Явная очистка удаляет обе схемы серии, сохраняя чужой набор OTHER
+    cleared, _ = patch_opf_metadata(out_no_num, {"series": ("", "")})
+    assert b"New Cycle" not in cleared
+    assert b"calibre:series" not in cleared
+    assert OTHER.encode() in cleared
+
+
+def test_explicit_clear_vs_missing_data_and_pseudonym_file_as():
+    raw = _raw('<d:creator id="c" p:file-as="Old">Old</d:creator>'
+               '<p:meta refines="#c" property="file-as">Old</p:meta>'
+               '<p:meta name="calibre:series" content="Keep"/>')
+    # Отсутствие series в changes или placeholder не трогают серию
+    out_same, w1 = patch_opf_metadata(raw, {}, creators=["Madonna"])
+    assert w1 == ["author"]
+    assert b'content="Keep"' in out_same
+    assert b'file-as="Madonna"' in out_same
+    assert b'property="file-as">Madonna<' in out_same
+
+
+def test_nickname_fallback_in_root_meta_view(tmp_path):
+    from app.core.formats.epub_native.projection import root_meta_view
+
+    fb2_root = etree.fromstring(
+        f'<FictionBook xmlns="{F[1:-1]}"><description><title-info>'
+        f'<book-title>T</book-title><author><nickname>Nick</nickname></author>'
+        f'<sequence name="Ser" number="2,5"/></title-info></description><body/></FictionBook>'.encode()
+    )
+    meta = root_meta_view(fb2_root)
+    assert meta["title"] == "T"
+    assert meta["series"] == ("Ser", "2.5")
+    assert meta["authors"] == ["Nick"]
+
+
+def test_confirm_metadata_and_revert_after_restart_native_epub(tmp_path, monkeypatch):
+    from app.core.formats import fb2_meta
+    from app.core.formats.epub_native import EpubArchive, parse_opf
+    from app.server.state import StudioService
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("FB2_STUDIO_NO_WEB", "1")
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    src = make_epub(
+        tmp_path / "9_Zona_dremlet.epub",
+        opf=_opf(title="9_Zona_dremlet", creator="Иван Петров",
+                 extra='<meta name="calibre:series" content="Старая"/><meta name="calibre:series_index" content="1.0"/>'),
+    )
+    import time
+
+    svc = StudioService()
+    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub", "metadata_review_on_save": "ask"})
+    res_add = svc.add_paths([str(src)])
+    item_id = res_add["added_ids"][0]
+    svc.start_processing({"fix_encoding": True, "fix_structure": True, "fix_typography": True, "use_ai": False, "save_mode": "sidecar"})
+    deadline = time.monotonic() + 15.0
+    while svc._running and time.monotonic() < deadline:
+        time.sleep(0.05)
+    prop = svc.get_metadata_proposal(item_id)
+    assert prop["needs_review"] is True
+    out = svc.confirm_metadata_and_save(
+        item_id, prop["token"],
+        {"title": "Зона дремлет", "author": "Пётр Сидоров", "series": "Новая", "series_no": 4},
+        "sidecar",
+    )
+    assert out["ok"] is True
+    assert out["metadata"]["file_written"] is True
+    out_epub = Path(out["path"])
+    with EpubArchive.open(out_epub) as arch:
+        md = parse_opf(arch).metadata
+        assert md.title == "Зона дремлет"
+        assert md.creators[0].text == "Пётр Сидоров"
+        assert md.series == "Новая"
+        assert md.series_index in ("4", "4.0")
+
+    # Имитируем перезапуск и вызываем «Вернуть исходные»
+    svc2 = StudioService()
+    svc2.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    entry_id = svc2._library.list_entries()[0]["id"]
+    rev = svc2.revert_metadata_fix(entry_id)
+    assert rev["ok"] is True
+    entry = svc2._library.get_entry(entry_id)
+    assert entry.get("unsaved") is True
+    opened = svc2.open_from_library(entry_id)
+    assert opened["ok"] is True
+    assert svc2._items_by_id[opened["active_id"]]["_unsaved"] is True
+    # Повторное сохранение переписывает OPF обратно к исходным метаданным и снимает unsaved
+    saved = svc2.save_item_edits(opened["active_id"], None, "sidecar")
+    assert saved["ok"] is True, saved
+    with EpubArchive.open(out_epub) as arch:
+        md2 = parse_opf(arch).metadata
+        assert md2.title == "9_Zona_dremlet"
+        assert md2.creators[0].text == "Иван Петров"
+        assert md2.series == "Старая"
+    assert not svc2._library.get_entry(entry_id).get("unsaved")

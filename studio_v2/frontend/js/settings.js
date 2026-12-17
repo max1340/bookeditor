@@ -10,6 +10,7 @@ import { TERMS } from "./messages.js";
 import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
 import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
+import { renderQueue } from "./review.js";
 import { pickProviderTag } from "./provider_utils.js";
 import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
 
@@ -1900,6 +1901,10 @@ export async function saveSettingsFromModal() {
     state.openrouterProvider = String(res.settings.openrouter_provider || "").trim().toLowerCase();
     state.openrouterProviderName = String(res.settings.openrouter_provider_name || "");
     state.openrouterAllowFallbacks = Boolean(res.settings.openrouter_allow_fallbacks);
+    if (Array.isArray(res.queue)) {
+      state.queue = res.queue;
+      renderQueue();
+    }
     syncTaskControlsUI();
     updateLibraryDirLabels();
     renderHeaderAiStatus();

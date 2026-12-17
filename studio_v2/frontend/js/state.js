@@ -155,6 +155,9 @@ export const state = {
   rafProcTelemetry: 0,
   rafLivePreview: 0,
   rafLogs: 0,
+  importBatches: new Map(),
+  completedImportBatches: new Set(),
+  importLiveLastMsg: "",
 };
 
 export const $ = (id) => document.getElementById(id);

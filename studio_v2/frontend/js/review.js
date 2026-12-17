@@ -121,124 +121,81 @@ async function pickItemFormat(anchorEl, itemId) {
   }, t("sidebar.formatForBook"));
 }
 
-export function renderQueue() {
-  updateWorkspaceVisibility();
-  updateRunButtonLabel();
-  syncActiveBookHeader();
-  refreshCostEstimate();
-  const list = $("queue-list");
-  const count = state.queue.length;
-
-
-
-  $("queue-count").textContent = tp("plural.files", count);
-  syncRunControls();
-
-  const prevScrollTop = list.scrollTop;
-  list.classList.toggle("is-selecting", Boolean(state.queueSelectMode));
-  const selBtn = $("btn-queue-select");
-  const selAllBtn = $("btn-queue-select-all");
-  if (selBtn) {
-    selBtn.classList.toggle("hidden", count <= 1 && !state.queueSelectMode);
-    selBtn.textContent = state.queueSelectMode ? t("sidebar.selectDone") : t("sidebar.select");
-    selBtn.setAttribute("aria-pressed", String(Boolean(state.queueSelectMode)));
-  }
-  if (selAllBtn) {
-    selAllBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0);
-    const selectable = state.queue.filter((x) => x && x.status !== "running");
-    const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
-    selAllBtn.textContent = allChecked ? t("sidebar.deselectAll") : t("sidebar.selectAll");
-  }
-
-  if (!count) {
-    state.queueSelectMode = false;
-    list.classList.remove("is-selecting");
-    if (selBtn) selBtn.classList.add("hidden");
-    if (selAllBtn) selAllBtn.classList.add("hidden");
-    if ($("btn-queue-format")) $("btn-queue-format").classList.add("hidden");
-    list.innerHTML = `<button id="queue-empty-add" class="queue-empty" type="button">${escapeHtml(t("sidebar.queueEmpty"))}</button>`;
-    return;
-  }
-
-  const queueIds = new Set(state.queue.map((x) => x.id));
-  for (const id of Array.from(state.checkedQueueIds)) {
-    if (!queueIds.has(id)) state.checkedQueueIds.delete(id);
-  }
-  for (const id of Array.from(state.knownQueueIds)) {
-    if (!queueIds.has(id)) state.knownQueueIds.delete(id);
-  }
-  for (const it of state.queue) {
-    if (!it || !it.id) continue;
-    if (!state.knownQueueIds.has(it.id)) {
-      state.knownQueueIds.add(it.id);
-      if (it.status !== "done") state.checkedQueueIds.add(it.id);
-    }
-  }
-
-  list.innerHTML = state.queue.map((it) => {
-    const sel = it.id === state.activeId ? "is-selected" : "";
-    const sizeStr = formatFileSize(it.size_bytes);
-    const displayTitle = it.book_title || it.name;
-    const authorDisplay = normalizeAuthorDisplay(
-      it.book_author_display || it.bookAuthorDisplay || it.book_author
-    );
-    const authorPart = `${authorDisplay} · `;
-    const subLine = `${authorPart}${sizeStr || it.encoding || "UTF-8"}`;
-    const ckptDone = Number(it.checkpoint_completed || 0);
-    const ckptTotal = Number(it.checkpoint_total || 0);
-    const ckptMeta = ckptTotal > 0
-      ? `<span class="q-ckpt-meta">${escapeHtml(t("rev.ckptBatch", { done: Math.min(ckptDone, ckptTotal), total: ckptTotal }))}</span>`
-      : "";
-    // A8: у книги с ошибкой причина — главное, а «Продолжить» — вторичная кнопка (логика Resume не меняется).
-    const isError = it.status === "error";
-    const canRetrySave = isError && Boolean(it.can_retry_save) && it.status !== "running";
-    const resumeCls = isError ? "is-secondary" : "is-primary";
-    const checkpointHtml = canRetrySave ? `
-        <div class="q-ckpt-block">
-          <span class="q-ckpt-actions">
-            <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">${escapeHtml(t("rev.retrySaveBtn"))}</button>
-          </span>
-        </div>` : (it.has_checkpoint && it.status !== "running" ? `
-
-        <div class="q-ckpt-block">
-          ${ckptMeta}
-          <span class="q-ckpt-actions">
-            <button class="q-ckpt-btn ${resumeCls}" type="button" data-ckpt-resume="${escapeHtml(it.id)}">${escapeHtml(t("rev.resumeBtn"))}</button>
-            <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">${escapeHtml(t("rev.restartBtn"))}</button>
-          </span>
-        </div>` : "");
-    const errorReason = isError
-      ? String(it.stage_detail || t("rev.itemFailDefault")).trim()
-      : "";
-    const errorLineHtml = isError
-      ? `<div class="q-error-reason" title="${escapeHtml(errorReason)}">${escapeHtml(errorReason)}</div>`
-      : "";
-    return `
-      <div class="q-card ${sel}${state.checkedQueueIds.has(it.id) ? "" : " is-unchecked"}" data-id="${escapeHtml(it.id)}">
-
-        <div class="q-cover-slot" aria-hidden="true">${queueThumbHtml(it)}</div>
-        <div class="q-card-body">
-          <div class="q-top">
-            <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
-            <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="${escapeHtml(t("sidebar.removeFromQueueTitle"))}" aria-label="${escapeHtml(t("rev.removeItemAria", { title: displayTitle }))}">${SVG_X_SM}</button>
-            <input class="q-check" type="checkbox" data-q-check="${escapeHtml(it.id)}" ${state.checkedQueueIds.has(it.id) ? "checked" : ""} ${it.status === "running" ? "disabled" : ""} aria-label="${escapeHtml(t("sidebar.chooseOneBook"))}" title="${escapeHtml(t("sidebar.chooseOneBook"))}">
-          </div>
-          ${errorLineHtml}
-          <div class="q-sub-line">
-            <span class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</span>
-            ${queueFormatChipHtml(it)}
-            <span class="q-meta-row">${queueStatusHtml(it)}</span>
-          </div>
-        </div>
-        ${checkpointHtml}
+function renderQueueSkeletonHtml(count = 2) {
+  return Array.from({ length: count }, () => `
+    <div class="q-card-skeleton" aria-hidden="true">
+      <div class="q-skel-cover"></div>
+      <div class="q-skel-lines">
+        <div class="q-skel-line"></div>
+        <div class="q-skel-line is-short"></div>
       </div>
-    `;
-  }).join("");
+    </div>`).join("");
+}
 
-  list.scrollTop = prevScrollTop;
-  scrollActiveQueueCardIntoView(list);
+function renderQueueCardHtml(it, { animate = false, enterDelayMs = 0 } = {}) {
+  const sel = it.id === state.activeId ? "is-selected" : "";
+  const sizeStr = formatFileSize(it.size_bytes);
+  const displayTitle = it.book_title || it.name;
+  const authorDisplay = normalizeAuthorDisplay(
+    it.book_author_display || it.bookAuthorDisplay || it.book_author
+  );
+  const authorPart = `${authorDisplay} · `;
+  const subLine = `${authorPart}${sizeStr || it.encoding || "UTF-8"}`;
+  const ckptDone = Number(it.checkpoint_completed || 0);
+  const ckptTotal = Number(it.checkpoint_total || 0);
+  const ckptMeta = ckptTotal > 0
+    ? `<span class="q-ckpt-meta">${escapeHtml(t("rev.ckptBatch", { done: Math.min(ckptDone, ckptTotal), total: ckptTotal }))}</span>`
+    : "";
+  // A8: у книги с ошибкой причина — главное, а «Продолжить» — вторичная кнопка (логика Resume не меняется).
+  const isError = it.status === "error";
+  const canRetrySave = isError && Boolean(it.can_retry_save) && it.status !== "running";
+  const resumeCls = isError ? "is-secondary" : "is-primary";
+  const checkpointHtml = canRetrySave ? `
+      <div class="q-ckpt-block">
+        <span class="q-ckpt-actions">
+          <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">${escapeHtml(t("rev.retrySaveBtn"))}</button>
+        </span>
+      </div>` : (it.has_checkpoint && it.status !== "running" ? `
 
-  list.querySelectorAll(".q-check").forEach((chk) => {
+      <div class="q-ckpt-block">
+        ${ckptMeta}
+        <span class="q-ckpt-actions">
+          <button class="q-ckpt-btn ${resumeCls}" type="button" data-ckpt-resume="${escapeHtml(it.id)}">${escapeHtml(t("rev.resumeBtn"))}</button>
+          <button class="q-ckpt-btn is-secondary" type="button" data-ckpt-restart="${escapeHtml(it.id)}">${escapeHtml(t("rev.restartBtn"))}</button>
+        </span>
+      </div>` : "");
+  const errorReason = isError
+    ? String(it.stage_detail || t("rev.itemFailDefault")).trim()
+    : "";
+  const errorLineHtml = isError
+    ? `<div class="q-error-reason" title="${escapeHtml(errorReason)}">${escapeHtml(errorReason)}</div>`
+    : "";
+  const enterCls = animate ? " q-card-enter" : "";
+  const enterStyle = animate && enterDelayMs > 0 ? ` style="--enter-delay: ${enterDelayMs}ms"` : "";
+  return `
+    <div class="q-card ${sel}${state.checkedQueueIds.has(it.id) ? "" : " is-unchecked"}${enterCls}" data-id="${escapeHtml(it.id)}"${enterStyle}>
+
+      <div class="q-cover-slot" aria-hidden="true">${queueThumbHtml(it)}</div>
+      <div class="q-card-body">
+        <div class="q-top">
+          <span class="q-name" title="${escapeHtml(it.path || displayTitle)}">${escapeHtml(displayTitle)}</span>
+          <button class="q-rm" data-rm="${escapeHtml(it.id)}" type="button" title="${escapeHtml(t("sidebar.removeFromQueueTitle"))}" aria-label="${escapeHtml(t("rev.removeItemAria", { title: displayTitle }))}">${SVG_X_SM}</button>
+          <input class="q-check" type="checkbox" data-q-check="${escapeHtml(it.id)}" ${state.checkedQueueIds.has(it.id) ? "checked" : ""} ${it.status === "running" ? "disabled" : ""} aria-label="${escapeHtml(t("sidebar.chooseOneBook"))}" title="${escapeHtml(t("sidebar.chooseOneBook"))}">
+        </div>
+        ${errorLineHtml}
+        <div class="q-sub-line">
+          <span class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</span>
+          ${queueFormatChipHtml(it)}
+          <span class="q-meta-row">${queueStatusHtml(it)}</span>
+        </div>
+      </div>
+      ${checkpointHtml}
+    </div>
+  `;
+}
+
+function bindQueueCardEvents(scopeEl, list) {
+  scopeEl.querySelectorAll(".q-check").forEach((chk) => {
     chk.addEventListener("click", (ev) => ev.stopPropagation());
     chk.addEventListener("change", (ev) => {
       ev.stopPropagation();
@@ -260,20 +217,14 @@ export function renderQueue() {
     });
   });
 
-  list.querySelectorAll("[data-q-format]").forEach((btn) => {
+  scopeEl.querySelectorAll("[data-q-format]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       pickItemFormat(btn, btn.dataset.qFormat);
     });
   });
 
-  // «Формат…» в шапке очереди нужен только в режиме выбора книг и когда есть из чего выбирать
-  const fmtBtn = $("btn-queue-format");
-  if (fmtBtn) {
-    fmtBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0 || availableFormats().length < 2);
-  }
-
-  list.querySelectorAll(".q-card").forEach((card) => {
+  scopeEl.querySelectorAll(".q-card").forEach((card) => {
     card.addEventListener("click", async (ev) => {
       if (ev.target && ev.target.closest(".q-check, .q-rm, .q-ckpt-btn, .q-ckpt-resume, .q-ckpt-restart, .q-fmt-chip")) return;
       const id = card.dataset.id;
@@ -306,7 +257,7 @@ export function renderQueue() {
       }
     });
   });
-  list.querySelectorAll(".q-rm").forEach((btn) => {
+  scopeEl.querySelectorAll(".q-rm").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (!api()) return;
@@ -324,13 +275,13 @@ export function renderQueue() {
       }
     });
   });
-  list.querySelectorAll("[data-retry-save]").forEach((btn) => {
+  scopeEl.querySelectorAll("[data-retry-save]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       await retryItemSave(btn.dataset.retrySave, btn);
     });
   });
-  list.querySelectorAll("[data-ckpt-resume]").forEach((btn) => {
+  scopeEl.querySelectorAll("[data-ckpt-resume]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (state.running) return;
@@ -339,7 +290,7 @@ export function renderQueue() {
       await handleRunClick();
     });
   });
-  list.querySelectorAll("[data-ckpt-restart]").forEach((btn) => {
+  scopeEl.querySelectorAll("[data-ckpt-restart]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (state.running) return;
@@ -348,6 +299,143 @@ export function renderQueue() {
       await handleRunClick();
     });
   });
+}
+
+function syncQueueHeaderControls(list, count) {
+  list.classList.toggle("is-selecting", Boolean(state.queueSelectMode));
+  const selBtn = $("btn-queue-select");
+  const selAllBtn = $("btn-queue-select-all");
+  if (selBtn) {
+    selBtn.classList.toggle("hidden", count <= 1 && !state.queueSelectMode);
+    selBtn.textContent = state.queueSelectMode ? t("sidebar.selectDone") : t("sidebar.select");
+    selBtn.setAttribute("aria-pressed", String(Boolean(state.queueSelectMode)));
+  }
+  if (selAllBtn) {
+    selAllBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0);
+    const selectable = state.queue.filter((x) => x && x.status !== "running");
+    const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
+    selAllBtn.textContent = allChecked ? t("sidebar.deselectAll") : t("sidebar.selectAll");
+  }
+  const fmtBtn = $("btn-queue-format");
+  if (fmtBtn) {
+    fmtBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0 || availableFormats().length < 2);
+  }
+}
+
+export function appendQueueItems(newItems) {
+  if (!Array.isArray(newItems) || !newItems.length) return;
+  const list = $("queue-list");
+  if (!list) return;
+  const prevScrollTop = list.scrollTop;
+  // Убираем пустую заглушку или skeleton-карточки перед добавлением реальных книг.
+  list.querySelectorAll(".queue-empty, .q-card-skeleton").forEach((el) => el.remove());
+
+  const existingIds = new Set(Array.from(list.querySelectorAll(".q-card")).map((el) => el.dataset.id));
+  const toInsert = [];
+  for (const it of newItems) {
+    if (!it || !it.id || existingIds.has(it.id)) continue;
+    existingIds.add(it.id);
+    if (!state.knownQueueIds.has(it.id)) {
+      state.knownQueueIds.add(it.id);
+      if (it.status !== "done") state.checkedQueueIds.add(it.id);
+    }
+    toInsert.push(it);
+  }
+  if (!toInsert.length) return;
+
+  const tpl = document.createElement("template");
+  tpl.innerHTML = toInsert
+    .map((it, idx) => renderQueueCardHtml(it, { animate: true, enterDelayMs: idx < 8 ? idx * 20 : 0 }))
+    .join("");
+  const frag = tpl.content;
+  bindQueueCardEvents(frag, list);
+  list.appendChild(frag);
+  list.scrollTop = prevScrollTop;
+
+  const count = state.queue.length;
+  $("queue-count").textContent = tp("plural.files", count);
+  syncQueueHeaderControls(list, count);
+  syncRunControls();
+  updateRunButtonLabel();
+  updateWorkspaceVisibility();
+  refreshCostEstimate();
+}
+
+export function patchQueueItemMeta(ev) {
+  if (!ev || !ev.item_id) return;
+  const list = $("queue-list");
+  if (!list) return;
+  const card = list.querySelector(`.q-card[data-id="${CSS.escape(String(ev.item_id))}"]`);
+  if (!card) return;
+  const it = state.queue.find((x) => x && x.id === ev.item_id);
+  if (ev.cover_url) {
+    const slot = card.querySelector(".q-cover-slot");
+    if (slot) {
+      slot.innerHTML = `<img class="book-cover-thumb is-meta-loaded" src="${escapeHtml(ev.cover_url)}" alt="">`;
+    }
+  }
+  if (it) {
+    const displayTitle = it.book_title || it.name;
+    const nameEl = card.querySelector(".q-name");
+    if (nameEl && nameEl.textContent !== displayTitle) nameEl.textContent = displayTitle;
+    const authorEl = card.querySelector(".q-author-line");
+    if (authorEl) {
+      const sizeStr = formatFileSize(it.size_bytes);
+      const authorDisplay = normalizeAuthorDisplay(
+        it.book_author_display || it.bookAuthorDisplay || it.book_author
+      );
+      const subLine = `${authorDisplay} · ${sizeStr || it.encoding || "UTF-8"}`;
+      authorEl.textContent = subLine;
+      authorEl.title = subLine;
+    }
+  }
+}
+
+export function renderQueue() {
+  updateWorkspaceVisibility();
+  updateRunButtonLabel();
+  syncActiveBookHeader();
+  refreshCostEstimate();
+  const list = $("queue-list");
+  const count = state.queue.length;
+
+  $("queue-count").textContent = tp("plural.files", count);
+  syncRunControls();
+
+  const prevScrollTop = list.scrollTop;
+  syncQueueHeaderControls(list, count);
+
+  if (!count) {
+    state.queueSelectMode = false;
+    list.classList.remove("is-selecting");
+    syncQueueHeaderControls(list, 0);
+    const importing = state.importBatches && state.importBatches.size > 0;
+    list.innerHTML = importing
+      ? renderQueueSkeletonHtml(2)
+      : `<button id="queue-empty-add" class="queue-empty" type="button">${escapeHtml(t("sidebar.queueEmpty"))}</button>`;
+    return;
+  }
+
+  const queueIds = new Set(state.queue.map((x) => x.id));
+  for (const id of Array.from(state.checkedQueueIds)) {
+    if (!queueIds.has(id)) state.checkedQueueIds.delete(id);
+  }
+  for (const id of Array.from(state.knownQueueIds)) {
+    if (!queueIds.has(id)) state.knownQueueIds.delete(id);
+  }
+  for (const it of state.queue) {
+    if (!it || !it.id) continue;
+    if (!state.knownQueueIds.has(it.id)) {
+      state.knownQueueIds.add(it.id);
+      if (it.status !== "done") state.checkedQueueIds.add(it.id);
+    }
+  }
+
+  list.innerHTML = state.queue.map((it) => renderQueueCardHtml(it)).join("");
+
+  list.scrollTop = prevScrollTop;
+  scrollActiveQueueCardIntoView(list);
+  bindQueueCardEvents(list, list);
 }
 
 export function clearPreview(isLoading = false) {
@@ -533,6 +621,17 @@ function applyLibraryFromResponse(res) {
   }
 }
 
+function undoToastAction(itemId, prev) {
+  if (!prev || typeof prev !== "object" || !Object.keys(prev).length) return undefined;
+  return {
+    label: t("rev.undo"),
+    onClick: async () => {
+      const r = await api().restore_decisions_batch(itemId, prev);
+      applyUndoResult(itemId, prev, r);
+    },
+  };
+}
+
 export async function handleEditDecision(editId, decision) {
   if (!api() || !state.activeId || !editId) return;
   if (isActiveBookProcessing()) {
@@ -557,7 +656,8 @@ export async function handleEditDecision(editId, decision) {
     if (feed) feed.scrollTop = prevScroll;
     syncActiveQueueReviewCount();
     applyLibraryFromResponse(res);
-    showToast(decision === "rejected" ? t("rev.editRejectedToast") : t("rev.editAcceptedToast"), "ok");
+    const toastMsg = decision === "rejected" ? t("rev.editRejectedToast") : t("rev.editAcceptedToast");
+    showToast(toastMsg, "ok", undoToastAction(itemId, res.prev_decisions));
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -571,15 +671,22 @@ export async function handleBulkDecision(editIds, decision, label = "") {
   }
   const feed = $("edits-feed");
   const prevScroll = feed ? feed.scrollTop : 0;
-  const res = await api().set_edits_decision_bulk(state.activeId, editIds, decision);
+  const itemId = state.activeId;
+  const res = await api().set_edits_decision_bulk(itemId, editIds, decision);
+  if (state.activeId !== itemId) return;
   if (res && res.ok) {
     if (res.preview && res.preview.ok) {
       applyPreviewPayload(res.preview);
       if (feed) feed.scrollTop = prevScroll;
     }
     applyLibraryFromResponse(res);
+    const updated = Number(res.updated || 0);
+    if (!updated) {
+      showToast(t("rev.allAlreadyAccepted"), "info");
+      return;
+    }
     const word = decision === "rejected" ? t("rev.groupRejectedWord") : t("rev.groupAcceptedWord");
-    showToast(`${word}${label ? ` (${label})` : ""}: ${res.updated || editIds.length}`, "ok");
+    showToast(`${word}${label ? ` (${label})` : ""}: ${updated}`, "ok", undoToastAction(itemId, res.prev_decisions));
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -591,6 +698,11 @@ export async function handleFastBatch(ids) {
   const res = await api().accept_edits_batch(itemId, ids, "accepted");
   if (!res || !res.ok) return;
   const prev = res.prev_decisions || {};
+  const count = Object.keys(prev).length;
+  if (!count) {
+    showToast(t("rev.allAlreadyAccepted"), "info");
+    return;
+  }
   requestAnimationFrame(() => {
     if (state.activeId !== itemId) return;
     applyLocalDecisions(Object.keys(prev), "accepted");
@@ -600,20 +712,16 @@ export async function handleFastBatch(ids) {
     syncActiveQueueReviewCount();
   });
   applyLibraryFromResponse(res);
-  showToast(t("rev.acceptedCountUndo", { count: Object.keys(prev).length }), "ok", {
-    label: t("rev.undo"),
-    onClick: async () => {
-      const r = await api().restore_decisions_batch(itemId, prev);
-      applyUndoResult(itemId, prev, r);
-    },
-  });
+  showToast(t("rev.acceptedCountUndo", { count }), "ok", undoToastAction(itemId, prev));
 }
 
 export async function handleAcceptConfident() {
   if (!api() || !state.activeId || isActiveBookProcessing()) return;
   const feed = $("edits-feed");
   const prevScroll = feed ? feed.scrollTop : 0;
-  const res = await api().accept_confident_edits(state.activeId);
+  const itemId = state.activeId;
+  const res = await api().accept_confident_edits(itemId);
+  if (state.activeId !== itemId) return;
   if (res && res.ok) {
     if (res.preview && res.preview.ok) {
       applyPreviewPayload(res.preview);
@@ -621,7 +729,12 @@ export async function handleAcceptConfident() {
     }
     syncActiveQueueReviewCount();
     applyLibraryFromResponse(res);
-    showToast(res.updated ? t("rev.acceptConfidentToast", { count: res.updated }) : t("rev.acceptConfidentDone"), "ok");
+    const updated = Number(res.updated || 0);
+    if (!updated) {
+      showToast(t("rev.acceptConfidentDone"), "ok");
+      return;
+    }
+    showToast(t("rev.acceptConfidentToast", { count: updated }), "ok", undoToastAction(itemId, res.prev_decisions));
   }
 }
 
@@ -654,6 +767,7 @@ function applyUndoResult(itemId, prev, result) {
   recomputePreviewPending(pv);
   renderEditsFeed();
   syncActiveQueueReviewCount();
+  syncActiveBookHeader();
 }
 
 export function applyLocalDecisions(ids, decision) {
@@ -711,16 +825,23 @@ export async function handleGroupDecision(chapter, decision) {
   }
   const feed = $("edits-feed");
   const prevScroll = feed ? feed.scrollTop : 0;
-  const res = await api().set_group_decision(state.activeId, chapter, decision);
+  const itemId = state.activeId;
+  const res = await api().set_group_decision(itemId, chapter, decision);
+  if (state.activeId !== itemId) return;
   if (res && res.ok) {
     if (res.preview && res.preview.ok) {
       applyPreviewPayload(res.preview);
       if (feed) feed.scrollTop = prevScroll;
     }
     applyLibraryFromResponse(res);
+    const updated = Number(res.updated || 0);
+    if (!updated) {
+      showToast(t("rev.allAlreadyAccepted"), "info");
+      return;
+    }
     const actionWord = decision === "rejected" ? t("rev.groupRejectedWord") : t("rev.groupAcceptedWord");
     const extra = res.skipped_non_revertible ? t("rev.skippedNonRevertible", { count: res.skipped_non_revertible }) : "";
-    showToast(t("rev.chapterDecisionToast", { action: actionWord, count: res.updated || 0, extra }), "ok");
+    showToast(t("rev.chapterDecisionToast", { action: actionWord, count: updated, extra }), "ok", undoToastAction(itemId, res.prev_decisions));
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -743,10 +864,13 @@ export function renderEditCardHtml(c) {
   const afterBody = c.sentence_after_html || c.after_html || escapeHtml(c.sentence_after || c.after);
   const isRejected = c.decision === "rejected";
   const isPending = c.decision === "pending";
-  const canDecide = c.revertible !== false && c.p_idx != null && Boolean(c.id);
-  const disabledAttr = canDecide ? "" : `disabled title="${escapeHtml(t("rev.structuralDisabledTitle"))}"`;
+  const canDecide = c.revertible !== false && c.p_idx != null && Boolean(c.id) && !c.native_skipped;
+  const disabledTitle = c.native_skipped
+    ? ((c.native_skipped.reason_text || c.reason || t("rev.nativeSkippedTitle")))
+    : t("rev.structuralDisabledTitle");
+  const disabledAttr = canDecide ? "" : `disabled title="${escapeHtml(disabledTitle)}"`;
   const chapterTxt = c.chapter || (c.kind === "metadata" ? t("rev.chapterBookData") : t("rev.chapterBookText"));
-  const reasonTxt = c.reason || c.summary || t("rev.kindEdit");
+  const reasonTxt = (c.native_skipped && c.native_skipped.reason_text) || c.reason || c.summary || t("rev.kindEdit");
 
   let actionsHtml = "";
   if (isRejected) {

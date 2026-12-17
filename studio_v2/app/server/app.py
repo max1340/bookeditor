@@ -556,6 +556,7 @@ def make_handler(service: StudioService, frontend_dir: Path):
                 ))
             paths: list[str] = []
             uploaded: list[dict] = []
+            precomputed_hashes: dict[str, str] = {}
             for part in parts:
                 if part.error:
                     issues.append(make_import_issue(
@@ -584,11 +585,13 @@ def make_handler(service: StudioService, frontend_dir: Path):
                         f"Не удалось сохранить файл: {exc}", stage="upload",
                     ))
                     continue
+                sha = hashlib.sha256(part.data).hexdigest()
                 paths.append(str(target))
+                precomputed_hashes[str(target)] = sha
                 uploaded.append({
                     "name": part.filename,
                     "size": len(part.data),
-                    "sha256": hashlib.sha256(part.data).hexdigest(),
+                    "sha256": sha,
                 })
             if not paths:
                 if not issues:
@@ -601,7 +604,12 @@ def make_handler(service: StudioService, frontend_dir: Path):
                     "issues": issues,
                 })
                 return
-            code, payload = _routes.dispatch(service, "POST", "/api/books/add-paths", {"paths": paths})
+            code, payload = _routes.dispatch(
+                service,
+                "POST",
+                "/api/books/add-paths",
+                {"paths": paths, "source": "upload", "precomputed_hashes": precomputed_hashes},
+            )
             if isinstance(payload, dict):
                 payload = dict(payload)
                 payload["uploaded"] = uploaded

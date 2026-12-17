@@ -9,8 +9,11 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
+import concurrent.futures
 import copy
+import html as _html
 import hashlib
 import inspect
 import io
@@ -326,6 +329,8 @@ class WebBridge:
         self._run_state_lock = threading.Lock()
         self._run_cond = threading.Condition(self._queue_lock)
         self._lib_sync_timers: dict[str, threading.Timer] = {}
+        self._bg_meta_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="book-meta")
+        atexit.register(self._shutdown_bg_pool)
         self._update_lock = threading.Lock()
         self._update_stop_event = threading.Event()
         self._update_state: dict = {
@@ -471,7 +476,11 @@ class WebBridge:
             active_item = self._items_by_id.get(self._active_id) if self._active_id else None
             if active_item is not None and (
                 active_item.get("status") in ("stopped", "done", "error")
-                or bc.has_proofread_checkpoint(Path(active_item["path"]))
+                or bc.has_proofread_checkpoint(
+                    Path(active_item["path"]),
+                    pipeline_mode=self._item_pipeline_mode(active_item),
+                    source_sha256=str(active_item.get("native_sha256") or active_item.get("source_sha256") or "") or None,
+                )
             ):
                 return [active_item]
             pending_items = [it for it in self._queue if it.get("status") == "pending"]
@@ -1317,6 +1326,8 @@ class WebBridge:
         prev_url = self._settings.get("base_url")
         prev_key = self._settings.get("api_key")
         prev_auto_norm = bool(self._settings.get("auto_normalize_authors"))
+        prev_epub_native = bool(self._settings.get("epub_native", True))
+        prev_output_fmt = str(self._settings.get("output_format") or "")
         self._settings = self._store.save(patch or {})
         self._register_known_secrets()
         if not prev_auto_norm and bool(self._settings.get("auto_normalize_authors")):
@@ -1337,6 +1348,36 @@ class WebBridge:
         lang = self._lang()
         if not self._connection_state.get("connected") and self._connection_state.get("kind") == "idle":
             self._connection_state["message"] = i18n.tr("state.conn_not_checked", lang)
+        new_epub_native = bool(self._settings.get("epub_native", True))
+        new_output_fmt = str(self._settings.get("output_format") or "")
+        queue_changed = False
+        if new_epub_native != prev_epub_native or new_output_fmt != prev_output_fmt:
+            with self._queue_lock:
+                for it in self._queue:
+                    if it.get("status") != "pending":
+                        continue
+                    p = Path(str(it.get("path") or ""))
+                    if p.suffix.lower() != ".epub":
+                        continue
+                    new_mode = self._item_pipeline_mode(it, for_run=True)
+                    if it.get("pipeline_mode") != new_mode:
+                        it["pipeline_mode"] = new_mode
+                        if not it.get("_unsaved") and not it.get("edits"):
+                            it["original_full_xml"] = ""
+                            it["current_full_xml"] = ""
+                            it["baseline_editor_xml"] = ""
+                            it["editor_xml"] = ""
+                            it["bin_map"] = {}
+                            it.pop("_orig_root_cache", None)
+                            it["encoding"] = i18n.tr("epub.native.label", lang) if new_mode == fmt_registry.PIPELINE_NATIVE_EPUB else "UTF-8 (EPUB)"
+                        queue_changed = True
+        queue_snap = self._serialize_queue()
+        if queue_changed:
+            self._push_event({
+                "type": "queue_updated",
+                "queue": queue_snap,
+                "active_id": self._active_id,
+            })
         meta = self._current_provider_models_meta(new_active)
         return {
             "ok": True,
@@ -1347,6 +1388,7 @@ class WebBridge:
             "models": [m["id"] for m in meta] if meta else list(self._connected_models),
             "models_meta": meta,
             "active_pricing": self._current_pricing(new_active),
+            "queue": queue_snap,
         }
 
     def reset_model_prefs(self, provider_id: str | None = None) -> dict:
@@ -1813,6 +1855,14 @@ class WebBridge:
             return None
         return max(0, min(100, int(round(num))))
 
+    def _shutdown_bg_pool(self) -> None:
+        pool = getattr(self, "_bg_meta_pool", None)
+        if pool is not None:
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+
     @staticmethod
     def _checkpoint_info_cached(it: dict) -> dict | None:
         """Кэширует get_proofread_checkpoint_info по пути/статусу/времени (TTL)."""
@@ -1828,6 +1878,7 @@ class WebBridge:
             raw_path,
             file_sig,
             str(it.get("status") or ""),
+            str(it.get("pipeline_mode") or ""),
             it.get("overall_pct"),
             it.get("last_pct"),
             it.get("resume_pct"),
@@ -1837,7 +1888,11 @@ class WebBridge:
         if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == sig:
             return cached[1]
         try:
-            info = bc.get_proofread_checkpoint_info(Path(raw_path))
+            known_sha = str(it.get("source_sha256") or it.get("native_sha256") or "").strip() or None
+            pm = str(it.get("pipeline_mode") or "").strip() or None
+            info = bc.get_proofread_checkpoint_info(
+                Path(raw_path), source_sha256=known_sha, pipeline_mode=pm
+            )
         except Exception:
             info = None
         it["_ckpt_cache"] = (sig, info)
@@ -1900,7 +1955,10 @@ class WebBridge:
         if not (it.get("export_failed") or st.get("export_failed")):
             return False
         work_s = str(it.get("work_path") or st.get("work_path") or "")
-        return bool(work_s and Path(work_s).is_file())
+        if not work_s:
+            return False
+        work_p = Path(work_s)
+        return work_p.is_file() or fmt_output.draft_projection_path(work_p).is_file()
 
     @staticmethod
     def _serialize_queue_item(
@@ -2006,11 +2064,11 @@ class WebBridge:
         )
 
     @staticmethod
-    def _make_edit_card(ev: dict, card_id: str) -> dict:
+    def _make_edit_card(ev: dict, card_id: str, *, lang: str = "ru") -> dict:
         """Собирает карточку правки из payload события edit/чекпоинта."""
         conf = str(ev.get("confidence") or "confident")
         def_dec = ev.get("decision") or ("pending" if conf == "review" else "accepted")
-        return {
+        card = {
             "id": card_id,
             "kind": ev.get("kind", "edit"),
             "category": ev.get("category") or ev.get("kind", "edit"),
@@ -2031,13 +2089,18 @@ class WebBridge:
             "sentence_before_html": ev.get("sentence_before_html", ""),
             "sentence_after_html": ev.get("sentence_after_html", ""),
             "search_text": ev.get("search_text", ""),
-            "chapter": ev.get("chapter") or i18n.tr("state.chapter_general", self._lang()),
+            "chapter": ev.get("chapter") or i18n.tr("state.chapter_general", lang),
             "p_idx": ev.get("p_idx"),
             "context_before": ev.get("context_before", ""),
             "context_after": ev.get("context_after", ""),
             "revertible": bool(ev.get("revertible", False)),
             "extra": dict(ev.get("extra") or {}) if isinstance(ev.get("extra"), dict) else {},
         }
+        if ev.get("native_ref"):
+            card["native_ref"] = str(ev["native_ref"])
+        if ev.get("native_merged_refs"):
+            card["native_merged_refs"] = [str(r) for r in ev["native_merged_refs"] if r]
+        return card
 
     @staticmethod
     def _normalize_batch_event(ev: dict, item_id: str, lang: str = "ru") -> dict:
@@ -2198,6 +2261,191 @@ class WebBridge:
         except Exception:
             pass
 
+    @staticmethod
+    def _make_cover_thumb_from_bytes(img_bytes: bytes) -> str:
+        if not img_bytes:
+            return ""
+        try:
+            with Image.open(io.BytesIO(img_bytes)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((120, 170))
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=82)
+                thumb_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                return f"data:image/jpeg;base64,{thumb_b64}"
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _probe_fb2_bytes(head: bytes, stem: str = "") -> dict:
+        if not head:
+            return {"book_title": "", "book_author": "", "encoding": "utf-8"}
+        enc = "utf-8"
+        if head.startswith(b"\xff\xfe") or head.startswith(b"\xfe\xff"):
+            enc = "utf-16"
+        elif head.startswith(b"\xef\xbb\xbf"):
+            enc = "utf-8-sig"
+        else:
+            m = re.match(rb'\s*<\?xml[^>]*encoding\s*=\s*["\']([\w.\-]+)["\']', head[:512], re.I)
+            if m:
+                enc = m.group(1).decode("ascii", "ignore") or "utf-8"
+        try:
+            text = head.decode(enc, errors="replace")
+        except LookupError:
+            enc = "utf-8"
+            text = head.decode("utf-8", errors="replace")
+        end_idx = text.find("</title-info>")
+        if end_idx < 0:
+            end_idx = text.find("</description>")
+        if end_idx < 0:
+            end_idx = text.find("<body")
+        snippet = text[:end_idx + 20] if end_idx > 0 else text
+        title = ""
+        author = ""
+        m_ti = re.search(r"<title-info\b[^>]*>(.*?)(?:</title-info>|$)", snippet, re.S | re.I)
+        ti_src = m_ti.group(1) if m_ti else snippet
+        m_bt = re.search(r"<book-title\b[^>]*>(.*?)</book-title>", ti_src, re.S | re.I)
+        if m_bt:
+            title = _html.unescape(" ".join(re.sub(r"<[^>]+>", " ", m_bt.group(1)).split()))
+        m_au = re.search(r"<author\b[^>]*>(.*?)</author>", ti_src, re.S | re.I)
+        if m_au:
+            au_s = m_au.group(1)
+            fn = re.search(r"<first-name\b[^>]*>(.*?)</first-name>", au_s, re.S | re.I)
+            ln = re.search(r"<last-name\b[^>]*>(.*?)</last-name>", au_s, re.S | re.I)
+            nn = re.search(r"<nickname\b[^>]*>(.*?)</nickname>", au_s, re.S | re.I)
+            fn_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", fn.group(1)).split())) if fn else ""
+            ln_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", ln.group(1)).split())) if ln else ""
+            nn_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", nn.group(1)).split())) if nn else ""
+            author = " ".join(p for p in (fn_t, ln_t) if p).strip() or nn_t
+        return {
+            "book_title": title or stem,
+            "book_author": author,
+            "encoding": enc.replace("utf-8-sig", "utf-8"),
+        }
+
+    def _probe_book_light(self, path: Path, ext_kind: str) -> tuple[dict, Exception | None]:
+        """Быстрый разбор заголовка книги без полного чтения глав/токенизации."""
+        from app.core.formats._staging import win_long_path
+
+        lp = win_long_path(path)
+        stem = path.stem[:-4] if path.name.lower().endswith(".fb2.zip") else path.stem
+        lang = self._lang()
+        try:
+            if ext_kind == "fb2":
+                with open(lp, "rb") as fh:
+                    head = fh.read(65536)
+                info = self._probe_fb2_bytes(head, stem=stem)
+                info["has_cover_hint"] = b"<binary" in head or b"<coverpage" in head
+                return info, None
+            if ext_kind == "fb2_zip":
+                from app.core.formats.epub_native.archive import check_archive_size
+                with zipfile.ZipFile(lp, "r") as zf:
+                    check_archive_size(zf)
+                    fb2_name = next((n for n in zf.namelist() if n.lower().endswith(".fb2")), "")
+                    if not fb2_name:
+                        return {"book_title": stem, "book_author": "", "encoding": "utf-8"}, None
+                    with zf.open(fb2_name, "r") as mf:
+                        head = mf.read(65536)
+                info = self._probe_fb2_bytes(head, stem=stem)
+                info["has_cover_hint"] = True
+                return info, None
+            if ext_kind == "epub":
+                from app.core.formats.epub_native.archive import (
+                    EpubArchive,
+                    _names_are_unflagged_utf8,
+                    check_archive_size,
+                )
+                from app.core.formats.epub_native.opf import parse_opf
+                zf = zipfile.ZipFile(lp, "r")
+                try:
+                    if _names_are_unflagged_utf8(zf):
+                        zf.close()
+                        zf = zipfile.ZipFile(lp, "r", metadata_encoding="utf-8")
+                    check_archive_size(zf)
+                    arch = EpubArchive(path, zf, "")
+                    dup = next((i for i in arch.issues if i.code == "duplicate_member"), None)
+                    if dup is not None:
+                        from app.core.formats.epub_native.errors import ERROR, ImportIssue, NativeEpubError
+                        raise NativeEpubError(ImportIssue("duplicate_member", ERROR, dup.member))
+                    arch._check_drm()
+                    opf = parse_opf(arch)
+                finally:
+                    try:
+                        zf.close()
+                    except Exception:
+                        pass
+                title = (opf.metadata.title or "").strip() or stem
+                author = ""
+                if opf.metadata.creators:
+                    cr = opf.metadata.creators[0]
+                    author = (cr.text or cr.file_as or "").strip()
+                native_on = self._native_epub_enabled()
+                enc_label = i18n.tr("epub.native.label", lang) if native_on else "UTF-8 (EPUB)"
+                return {
+                    "book_title": title,
+                    "book_author": author,
+                    "encoding": enc_label,
+                    "cover_member": opf.cover_member or "",
+                }, None
+        except Exception as exc:
+            return {"book_title": stem, "book_author": "", "encoding": "—"}, exc
+        return {"book_title": stem, "book_author": "", "encoding": "—"}, None
+
+    def _extract_cover_thumb_bg(self, item_id: str, path: Path, ext_kind: str, cover_member: str = "") -> None:
+        """Фоновая загрузка обложки без полного разбора книги и без воскрешения удалённых."""
+        with self._queue_lock:
+            it_cur = self._items_by_id.get(item_id)
+            if it_cur is None or it_cur.get("cover_url"):
+                return
+        thumb_url = ""
+        try:
+            if ext_kind == "epub" and cover_member:
+                from app.core.formats.epub_native.archive import _names_are_unflagged_utf8, check_archive_size
+                with zipfile.ZipFile(path, "r") as zf:
+                    if _names_are_unflagged_utf8(zf):
+                        zf.close()
+                        zf = zipfile.ZipFile(path, "r", metadata_encoding="utf-8")
+                    check_archive_size(zf)
+                    if cover_member in zf.namelist():
+                        thumb_url = self._make_cover_thumb_from_bytes(zf.read(cover_member))
+            elif ext_kind in ("fb2", "fb2_zip"):
+                raw = b""
+                if ext_kind == "fb2":
+                    if path.stat().st_size <= 25 * 1024 * 1024:
+                        raw = path.read_bytes()
+                else:
+                    from app.core.formats.epub_native.archive import check_archive_size
+                    with zipfile.ZipFile(path, "r") as zf:
+                        check_archive_size(zf)
+                        fb2_name = next((n for n in zf.namelist() if n.lower().endswith(".fb2")), "")
+                        if fb2_name and zf.getinfo(fb2_name).file_size <= 25 * 1024 * 1024:
+                            raw = zf.read(fb2_name)
+                if raw:
+                    _, _, root = pv.validate_fb2_xml(raw)
+                    if root is not None:
+                        raw_url = bc.extract_cover_data_url(root)
+                        if raw_url and "," in raw_url:
+                            _, b64_s = raw_url.split(",", 1)
+                            thumb_url = self._make_cover_thumb_from_bytes(base64.b64decode(b64_s)) or raw_url
+        except Exception:
+            thumb_url = ""
+        if not thumb_url:
+            return
+        with self._queue_lock:
+            it = self._items_by_id.get(item_id)
+            if it is None or it.get("cover_url"):
+                return
+            it["cover_url"] = thumb_url
+            payload = {
+                "type": "queue_item_meta",
+                "item_id": item_id,
+                "cover_url": thumb_url,
+                "book_title": it.get("book_title") or "",
+                "book_author": it.get("book_author") or "",
+                "book_author_display": lib_store.normalize_author_display(it.get("book_author")),
+            }
+        self._push_event(payload)
+
     def _ensure_item_loaded(self, item: dict) -> None:
         if item["current_full_xml"]:
             return
@@ -2266,6 +2514,7 @@ class WebBridge:
         )
         structure = bc.FB2RepairEngineV2.build_structure(root) if root is not None else []
         pending_rev = sum(1 for c in item["edits"] if c.get("decision") == "pending")
+        decision_counts = self._get_decision_counts(item)
         item_pct = WebBridge._unified_item_pct(item)
         return {
             "ok": True,
@@ -2280,6 +2529,7 @@ class WebBridge:
             "book_proper_nouns": list(item.get("book_proper_nouns") or []),
             "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
             "pending_review_count": pending_rev,
+            "decision_counts": decision_counts,
             "unsaved": bool(item.get("_unsaved")),
             "saved_current": bool(
                 item.get("save_target")
@@ -2319,7 +2569,29 @@ class WebBridge:
             "log_entries": list(item.get("log_entries", [])[-MAX_LOG_ENTRIES:]),
         }
 
-    def add_paths(self, paths: list[str], *, source: str = "") -> dict:
+    def add_paths(
+        self,
+        paths: list[str],
+        *,
+        source: str = "",
+        batch_id: str = "",
+        precomputed_hashes: dict[str, str] | None = None,
+        _already_started: bool = False,
+    ) -> dict:
+        imp_batch_id = str(batch_id or f"imp_{uuid.uuid4().hex[:10]}")
+        raw_input_list = list(paths or [])
+        if not _already_started:
+            has_dirs = source in ("drop", "folder") and any(
+                self._safe_is_dir(p) for p in raw_input_list[:16]
+            )
+            self._push_event({
+                "type": "import_start",
+                "batch_id": imp_batch_id,
+                "source": source or "files",
+                "phase": "scanning" if has_dirs else "importing",
+                "total": None if has_dirs else len(raw_input_list),
+            })
+
         added_ids: list[str] = []
         skipped_items: list[dict] = []
         rejected_items: list[dict] = []
@@ -2327,6 +2599,7 @@ class WebBridge:
         warnings: list[dict] = []
         rejected_names: list[str] = []
         skipped_count = 0
+        hash_map = dict(precomputed_hashes or {})
 
         # Снимок библиотеки для дедупликации по source_path/хэшу.
         lib_paths: set[str] = set()
@@ -2350,15 +2623,11 @@ class WebBridge:
 
         # Каталоги разворачиваем только для drop/folder; иначе это rejected is_directory.
         work_paths: list[str] = []
-        for raw_p in paths or []:
+        for raw_p in raw_input_list:
             raw_s = str(raw_p)
-            try:
-                p = Path(raw_s)
-                is_dir = p.is_dir()
-            except Exception:
-                is_dir = False
+            is_dir = self._safe_is_dir(raw_s)
             if is_dir and source in ("drop", "folder"):
-                sub_found, sub_issues = self._scan_folder_paths(p)
+                sub_found, sub_issues = self._scan_folder_paths(Path(raw_s), batch_id=imp_batch_id)
                 work_paths.extend(sub_found)
                 for iss in sub_issues:
                     if iss.get("kind") == "warning":
@@ -2379,7 +2648,23 @@ class WebBridge:
                 if qh:
                     queue_hashes.add(qh)
 
-        for raw_s in work_paths:
+        total_work = len(work_paths)
+        is_multi = total_work > 1
+        pending_batch_items: list[dict] = []
+        cover_tasks: list[tuple[str, Path, str, str]] = []
+        last_emit_ts = time.monotonic()
+
+        if is_multi:
+            self._push_event({
+                "type": "import_progress",
+                "batch_id": imp_batch_id,
+                "phase": "importing",
+                "processed": 0,
+                "total": total_work,
+                "added": 0,
+            })
+
+        for idx_work, raw_s in enumerate(work_paths, 1):
             name = ""
             try:
                 p = Path(raw_s)
@@ -2483,8 +2768,8 @@ class WebBridge:
                         ))
                         rejected_names.append(name)
                         continue
-                source_sha256 = ""
-                if _is_browser_upload_path(resolved_path):
+                source_sha256 = str(hash_map.get(raw_s) or hash_map.get(resolved) or "")
+                if not source_sha256 and _is_browser_upload_path(resolved_path):
                     try:
                         source_sha256 = _sha256_file(resolved_path)
                     except OSError as exc:
@@ -2495,6 +2780,39 @@ class WebBridge:
                         rejected_names.append(name)
                         continue
                 norm = os.path.normcase(resolved)
+                # Быстрая проверка дедупликации без чтения заголовка книги.
+                dup_reason = ""
+                dup_msg = ""
+                dup_det: dict = {}
+                with self._queue_lock:
+                    if norm in queue_norm_paths:
+                        dup_reason, dup_msg = "duplicate_in_queue", "Файл уже в очереди"
+                    elif source_sha256 and source_sha256 in queue_hashes:
+                        dup_reason, dup_msg = "duplicate_in_queue", "Файл с таким содержимым уже в очереди"
+                        dup_det = {"source_sha256": source_sha256}
+                    elif norm in lib_paths:
+                        dup_reason, dup_msg = "duplicate_in_library", "Книга уже есть в библиотеке"
+                    elif source_sha256 and source_sha256 in lib_hashes:
+                        dup_reason, dup_msg = "duplicate_in_library", "Книга с таким содержимым уже есть в библиотеке"
+                        dup_det = {"source_sha256": source_sha256}
+                if dup_reason:
+                    skipped_items.append(make_import_issue(
+                        "skipped", resolved, name, dup_reason, dup_msg, stage="dedup", details=dup_det,
+                    ))
+                    skipped_count += 1
+                    continue
+
+                # Лёгкое чтение метаданных (без разбора глав и блокировки _queue_lock).
+                probe_info, probe_exc = self._probe_book_light(resolved_path, ext_kind)
+                if probe_exc is not None:
+                    from app.core.formats.epub_native.errors import NativeEpubError
+                    if isinstance(probe_exc, NativeEpubError) and probe_exc.code in ("too_big", "drm", "duplicate_member"):
+                        rejected.append(resolved)
+                        rejected_items.append(make_import_issue(
+                            "rejected", resolved, name, probe_exc.code, str(probe_exc), stage="probe",
+                        ))
+                        continue
+
                 with self._queue_lock:
                     if norm in queue_norm_paths:
                         skipped_items.append(make_import_issue(
@@ -2507,21 +2825,6 @@ class WebBridge:
                         skipped_items.append(make_import_issue(
                             "skipped", resolved, name, "duplicate_in_queue",
                             "Файл с таким содержимым уже в очереди", stage="dedup",
-                            details={"source_sha256": source_sha256},
-                        ))
-                        skipped_count += 1
-                        continue
-                    if norm in lib_paths:
-                        skipped_items.append(make_import_issue(
-                            "skipped", resolved, name, "duplicate_in_library",
-                            "Книга уже есть в библиотеке", stage="dedup",
-                        ))
-                        skipped_count += 1
-                        continue
-                    if source_sha256 and source_sha256 in lib_hashes:
-                        skipped_items.append(make_import_issue(
-                            "skipped", resolved, name, "duplicate_in_library",
-                            "Книга с таким содержимым уже есть в библиотеке", stage="dedup",
                             details={"source_sha256": source_sha256},
                         ))
                         skipped_count += 1
@@ -2551,7 +2854,9 @@ class WebBridge:
                         "status": "pending",
                         "status_label": msg_catalog.status_label("pending", lang=self._lang()),
                         "stage_detail": "",
-                        "encoding": "—",
+                        "encoding": str(probe_info.get("encoding") or "—"),
+                        "book_title": str(probe_info.get("book_title") or ""),
+                        "book_author": str(probe_info.get("book_author") or ""),
                         "original_full_xml": "",
                         "current_full_xml": "",
                         "baseline_editor_xml": "",
@@ -2575,31 +2880,64 @@ class WebBridge:
                     if source_sha256:
                         queue_hashes.add(source_sha256)
                     added_ids.append(item_id)
+                    if len(added_ids) == 1 and (not self._running or not self._active_id):
+                        self._active_id = item_id
+                    if is_multi:
+                        pending_batch_items.append(self._serialize_item(item))
+                    if ext_kind == "epub" and probe_info.get("cover_member"):
+                        cover_tasks.append((item_id, resolved_path, ext_kind, str(probe_info["cover_member"])))
+                    elif ext_kind == "fb2_zip" or (ext_kind == "fb2" and probe_info.get("has_cover_hint")):
+                        cover_tasks.append((item_id, resolved_path, ext_kind, ""))
+                if probe_exc is not None:
+                    warnings.append(make_import_issue(
+                        "warning", resolved, name,
+                        _classify_load_error(probe_exc),
+                        f"Не удалось предзагрузить книгу: {probe_exc}", stage="load",
+                        details={"item_id": item_id},
+                    ))
             except Exception as exc:
                 errors.append(make_import_issue(
                     "error", raw_s, name or raw_s, "unexpected_error",
                     str(exc), stage="validate",
                 ))
                 rejected_names.append(name or raw_s)
+            finally:
+                if is_multi:
+                    now = time.monotonic()
+                    if len(pending_batch_items) >= 12 or (now - last_emit_ts >= 0.08 and (pending_batch_items or idx_work == total_work)):
+                        if pending_batch_items:
+                            self._push_event({
+                                "type": "import_batch",
+                                "batch_id": imp_batch_id,
+                                "items": list(pending_batch_items),
+                                "processed": idx_work,
+                                "total": total_work,
+                                "added": len(added_ids),
+                                "active_id": self._active_id,
+                            })
+                            pending_batch_items.clear()
+                        else:
+                            self._push_event({
+                                "type": "import_progress",
+                                "batch_id": imp_batch_id,
+                                "phase": "importing",
+                                "processed": idx_work,
+                                "total": total_work,
+                                "added": len(added_ids),
+                            })
+                        last_emit_ts = now
 
-        preload_ids = (
-            added_ids
-            if len(added_ids) <= _PRELOAD_ALL_LIMIT
-            else added_ids[:_PRELOAD_HEAD_LIMIT]
-        )
-        for aid in preload_ids:
-            it_obj = self._items_by_id.get(aid)
-            if it_obj is None:
-                continue
-            try:
-                self._ensure_item_loaded(it_obj)
-            except Exception as exc:
-                warnings.append(make_import_issue(
-                    "warning", str(it_obj.get("path") or ""), str(it_obj.get("name") or ""),
-                    _classify_load_error(exc),
-                    f"Не удалось предзагрузить книгу: {exc}", stage="load",
-                    details={"item_id": aid},
-                ))
+        if pending_batch_items:
+            self._push_event({
+                "type": "import_batch",
+                "batch_id": imp_batch_id,
+                "items": list(pending_batch_items),
+                "processed": total_work,
+                "total": total_work,
+                "added": len(added_ids),
+                "active_id": self._active_id,
+            })
+            pending_batch_items.clear()
 
         if added_ids and (not self._running or not self._active_id):
             with self._queue_lock:
@@ -2612,10 +2950,29 @@ class WebBridge:
             rejected_items=rejected_items,
             errors=errors,
             warnings=warnings,
+            batch_id=imp_batch_id,
         )
+        # Фоновая загрузка миниатюр для книг, кроме активной (у неё уже загружена в preview).
+        active_now = result.get("active_id")
+        for cid, cpath, ckind, cmember in cover_tasks:
+            if cid == active_now:
+                continue
+            try:
+                self._bg_meta_pool.submit(self._extract_cover_thumb_bg, cid, cpath, ckind, cmember)
+            except Exception:
+                pass
         if added_ids:
             self._push_event({"type": "queue_dropped", **result})
+        else:
+            self._push_event({"type": "import_done", **result})
         return result
+
+    @staticmethod
+    def _safe_is_dir(raw_path: str) -> bool:
+        try:
+            return Path(str(raw_path)).is_dir()
+        except Exception:
+            return False
 
     def _finalize_add_paths(
         self,
@@ -2627,6 +2984,7 @@ class WebBridge:
         rejected_items: list[dict] | None = None,
         errors: list[dict] | None = None,
         warnings: list[dict] | None = None,
+        batch_id: str = "",
     ) -> dict:
         preview = None
         with self._queue_lock:
@@ -2644,7 +3002,7 @@ class WebBridge:
         rejected_items = list(rejected_items or [])
         errors = list(errors or [])
         warnings = list(warnings or [])
-        return {
+        out = {
             "ok": True,
             "added": len(added_ids),
             "skipped": skipped,
@@ -2665,13 +3023,17 @@ class WebBridge:
             "active_id": active_id,
             "preview": preview,
         }
+        if batch_id:
+            out["batch_id"] = batch_id
+        return out
 
-    def _scan_folder_paths(self, folder: Path) -> tuple[list[str], list[dict]]:
+    def _scan_folder_paths(self, folder: Path, *, batch_id: str = "") -> tuple[list[str], list[dict]]:
         """Безопасный обход папки с лимитами по количеству файлов и глубине."""
         found: list[str] = []
         issues: list[dict] = []
         truncated = False
         stack: list[tuple[Path, int]] = [(folder, 0)]
+        last_scan_emit = time.monotonic()
         while stack and not truncated:
             cur, depth = stack.pop()
             try:
@@ -2706,6 +3068,14 @@ class WebBridge:
                             truncated = True
                             break
                         found.append(entry.path)
+                        if batch_id and len(found) % 25 == 0 and time.monotonic() - last_scan_emit >= 0.08:
+                            self._push_event({
+                                "type": "import_progress",
+                                "batch_id": batch_id,
+                                "phase": "scanning",
+                                "found": len(found),
+                            })
+                            last_scan_emit = time.monotonic()
                 except OSError as exc:
                     issues.append(make_import_issue(
                         "error", entry.path, entry.name, "unreadable",
@@ -2726,7 +3096,16 @@ class WebBridge:
         res = self._native_bridge.pick_files(lang=self._lang())
         if not res:
             return {"ok": True, "cancelled": True, "added": 0}
-        return self.add_paths(list(res))
+        paths = list(res)
+        batch_id = f"imp_{uuid.uuid4().hex[:10]}"
+        self._push_event({
+            "type": "import_start",
+            "batch_id": batch_id,
+            "source": "picker",
+            "phase": "importing",
+            "total": len(paths),
+        })
+        return self.add_paths(paths, source="picker", batch_id=batch_id, _already_started=True)
 
     def pick_folder(self) -> dict:
         if self._native_bridge is None:
@@ -2769,11 +3148,20 @@ class WebBridge:
                 "active_id": self._active_id,
                 "preview": None,
             }
-        found, scan_issues = self._scan_folder_paths(folder)
+        batch_id = f"imp_{uuid.uuid4().hex[:10]}"
+        self._push_event({
+            "type": "import_start",
+            "batch_id": batch_id,
+            "source": "folder",
+            "phase": "scanning",
+            "total": None,
+        })
+        found, scan_issues = self._scan_folder_paths(folder, batch_id=batch_id)
         if not found and scan_issues and all(iss.get("kind") == "error" for iss in scan_issues):
             first = scan_issues[0]
-            return {
+            err_res = {
                 "ok": False,
+                "batch_id": batch_id,
                 "message": first.get("message") or "Не удалось прочитать папку",
                 "error": first.get("reason") or "unreadable",
                 "added": 0,
@@ -2795,7 +3183,9 @@ class WebBridge:
                     "warnings": 0,
                 },
             }
-        result = self.add_paths(found, source="folder")
+            self._push_event({"type": "import_done", **err_res})
+            return err_res
+        result = self.add_paths(found, source="folder", batch_id=batch_id, _already_started=True)
         for iss in scan_issues:
             if iss.get("kind") == "warning":
                 result["warnings"].append(iss)
@@ -3017,9 +3407,15 @@ class WebBridge:
 
         span_b = str(card.get("span_before") or "")
         span_a = str(card.get("span_after") or "")
+        native_ref = str(card.get("native_ref") or "").strip()
         raw_idx = card.get("p_idx")
         p_el = None
-        if raw_idx is not None:
+        if native_ref:
+            for cand in paras:
+                if cand.get("{urn:fb2repair:native}ref") == native_ref:
+                    p_el = cand
+                    break
+        if p_el is None and raw_idx is not None:
             try:
                 p_i = int(raw_idx)
                 if 0 <= p_i < len(paras):
@@ -3178,12 +3574,13 @@ class WebBridge:
 
     def accept_edits_batch(self, item_id: str, edit_ids: list[str] | None, decision: str = "accepted") -> dict:
         """Мгновенное пакетное обновление решений в памяти O(N) без пересборки XML на клике."""
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        lang = self._lang()
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", lang))
         if blocked:
             return blocked
         dec = str(decision or "accepted").strip().lower()
         if dec not in ("accepted", "rejected", "pending"):
-            return {"ok": False, "message": "Некорректное действие"}
+            return {"ok": False, "message": i18n.tr("state.invalid_action", lang)}
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
@@ -3238,7 +3635,7 @@ class WebBridge:
         pending_only: bool = False,
     ) -> dict:
         """Мгновенно применяет/отклоняет все правки категории или главы (поддержка pending_<key>)."""
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", self._lang()))
         if blocked:
             return blocked
         item = self._items_by_id.get(item_id)
@@ -3267,7 +3664,7 @@ class WebBridge:
 
     def accept_all_pending(self, item_id: str, filter_kind: str = "all", query: str = "") -> dict:
         """Мгновенно принимает все непринятые правки (либо все в активном фильтре/поиске)."""
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", self._lang()))
         if blocked:
             return blocked
         item = self._items_by_id.get(item_id)
@@ -3295,7 +3692,7 @@ class WebBridge:
 
     def restore_decisions_batch(self, item_id: str, prev_decisions: dict[str, str] | None) -> dict:
         """Откатывает пачку решений к предыдущим статусам (Undo массового действия)."""
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", self._lang()))
         if blocked:
             return blocked
         item = self._items_by_id.get(item_id)
@@ -3358,24 +3755,25 @@ class WebBridge:
         ``light=True`` пропускает сборку preview (для быстрых одиночных кликов); по умолчанию
         контракт с ``preview`` сохраняется.
         """
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        lang = self._lang()
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", lang))
         if blocked:
             return blocked
         dec = str(decision or "").strip().lower()
         if dec not in ("accepted", "rejected", "pending"):
-            return {"ok": False, "message": "Некорректное действие"}
+            return {"ok": False, "message": i18n.tr("state.invalid_action", lang)}
         item = self._items_by_id.get(item_id)
         if item is None:
-            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
+            return {"ok": False, "message": i18n.tr("state.file_not_found", lang)}
         card = next((c for c in item["edits"] if c.get("id") == edit_id), None)
         if card is None:
-            return {"ok": False, "message": "Правка не найдена"}
-        if card.get("decision", "accepted") == dec:
-            return {"ok": True, "unchanged": True, "card": dict(card)}
+            return {"ok": False, "message": i18n.tr("state.edit_not_found", lang)}
+        prev_dec = str(card.get("decision") or "accepted")
+        if prev_dec == dec:
+            return {"ok": True, "unchanged": True, "updated": 0, "prev_decisions": {}, "card": dict(card)}
         if card.get("native_skipped"):
             return {"ok": False, "message": card["reason"]}
 
-        self._mark_unsaved(item)
         self._cancel_lib_sync_timer(item_id)
         self._materialize_pending_xml_decisions(item)
 
@@ -3384,12 +3782,13 @@ class WebBridge:
                 return {
                     "ok": False,
                     "revertible": False,
-                    "message": "Структурную правку нельзя откатить автоматически — используйте вкладку XML",
+                    "message": i18n.tr("state.structural_not_revertible", lang),
                 }
+            self._mark_unsaved(item)
             card["decision"] = dec
             item.setdefault("_applied_decisions", {})[card["id"]] = dec
             self._bump_edits_version(item)
-            out = {"ok": True, "card": dict(card)}
+            out = {"ok": True, "updated": 1, "prev_decisions": {card["id"]: prev_dec}, "card": dict(card)}
             if not light:
                 out["preview"] = self._build_preview_payload(item)
             lib_list = self._sync_library_index_if_tracked(item)
@@ -3409,13 +3808,14 @@ class WebBridge:
         if not updated:
             return {
                 "ok": False,
-                "message": "Текст абзаца уже изменён другой правкой — примените или откатите вручную",
+                "message": i18n.tr("state.para_already_changed", lang),
             }
+        self._mark_unsaved(item)
         item.setdefault("_applied_decisions", {})[card["id"]] = dec
         if xml_changed:
             self._commit_root_to_item(item, root)
         self._bump_edits_version(item)
-        out = {"ok": True, "card": dict(card)}
+        out = {"ok": True, "updated": 1, "prev_decisions": {card["id"]: prev_dec}, "card": dict(card)}
         if not light:
             out["preview"] = self._build_preview_payload(item)
         lib_list = self._sync_library_index_if_tracked(item)
@@ -3426,12 +3826,12 @@ class WebBridge:
 
     def set_edits_decision_bulk(self, item_id: str, edit_ids: list[str] | None, decision: str) -> dict:
         """Массово применяет или отклоняет список правок за один проход XML."""
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", self._lang()))
         if blocked:
             return blocked
         dec = str(decision or "").strip().lower()
         if dec not in ("accepted", "rejected", "pending"):
-            return {"ok": False, "message": "Некорректное действие"}
+            return {"ok": False, "message": i18n.tr("state.invalid_action", self._lang())}
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
@@ -3442,7 +3842,7 @@ class WebBridge:
         id_set = set(str(x) for x in (edit_ids or []))
         matches = [c for c in item["edits"] if c.get("id") in id_set and not c.get("native_skipped")]
         if not matches:
-            return {"ok": True, "updated": 0, "skipped_non_revertible": 0, "preview": self._build_preview_payload(item)}
+            return {"ok": True, "updated": 0, "skipped_non_revertible": 0, "prev_decisions": {}, "preview": self._build_preview_payload(item)}
 
         need_xml = [
             c for c in matches
@@ -3450,6 +3850,7 @@ class WebBridge:
         ]
         updated_cnt = 0
         skipped_non_rev = 0
+        prev_decisions: dict[str, str] = {}
         applied_map = item.setdefault("_applied_decisions", {})
         if need_xml:
             self._ensure_item_loaded(item)
@@ -3460,9 +3861,11 @@ class WebBridge:
             paras = bc.iter_editable_paragraphs(root)
             changed_xml = False
             for c in need_xml:
+                prev_dec = str(c.get("decision") or "accepted")
                 xml_chg, upd = self._apply_card_decision_on_paras(paras, c, dec)
                 if upd:
                     updated_cnt += 1
+                    prev_decisions[c["id"]] = prev_dec
                     applied_map[c["id"]] = dec
                 if xml_chg:
                     changed_xml = True
@@ -3472,8 +3875,10 @@ class WebBridge:
         for c in matches:
             if not (c.get("revertible") and c.get("p_idx") is not None):
                 if dec == "accepted":
-                    if c.get("decision", "accepted") != "accepted":
+                    prev_dec = str(c.get("decision") or "accepted")
+                    if prev_dec != "accepted":
                         c["decision"] = "accepted"
+                        prev_decisions[c["id"]] = prev_dec
                         applied_map[c["id"]] = "accepted"
                         updated_cnt += 1
                 else:
@@ -3490,6 +3895,7 @@ class WebBridge:
             "ok": True,
             "updated": updated_cnt,
             "skipped_non_revertible": skipped_non_rev,
+            "prev_decisions": prev_decisions,
             "edits": list(item["edits"]),
             "preview": res_pv,
         }
@@ -3511,35 +3917,39 @@ class WebBridge:
 
     def set_group_decision(self, item_id: str, chapter: str, decision: str) -> dict:
         """Массово принимает или отклоняет все откатываемые правки главы за один проход."""
-        blocked = self._processing_block(item_id, "Нельзя менять правки во время обработки")
+        lang = self._lang()
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_change_edits_running", lang))
         if blocked:
             return blocked
         item = self._items_by_id.get(item_id)
         if item is None:
-            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
-        grp_name = str(chapter or "Общее")
+            return {"ok": False, "message": i18n.tr("state.file_not_found", lang)}
+        grp_name = str(chapter or i18n.tr("state.chapter_general", lang))
         ids = [
             str(c.get("id"))
             for c in item["edits"]
-            if (c.get("chapter") or "Общее") == grp_name
+            if (c.get("chapter") or i18n.tr("state.chapter_general", lang)) == grp_name
         ]
         if not ids:
-            return {"ok": False, "message": "Группа правок не найдена"}
+            return {"ok": False, "message": i18n.tr("state.group_not_found", lang)}
         return self.set_edits_decision_bulk(item_id, ids, decision)
 
     def revert_item_edits(self, item_id: str) -> dict:
+        lang = self._lang()
         item = self._items_by_id.get(item_id)
         if item is None:
-            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
-        blocked = self._processing_block(item_id, "Нельзя откатывать правки во время обработки книги")
+            return {"ok": False, "message": i18n.tr("state.file_not_found", lang)}
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_revert_running", lang))
         if blocked:
             return blocked
         self._cancel_lib_sync_timer(item_id)
-        self._mark_unsaved(item)
-        item["_applied_decisions"] = {}
-        item["_xml_dirty_decisions"] = False
-        item["editor_xml"] = item["baseline_editor_xml"]
-        item["current_full_xml"] = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        changed = item.get("editor_xml") != item.get("baseline_editor_xml")
+        if changed:
+            self._mark_unsaved(item)
+            item["_applied_decisions"] = {}
+            item["_xml_dirty_decisions"] = False
+            item["editor_xml"] = item["baseline_editor_xml"]
+            item["current_full_xml"] = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
         return self._build_preview_payload(item)
 
     @staticmethod
@@ -4277,12 +4687,25 @@ class WebBridge:
             return None
         sess = self._library.load_session(entry_id)
         if not sess or not str(sess.get("editor_xml") or "").strip():
-            return None
+            entry = self._library.get_entry(entry_id)
+            work_s = str((entry or {}).get("work_path") or "")
+            if work_s and Path(work_s).is_file():
+                try:
+                    raw_work = Path(work_s).read_text(encoding="utf-8")
+                    stripped_w, _ = pv.strip_binaries_for_editor(raw_work)
+                    sess = dict(sess or {})
+                    sess["editor_xml"] = stripped_w
+                except Exception:
+                    return None
+            else:
+                return None
         patched = self._patch_xml_title_info(str(sess["editor_xml"]), donor_root=donor_root, **kw)
         if not patched:
             return None
         sess = dict(sess)
         sess["editor_xml"] = patched
+        if mark_unsaved:
+            sess["unsaved"] = True
         return sess
 
     def _meta_edit_target(self, entry: dict) -> tuple[Path | None, Path | None, str, str]:
@@ -4644,16 +5067,29 @@ class WebBridge:
             }
 
         work_s = str(entry.get("work_path") or "")
+        draft_p = fmt_output.draft_projection_path(Path(work_s)) if work_s else None
+        has_draft = bool(draft_p and draft_p.is_file())
         native_entry = (
             fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
         )
-        native_no_work = native_entry and not (work_s and Path(work_s).is_file())
+        native_no_work = native_entry and not ((work_s and Path(work_s).is_file()) or has_draft)
         if native_no_work and not (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
             # Готовый EPUB нельзя читать как FB2: правки ушли бы в чужие абзацы
             return {"ok": False, "message": i18n.tr("epub.native.work_missing", self._lang())}
+        work_cand = Path(work_s) if work_s else None
+        use_draft_first = False
+        if native_entry and has_draft:
+            if not (work_cand and work_cand.is_file()):
+                use_draft_first = True
+            else:
+                try:
+                    use_draft_first = draft_p.stat().st_mtime_ns >= work_cand.stat().st_mtime_ns
+                except OSError:
+                    use_draft_first = True
+        cands = (draft_p, work_cand) if use_draft_first else (work_cand, draft_p)
         load_p = None
         for cand in (
-            Path(work_s) if work_s else None,
+            *cands,
             Path(out_s) if out_s else None,
             Path(bak_s) if bak_s else None,
             Path(src_s) if src_s else None,
@@ -4697,7 +5133,7 @@ class WebBridge:
                 return {"ok": False, "message": i18n.tr("epub.issue.projection_stale", self._lang())}
             if sess_editor_xml and not matches_projection(sess_editor_xml):
                 sess_editor_xml = ""
-        if sess_editor_xml.strip():
+        if sess_editor_xml.strip() and not use_draft_first:
             editor_xml = sess_editor_xml
             try:
                 cur_full_xml = pv.restore_binaries_from_editor(editor_xml, bin_map)
@@ -4737,7 +5173,14 @@ class WebBridge:
                 baseline_xml = disk_stripped
 
         src_path_obj = Path(src_s or str(load_p))
-        has_ckpt = bool(src_path_obj.is_file() and bc.has_proofread_checkpoint(src_path_obj))
+        has_ckpt = bool(
+            src_path_obj.is_file()
+            and bc.has_proofread_checkpoint(
+                src_path_obj,
+                pipeline_mode=str(entry.get("pipeline_mode") or "") or None,
+                source_sha256=str(entry.get("native_sha256") or "") or None,
+            )
+        )
         if has_ckpt or entry.get("status") == "stopped":
             st_code = "stopped"
             st_label = msg_catalog.status_label("stopped", lang=self._lang())
@@ -4798,7 +5241,8 @@ class WebBridge:
             "status": st_code,
             "status_label": st_label,
             "stage_detail": (
-                f"Сохранено → {Path(out_s).name}" if out_s and Path(out_s).is_file() else ""
+                i18n.tr("state.saved_arrow", self._lang(), name=Path(out_s).name)
+                if out_s and Path(out_s).is_file() else ""
             ),
             "encoding": enc,
             "last_pct": item_pct,
@@ -4839,7 +5283,7 @@ class WebBridge:
                 if isinstance(c, dict) and c.get("id")
             },
             "_xml_dirty_decisions": False,
-            "_unsaved": bool(entry.get("unsaved")),
+            "_unsaved": bool(entry.get("unsaved") or sess.get("unsaved")),
             "logs": [],
             "log_entries": list(sess.get("log_entries") or []),
             "book_proper_nouns": pg.filter_auto_names(
@@ -5088,28 +5532,31 @@ class WebBridge:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "code": "not_found", "message": i18n.tr("state.file_not_found", self._lang())}
-        blocked = self._processing_block(item_id, "Нельзя сохранить книгу во время её обработки")
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_save_running", self._lang()))
         if blocked:
             return blocked
         with self._book_save_lock:
             work_s = str(item.get("work_path") or (item.get("stats") or {}).get("work_path") or "")
             work_p = Path(work_s) if work_s else self._item_work_path(item)
-            if not work_p.is_file():
+            draft_p = fmt_output.draft_projection_path(work_p)
+            if not work_p.is_file() and not draft_p.is_file():
                 return {
                     "ok": False,
                     "code": "no_work_copy",
-                    "message": "Рабочая копия книги не найдена. Запустите обработку заново.",
+                    "message": i18n.tr("state.work_copy_missing", self._lang()),
                 }
             try:
                 if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
-                    xml_text = (item.get("stats") or {}).get("result_xml") or work_p.read_text(encoding="utf-8")
+                    xml_text = (item.get("stats") or {}).get("result_xml") or (
+                        draft_p.read_text(encoding="utf-8") if draft_p.is_file() else work_p.read_text(encoding="utf-8")
+                    )
                 else:
                     xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
             except Exception:
                 return {
                     "ok": False,
                     "code": "read_failed",
-                    "message": "Не удалось прочитать рабочую копию книги",
+                    "message": i18n.tr("state.work_copy_unreadable", self._lang()),
                 }
             ok, msg, root = pv.validate_fb2_xml(xml_text)
             if not ok:
@@ -5128,9 +5575,9 @@ class WebBridge:
                 item, xml_text, target, fallback_title=fallback_title,
             )
             if not save_result.ok:
-                err_msg = save_result.message or item.get("stage_detail") or "Не удалось сохранить книгу"
+                err_msg = save_result.message or item.get("stage_detail") or i18n.tr("state.save_failed", self._lang())
                 item["stage_detail"] = err_msg
-                item["export_failed"] = bool(save_result.valid and work_p.is_file())
+                item["export_failed"] = bool(save_result.valid and (work_p.is_file() or draft_p.is_file()))
                 if isinstance(item.get("stats"), dict):
                     st = item["stats"]
                     st["error"] = err_msg
@@ -5153,7 +5600,7 @@ class WebBridge:
             item["status_label"] = msg_catalog.status_label("done", lang=self._lang())
             item["export_failed"] = False
             item["error_detail"] = ""
-            item["stage_detail"] = f"Сохранено → {saved_target.name}"
+            item["stage_detail"] = i18n.tr("state.saved_arrow", self._lang(), name=saved_target.name)
             if isinstance(item.get("stats"), dict):
                 st = item["stats"]
                 st["status"] = "done"
@@ -5168,6 +5615,10 @@ class WebBridge:
                         work_p.unlink(missing_ok=True)
                 except OSError:
                     pass
+            skipped_list = getattr(save_result, "_native_skipped", None) or []
+            if skipped_list:
+                self._apply_native_skipped_to_item(item, skipped_list)
+                item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped_list))
             out = self._commit_saved_item(item, save_result, target, xml_text)
             out["queue"] = self._serialize_queue()
             out["active_id"] = self._active_id
@@ -5256,6 +5707,24 @@ class WebBridge:
                 fallback_title=fallback_title, lang=self._lang(),
                 expected_target_sha=expected_target_sha, allow_skipped=bool(item.get("export_failed")),
             )
+            if _native.skipped:
+                save_result._native_skipped = [
+                    self._format_native_skip_item(
+                        {
+                            "ref": s.ref,
+                            "chapter": s.chapter,
+                            "reason": s.reason,
+                            "before": s.before,
+                            "after": s.after,
+                        },
+                        self._lang(),
+                    )
+                    for s in _native.skipped
+                ]
+            if _native.metadata_written:
+                save_result._native_metadata_written = tuple(_native.metadata_written)
+            if _native.output_sha256:
+                save_result._native_output_sha256 = _native.output_sha256
             if save_result.ok and expected_target_sha:
                 item["native_overwrite_sha256"] = _native.output_sha256
             return save_result
@@ -5324,8 +5793,98 @@ class WebBridge:
         return target
 
     @staticmethod
-    def _save_failure_payload(save_result) -> dict:
+    def _format_native_skip_item(skip: dict, lang: str = "ru") -> dict:
+        code = str(skip.get("reason") or "other")
+        known = {"protected", "crosses_markup", "merge_unsafe", "removed"}
+        key = f"epub.native.skip.{code if code in known else 'other'}"
+        out = dict(skip)
+        out["reason_text"] = i18n.tr(key, lang)
+        return out
+
+    def _apply_native_skipped_to_item(self, item: dict, skipped: list[dict]) -> int:
+        if not skipped:
+            return 0
+        lang = self._lang()
+        formatted = [self._format_native_skip_item(s, lang) for s in skipped if isinstance(s, dict)]
+        by_ref = {str(s.get("ref") or ""): s for s in formatted if s.get("ref")}
+        by_index = {s["p_idx"]: s for s in formatted if s.get("p_idx") is not None}
+        changed = 0
+        with self._edits_lock:
+            for card in item.get("edits") or []:
+                skip = None
+                cref = str(card.get("native_ref") or "")
+                if cref and cref in by_ref:
+                    skip = by_ref[cref]
+                elif card.get("native_merged_refs"):
+                    for mref in card["native_merged_refs"]:
+                        if mref in by_ref:
+                            skip = by_ref[mref]
+                            break
+                if skip is None and not cref and card.get("p_idx") is not None:
+                    skip = by_index.get(card.get("p_idx"))
+                if skip and card.get("decision") in ("accepted", "pending"):
+                    reason_text = str(skip.get("reason_text") or i18n.tr("epub.native.skipped_summary", lang, n=1))
+                    card.update(
+                        decision="rejected",
+                        revertible=False,
+                        native_skipped=skip,
+                        reason=reason_text,
+                        summary=reason_text,
+                    )
+                    item.setdefault("_applied_decisions", {})[card["id"]] = "rejected"
+                    changed += 1
+            if changed:
+                self._bump_edits_version(item)
+        return changed
+
+    def revert_unmappable_edits(self, item_id: str) -> dict:
+        """Откатывает только непереносимые в EPUB правки, сохраняя остальные ручные изменения."""
+        lang = self._lang()
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": i18n.tr("state.file_not_found", lang)}
+        blocked = self._processing_block(item_id, i18n.tr("state.cannot_revert_running", lang))
+        if blocked:
+            return blocked
+        if self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
+            return {"ok": True, "reverted": 0, "preview": self._build_preview_payload(item)}
+        from app.core.formats.epub_native import EpubArchive, parse_opf, reconcile, revert_skipped
+        from app.core.formats.epub_native.document import projection_to_xml
+        from app.core.formats.epub_native.writer import _parse_projection
+
+        baseline = self._native_baseline_path(item)
+        if baseline is None:
+            return {"ok": False, "message": i18n.tr("epub.native.baseline_missing", lang)}
+        self._ensure_item_loaded(item)
+        full_xml = pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"])
+        root = _parse_projection(full_xml)
+        with EpubArchive.open(baseline) as arch:
+            opf = parse_opf(arch)
+            rec = reconcile(arch, opf, root, fallback_title=str(item.get("book_title") or ""))
+        if not rec.skipped:
+            return {"ok": True, "reverted": 0, "preview": self._build_preview_payload(item)}
+        reverted = revert_skipped(root, list(rec.skipped))
+        new_full_xml = projection_to_xml(root.getroottree())
+        stripped, bin_map = pv.strip_binaries_for_editor(new_full_xml)
+        item["editor_xml"] = stripped
+        item["current_full_xml"] = new_full_xml
+        item["bin_map"] = bin_map
+        item["_xml_dirty_decisions"] = False
+        skipped_dicts = [
+            {"ref": s.ref, "chapter": s.chapter, "reason": s.reason, "before": s.before, "after": s.after}
+            for s in rec.skipped
+        ]
+        self._apply_native_skipped_to_item(item, skipped_dicts)
+        self._mark_unsaved(item)
         return {
+            "ok": True,
+            "reverted": reverted,
+            "preview": self._build_preview_payload(item),
+        }
+
+    @staticmethod
+    def _save_failure_payload(save_result) -> dict:
+        out = {
             "ok": False,
             "message": save_result.message,
             "path": str(save_result.path) if save_result.path else None,
@@ -5334,6 +5893,10 @@ class WebBridge:
             "xsd_errors": list(save_result.errors),
             "xsd_valid": bool(save_result.valid),
         }
+        ns = getattr(save_result, "_native_skipped", None)
+        if ns:
+            out["native_skipped"] = list(ns)
+        return out
 
     def _commit_saved_item(self, item: dict, save_result, target: Path, full_xml: str,
                            *, library_extra: dict | None = None) -> dict:
@@ -5342,7 +5905,7 @@ class WebBridge:
         saved_target = save_result.path or target
         saved_xml = save_result.xml_text or full_xml
         if item.get("status") != "stopped" and self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
-            bc.clear_proofread_checkpoint(src)
+            bc.clear_proofread_checkpoint(src, pipeline_mode=self._item_pipeline_mode(item))
         self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
         fmt_built = self._item_output_format(item)
@@ -5369,7 +5932,7 @@ class WebBridge:
         out = {
             "ok": True,
             "path": str(saved_target),
-            "message": save_result.message or f"Сохранено в {saved_target.name}",
+            "message": save_result.message or i18n.tr("state.saved_to", self._lang(), name=saved_target.name),
             "preview": payload,
             "xsd_valid": True,
             "xsd_fixed": bool(save_result.fixed),
@@ -5432,7 +5995,11 @@ class WebBridge:
         if str(item.get("status") or "") != "done":
             return "not_done"
         try:
-            if bc.has_proofread_checkpoint(Path(str(item.get("path") or ""))):
+            if bc.has_proofread_checkpoint(
+                Path(str(item.get("path") or "")),
+                pipeline_mode=self._item_pipeline_mode(item),
+                source_sha256=str(item.get("native_sha256") or item.get("source_sha256") or "") or None,
+            ):
                 return "checkpoint"
         except Exception:
             return "checkpoint"
@@ -5809,13 +6376,30 @@ class WebBridge:
                 _rollback_backup()
                 return {**self._save_failure_payload(save_result), "code": "write_failed"}
 
+            is_native = self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB
             saved_path = Path(save_result.path or target)
-            if self._item_output_format(item) != fmt_registry.FB2:
+            if not is_native and self._item_output_format(item) != fmt_registry.FB2:
                 saved_path = self._item_work_path(item)  # откат метаданных работает по рабочему FB2
             try:
                 sha_after = fb2_meta.file_sha256(saved_path)
             except OSError:
                 sha_after = ""
+            meta_written = tuple(getattr(save_result, "_native_metadata_written", ()) or ())
+            file_written = True
+            if is_native:
+                file_written = False
+                try:
+                    from app.core.formats.epub_native import EpubArchive, parse_opf
+                    from app.core.formats.epub_native.opf import _fmt_index
+                    with EpubArchive.open(saved_path) as _arch:
+                        _opf = parse_opf(_arch)
+                    ok_title = not vals["title"] or _opf.metadata.title == vals["title"]
+                    exp_ser = str(vals["series"] or "")
+                    exp_no = _fmt_index(str(vals["series_no"] or "")) if exp_ser and vals["series_no"] not in (None, "") else ""
+                    ok_series = (_opf.metadata.series == exp_ser) and (_fmt_index(_opf.metadata.series_index) == exp_no)
+                    file_written = bool(ok_title and ok_series)
+                except Exception:
+                    file_written = False
             prev_entry = self._library.get_entry(entry_id)
             prev_fix = (prev_entry or {}).get("metadata_fix")
             if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
@@ -5829,7 +6413,7 @@ class WebBridge:
                 original=original,
                 applied={"title": vals["title"], "author": new_author, "series": vals["series"],
                          "series_no": vals["series_no"]},
-                method="user", confidence=1.0, applied_at_ms=int(time.time() * 1000), file_written=True,
+                method="user", confidence=1.0, applied_at_ms=int(time.time() * 1000), file_written=file_written,
                 sha256_before=str(bk.get("sha256") or ""), sha256_after=sha_after,
             )
             record["session_patched"] = True
@@ -5841,7 +6425,12 @@ class WebBridge:
             )
             state["state"] = "confirmed"
             item["_meta_review_resolved"] = True
-            out["metadata"] = {"applied": True, "changed": True, "file_written": True}
+            out["metadata"] = {
+                "applied": True,
+                "changed": True,
+                "file_written": file_written,
+                "metadata_written": list(meta_written),
+            }
             return out
 
     def discard_item_checkpoint(self, item_id: str) -> dict:
@@ -5852,7 +6441,11 @@ class WebBridge:
         blocked = self._processing_block(item_id, "Нельзя сбросить прогресс во время обработки книги")
         if blocked:
             return blocked
-        bc.clear_proofread_checkpoint(Path(item["path"]))
+        bc.clear_proofread_checkpoint(
+            Path(item["path"]),
+            pipeline_mode=self._item_pipeline_mode(item),
+            source_sha256=str(item.get("native_sha256") or item.get("source_sha256") or "") or None,
+        )
         self._invalidate_checkpoint_cache(item)
         return {
             "ok": True,
@@ -6249,7 +6842,11 @@ class WebBridge:
             and bool(it.get("edits"))
             and (
                 it.get("status") == "stopped"
-                or bc.has_proofread_checkpoint(Path(it["path"]))
+                or bc.has_proofread_checkpoint(
+                    Path(it["path"]),
+                    pipeline_mode=self._item_pipeline_mode(it),
+                    source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
+                )
             )
         )
         self._invalidate_checkpoint_cache(it)
@@ -6321,7 +6918,11 @@ class WebBridge:
                 if already_in_run or iid in self._active_run_ids or it.get("status") == "running":
                     continue
                 if self._run_checkpoint_action == "restart":
-                    bc.clear_proofread_checkpoint(Path(it["path"]))
+                    bc.clear_proofread_checkpoint(
+                        Path(it["path"]),
+                        pipeline_mode=self._item_pipeline_mode(it),
+                        source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
+                    )
                     self._invalidate_checkpoint_cache(it)
                 self._prepare_item_for_run(it, checkpoint_action=self._run_checkpoint_action)
                 self._run_queue_ids.append(iid)
@@ -6426,7 +7027,11 @@ class WebBridge:
             self._run_item_ids = set(self._run_queue_ids)
         if checkpoint_action == "restart":
             for it in pending:
-                bc.clear_proofread_checkpoint(Path(it["path"]))
+                bc.clear_proofread_checkpoint(
+                    Path(it["path"]),
+                    pipeline_mode=self._item_pipeline_mode(it),
+                    source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
+                )
                 self._invalidate_checkpoint_cache(it)
         self._running = True
         self._stop_event.clear()
@@ -6480,7 +7085,7 @@ class WebBridge:
                         total_now = max(self._run_total, 1)
                     item["status"] = "running"
                     item["status_label"] = msg_catalog.status_label("running", lang=self._lang())
-                    item["stage_detail"] = "Подготовка…"
+                    item["stage_detail"] = i18n.tr("state.preparing", self._lang())
                     item["export_failed"] = False
                     item["_pushed_edit_keys"] = set()
                     item.setdefault("_edit_keys", {})
@@ -6581,7 +7186,7 @@ class WebBridge:
                                 else:
                                     card = None
                                 if card is None:
-                                    card = self._make_edit_card(rec, f"ed_{len(edits_list) + 1}")
+                                    card = self._make_edit_card(rec, f"ed_{len(edits_list) + 1}", lang=self._lang())
                                     edits_list.append(card)
                                     keys_map[key] = len(edits_list) - 1
                                     it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
@@ -6659,7 +7264,7 @@ class WebBridge:
                             else:
                                 card = None
                             if card is None:
-                                card = self._make_edit_card(ev, f"ed_{len(edits_list) + 1}")
+                                card = self._make_edit_card(ev, f"ed_{len(edits_list) + 1}", lang=self._lang())
                                 edits_list.append(card)
                                 keys_map[key] = len(edits_list) - 1
                                 it.setdefault("_applied_decisions", {})[card["id"]] = card["decision"]
@@ -6683,7 +7288,10 @@ class WebBridge:
                                 )
                                 frac_snap = last_overall_frac
                                 eta_sec, eta_text = self._eta.estimate(frac_snap, lang=self._lang())
-                            it["stage_detail"] = f"{ev.get('stage_label', '')}: батч {ev.get('batch_idx')}/{ev.get('batch_total')}"
+                            it["stage_detail"] = i18n.tr(
+                                "state.batch_progress", self._lang(),
+                                stage=ev.get("stage_label", ""), idx=ev.get("batch_idx"), total=ev.get("batch_total"),
+                            )
                             self._push_event(normalized)
                             elapsed = int(max(0, time.monotonic() - self._run_started_at))
                             with self._queue_lock:
@@ -6876,23 +7484,14 @@ class WebBridge:
                     item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
                     item["status_label"] = msg_catalog.status_label(item["status"], lang=self._lang())
                     item["stage_detail"] = (
-                        f"Сохранено → {Path(stats['fixed_path']).name}"
+                        i18n.tr("state.saved_arrow", self._lang(), name=Path(stats["fixed_path"]).name)
                         if stats.get("fixed_path")
                         else (stats.get("error") or item["status_label"])
                     )
                     if st_val == "done" and stats.get("native_skipped"):
                         skipped = stats["native_skipped"]
                         item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped))
-                        by_index = {s["p_idx"]: s for s in skipped if s.get("p_idx") is not None}
-                        with self._edits_lock:
-                            for card in item.get("edits") or []:
-                                skip = by_index.get(card.get("p_idx"))
-                                if skip and card.get("decision") == "accepted":
-                                    message = i18n.tr("epub.native.skipped_summary", self._lang(), n=1)
-                                    card.update(decision="rejected", revertible=False, native_skipped=skip,
-                                                reason=message, summary=message)
-                                    item.setdefault("_applied_decisions", {})[card["id"]] = "rejected"
-                            self._bump_edits_version(item)
+                        self._apply_native_skipped_to_item(item, skipped)
                     if stats.get("error_detail"):
                         item["error_detail"] = diag.mask_secrets(str(stats.get("error_detail") or ""))
 

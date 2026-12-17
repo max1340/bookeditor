@@ -9,7 +9,7 @@ import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
-import { applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
+import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
@@ -1610,7 +1610,174 @@ export function showImportReport(result) {
   return summary;
 }
 
+// Единое состояние импорта книг (picker, folder, drop, browser upload, SSE).
+function announceImportStatus(msg) {
+  const el = $("import-live-status");
+  if (!el) return;
+  let text = String(msg || "").trim();
+  if (!text) {
+    el.textContent = "";
+    return;
+  }
+  if (text === state.importLiveLastMsg) text += "\u00A0";
+  state.importLiveLastMsg = text;
+  el.textContent = text;
+}
+
+function getAggregatedImportState() {
+  const batches = state.importBatches;
+  if (!batches || batches.size === 0) return null;
+  let phase = "importing";
+  let processed = 0;
+  let total = 0;
+  let hasTotal = false;
+  let added = 0;
+  let found = 0;
+  for (const b of batches.values()) {
+    if (b.phase === "scanning") phase = "scanning";
+    else if (b.phase === "uploading" && phase !== "scanning") phase = "uploading";
+    processed += Number(b.processed || 0);
+    added += Number(b.added || 0);
+    found += Number(b.found || 0);
+    if (b.total != null && Number(b.total) > 0) {
+      total += Number(b.total);
+      hasTotal = true;
+    }
+  }
+  return {
+    phase,
+    processed,
+    total: hasTotal ? total : null,
+    added,
+    found,
+  };
+}
+
+export function renderImportIndicator() {
+  const agg = getAggregatedImportState();
+  const active = Boolean(agg);
+  const qBar = $("queue-import-bar");
+  const qText = $("queue-import-text");
+  const qProg = $("queue-import-progress");
+  const hStatus = $("hero-import-status");
+  const hText = $("hero-import-text");
+  const hProg = $("hero-import-progress");
+  const hZone = $("hero-dropzone");
+
+  if (!active) {
+    if (qBar) {
+      qBar.classList.add("hidden");
+      qBar.setAttribute("aria-hidden", "true");
+    }
+    if (hStatus) {
+      hStatus.classList.add("hidden");
+      hStatus.setAttribute("aria-hidden", "true");
+    }
+    if (hZone) hZone.classList.remove("is-importing");
+    return;
+  }
+
+  let label = t("imp.importing");
+  if (agg.phase === "scanning") {
+    label = agg.found > 0 ? t("imp.scanningCount", { count: agg.found }) : t("imp.scanning");
+  } else if (agg.phase === "uploading") {
+    label = t("imp.uploading");
+  } else if (agg.total != null && agg.total > 1) {
+    label = t("imp.importingProgress", { done: Math.min(agg.processed, agg.total), total: agg.total });
+  }
+
+  const showBar = agg.phase === "importing" && agg.total != null && agg.total > 1;
+  const pctVal = showBar ? Math.max(0, Math.min(1, agg.processed / agg.total)) : 0;
+
+  if (qBar) {
+    qBar.classList.remove("hidden");
+    qBar.setAttribute("aria-hidden", "false");
+  }
+  if (qText) qText.textContent = label;
+  if (qProg) {
+    qProg.classList.toggle("hidden", !showBar);
+    if (showBar) qProg.value = pctVal;
+  }
+
+  const inEmptyHero = state.queue.length === 0 && !(Array.isArray(state.library) && state.library.length > 0);
+  if (hZone) hZone.classList.toggle("is-importing", inEmptyHero);
+  if (hStatus) {
+    hStatus.classList.toggle("hidden", !inEmptyHero);
+    hStatus.setAttribute("aria-hidden", String(!inEmptyHero));
+  }
+  if (hText) hText.textContent = label;
+  if (hProg) {
+    hProg.classList.toggle("hidden", !showBar);
+    if (showBar) hProg.value = pctVal;
+  }
+}
+
+export function startImportBatch(batchId, info = {}) {
+  const id = String(batchId || `imp_local_${Date.now()}`);
+  if (!state.importBatches) state.importBatches = new Map();
+  if (state.completedImportBatches && state.completedImportBatches.has(id)) return id;
+  const wasEmpty = state.importBatches.size === 0;
+  state.importBatches.set(id, {
+    id,
+    phase: info.phase || "importing",
+    total: info.total != null ? Number(info.total) : null,
+    processed: Number(info.processed || 0),
+    added: Number(info.added || 0),
+    found: Number(info.found || 0),
+    startedAt: Date.now(),
+  });
+  if (wasEmpty) announceImportStatus(t("imp.importing"));
+  if (state.queue.length === 0) renderQueue();
+  renderImportIndicator();
+  return id;
+}
+
+export function updateImportBatch(batchId, patch = {}) {
+  if (!batchId || !state.importBatches) return;
+  let cur = state.importBatches.get(batchId);
+  if (!cur) {
+    if (state.completedImportBatches && state.completedImportBatches.has(batchId)) return;
+    startImportBatch(batchId, patch);
+    cur = state.importBatches.get(batchId);
+    if (!cur) return;
+  }
+  if (patch.phase) cur.phase = patch.phase;
+  if (patch.total !== undefined && patch.total !== null) cur.total = Number(patch.total);
+  if (patch.processed !== undefined) cur.processed = Number(patch.processed);
+  if (patch.added !== undefined) cur.added = Number(patch.added);
+  if (patch.found !== undefined) cur.found = Number(patch.found);
+  renderImportIndicator();
+}
+
+export function markImportBatchCompleted(batchId) {
+  const id = String(batchId || "");
+  if (state.importBatches && id) state.importBatches.delete(id);
+  if (id && state.completedImportBatches) {
+    if (state.completedImportBatches.has(id)) return false;
+    state.completedImportBatches.add(id);
+    if (state.completedImportBatches.size > 100) {
+      const first = state.completedImportBatches.values().next().value;
+      if (first) state.completedImportBatches.delete(first);
+    }
+  }
+  renderImportIndicator();
+  if (state.queue.length === 0) renderQueue();
+  return true;
+}
+
+export function finishImportBatch(batchId, result, opts = {}) {
+  const id = String(batchId || (result && result.batch_id) || "");
+  const isNewCompletion = id ? markImportBatchCompleted(id) : true;
+  if (!state.importBatches || state.importBatches.size === 0) {
+    announceImportStatus("");
+  }
+  if (!isNewCompletion) return false;
+  if (opts.cancelled) return true;
+  return true;
+}
+
 function applyImportSuccess(res, added, summary) {
+  if (res && res.batch_id) finishImportBatch(res.batch_id, res);
   state.queue = res.queue || [];
   if (!state.running) {
     state.libraryOpen = false;
@@ -1642,8 +1809,12 @@ export async function triggerPickFiles() {
     showToast(t("proc.importAddFail"), "warn");
     return;
   }
-  if (res.cancelled) return;
+  if (res.cancelled) {
+    if (res.batch_id) finishImportBatch(res.batch_id, res, { cancelled: true });
+    return;
+  }
   if (res.ok === false) {
+    if (res.batch_id) finishImportBatch(res.batch_id, res);
     const issues = collectImportIssues(res);
     if (issues.length) renderImportReport(res);
     showToast(res.message || t("proc.importAddFail"), "warn");
@@ -1651,6 +1822,7 @@ export async function triggerPickFiles() {
   }
   const summary = buildImportSummary(res);
   const added = Number(res.added || 0) || 0;
+  if (res.batch_id && !finishImportBatch(res.batch_id, res)) return;
   if (added > 0) {
     applyImportSuccess(res, added, summary);
   } else if (summary.issues.length) {
@@ -1674,8 +1846,12 @@ export async function triggerPickFolder() {
     showToast(t("imp.folderAddFail"), "warn");
     return;
   }
-  if (res.cancelled) return;
+  if (res.cancelled) {
+    if (res.batch_id) finishImportBatch(res.batch_id, res, { cancelled: true });
+    return;
+  }
   if (res.ok === false) {
+    if (res.batch_id) finishImportBatch(res.batch_id, res);
     // Ошибка сервера: не очищаем текущую очередь и не показываем ложное «не найдено».
     const issues = collectImportIssues(res);
     if (issues.length) renderImportReport(res);
@@ -1684,6 +1860,7 @@ export async function triggerPickFolder() {
   }
   const summary = buildImportSummary(res);
   const added = Number(res.added || 0) || 0;
+  if (res.batch_id && !finishImportBatch(res.batch_id, res)) return;
   state.queue = res.queue || [];
   if (!state.running) {
     if (added > 0) {
@@ -1714,6 +1891,10 @@ export async function triggerPickFolder() {
 // Браузерный drag-and-drop: загружаем файлы через multipart-эндпоинт (как uploadViaInput).
 async function uploadDroppedFiles(files) {
   if (!files || !files.length) return;
+  const localBatchId = startImportBatch(`upload_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, {
+    phase: "uploading",
+    total: files.length,
+  });
   const form = new FormData();
   for (const file of files) form.append("files", file);
   let data = null;
@@ -1730,9 +1911,11 @@ async function uploadDroppedFiles(files) {
       }
     }
   } catch (_e) {
+    finishImportBatch(localBatchId, null);
     showToast(t("api.offline"), "warn");
     return;
   }
+  finishImportBatch(localBatchId, data);
   if (Array.isArray(data.upload_issues) && !Array.isArray(data.issues)) {
     data.issues = data.upload_issues;
   }
@@ -1745,6 +1928,7 @@ async function uploadDroppedFiles(files) {
   }
   const summary = buildImportSummary(data);
   const added = Number(data.added || 0) || 0;
+  if (data.batch_id && !finishImportBatch(data.batch_id, data)) return;
   if (added > 0) {
     applyImportSuccess(data, added, summary);
   } else if (summary.issues.length) {
@@ -2756,6 +2940,20 @@ export function bindEvents() {
         label: t("rev.openFolder"),
         onClick: () => api() && api().open_item_folder(idNow),
       });
+    } else if (res && Array.isArray(res.native_skipped) && res.native_skipped.length && api() && api().revert_unmappable_edits) {
+      const firstReason = res.native_skipped[0].reason_text || res.message || t("rev.saveShortFail");
+      showToast(firstReason, "warn", {
+        label: t("rev.revertUnmappableBtn"),
+        onClick: async () => {
+          const revRes = await api().revert_unmappable_edits(idNow);
+          if (revRes && revRes.ok && revRes.preview) {
+            applyPreviewPayload(revRes.preview);
+            showToast(t("rev.revertUnmappableOk"), "ok");
+          } else if (revRes && revRes.message) {
+            showToast(revRes.message, "warn");
+          }
+        },
+      });
     } else {
       showToast((res && res.message) || t("rev.saveShortFail"), "warn");
     }
@@ -3035,6 +3233,21 @@ export function bindEvents() {
     uploadDroppedFiles(files);
   });
 
+  let activeUploadBatchId = "";
+  window.addEventListener("fb2-upload-start", (ev) => {
+    const d = (ev && ev.detail) || {};
+    activeUploadBatchId = startImportBatch(`upload_pick_${Date.now()}`, {
+      phase: "uploading",
+      total: d.total || null,
+    });
+  });
+  window.addEventListener("fb2-upload-end", () => {
+    if (activeUploadBatchId) {
+      finishImportBatch(activeUploadBatchId, null);
+      activeUploadBatchId = "";
+    }
+  });
+
   initSplitter();
 }
 
@@ -3312,5 +3525,11 @@ window.__FB2_STUDIO_TEST__ = {
   tickRunClock,
   setUiLanguage,
   getLang,
+  appendQueueItems,
+  patchQueueItemMeta,
+  startImportBatch,
+  updateImportBatch,
+  finishImportBatch,
+  renderImportIndicator,
   state,
 };

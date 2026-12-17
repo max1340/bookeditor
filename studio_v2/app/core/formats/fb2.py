@@ -1635,7 +1635,7 @@ def _blocks_from_element(el, out: list):
             _add_para(out, text)
         return
     own = " ".join((el.text or "").split())
-    if own and not list(el):
+    if own:
         _add_para(out, own)
     for child in el:
         _blocks_from_element(child, out)
@@ -1677,32 +1677,57 @@ def _html_to_sections(html_text: str) -> tuple[list[etree._Element], str | None]
 
 def _epub_to_fb2(raw: bytes) -> tuple[str | None, str | None, list[etree._Element]]:
     """EPUB (zip-архив) → метаданные и секции по главам из spine."""
+    from app.core.formats.epub_native.archive import (
+        _names_are_unflagged_utf8,
+        check_archive_size,
+        check_epub_drm,
+        is_unsafe_name,
+        safe_xml_parser,
+    )
+    from app.core.formats.epub_native.errors import NativeEpubError
+
     zf = zipfile.ZipFile(io.BytesIO(raw))
+    if _names_are_unflagged_utf8(zf):
+        zf.close()
+        zf = zipfile.ZipFile(io.BytesIO(raw), metadata_encoding="utf-8")
+    check_archive_size(zf)
+    try:
+        check_epub_drm(zf)
+    except NativeEpubError as exc:
+        raise ValueError("EPUB защищён DRM (META-INF/encryption.xml)") from exc
 
     def read(name: str) -> bytes:
         return zf.read(name)
 
+    names = [n for n in zf.namelist() if not is_unsafe_name(n)]
+    exact_names = set(names)
+    lower_groups: dict[str, list[str]] = {}
+    for n in names:
+        lower_groups.setdefault(n.lower(), []).append(n)
+
     opf_name = None
-    if "META-INF/container.xml" in zf.namelist():
+    cont_cands = lower_groups.get("meta-inf/container.xml", [])
+    if len(cont_cands) == 1:
         try:
-            cont = etree.fromstring(read("META-INF/container.xml"))
+            cont = etree.fromstring(read(cont_cands[0]), parser=safe_xml_parser())
             for rf in cont.iter():
                 v = rf.get("full-path")
                 if v and v.lower().endswith(".opf"):
-                    opf_name = v
-                    break
+                    cand = _resolve_zip_member("", v, exact_names, lower_groups)
+                    if cand:
+                        opf_name = cand
+                        break
         except Exception:
             pass
-    names = zf.namelist()
     if not opf_name:
         cands = [n for n in names if n.lower().endswith(".opf")]
         opf_name = cands[0] if cands else None
 
     title = creator = None
     chapters: list[str] = []
-    if opf_name and opf_name in names:
+    if opf_name and opf_name in exact_names:
         try:
-            opf = etree.fromstring(read(opf_name))
+            opf = etree.fromstring(read(opf_name), parser=safe_xml_parser())
             for el in opf.iter():
                 ln = local_name(el.tag)
                 if ln == "title" and title is None:
@@ -1717,13 +1742,14 @@ def _epub_to_fb2(raw: bytes) -> tuple[str | None, str | None, list[etree._Elemen
             for el in opf.iter():
                 if local_name(el.tag) == "item":
                     href_map[el.get("id") or ""] = el.get("href") or ""
-            base = str(Path(opf_name).parent)
-            spine_dir = f"{base}/" if base and base != "." else ""
+            opf_dir = posixpath.dirname(opf_name)
             for el in opf.iter():
                 if local_name(el.tag) == "itemref":
                     href = href_map.get(el.get("idref") or "", "")
                     if href:
-                        chapters.append(f"{spine_dir}{href}".replace("//", "/"))
+                        resolved = _resolve_zip_member(opf_dir, href, exact_names, lower_groups)
+                        if resolved:
+                            chapters.append(resolved)
         except Exception:
             pass
     if not chapters:
@@ -2031,11 +2057,18 @@ def _local_name(tag) -> str:
     return etree.QName(tag).localname.lower() if isinstance(tag, str) else ""
 
 
-def _resolve_zip_member(base_dir: str, href: str, exact_names: set[str], lower_map: dict[str, str]) -> str | None:
+def _resolve_zip_member(
+    base_dir: str,
+    href: str,
+    exact_names: set[str],
+    lower_map: dict[str, str | list[str]],
+) -> str | None:
     """Нормализует относительный путь внутри ZIP EPUB и находит реальное имя файла."""
+    from app.core.formats.epub_native.archive import is_unsafe_name
+
     raw_href = (href or "").split("#", 1)[0].split("?", 1)[0]
     clean = unquote(raw_href).strip().replace("\\", "/")
-    if not clean:
+    if not clean or "://" in clean or clean.startswith(("data:", "mailto:")) or (len(clean) > 1 and clean[1] == ":"):
         return None
     if clean.startswith("/"):
         joined = posixpath.normpath(clean.lstrip("/"))
@@ -2043,14 +2076,17 @@ def _resolve_zip_member(base_dir: str, href: str, exact_names: set[str], lower_m
         joined = posixpath.normpath(posixpath.join(base_dir, clean))
     else:
         joined = posixpath.normpath(clean)
-    if joined == ".." or joined.startswith("../"):
+    if joined == ".." or joined.startswith("../") or is_unsafe_name(joined):
         return None
     joined = joined.lstrip("/")
     if not joined:
         return None
     if joined in exact_names:
         return joined
-    return lower_map.get(joined.lower())
+    cand = lower_map.get(joined.lower())
+    if isinstance(cand, list):
+        return cand[0] if len(cand) == 1 else None
+    return cand
 
 
 def _split_container_by_targets(container: etree._Element, targets: list[etree._Element]) -> int:
@@ -2340,25 +2376,41 @@ def _epub_to_fb2_v2(
         if report is not None and report is not warnings and msg not in report:
             report.append(msg)
 
+    from app.core.formats.epub_native.archive import (
+        _names_are_unflagged_utf8,
+        check_archive_size,
+        check_epub_drm,
+        is_unsafe_name,
+        safe_xml_parser,
+    )
+    from app.core.formats.epub_native.errors import NativeEpubError
+
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw))
+        if _names_are_unflagged_utf8(zf):
+            zf.close()
+            zf = zipfile.ZipFile(io.BytesIO(raw), metadata_encoding="utf-8")
     except (zipfile.BadZipFile, OSError) as exc:
         raise ValueError(f"Повреждённый архив EPUB: {exc}") from exc
-    from app.core.formats.epub_native.archive import check_archive_size, safe_xml_parser
 
     check_archive_size(zf)
-    names = zf.namelist()
+    names = [n for n in zf.namelist() if not is_unsafe_name(n)]
     exact_names = set(names)
-    lower_map = {n.lower(): n for n in names}
+    lower_map: dict[str, list[str]] = {}
+    for n in names:
+        lower_map.setdefault(n.lower(), []).append(n)
 
-    if "meta-inf/encryption.xml" in lower_map:
-        raise ValueError("EPUB защищён DRM (META-INF/encryption.xml)")
+    try:
+        check_epub_drm(zf, names_lower=lower_map)
+    except NativeEpubError as exc:
+        raise ValueError("EPUB защищён DRM (META-INF/encryption.xml)") from exc
 
     def read_zip(name: str) -> bytes:
         return zf.read(name)
 
     opf_name = None
-    container_member = lower_map.get("meta-inf/container.xml")
+    cont_cands = lower_map.get("meta-inf/container.xml", [])
+    container_member = cont_cands[0] if len(cont_cands) == 1 else None
     if container_member:
         try:
             cont = etree.fromstring(read_zip(container_member), parser=safe_xml_parser())
@@ -2643,8 +2695,10 @@ def convert_to_fb2_v2(raw: bytes, filename: str) -> str:
 
 def load_file_as_fb2_xml_v2(path: Path) -> tuple[str, str]:
     """Читает любой поддерживаемый файл для Studio v2 (XML UTF-8, кодировка)."""
+    from app.core.formats._staging import win_long_path
+
     p = Path(path)
-    raw = p.read_bytes()
+    raw = win_long_path(p).read_bytes()
     if p.suffix.lower() in FB2_EXTS:
         enc = FB2RepairEngine.detect_encoding(raw)
         body_xml = _normalize_fb2_raw(raw)
@@ -2713,6 +2767,7 @@ def build_paragraph_context_map(root: etree._Element | None) -> dict[etree._Elem
             "chapter": ch,
             "context_before": prev_txt,
             "context_after": next_txt,
+            "native_ref": p.get("{urn:fb2repair:native}ref") or "",
         }
     return ctx_map
 

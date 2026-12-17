@@ -5,10 +5,10 @@ import { updateQueueRunningPct } from "./status.js";
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
 import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
-import { KIND_LABELS, _xmlWrapMirror, applyPreviewPayload, clearPreview, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
+import { KIND_LABELS, _xmlWrapMirror, appendQueueItems, applyPreviewPayload, clearPreview, patchQueueItemMeta, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
 import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
 import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
-import { computeEnabledStagesFromUI, hideAlert, refreshLibraryQuiet, renderImportReport, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { computeEnabledStagesFromUI, finishImportBatch, hideAlert, refreshLibraryQuiet, renderImportReport, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, startImportBatch, syncActiveBookHeader, updateImportBatch, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 import { TERMS } from "./messages.js";
 import { t as tr, tp } from "./i18n.js";
 
@@ -1422,7 +1422,68 @@ export async function pollEvents() {
       handleUpdateEvent(ev);
       continue;
     }
+    if (ev.type === "import_start") {
+      startImportBatch(ev.batch_id, ev);
+      continue;
+    }
+    if (ev.type === "import_progress") {
+      updateImportBatch(ev.batch_id, ev);
+      continue;
+    }
+    if (ev.type === "import_batch") {
+      const items = Array.isArray(ev.items) ? ev.items : [];
+      if (items.length) {
+        if (!Array.isArray(state.queue)) state.queue = [];
+        const haveIds = new Set(state.queue.map((x) => x && x.id));
+        const fresh = [];
+        for (const it of items) {
+          if (it && it.id && !haveIds.has(it.id)) {
+            haveIds.add(it.id);
+            state.queue.push(it);
+            fresh.push(it);
+          }
+        }
+        if (!state.running && ev.active_id && !state.activeId) {
+          state.activeId = ev.active_id;
+          state.libraryOpen = false;
+        }
+        if (fresh.length) appendQueueItems(fresh);
+      }
+      updateImportBatch(ev.batch_id, ev);
+      continue;
+    }
+    if (ev.type === "queue_item_meta") {
+      if (Array.isArray(state.queue) && ev.item_id) {
+        const it = state.queue.find((x) => x && x.id === ev.item_id);
+        if (it) {
+          if (ev.cover_url) it.cover_url = ev.cover_url;
+          if (ev.book_title) it.book_title = ev.book_title;
+          if (ev.book_author !== undefined) it.book_author = ev.book_author;
+          if (ev.book_author_display !== undefined) it.book_author_display = ev.book_author_display;
+          patchQueueItemMeta(ev);
+        }
+      }
+      continue;
+    }
+    if (ev.type === "import_done") {
+      if (!finishImportBatch(ev.batch_id, ev)) continue;
+      const summary = showImportReport(ev) || { added: 0, skipped: 0, rejected: 0, errors: 0, warnings: 0, issues: [] };
+      const issues = Array.isArray(summary.issues) ? summary.issues : [];
+      if (ev.ok === false) {
+        showToast(ev.message || tr("proc.importAddFail"), "warn");
+      } else if (issues.length) {
+        showToast(TERMS.importSummary(0, issues.length), "warn", { label: tr("proc.importDetails"), onClick: () => renderImportReport(ev) });
+      }
+      continue;
+    }
     if (ev.type === "queue_dropped") {
+      if (ev.batch_id && !finishImportBatch(ev.batch_id, ev)) {
+        if (Array.isArray(ev.queue) && ev.queue.length) {
+          state.queue = ev.queue;
+          needQueueRender = true;
+        }
+        continue;
+      }
       const summary = showImportReport(ev) || { added: 0, skipped: 0, rejected: 0, errors: 0, warnings: 0, issues: [] };
       const added = Number(ev.added != null ? ev.added : summary.added) || 0;
       const issues = Array.isArray(summary.issues) ? summary.issues : [];

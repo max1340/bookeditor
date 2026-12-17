@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..i18n import tr
-from ._staging import discard_part, new_part
+from ._staging import discard_part, new_part, win_long_path
 from . import registry as fmt_registry
 from . import xsd as fbs
 from .export.azw3 import export_azw3
@@ -100,17 +100,34 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
         discard_part(staging)
 
 
+def draft_projection_path(work_path: Path | str) -> Path:
+    """Возвращает путь к черновику рабочей проекции рядом с подтверждённой копией."""
+    p = Path(work_path)
+    return p.with_name(p.stem + ".draft.fb2")
+
+
 def save_projection(path: Path | str, text: str) -> bool:
-    """Атомарно пишет рабочую копию нативного EPUB."""
-    target = Path(path)
+    """Атомарно пишет и проверяет чтением рабочую копию нативного EPUB."""
+    from lxml import etree
+    from .epub_native.archive import safe_xml_parser
+    from .epub_native.projection import ATTR_SIG
+
+    target = win_long_path(path)
     part = None
     try:
+        encoded = text.encode("utf-8")
         part = new_part(target)
-        part.write_bytes(text.encode("utf-8"))
+        part.write_bytes(encoded)
+        raw = part.read_bytes()
+        if raw != encoded:
+            return False
+        root = etree.fromstring(raw, safe_xml_parser())
+        if ATTR_SIG in text and not root.get(ATTR_SIG):
+            return False
         os.replace(part, target)
         part = None
         return True
-    except OSError as exc:
+    except (OSError, etree.XMLSyntaxError, ValueError) as exc:
         _log.warning("Не удалось записать рабочую копию нативного EPUB: %s", type(exc).__name__)
         return False
     finally:
@@ -143,9 +160,8 @@ def write_native_book(
     from .epub_native.writer import _parse_projection
 
     target_p, work = Path(target), Path(work_path)
+    draft = draft_projection_path(work)
     staged = None
-    previous = None
-    work_written = False
     xml_text = projection_xml
 
     def failure(res):
@@ -155,8 +171,9 @@ def write_native_book(
         ), res
 
     try:
-        # Сначала проверяем всю книгу. Прошлая версия work нужна до успешной замены EPUB.
-        staged = new_part(target_p)
+        # Сначала собираем и проверяем EPUB во временный .part, затем пишем черновик .draft.fb2.
+        # Подтверждённый work обновляется только ПОСЛЕ успешной замены целевого EPUB.
+        staged = new_part(win_long_path(target_p))
         res = write_native_epub(baseline, projection_xml, staged, fallback_title=fallback_title,
                                 lang=lang, allow_skipped=allow_skipped)
         if not res.ok:
@@ -165,15 +182,16 @@ def write_native_book(
             root = _parse_projection(projection_xml)
             revert_skipped(root, list(res.skipped))
             xml_text = projection_to_xml(root.getroottree())
-        if work.exists():
-            previous = work.read_bytes()
-        if not save_projection(work, xml_text):
+        if not save_projection(draft, xml_text):
             return failure(NativeExportResult(False, message=tr("epub.native.work_failed", lang)))
-        work_written = True
-        if expected_target_sha and file_sha256(target_p) != expected_target_sha:
+        if expected_target_sha and file_sha256(win_long_path(target_p)) != expected_target_sha:
             return failure(NativeExportResult(False, message=tr("epub.native.changed", lang)))
-        os.replace(staged, target_p)
+        os.replace(staged, win_long_path(target_p))
         staged = None
+        try:
+            os.replace(win_long_path(draft), win_long_path(work))
+        except OSError as exc:
+            _log.warning("Не удалось перенести черновик %s в %s: %s", draft.name, work.name, type(exc).__name__)
         res.path = target_p
         res.message = tr("epub.native.saved", lang, name=target_p.name)
         return fbs.Fb2SaveResult(
@@ -184,14 +202,6 @@ def write_native_book(
         return failure(NativeExportResult(False, message=tr("epub.native.verify_failed", lang),
                                           errors=(f"{type(exc).__name__}: {exc}",)))
     finally:
-        if staged is not None and work_written and previous is not None:
-            # При первой ошибке экспорта оставляем черновик для Retry. Если уже была
-            # рабочая версия, восстанавливаем её, а новый XML остаётся в памяти очереди.
-            try:
-                if not save_projection(work, previous.decode("utf-8")):
-                    _log.error("Не удалось восстановить рабочую копию EPUB")
-            except UnicodeDecodeError:
-                _log.error("Неверная кодировка предыдущей рабочей копии EPUB")
         discard_part(staged)
 
 

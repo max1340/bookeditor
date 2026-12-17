@@ -754,12 +754,22 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._merge_offline_records_from_checkpoint(ckpt)
 
     @staticmethod
-    def _purge_source_checkpoints(path: Path, checkpoint_dir: Path | None = None) -> None:
+    def _purge_source_checkpoints(
+        path: Path,
+        checkpoint_dir: Path | None = None,
+        *,
+        pipeline_mode: str | None = None,
+    ) -> None:
         """Удаляет устаревшие чекпоинты того же исходника (например, после смены файла)."""
         try:
+            from .checkpoints import _normalize_checkpoint_pipeline_mode
+
             base_dir = Path(checkpoint_dir) if checkpoint_dir is not None else get_checkpoints_dir()
             target = str(Path(path).resolve())
             for cp, data in list(_iter_checkpoint_payloads(base_dir)):
+                if pipeline_mode is not None:
+                    if _normalize_checkpoint_pipeline_mode(data.get("pipeline_mode")) != _normalize_checkpoint_pipeline_mode(pipeline_mode):
+                        continue
                 sp = str(data.get("source_path") or "").strip()
                 if not sp:
                     continue
@@ -2750,6 +2760,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "merge_source": decision.source,
                 "hard_wrap": bool(hw_stats.is_hard_wrap),
             })
+            l_ref = ""
+            m_refs: list[str] = []
+            if getattr(self, "_native_mode", False) and 0 <= pair.a_idx < len(owner):
+                from ..formats.epub_native.projection import ATTR_MERGED, ATTR_REF
+
+                target_el = elements[owner[pair.a_idx]]
+                l_ref = target_el.get(ATTR_REF) or ""
+                m_refs = [x for x in (target_el.get(ATTR_MERGED) or "").split(",") if x]
             payload.update({
                 "type": "edit",
                 "kind": "ocr",
@@ -2763,6 +2781,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "span_before": span_b,
                 "span_after": span_a,
                 "p_idx": None,
+                "native_ref": l_ref,
+                "native_merged_refs": m_refs,
                 "revertible": False,
                 "reason": decision.reason,
                 "chapter": pair.chapter,
@@ -3292,6 +3312,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         "search_text": new_txt[:55],
                         "chapter": info["chapter"],
                         "p_idx": info["p_idx"],
+                        "native_ref": info.get("native_ref") or "",
                         "context_before": info["context_before"],
                         "context_after": info["context_after"],
                         "revertible": True,
@@ -3883,6 +3904,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "search_text": a_para[:55],
                 "chapter": el_info["chapter"],
                 "p_idx": el_info["p_idx"],
+                "native_ref": el_info.get("native_ref") or "",
                 "context_before": el_info["context_before"],
                 "context_after": el_info["context_after"],
                 "revertible": True,
@@ -3951,7 +3973,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._checkpoint_runtime_active = False
                 if source_path is not None and clear_checkpoint_on_done:
                     clear_proofread_checkpoint(
-                        source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
+                        source_path,
+                        checkpoint_dir=checkpoint_dir,
+                        preset_sig=preset_sig,
+                        pipeline_mode=getattr(self, "_ckpt_pipeline_mode", None),
                     )
                 return total_fixed
         else:
@@ -4741,7 +4766,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             # XML-снапшот удаляются только после успешной записи итогового FB2.
             _save_proofread_ckpt(total_batches)
             if clear_checkpoint_on_done:
-                clear_proofread_checkpoint(source_path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig)
+                clear_proofread_checkpoint(
+                    source_path,
+                    checkpoint_dir=checkpoint_dir,
+                    preset_sig=preset_sig,
+                    pipeline_mode=getattr(self, "_ckpt_pipeline_mode", None),
+                )
         if total_fixed:
             self.info(f"ИИ-корректура: автоматически исправлено абзацев ({total_fixed})")
         if stats is not None and stats.get("review_pending", 0):
@@ -5462,7 +5492,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         from ..formats.epub_native.projection import ATTR_REF
                         indices = {p.get(ATTR_REF): i for i, p in enumerate(iter_editable_paragraphs(root))}
                     stats["native_skipped"] = [
-                        {"ref": s.ref, "chapter": s.chapter, "reason": s.reason, "p_idx": indices.get(s.ref)}
+                        {
+                            "ref": s.ref,
+                            "chapter": s.chapter,
+                            "reason": s.reason,
+                            "before": s.before,
+                            "after": s.after,
+                            "p_idx": indices.get(s.ref),
+                        }
                         for s in native_res.skipped
                     ]
                     for _w in native_res.warnings:
@@ -5500,7 +5537,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stats["xsd_report_path"] = None
                 stats["export_failed"] = False
                 clear_proofread_checkpoint(
-                    path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig
+                    path,
+                    checkpoint_dir=checkpoint_dir,
+                    preset_sig=preset_sig,
+                    pipeline_mode=pipeline_mode,
                 )
                 self._emit_event({"type": "stage", "stage_id": "save", "state": "done"})
                 self._progress(1.0)
@@ -5522,7 +5562,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     save_result.valid
                     and out_fmt != fmt_registry.FB2
                     and work_path is not None
-                    and Path(work_path).is_file()
+                    and (
+                        Path(work_path).is_file()
+                        or fmt_output.draft_projection_path(work_path).is_file()
+                    )
                 )
                 stats["status"] = "error"
                 stats["error"] = save_result.message
@@ -5681,6 +5724,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             except Exception:
                 native, native_fallback_note = False, tr("epub.native.fallback", self._ui_lang)
         pipeline_mode = fmt_registry.PIPELINE_NATIVE_EPUB if native else fmt_registry.PIPELINE_FB2
+        self._ckpt_pipeline_mode = pipeline_mode
 
         mode_norm = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
         workers = max(1, min(4, int(concurrency or 1)))
@@ -5706,16 +5750,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             ai_arbiter_enabled=ai_arbiter_enabled,
             concurrency=workers,
         )
+        legacy_preset_sig = preset_sig
         if suffix == ".epub":
-            # Старые версии использовали общий ключ для двух несовместимых деревьев.
-            # Оставляем старый снимок на месте, а второй режим получает отдельный ключ.
-            previous = load_resume_checkpoint(path, checkpoint_dir, preset_sig=preset_sig)
-            old_native = bool(previous and previous.get("pipeline_mode") == fmt_registry.PIPELINE_NATIVE_EPUB)
-            separate = hashlib.sha256(f"{pipeline_mode}:{preset_sig}".encode()).hexdigest()
-            if native != old_native or (not previous and load_resume_checkpoint(
-                path, checkpoint_dir, preset_sig=separate
-            )):
-                preset_sig = separate
+            # Два режима EPUB используют независимые ключи чекпоинтов.
+            preset_sig = hashlib.sha256(f"{pipeline_mode}:{preset_sig}".encode()).hexdigest()
         self._init_checkpoint_runtime()
 
         resume_ckpt = None
@@ -5723,10 +5761,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         restored_enc = ""
         if str(checkpoint_action or "resume").strip().lower() == "restart":
             try:
-                clear_proofread_checkpoint(path, checkpoint_dir)
+                clear_proofread_checkpoint(path, checkpoint_dir, pipeline_mode=pipeline_mode)
             except Exception:
                 pass
-            self._purge_source_checkpoints(path, checkpoint_dir)
+            self._purge_source_checkpoints(path, checkpoint_dir, pipeline_mode=pipeline_mode)
             resume_ckpt = None
         else:
             try:
@@ -5736,7 +5774,35 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     mode=mode_norm,
                     preset_sig=preset_sig,
                     preprocess_fingerprint=preprocess_fingerprint,
+                    pipeline_mode=pipeline_mode,
                 )
+                if resume_ckpt is None and suffix == ".epub" and native:
+                    legacy_ckpt = load_resume_checkpoint(
+                        path,
+                        checkpoint_dir,
+                        mode=mode_norm,
+                        preset_sig=legacy_preset_sig,
+                        preprocess_fingerprint=preprocess_fingerprint,
+                        pipeline_mode=pipeline_mode,
+                    )
+                    if (
+                        isinstance(legacy_ckpt, dict)
+                        and str(legacy_ckpt.get("native_sig") or "") == native_info["sig"]
+                    ):
+                        snap_legacy = None
+                        if "encoding" in [str(s) for s in (legacy_ckpt.get("completed_stages") or []) if str(s)]:
+                            snap_legacy = load_checkpoint_snapshot(
+                                path, None, checkpoint_dir, preset_sig=legacy_preset_sig, as_text=True
+                            )
+                        migrated = dict(legacy_ckpt)
+                        migrated["preset_sig"] = preset_sig
+                        if snap_legacy:
+                            save_checkpoint_snapshot(path, snap_legacy, checkpoint_dir, preset_sig=preset_sig)
+                        save_proofread_checkpoint(path, migrated, checkpoint_dir, preset_sig=preset_sig)
+                        clear_proofread_checkpoint(
+                            path, checkpoint_dir, preset_sig=legacy_preset_sig, pipeline_mode=pipeline_mode
+                        )
+                        resume_ckpt = migrated
             except Exception:
                 resume_ckpt = None
             if resume_ckpt is not None:
@@ -5768,7 +5834,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             # Честный Resume: продолжаем только если исходный EPUB и разбор книги те же.
             if str(resume_ckpt.get("native_sig") or "") != native_info["sig"]:
                 try:
-                    clear_proofread_checkpoint(path, checkpoint_dir, preset_sig=preset_sig)
+                    clear_proofread_checkpoint(
+                        path, checkpoint_dir, preset_sig=preset_sig, pipeline_mode=pipeline_mode
+                    )
                 except Exception:
                     pass
                 resume_ckpt, restored_tree, restored_enc = None, None, ""

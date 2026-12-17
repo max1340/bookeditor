@@ -7,6 +7,7 @@ import { setLang, t } from "../frontend/js/i18n.js";
 
 for (const key of [
   "proc.importAddFail", "imp.folderReadFail", "imp.title", "proc.importDetails",
+  "imp.progressAria", "imp.scanning", "imp.scanningCount", "imp.importing", "imp.importingProgress", "imp.uploading",
   "api.err500", "api.err404", "api.err400", "api.err413", "api.offline", "api.timeout", "api.uploadTimeout",
 ]) {
   setLang("ru");
@@ -394,5 +395,21 @@ assert.equal(res.message, t("api.uploadTimeout"));
 assert.equal(res.source, "upload");
 globalThis.setTimeout = realSetTimeout;
 globalThis.clearTimeout = realClearTimeout;
+
+// ---------------------------------------------------------------------------
+// 7. Инкрементальный импорт и защита от двойного завершения партии.
+// ---------------------------------------------------------------------------
+const reviewSrc = fs.readFileSync(path.join(frontend, "js/review.js"), "utf8");
+assert.ok(reviewSrc.includes("export function appendQueueItems("), "review.js must export appendQueueItems");
+assert.ok(reviewSrc.includes("export function patchQueueItemMeta("), "review.js must export patchQueueItemMeta");
+assert.ok(reviewSrc.includes("q-card-enter"), "review.js must animate newly added queue items");
+assert.ok(reviewSrc.includes("renderQueueSkeletonHtml"), "review.js must render queue skeletons while importing");
+
+for (const evType of ["import_start", "import_progress", "import_batch", "queue_item_meta", "import_done"]) {
+  assert.ok(progress.includes(`ev.type === "${evType}"`), `progress.js must handle ${evType}`);
+}
+assert.ok(main.includes("export function startImportBatch("), "main.js must export startImportBatch");
+assert.ok(main.includes("export function finishImportBatch("), "main.js must export finishImportBatch");
+assert.ok(main.includes("state.completedImportBatches"), "main.js must deduplicate import batch completion");
 
 console.log("import_frontend: ok");

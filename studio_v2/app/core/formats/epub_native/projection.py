@@ -138,6 +138,8 @@ def root_meta_view(root) -> dict:
     for au in ti.findall(f"{F}author"):
         parts = [(au.findtext(f"{F}{n}") or "").strip() for n in ("first-name", "middle-name", "last-name")]
         name = " ".join(p for p in parts if p)
+        if not name:
+            name = (au.findtext(f"{F}nickname") or "").strip()
         if name:
             authors.append(name)
     ann = ti.find(f"{F}annotation")

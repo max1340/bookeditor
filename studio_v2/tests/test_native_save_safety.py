@@ -147,3 +147,108 @@ def test_reopen_preserves_comparison_and_size(bridge, epub):
     reopened = bridge.open_from_library(item["library_id"])
     assert reopened["review_item"]["size_bytes"] == epub.stat().st_size
     assert reopened["preview"]["compare_changed"] == saved["preview"]["compare_changed"]
+
+
+def test_save_projection_rejects_corrupt_xml_and_keeps_unrelated_part(tmp_path):
+    work = tmp_path / "book.fb2"
+    work.write_text("<FictionBook/>", encoding="utf-8")
+    foreign_part = tmp_path / "book.fb2.part"
+    foreign_part.write_bytes(b"foreign")
+    assert output.save_projection(work, "<broken") is False
+    assert work.read_text(encoding="utf-8") == "<FictionBook/>"
+    assert foreign_part.read_bytes() == b"foreign"
+
+
+def test_locked_target_preserves_old_epub_and_confirmed_work_and_allows_retry_after_restart(tmp_path, monkeypatch):
+    from app.server.state import StudioService
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("FB2_STUDIO_NO_WEB", "1")
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    src = make_epub(tmp_path / "lock_test.epub")
+
+    svc = StudioService()
+    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    iid, item = _process(svc, src, save_mode="sidecar")
+    target = Path(item["save_target"])
+    work = Path(item["work_path"])
+    draft = output.draft_projection_path(work)
+    old_epub = target.read_bytes()
+    old_work = work.read_text(encoding="utf-8")
+    foreign_part = target.with_name(target.name + ".part")
+    foreign_part.write_bytes(b"keep-me")
+
+    modified = item["editor_xml"].replace("Обычный абзац.", "Черновая правка.")
+    real_replace = os.replace
+
+    def fail_target_replace(src_p, dst_p, *a, **kw):
+        if Path(dst_p) == target:
+            raise PermissionError("target locked")
+        return real_replace(src_p, dst_p, *a, **kw)
+
+    monkeypatch.setattr(output.os, "replace", fail_target_replace)
+    res_fail = svc.save_item_edits(iid, modified, "sidecar")
+    assert res_fail["ok"] is False
+    assert target.read_bytes() == old_epub
+    assert work.read_text(encoding="utf-8") == old_work
+    assert draft.is_file() and "Черновая правка." in draft.read_text(encoding="utf-8")
+    assert foreign_part.read_bytes() == b"keep-me"
+
+    # Имитация перезапуска + Retry без повторного ИИ
+    monkeypatch.setattr(output.os, "replace", real_replace)
+    svc2 = StudioService()
+    svc2.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    reopened = svc2.open_from_library(item["library_id"])
+    assert reopened["ok"] is True
+    rid = reopened["active_id"]
+    assert "Черновая правка." in svc2._items_by_id[rid]["editor_xml"]
+    svc2._items_by_id[rid]["status"] = "error"
+    svc2._items_by_id[rid]["export_failed"] = True
+    svc2._items_by_id[rid].setdefault("stats", {})["result_xml"] = ""
+    retried = svc2.retry_item_save(rid)
+    assert retried["ok"] is True, retried
+    assert "Черновая правка." in zipfile.ZipFile(target).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+    assert "Черновая правка." in work.read_text(encoding="utf-8")
+    assert not draft.exists()
+
+
+def test_crash_between_target_replace_and_work_promote_recovers_draft_on_reopen(tmp_path, monkeypatch):
+    from app.server.state import StudioService
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("FB2_STUDIO_NO_WEB", "1")
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    src = make_epub(tmp_path / "crash_between.epub")
+
+    svc = StudioService()
+    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    iid, item = _process(svc, src, save_mode="sidecar")
+    target = Path(item["save_target"])
+    work = Path(item["work_path"])
+    draft = output.draft_projection_path(work)
+    old_work = work.read_text(encoding="utf-8")
+    modified = item["editor_xml"].replace("Обычный абзац.", "После падения.")
+
+    real_replace = os.replace
+
+    def fail_work_promote(src_p, dst_p, *a, **kw):
+        if Path(dst_p) == work and Path(src_p) == draft:
+            raise PermissionError("work locked")
+        return real_replace(src_p, dst_p, *a, **kw)
+
+    monkeypatch.setattr(output.os, "replace", fail_work_promote)
+    res = svc.save_item_edits(iid, modified, "sidecar")
+    assert res["ok"] is True
+    assert "После падения." in zipfile.ZipFile(target).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+    assert work.read_text(encoding="utf-8") == old_work
+    assert draft.is_file()
+
+    # Перезапуск и открытие с полки: берёт свежую проекцию из .draft.fb2
+    monkeypatch.setattr(output.os, "replace", real_replace)
+    svc2 = StudioService()
+    svc2.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    reopened = svc2.open_from_library(item["library_id"])
+    assert reopened["ok"] is True
+    assert "После падения." in svc2._items_by_id[reopened["active_id"]]["editor_xml"]

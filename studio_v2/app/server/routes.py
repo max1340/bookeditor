@@ -188,7 +188,14 @@ def _dict_custom(service, p, body, q):
 @route("POST", r"/api/books/add-paths")
 def _add_paths(service, p, body, q):
     b = _body_dict(body)
-    return service.add_paths(list(b.get("paths") or []))
+    kwargs: dict[str, Any] = {}
+    if b.get("source"):
+        kwargs["source"] = str(b.get("source"))
+    if b.get("batch_id"):
+        kwargs["batch_id"] = str(b.get("batch_id"))
+    if isinstance(b.get("precomputed_hashes"), dict):
+        kwargs["precomputed_hashes"] = dict(b.get("precomputed_hashes"))
+    return service.add_paths(list(b.get("paths") or []), **kwargs)
 
 
 @route("POST", r"/api/books/pick-files")
@@ -300,6 +307,11 @@ def _metadata_confirm(service, p, body, q):
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/revert")
 def _revert_item(service, p, body, q):
     return service.revert_item_edits(p["item_id"])
+
+
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/revert-unmappable")
+def _revert_unmappable(service, p, body, q):
+    return service.revert_unmappable_edits(p["item_id"])
 
 
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/checkpoint/discard")

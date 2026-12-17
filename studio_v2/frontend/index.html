@@ -130,6 +130,13 @@
               <span id="queue-count" class="muted-count tabular">0 файлов</span>
             </div>
           </div>
+          <div id="queue-import-bar" class="queue-import-bar hidden" aria-hidden="true">
+            <div class="queue-import-row">
+              <progress class="import-spinner" aria-label="Импорт книг" data-i18n-aria="imp.progressAria"></progress>
+              <span id="queue-import-text" class="queue-import-text tabular"></span>
+            </div>
+            <progress id="queue-import-progress" class="import-progress hidden" value="0" max="1"></progress>
+          </div>
           <div id="queue-list" class="queue-list">
             <button id="queue-empty-add" class="queue-empty" type="button" data-i18n="sidebar.queueEmpty">
               Перетащите книгу в окно<br>или нажмите, чтобы выбрать файл
@@ -339,6 +346,11 @@
                 </svg>
                 <span data-i18n="hero.folder">Выбрать папку…</span>
               </button>
+            </div>
+            <div id="hero-import-status" class="hero-import-status hidden" aria-hidden="true">
+              <progress class="import-spinner" aria-label="Импорт книг" data-i18n-aria="imp.progressAria"></progress>
+              <span id="hero-import-text" class="hero-import-text tabular"></span>
+              <progress id="hero-import-progress" class="import-progress hidden" value="0" max="1"></progress>
             </div>
           </div>
 
@@ -901,6 +913,7 @@
       <span data-i18n="sidebar.queueDrop">Отпустите, чтобы добавить книги</span>
     </div>
   </div>
+  <div id="import-live-status" class="sr-only" role="status" aria-live="polite"></div>
 
   <!-- Модальное окно: Фиксированный двухколоночный макет настроек (5 разделов) -->
   <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">

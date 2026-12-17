@@ -165,8 +165,12 @@ def apply_title_info(root, *, title: str | None = None, first_name: str = "", la
             seq.set("name", series.strip())
             changed = True
         if series_no:
-            if seq.get("number") != str(int(series_no)):
-                seq.set("number", str(int(series_no)))
+            if isinstance(series_no, float) and not series_no.is_integer():
+                no_str = format(series_no, "g")
+            else:
+                no_str = str(int(series_no))
+            if seq.get("number") != no_str:
+                seq.set("number", no_str)
                 changed = True
 
     if changed:
@@ -213,11 +217,14 @@ def read_title_info(root) -> dict:
     seq = _child(ti, "sequence")
     if seq is not None:
         out["series"] = " ".join(str(seq.get("name") or "").split())
-        try:
-            n = int(str(seq.get("number") or "").strip())
-            out["series_no"] = n if n > 0 else None
-        except ValueError:
-            out["series_no"] = None
+        raw_no = str(seq.get("number") or "").strip().replace(",", ".")
+        if raw_no:
+            try:
+                f = float(raw_no)
+                if f > 0:
+                    out["series_no"] = int(f) if f == int(f) else f
+            except ValueError:
+                out["series_no"] = None
     return out
 
 
@@ -277,8 +284,12 @@ def set_title_info(root, *, title: str, author: tuple[str, str, str] | None = No
             seq.set("name", s)
             changed = True
         if series_no:
-            if seq.get("number") != str(int(series_no)):
-                seq.set("number", str(int(series_no)))
+            if isinstance(series_no, float) and not series_no.is_integer():
+                no_str = format(series_no, "g")
+            else:
+                no_str = str(int(series_no))
+            if seq.get("number") != no_str:
+                seq.set("number", no_str)
                 changed = True
         elif seq.get("number") is not None:
             del seq.attrib["number"]

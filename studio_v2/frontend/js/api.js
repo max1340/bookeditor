@@ -261,6 +261,9 @@ function uploadViaInput(folder) {
       }
       const form = new FormData();
       for (const file of files) form.append("files", file);
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+        window.dispatchEvent(new CustomEvent("fb2-upload-start", { detail: { total: files.length, source: "upload" } }));
+      }
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       let timedOut = false;
       if (controller) {
@@ -297,6 +300,9 @@ function uploadViaInput(folder) {
         }
       } finally {
         if (cancelTimer) { clearTimeout(cancelTimer); cancelTimer = null; }
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+          window.dispatchEvent(new CustomEvent("fb2-upload-end", { detail: { source: "upload" } }));
+        }
       }
     });
     // Fallback для старых браузеров без события cancel: после возврата фокуса
@@ -368,6 +374,7 @@ const httpFacade = {
   get_metadata_proposal: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/metadata-proposal`, {}),
   confirm_metadata_and_save: (item_id, token, values, save_mode) => post(`/api/items/${encodeURIComponent(item_id)}/metadata-confirm`, { token: token || "", values: values || {}, save_mode: save_mode || "sidecar" }),
   revert_item_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/revert`, {}),
+  revert_unmappable_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/revert-unmappable`, {}),
   discard_item_checkpoint: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/checkpoint/discard`, {}),
   set_edit_decision: (item_id, edit_id, decision) => post(`/api/items/${encodeURIComponent(item_id)}/edits/decision`, { edit_id, decision }),
   set_edits_decision_bulk: (item_id, edit_ids, decision) => post(`/api/items/${encodeURIComponent(item_id)}/edits/bulk`, { edit_ids: edit_ids || [], decision }),

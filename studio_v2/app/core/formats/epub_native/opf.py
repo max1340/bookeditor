@@ -92,32 +92,48 @@ def _refinements(md, el):
     return [m for m in _metas(md) if ref and m.get("refines") == "#" + ref]
 
 
-def _series_fields(md):
-    """Чтение и запись используют одни и те же элементы, включая связь по id."""
+def _all_series_fields(md):
+    """Возвращает (calibre_name, calibre_index, coll_name, coll_pos, coll_type) across both schemas."""
     metas = _metas(md)
 
     def calibre(key):
         fields = [m for m in metas if m.get("name", "").strip().lower() == "calibre:" + key]
         return next((m for m in fields if m.get("content", "").strip()), fields[0] if fields else None)
 
-    name, number = calibre("series"), calibre("series_index")
-    if name is not None and name.get("content", "").strip():
-        return name, number, False
+    cal_name, cal_num = calibre("series"), calibre("series_index")
     refs = {}
     for m in metas:
         if m.get("refines"):
             refs.setdefault(m.get("refines"), {})[m.get("property", "").strip()] = m
-    fallback = None
+    explicit_series = []
+    fallback_col = None
     for m in metas:
         if m.get("property", "").strip() != "belongs-to-collection" or m.get("refines") or not _txt(m):
             continue
         extra = refs.get("#" + m.get("id", ""), {})
         kind = extra.get("collection-type")
         if _txt(kind) == "series":
-            return m, extra.get("group-position"), True
-        if kind is None and fallback is None:
-            fallback = m, extra.get("group-position"), True
-    return fallback or (name, number, False)
+            explicit_series.append((m, extra.get("group-position"), kind))
+        elif kind is None and fallback_col is None:
+            fallback_col = (m, extra.get("group-position"), None)
+    if len(explicit_series) > 1:
+        pass
+    col_entry = explicit_series[0] if explicit_series else fallback_col
+    col_name, col_pos, col_kind = col_entry if col_entry else (None, None, None)
+    return cal_name, cal_num, col_name, col_pos, col_kind
+
+
+def _series_fields(md):
+    """Чтение и запись используют одни и те же элементы, включая связь по id."""
+    try:
+        cal_name, cal_num, col_name, col_pos, _ = _all_series_fields(md)
+    except ValueError:
+        cal_name = cal_num = col_name = col_pos = None
+    if cal_name is not None and cal_name.get("content", "").strip():
+        return cal_name, cal_num, False
+    if col_name is not None:
+        return col_name, col_pos, True
+    return cal_name, cal_num, False
 
 
 def _read_series(md, meta: OpfMetadata) -> None:
@@ -364,49 +380,56 @@ class _Patcher:
         name = " ".join(str(series[0] or "").split())
         raw = str(series[1] or "").strip() if len(series) > 1 else ""
         index = _fmt_index(raw)
-        title, number, collection = _series_fields(self.md)
+        cal_name, cal_num, col_name, col_pos, _ = _all_series_fields(self.md)
         if tuple(series) == ("", ""):
-            if title is not None:
-                for ref in _refinements(self.md, title):
-                    if not collection or ref.get("property") not in ("collection-type", "group-position"):
+            if col_name is not None:
+                for ref in _refinements(self.md, col_name):
+                    if ref.get("property") not in ("collection-type", "group-position"):
                         raise ValueError("dependent metadata")
                     self.remove(ref)
-                self.remove(title, with_refs=True)
-            if number is not None and not collection:
-                self.remove(number)
+                self.remove(col_name, with_refs=True)
+            if cal_name is not None:
+                self.remove(cal_name)
+            if cal_num is not None:
+                self.remove(cal_num)
             return
         if is_placeholder(name) or (raw and not index):
             return
         tag = self.meta_tag
-        if collection:
-            self.content(title, name)
-        elif title is not None:
-            self.attr(title, "content", name)
-        else:
-            self.insert(f'<{tag} name="calibre:series" content="{_quoted(name)}"/>')
-        if not index:
-            if number is not None:
-                self.remove(number)
-            return
-        if number is not None:
-            old = _txt(number) if collection else number.get("content")
-            if _fmt_index(old) == index:
-                return
-        if collection:
-            if number is not None:
-                self.content(number, index)
+        has_cal = cal_name is not None or cal_num is not None
+        has_col = col_name is not None
+        if has_col:
+            self.content(col_name, name)
+            if not index:
+                if col_pos is not None:
+                    self.remove(col_pos)
             else:
-                ref = title.get("id")
-                if not ref:
-                    ref = next(f"series{i}" for i in range(len(self.ids) + 1) if f"series{i}" not in self.ids)
-                    self.attr(title, "id", ref)
-                self.insert(f'<{tag} refines="#{_quoted(ref)}" property="group-position">{index}</{tag}>')
-        else:
-            value = index if "." in index else index + ".0"
-            if number is None:
-                self.insert(f'<{tag} name="calibre:series_index" content="{value}"/>')
+                old_c = _txt(col_pos) if col_pos is not None else ""
+                if _fmt_index(old_c) != index:
+                    if col_pos is not None:
+                        self.content(col_pos, index)
+                    else:
+                        ref = col_name.get("id")
+                        if not ref:
+                            ref = next(f"series{i}" for i in range(len(self.ids) + 1) if f"series{i}" not in self.ids)
+                            self.attr(col_name, "id", ref)
+                        self.insert(f'<{tag} refines="#{_quoted(ref)}" property="group-position">{index}</{tag}>')
+        if has_cal or not has_col:
+            if cal_name is not None:
+                self.attr(cal_name, "content", name)
             else:
-                self.attr(number, "content", value)
+                self.insert(f'<{tag} name="calibre:series" content="{_quoted(name)}"/>')
+            if not index:
+                if cal_num is not None:
+                    self.remove(cal_num)
+            else:
+                old_k = cal_num.get("content") if cal_num is not None else ""
+                if _fmt_index(old_k) != index:
+                    value = index if "." in index else index + ".0"
+                    if cal_num is None:
+                        self.insert(f'<{tag} name="calibre:series_index" content="{value}"/>')
+                    else:
+                        self.attr(cal_num, "content", value)
 
     def render(self):
         chunks, pos = [], 0

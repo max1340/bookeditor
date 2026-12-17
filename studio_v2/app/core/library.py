@@ -333,11 +333,14 @@ class LibraryStore:
         return self.work_dir / f"{sanitize_fs_name(entry_id, 'book')}.fb2"
 
     def _remove_work_copy(self, entry_id: str) -> None:
-        """Удаляет рабочую FB2-копию книги (служебный файл приложения, не файл пользователя)."""
-        try:
-            self.work_copy_path(entry_id).unlink(missing_ok=True)
-        except OSError:
-            pass
+        """Удаляет рабочую FB2-копию книги и её черновик (служебные файлы приложения)."""
+        work = self.work_copy_path(entry_id)
+        for p in (work, work.with_name(work.stem + ".draft.fb2")):
+            try:
+                if p.exists() and not p.is_symlink():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _quarantine_corrupt_index(self, exc: Exception) -> None:
         """Сохраняет копию повреждённого library.json и пишет предупреждение в журнал."""

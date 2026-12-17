@@ -75,6 +75,7 @@ STAGE_WEIGHTS_WITHOUT_PROOFREAD: dict[str, float] = {
 }
 
 _CHECKPOINT_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+_CHECKPOINT_SHA_CACHE_MAX = 2048
 
 
 def _legacy_checkpoint_sig(path: Path) -> str:
@@ -99,8 +100,11 @@ def _file_sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     value = digest.hexdigest()
-    if len(_CHECKPOINT_SHA_CACHE) > 128:
-        _CHECKPOINT_SHA_CACHE.clear()
+    if len(_CHECKPOINT_SHA_CACHE) >= _CHECKPOINT_SHA_CACHE_MAX:
+        try:
+            _CHECKPOINT_SHA_CACHE.pop(next(iter(_CHECKPOINT_SHA_CACHE)))
+        except StopIteration:
+            pass
     _CHECKPOINT_SHA_CACHE[cache_key] = value
     return value
 
@@ -625,6 +629,10 @@ def _fingerprint_matches(
     return True
 
 
+def _normalize_checkpoint_pipeline_mode(value: str | None) -> str:
+    return "native_epub" if str(value or "").strip().lower() == "native_epub" else "fb2"
+
+
 def _checkpoint_payload_matches(
     data: dict,
     path: Path,
@@ -635,6 +643,8 @@ def _checkpoint_payload_matches(
     settings_fingerprint: str | None = None,
     require_fingerprint: bool = False,
     required_version: int | None = None,
+    source_sha256: str | None = None,
+    pipeline_mode: str | None = None,
 ) -> bool:
     if not isinstance(data, dict):
         return False
@@ -645,17 +655,9 @@ def _checkpoint_payload_matches(
             payload_version = 0
         if payload_version != int(required_version):
             return False
-    try:
-        current_sha = _file_sha256(Path(path))
-    except OSError:
-        return False
-    source_sha = str(data.get("source_sha256") or "").strip().lower()
-    source_sig = str(data.get("source_sig") or "").strip()
-    if source_sha:
-        if source_sha != current_sha:
+    if pipeline_mode is not None:
+        if _normalize_checkpoint_pipeline_mode(data.get("pipeline_mode")) != _normalize_checkpoint_pipeline_mode(pipeline_mode):
             return False
-    elif source_sig not in {current_sha, "sha256:" + current_sha, _legacy_checkpoint_sig(path)}:
-        return False
     if mode is not None and str(data.get("proofread_mode") or "") != mode:
         return False
     # Legacy-чекпоинты пресета не имеют и допускаются при совпадении режима.
@@ -663,6 +665,19 @@ def _checkpoint_payload_matches(
         return False
     expected_fp = preprocess_fingerprint or settings_fingerprint
     if not _fingerprint_matches(data, expected_fp, require_fingerprint=require_fingerprint):
+        return False
+    current_sha = str(source_sha256 or "").strip().lower()
+    if not current_sha:
+        try:
+            current_sha = _file_sha256(Path(path))
+        except OSError:
+            return False
+    source_sha = str(data.get("source_sha256") or "").strip().lower()
+    source_sig = str(data.get("source_sig") or "").strip()
+    if source_sha:
+        if source_sha != current_sha:
+            return False
+    elif source_sig not in {current_sha, "sha256:" + current_sha, _legacy_checkpoint_sig(path)}:
         return False
     return True
 
@@ -692,6 +707,8 @@ def _newest_checkpoint(
     settings_fingerprint: str | None = None,
     require_fingerprint: bool = False,
     required_version: int | None = CHECKPOINT_VERSION,
+    source_sha256: str | None = None,
+    pipeline_mode: str | None = None,
 ) -> tuple[Path, dict] | None:
     found = None
     for cp, data in _iter_checkpoint_payloads(checkpoint_dir):
@@ -704,6 +721,8 @@ def _newest_checkpoint(
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
             required_version=required_version,
+            source_sha256=source_sha256,
+            pipeline_mode=pipeline_mode,
         ):
             found = (cp, data)
     return found
@@ -729,6 +748,7 @@ def validate_checkpoint_resume(
     require_fingerprint: bool = False,
     max_age_days: float | None = DEFAULT_CHECKPOINT_TTL_DAYS,
     required_version: int | None = CHECKPOINT_VERSION,
+    pipeline_mode: str | None = None,
 ) -> bool:
     """Проверяет, что чекпоинт валиден для продолжения обработки файла.
 
@@ -748,6 +768,7 @@ def validate_checkpoint_resume(
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
             required_version=required_version,
+            pipeline_mode=pipeline_mode,
         ):
             return False
         if _is_checkpoint_expired(payload, max_age_days):
@@ -767,6 +788,7 @@ def load_resume_checkpoint(
     settings_fingerprint: str | None = None,
     require_fingerprint: bool = False,
     max_age_days: float | None = DEFAULT_CHECKPOINT_TTL_DAYS,
+    pipeline_mode: str | None = None,
 ) -> dict | None:
     """Загружает самый свежий валидный чекпоинт, пригодный для Resume."""
     try:
@@ -780,6 +802,7 @@ def load_resume_checkpoint(
             settings_fingerprint=settings_fingerprint,
             require_fingerprint=require_fingerprint,
             required_version=CHECKPOINT_VERSION,
+            pipeline_mode=pipeline_mode,
         )
         if not found:
             return None
@@ -794,6 +817,7 @@ def load_resume_checkpoint(
             require_fingerprint=require_fingerprint,
             max_age_days=max_age_days,
             required_version=CHECKPOINT_VERSION,
+            pipeline_mode=pipeline_mode,
         ):
             return None
         return data
@@ -809,6 +833,8 @@ def get_proofread_checkpoint_info(
     preset_sig: str | None = None,
     preprocess_fingerprint: str | None = None,
     settings_fingerprint: str | None = None,
+    source_sha256: str | None = None,
+    pipeline_mode: str | None = None,
 ) -> dict | None:
     """Возвращает метаданные прогресса чекпоинта, включая счётчики порций и этапов.
 
@@ -826,6 +852,8 @@ def get_proofread_checkpoint_info(
             preprocess_fingerprint=preprocess_fingerprint,
             settings_fingerprint=settings_fingerprint,
             required_version=CHECKPOINT_VERSION,
+            source_sha256=source_sha256,
+            pipeline_mode=pipeline_mode,
         )
         if not found:
             return None
@@ -924,14 +952,30 @@ def get_proofread_checkpoint_info(
         return None
 
 
-def has_proofread_checkpoint(path: Path, checkpoint_dir: Path | None = None) -> bool:
+def has_proofread_checkpoint(
+    path: Path,
+    checkpoint_dir: Path | None = None,
+    *,
+    pipeline_mode: str | None = None,
+    source_sha256: str | None = None,
+) -> bool:
     """Проверяет наличие сохранённого чекпоинта корректуры для файла."""
-    return get_proofread_checkpoint_info(path, checkpoint_dir=checkpoint_dir) is not None
+    return get_proofread_checkpoint_info(
+        path,
+        checkpoint_dir=checkpoint_dir,
+        pipeline_mode=pipeline_mode,
+        source_sha256=source_sha256,
+    ) is not None
 
 
-def get_proofread_checkpoint_pct(path: Path, checkpoint_dir: Path | None = None) -> int | None:
+def get_proofread_checkpoint_pct(
+    path: Path,
+    checkpoint_dir: Path | None = None,
+    *,
+    pipeline_mode: str | None = None,
+) -> int | None:
     """Возвращает процент прогресса сохранённого чекпоинта (или None, если его нет)."""
-    info = get_proofread_checkpoint_info(path, checkpoint_dir=checkpoint_dir)
+    info = get_proofread_checkpoint_info(path, checkpoint_dir=checkpoint_dir, pipeline_mode=pipeline_mode)
     return int(info["pct"]) if info else None
 
 
@@ -1386,19 +1430,29 @@ def clear_proofread_checkpoint(
     checkpoint_dir: Path | None = None,
     *,
     preset_sig: str | None = None,
+    pipeline_mode: str | None = None,
+    source_sha256: str | None = None,
 ) -> None:
     """Удаляет чекпоинты файла и их снапшоты.
 
-    Без пресета очищает все пресеты этого исходника.
+    Без пресета очищает все пресеты этого исходника (в пределах ``pipeline_mode``, если задан).
     """
     try:
-        targets: set[Path] = {get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir)}
-        if preset_sig:
-            targets.add(get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig))
+        targets: set[Path] = set()
+        if pipeline_mode is None:
+            targets.add(get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir))
+            if preset_sig:
+                targets.add(get_proofread_checkpoint_path(path, checkpoint_dir=checkpoint_dir, preset_sig=preset_sig))
         for cp, data in list(_iter_checkpoint_payloads(checkpoint_dir)):
             # Без required_version: очистка должна находить и старые v3/v4
             # чекпоинты этого исходника по SHA и безопасно их удалять.
-            if _checkpoint_payload_matches(data, path, preset_sig=preset_sig):
+            if _checkpoint_payload_matches(
+                data,
+                path,
+                preset_sig=preset_sig,
+                pipeline_mode=pipeline_mode,
+                source_sha256=source_sha256,
+            ):
                 targets.add(cp)
         for cp in targets:
             try:

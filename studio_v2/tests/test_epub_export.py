@@ -530,3 +530,40 @@ def test_nested_note_targets_across_bodies(tmp_path, parent_id):
     result = export_azw3(fb2, azw3)
     assert result.ok, result.errors
     assert validate_azw3(azw3).ok
+
+
+def test_epub_to_fb2_preserves_text_before_and_after_comments_and_pi(tmp_path):
+    from app.core.formats import fb2 as core_fb2
+
+    xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml">'
+        '<body>BeforePI<?pi info?>AfterPI'
+        '<div>BeforeComment<!-- comment -->AfterComment</div>'
+        '</body></html>'
+    )
+    secs, _ = core_fb2._html_to_sections(xhtml)
+    joined = " ".join("".join(s.itertext()) for s in secs)
+    for token in ("BeforePI", "AfterPI", "BeforeComment", "AfterComment"):
+        assert token in joined
+
+    epub_p = tmp_path / "comments_pi.epub"
+    with zipfile.ZipFile(epub_p, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">'
+            '<rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+            '</container>',
+        )
+        zf.writestr(
+            "OPS/book.opf",
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title></metadata>'
+            '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>',
+        )
+        zf.writestr("OPS/ch1.xhtml", xhtml)
+    fb2_out = core_fb2._epub_to_fb2_v2(epub_p.read_bytes())
+    for token in ("BeforePI", "AfterPI", "BeforeComment", "AfterComment"):
+        assert token in fb2_out

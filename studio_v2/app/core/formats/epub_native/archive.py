@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 from lxml import etree
 
+from .._staging import win_long_path
 from .errors import ERROR, WARNING, ImportIssue, NativeEpubError
 
 _FONT_OBFUSCATION = (
@@ -56,9 +57,35 @@ def is_unsafe_name(name: str) -> bool:
     return ".." in n.split("/")
 
 
+def check_epub_drm(zf: zipfile.ZipFile, *, names_lower: dict[str, list[str]] | None = None) -> None:
+    """Проверяет META-INF/encryption.xml: допускается только обфускация шрифтов."""
+    if names_lower is None:
+        names_lower = {}
+        for info in zf.infolist():
+            names_lower.setdefault(info.filename.lower(), []).append(info.filename)
+    cands = names_lower.get("meta-inf/encryption.xml", [])
+    enc = cands[0] if len(cands) == 1 else ""
+    if not enc:
+        return
+    try:
+        root = etree.fromstring(zf.read(enc), safe_xml_parser())
+    except Exception:
+        raise NativeEpubError(ImportIssue("drm", ERROR, enc, "unreadable"))
+    datas = list(root.iter("{*}EncryptedData"))
+    if not datas:
+        raise NativeEpubError(ImportIssue("drm", ERROR, enc, "empty"))
+    for data in datas:
+        if data.find("{*}EncryptionMethod") is None:
+            raise NativeEpubError(ImportIssue("drm", ERROR, enc, "missing EncryptionMethod"))
+    for method in root.iter("{*}EncryptionMethod"):
+        alg = (method.get("Algorithm") or "").strip()
+        if alg not in _FONT_OBFUSCATION:
+            raise NativeEpubError(ImportIssue("drm", ERROR, enc, alg))
+
+
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with open(win_long_path(path), "rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -90,7 +117,7 @@ class EpubArchive:
     # -- открытие -------------------------------------------------------------------
     @classmethod
     def open(cls, path: Path | str) -> "EpubArchive":
-        p = Path(path)
+        p = win_long_path(path)
         try:
             sha = file_sha256(p)
             zf = zipfile.ZipFile(p)
@@ -147,7 +174,9 @@ class EpubArchive:
         """Член архива по относительной ссылке; ``None``, если ссылка пуста, внешняя или выходит за корень."""
         raw = str(href or "").split("#", 1)[0].split("?", 1)[0]
         clean = unquote(raw).strip().replace("\\", "/")
-        if not clean or "://" in clean or clean.startswith(("data:", "mailto:")):
+        if not clean or "://" in clean or clean.startswith(("data:", "mailto:")) or (len(clean) > 1 and clean[1] == ":"):
+            if len(clean) > 1 and clean[1] == ":":
+                self.issues.append(ImportIssue("unsafe_path", WARNING, str(href)))
             return None
         joined = clean.lstrip("/") if clean.startswith("/") else posixpath.join(base_dir or "", clean)
         norm = posixpath.normpath(joined)
@@ -158,20 +187,7 @@ class EpubArchive:
 
     # -- DRM ------------------------------------------------------------------------
     def _check_drm(self) -> None:
-        enc = self.find("META-INF/encryption.xml")
-        if not enc:
-            return
-        try:
-            root = etree.fromstring(self.read(enc), safe_xml_parser())
-        except Exception:
-            raise NativeEpubError(ImportIssue("drm", ERROR, enc, "unreadable"))
-        for data in root.iter("{*}EncryptedData"):
-            if data.find("{*}EncryptionMethod") is None:
-                raise NativeEpubError(ImportIssue("drm", ERROR, enc, "missing EncryptionMethod"))
-        for method in root.iter("{*}EncryptionMethod"):
-            alg = (method.get("Algorithm") or "").strip()
-            if alg not in _FONT_OBFUSCATION:
-                raise NativeEpubError(ImportIssue("drm", ERROR, enc, alg))
+        check_epub_drm(self._zf, names_lower=self._lower)
 
     # -- OPF ------------------------------------------------------------------------
     @property
