@@ -12,6 +12,7 @@ from pathlib import Path
 
 STUDIO_DIR = Path(__file__).resolve().parent
 TESTS_DIR = STUDIO_DIR / "tests"
+os.environ.setdefault("FB2_STUDIO_UI_LANG", "ru")  # тесты ждут русский язык по умолчанию, а не язык системы
 os.environ.setdefault("FB2_STUDIO_NO_WEB", "1")  # тесты не ходят в интернет
 
 

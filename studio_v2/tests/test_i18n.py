@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import shutil
 import subprocess
 import tempfile
@@ -65,7 +66,10 @@ class BackendI18nTests(unittest.TestCase):
 
         for lang_id, expected in ((0x0419, "ru"), (0x0409, "en"), (0x0809, "en"), (0x0407, "en")):
             fake = mock.Mock(kernel32=_Kernel(lang_id))
-            with self.subTest(lang_id=hex(lang_id)), mock.patch.object(ctypes, "windll", fake, create=True):
+            with self.subTest(lang_id=hex(lang_id)), mock.patch.dict(os.environ, clear=False), mock.patch.object(
+                ctypes, "windll", fake, create=True
+            ):
+                os.environ.pop("FB2_STUDIO_UI_LANG", None)
                 self.assertEqual(i18n.detect_system_lang(), expected)
 
     def test_settings_store_ui_lang_default_and_sanitize(self):

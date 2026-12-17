@@ -32,6 +32,11 @@ def detect_system_lang() -> str:
     """
     import os
 
+    # Явное переопределение (тесты, CI, отладка): FB2_STUDIO_UI_LANG=ru|en.
+    forced = str(os.environ.get("FB2_STUDIO_UI_LANG") or "").strip().lower()
+    if forced:
+        return "en" if forced.startswith("en") else "ru"
+
     try:
         import ctypes
 
