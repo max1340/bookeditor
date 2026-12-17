@@ -105,6 +105,22 @@ def _toc_labels(archive: EpubArchive, opf: OpfData) -> dict[str, str]:
 # Метаданные title-info
 # ---------------------------------------------------------------------------
 
+def _series_number(value: str) -> str:
+    v = str(value or "").strip().replace(",", ".")
+    try:
+        f = float(v)
+    except ValueError:
+        return ""
+    return str(int(f)) if f == int(f) else str(f)
+
+
+def _root_series(ti) -> tuple[str, str]:
+    seq = ti.find(f"{F}sequence")
+    if seq is None:
+        return ("", "")
+    return (" ".join((seq.get("name") or "").split()), _series_number(seq.get("number") or ""))
+
+
 def opf_meta_view(opf: OpfData, fallback_title: str = "") -> dict:
     """Метаданные OPF так, как их видит проекция: именно с ними сравнивается итог."""
     from ..fb2 import _is_placeholder_author, parse_author_name
@@ -119,13 +135,14 @@ def opf_meta_view(opf: OpfData, fallback_title: str = "") -> dict:
         "title": " ".join((opf.metadata.title or fallback_title or "Книга").split()),
         "authors": authors,
         "annotation": " ".join(_BAD_XML.sub("", opf.metadata.description or "").split()),
+        "series": (" ".join((opf.metadata.series or "").split()), _series_number(opf.metadata.series_index)),
     }
 
 
 def root_meta_view(root) -> dict:
     ti = next(iter(root.iter(f"{F}title-info")), None)
     if ti is None:
-        return {"title": "", "authors": [], "annotation": ""}
+        return {"title": "", "authors": [], "annotation": "", "series": ("", "")}
     authors: list[str] = []
     for au in ti.findall(f"{F}author"):
         parts = [(au.findtext(f"{F}{n}") or "").strip() for n in ("first-name", "middle-name", "last-name")]
@@ -138,6 +155,7 @@ def root_meta_view(root) -> dict:
         "title": " ".join((ti.findtext(f"{F}book-title") or "").split()),
         "authors": authors,
         "annotation": ann_text,
+        "series": _root_series(ti),
     }
 
 
@@ -188,6 +206,12 @@ def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str 
     lang = (opf.metadata.language or "").split("-")[0].split("_")[0].strip().lower()
     if lang.isalpha() and 2 <= len(lang) <= 3:
         etree.SubElement(ti, f"{F}lang").text = lang
+    if opf.metadata.series:
+        seq = etree.SubElement(ti, f"{F}sequence")
+        seq.set("name", " ".join(opf.metadata.series.split()))
+        num = _series_number(opf.metadata.series_index)
+        if num.isdigit():
+            seq.set("number", num)
 
     body = etree.SubElement(fb2, f"{F}body")
     baseline: dict[str, str] = {}

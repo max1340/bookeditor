@@ -336,7 +336,7 @@ const RU = {
   "rev.groupingTitle": "Способ группировки списка",
   "rev.groupByType": "По типам",
   "rev.groupByChapter": "По главам",
-  "rev.acceptAll": "Принять всё ({count})",
+  "rev.acceptAll": "Принять всё",
   "rev.acceptAllTitle": "Принять все оставшиеся правки",
   "rev.acceptConfident": "Принять все уверенные",
   "rev.acceptConfidentTitle": "Применить все надёжные правки типографики и правописания",

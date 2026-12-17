@@ -511,3 +511,96 @@ def test_duplicate_archive_members_are_refused_for_native_mode(tmp_path):
     with pytest.raises(NativeEpubError) as ei:
         EpubArchive.open(src)
     assert ei.value.code == "duplicate_member"
+
+
+# ---------------------------------------------------------------------------
+# Серия и метаданные OPF (находка №10)
+# ---------------------------------------------------------------------------
+
+def _opf_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as z:
+        return z.read("OEBPS/content.opf").decode("utf-8")
+
+
+def _set_series(root, name: str, number: str = "") -> None:
+    ti = next(iter(root.iter(f"{F}title-info")))
+    seq = ti.find(f"{F}sequence")
+    if seq is None:
+        seq = etree.SubElement(ti, f"{F}sequence")
+    seq.set("name", name)
+    if number:
+        seq.set("number", number)
+
+
+def test_series_is_added_to_opf_as_calibre_pair(tmp_path):
+    src = make_epub(tmp_path / "a.epub")
+    doc, root = _proj(src)
+    _set_series(root, "Зона дремлет", "9")
+    res = write_native_epub(src, doc.projection_xml(), tmp_path / "out.epub")
+    assert res.ok and "series" in res.metadata_written
+    opf = _opf_text(tmp_path / "out.epub")
+    assert 'name="calibre:series" content="Зона дремлет"' in opf
+    assert 'name="calibre:series_index" content="9.0"' in opf
+    doc2, root2 = _proj(tmp_path / "out.epub")           # после повторного открытия серия видна
+    seq = next(iter(root2.iter(f"{F}sequence")))
+    assert seq.get("name") == "Зона дремлет" and seq.get("number") == "9"
+
+
+def test_existing_calibre_series_is_updated_in_place(tmp_path):
+    extra = '  <meta name="calibre:series" content="Старая"/>\n  <meta name="calibre:series_index" content="1.0"/>\n'
+    src = make_epub(tmp_path / "a.epub", opf=_opf(extra=extra))
+    doc, root = _proj(src)
+    seq = next(iter(root.iter(f"{F}sequence")))
+    assert (seq.get("name"), seq.get("number")) == ("Старая", "1")
+    seq.set("name", "Новая"); seq.set("number", "3")
+    res = write_native_epub(src, doc.projection_xml(), tmp_path / "out.epub")
+    opf = _opf_text(tmp_path / "out.epub")
+    assert res.ok and opf.count("calibre:series\"") == 1
+    assert 'content="Новая"' in opf and 'content="3.0"' in opf and "Старая" not in opf
+
+
+def test_epub3_collection_series_is_updated(tmp_path):
+    extra = ('  <meta property="belongs-to-collection" id="c1">Старая</meta>\n'
+             '  <meta refines="#c1" property="collection-type">series</meta>\n'
+             '  <meta refines="#c1" property="group-position">2</meta>\n')
+    src = make_epub(tmp_path / "a.epub", opf=_opf(extra=extra))
+    doc, root = _proj(src)
+    seq = next(iter(root.iter(f"{F}sequence")))
+    assert (seq.get("name"), seq.get("number")) == ("Старая", "2")
+    seq.set("name", "Новая"); seq.set("number", "5")
+    write_native_epub(src, doc.projection_xml(), tmp_path / "out.epub")
+    opf = _opf_text(tmp_path / "out.epub")
+    assert ">Новая</meta>" in opf and ">5</meta>" in opf and "Старая" not in opf and "calibre:series" not in opf
+
+
+def test_unchanged_series_leaves_opf_byte_identical(tmp_path):
+    extra = '  <meta name="calibre:series" content="Серия"/>\n  <meta name="calibre:series_index" content="1.0"/>\n'
+    src = make_epub(tmp_path / "a.epub", opf=_opf(extra=extra))
+    doc, root = _proj(src)
+    res = write_native_epub(src, doc.projection_xml(), tmp_path / "out.epub")
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(tmp_path / "out.epub") as b:
+        assert a.read("OEBPS/content.opf") == b.read("OEBPS/content.opf")
+    assert not res.metadata_written
+
+
+def test_empty_dc_creator_does_not_shift_author_index(tmp_path):
+    opf = _opf().replace('  <dc:language>', '  <dc:creator></dc:creator>\n  <dc:language>')
+    src = make_epub(tmp_path / "a.epub", opf=opf)
+    doc, root = _proj(src)
+    au = next(iter(root.iter(f"{F}author")))
+    au.find(f"{F}last-name").text = "Сидоров"
+    res = write_native_epub(src, doc.projection_xml(), tmp_path / "out.epub")
+    out = _opf_text(tmp_path / "out.epub")
+    assert res.ok and "Сидоров" in out and out.count("<dc:creator") == 2
+
+
+def test_self_closing_dc_title_does_not_swallow_following_elements(tmp_path):
+    opf = _opf().replace("<dc:title>Тестовая книга</dc:title>", '<dc:title xml:lang="ru"/>')
+    src = make_epub(tmp_path / "a.epub", opf=opf)
+    doc, root = _proj(src)
+    next(iter(root.iter(f"{F}book-title"))).text = "Новое название"
+    res = write_native_epub(src, doc.projection_xml(), tmp_path / "out.epub")
+    out = _opf_text(tmp_path / "out.epub")
+    assert res.ok and "<dc:creator" in out and "<dc:language>ru</dc:language>" in out
+    from lxml import etree as _e
+    _e.fromstring(out.encode("utf-8"))                      # файл остался корректным XML

@@ -331,7 +331,7 @@ const EN = {
   "rev.groupingTitle": "List grouping",
   "rev.groupByType": "By type",
   "rev.groupByChapter": "By chapter",
-  "rev.acceptAll": "Accept all ({count})",
+  "rev.acceptAll": "Accept all",
   "rev.acceptAllTitle": "Accept all remaining edits",
   "rev.acceptConfident": "Accept confident",
   "rev.acceptConfidentTitle": "Accept all high-confidence typography and spelling edits",

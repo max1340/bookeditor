@@ -469,3 +469,27 @@ def test_calibre_converts_epub_back_to_fb2(rich_epub, tmp_path):
     text = fb2.read_text(encoding="utf-8", errors="replace")
     for needle in ("Первый абзац", "Вторая глава", "Строка два", "Первое примечание"):
         assert needle in text, needle
+
+
+def test_note_section_with_id_and_wrapped_paragraph_keeps_its_anchor(tmp_path):
+    """Реальный случай (Haui_Pesok): после очистки абзац сноски завёрнут во вложенную секцию.
+    Адресат ссылки — секция с id — не должен теряться, иначе EPUB не проходит проверку ссылок."""
+    fb2 = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">'
+        '<description><title-info><genre>sf</genre><author><first-name>И</first-name><last-name>П</last-name></author>'
+        '<book-title>Т</book-title><lang>ru</lang></title-info>'
+        '<document-info><author><nickname>t</nickname></author><date>2026-01-01</date><id>x1</id><version>1.0</version></document-info>'
+        '</description><body><section><title><p>Глава</p></title>'
+        '<p>Текст<a l:href="#n_1" type="note">[1]</a>.</p></section></body>'
+        '<body name="notes"><title><p>Примечания</p></title>'
+        '<section id="n_1"><title><p>1</p></title><section><p>Сама сноска.</p></section></section></body>'
+        '</FictionBook>'
+    )
+    src = tmp_path / "n.fb2"
+    src.write_text(fb2, encoding="utf-8")
+    res = export_epub(src, tmp_path / "n.epub", fallback_title="Т")
+    assert res.ok, res.errors
+    with zipfile.ZipFile(tmp_path / "n.epub") as z:
+        notes = z.read([n for n in z.namelist() if "notes" in n][0]).decode("utf-8")
+    assert 'id="n_1"' in notes and "Сама сноска." in notes

@@ -4622,8 +4622,11 @@ class WebBridge:
             }
 
         work_s = str(entry.get("work_path") or "")
-        if (fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
-                and not (work_s and Path(work_s).is_file())):
+        native_entry = (
+            fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
+        )
+        native_no_work = native_entry and not (work_s and Path(work_s).is_file())
+        if native_no_work and not (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
             # Готовый EPUB нельзя читать как FB2: правки ушли бы в чужие абзацы
             return {"ok": False, "message": i18n.tr("epub.native.work_missing", self._lang())}
         load_p = None
@@ -4642,7 +4645,16 @@ class WebBridge:
 
         self._flush_pending_session(entry_id)
         sess = self._library.load_session(entry_id) or {}
-        full_xml, enc = FB2Document.load(load_p).xml_with_encoding()
+        if native_no_work:
+            # Остановленная нативная книга: рабочей копии ещё нет, показываем разбор исходного EPUB.
+            from app.core.formats.epub_native import NativeEpubDocument, find_baseline
+
+            base_p = find_baseline([bak_s, src_s], str(entry.get("native_sha256") or ""))
+            if base_p is None:
+                return {"ok": False, "message": i18n.tr("epub.native.baseline_missing", self._lang())}
+            full_xml, enc = NativeEpubDocument.load(base_p).projection_xml(), "utf-8"
+        else:
+            full_xml, enc = FB2Document.load(load_p).xml_with_encoding()
         disk_stripped, bin_map = pv.strip_binaries_for_editor(full_xml)
 
         sess_editor_xml = str(sess.get("editor_xml") or "")
@@ -5689,7 +5701,8 @@ class WebBridge:
             full1 = pv.restore_binaries_from_editor(fbs._serialize_root(root1), bin_map)
             if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
                 # Слепок нативного EPUB — не FB2 для XSD; его целостность проверяет сборка EPUB.
-                valid0, text0, _e0 = True, full0, ()
+                # Обе стороны сериализуются одинаково, иначе сверка текста видит разницу в пробелах между тегами.
+                valid0, text0, _e0 = True, pv.restore_binaries_from_editor(fbs._serialize_root(root0), bin_map), ()
                 valid1, text1, errors1 = True, full1, ()
             else:
                 valid0, text0, _e0, _f0, _a0 = fbs.validate_or_fix_xml(full0, fallback_title=cur["title"])

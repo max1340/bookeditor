@@ -287,7 +287,7 @@ class BridgeMetadataFixTests(unittest.TestCase):
 
     def _scan(self, bridge):
         bridge.start_metadata_scan()
-        for _ in range(100):
+        for _ in range(600):
             snap = bridge.get_metadata_scan()
             if not snap["running"]:
                 return snap

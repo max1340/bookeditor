@@ -350,3 +350,32 @@ def test_archive_with_duplicate_members_falls_back_to_conversion(tmp_path):
     stats, _ = _run(dup, tmp_path)
     assert stats["pipeline_mode"] == "fb2_pipeline"
     assert any("повторяется" in w for w in stats["import_warnings"])
+
+
+def test_service_stopped_native_entry_opens_from_source_without_work_copy(bridge, epub):
+    """Остановленная на вычитке нативная книга: рабочей копии ещё нет, но открыть её для продолжения можно."""
+    item_id, item = _process(bridge, epub, save_mode="library")
+    lib_id = item["library_id"]
+    Path(bridge._library.work_copy_path(lib_id)).unlink()
+    entry = bridge._library.get_entry(lib_id)
+    entry["status"] = "stopped"
+    bridge._library.upsert_entry(entry)
+    bridge.remove_item(item_id)
+    opened = bridge.open_from_library(lib_id, review_only=False)
+    assert opened["ok"], opened
+    new_item = bridge._items_by_id[next(iter(bridge._items_by_id))]
+    assert new_item["pipeline_mode"] == NATIVE
+
+
+def test_service_metadata_dialog_writes_title_author_and_series_into_opf(bridge, epub):
+    item_id, item = _process(bridge, epub)
+    prop = bridge.get_metadata_proposal(item_id)
+    assert prop.get("ok"), prop
+    token = (item.get("_meta_proposal") or {}).get("token") or prop.get("token")
+    values = {"title": "Новое название", "author": "Пётр Сидоров", "series": "Моя серия", "series_no": "4"}
+    res = bridge.confirm_metadata_and_save(item_id, token, values, "sidecar")
+    assert res["ok"], res
+    with zipfile.ZipFile(res["path"]) as z:
+        opf = z.read("OEBPS/content.opf").decode("utf-8")
+    assert "Новое название" in opf and "Сидоров" in opf
+    assert 'name="calibre:series" content="Моя серия"' in opf and 'content="4.0"' in opf

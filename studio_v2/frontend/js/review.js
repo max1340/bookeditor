@@ -651,6 +651,9 @@ export function applyLocalDecisions(ids, decision) {
   for (const c of pv.edits) {
     if (set.has(c.id)) c.decision = decision;
   }
+  // Решение изменилось — файл на диске уже не соответствует экрану: кнопка снова «Сохранить».
+  pv.unsaved = true;
+  syncActiveBookHeader();
 }
 
 export async function handleAcceptAll() {

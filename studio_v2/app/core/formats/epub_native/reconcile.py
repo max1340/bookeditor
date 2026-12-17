@@ -167,6 +167,8 @@ def reconcile(archive: EpubArchive, opf: OpfData, root, *, fallback_title: str =
         res.meta_changes["title"] = cur["title"]
     if cur["annotation"] and cur["annotation"] != base["annotation"] and not is_placeholder(cur["annotation"]):
         res.meta_changes["description"] = cur["annotation"]
+    if cur["series"][0] and cur["series"] != base["series"]:
+        res.meta_changes["series"] = cur["series"]
     if cur["authors"] and cur["authors"] != base["authors"]:
         from ..fb2 import _is_placeholder_author
         opf_pos = [i for i, cr in enumerate(opf.metadata.creators) if not _is_placeholder_author(cr.file_as or cr.text)]

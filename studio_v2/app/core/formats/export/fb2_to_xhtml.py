@@ -555,7 +555,9 @@ def _notes_html(body, ctx: _Ctx, heading: str) -> str:
     def emit(sec) -> None:
         kids = _children(sec, "section")
         direct = [c for c in sec if _ln(c) and _ln(c) not in ("title", "section")]
-        if kids and not direct:
+        if kids and not direct and not sec.get("id"):
+            # Обёртка без собственного id — спускаемся. Секция с id (адресат ссылки на сноску) остаётся
+            # заметкой целиком: иначе якорь пропадёт, и EPUB не пройдёт проверку ссылок.
             for k in kids:
                 emit(k)
             return

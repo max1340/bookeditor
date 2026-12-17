@@ -413,6 +413,8 @@ function libraryMenuEntryCost(entry) {
 
 // «Конвертировать в…» — для готовой книги, когда есть из чего выбирать
 function canConvertEntry(entry) {
+  // Книга, собранная без пересборки (EPUB → EPUB), в другой формат из библиотеки не переводится
+  if (entry.pipeline_mode === "native_epub") return false;
   return availableFormats().length > 1 && entry.status === "done" && Boolean(entry.output_exists || entry.file_saved);
 }
 
@@ -789,11 +791,11 @@ export function renderLibraryShelf() {
   if (tidyBanner) tidyBanner.classList.toggle("hidden", !showTidy);
   if (showTidy && tidyMsg) {
     if (suspectN > 0 && dupN > 0) {
-      tidyMsg.textContent = t("lib.tidyBoth", { dupN, suspectN });
+      tidyMsg.textContent = t("lib.tidyBoth", { authCount: dupN, metaCount: suspectN });
     } else if (suspectN > 0) {
-      tidyMsg.textContent = t("lib.tidyMetaOnly", { suspectN });
+      tidyMsg.textContent = t("lib.tidyMetaOnly", { metaCount: suspectN });
     } else {
-      tidyMsg.textContent = t("lib.tidyAuthorsOnly", { dupN });
+      tidyMsg.textContent = t("lib.tidyAuthorsOnly", { authCount: dupN });
     }
   }
   const hero = $("workspace-empty-hero");
