@@ -101,11 +101,13 @@ function queueThumbHtml(it) {
 function queueFormatChipHtml(it) {
   if (availableFormats().length < 2) return "";
   const fmt = itemFormat(it);
-  const label = `→ ${formatLabel(fmt)}`;
+  const native = it.pipeline_mode === "native_epub" && fmt === "epub";
+  const label = native ? `EPUB → EPUB` : `→ ${formatLabel(fmt)}`;
+  const nativeTitle = native ? t("queue.nativeEpub") : "";
   const locked = it.status === "running" || it.status === "done";
-  if (locked) return `<span class="q-fmt-chip is-static" title="${escapeHtml(t("sidebar.formatStaticTitle"))}">${escapeHtml(label)}</span>`;
+  if (locked) return `<span class="q-fmt-chip is-static" title="${escapeHtml(nativeTitle || t("sidebar.formatStaticTitle"))}">${escapeHtml(label)}</span>`;
   const custom = Boolean(it.output_format);
-  return `<button class="q-fmt-chip${custom ? " is-custom" : ""}" type="button" data-q-format="${escapeHtml(it.id)}" aria-haspopup="menu" aria-expanded="false" title="${escapeHtml(custom ? t("sidebar.formatCustomTitle") : t("sidebar.formatDefaultTitle"))}">${escapeHtml(label)}</button>`;
+  return `<button class="q-fmt-chip${custom ? " is-custom" : ""}" type="button" data-q-format="${escapeHtml(it.id)}" aria-haspopup="menu" aria-expanded="false" title="${escapeHtml(nativeTitle || (custom ? t("sidebar.formatCustomTitle") : t("sidebar.formatDefaultTitle")))}">${escapeHtml(label)}</button>`;
 }
 
 async function pickItemFormat(anchorEl, itemId) {

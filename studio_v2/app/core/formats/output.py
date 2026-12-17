@@ -99,6 +99,73 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
             pass
 
 
+def save_projection(path: Path | str, text: str) -> bool:
+    """Атомарно пишет рабочую копию нативного EPUB (слепок правок). Ошибка записи не фатальна."""
+    target = Path(path)
+    part = target.with_name(target.name + ".part")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(text, encoding="utf-8")
+        os.replace(part, target)
+        return True
+    except OSError as exc:
+        _log.warning("Не удалось записать рабочую копию нативного EPUB: %s", type(exc).__name__)
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def write_native_book(
+    projection_xml: str,
+    target: Path | str,
+    *,
+    baseline: Path | str,
+    work_path: Path | str,
+    fallback_title: str = "",
+    lang: str = "ru",
+):
+    """Нативный EPUB → EPUB: правки проекции вносятся в копию исходного архива.
+
+    Возвращает ``(Fb2SaveResult, NativeExportResult)``: первый — в том же виде, что и у
+    ``write_book``; второй несёт счётчики и список непереносимых правок.
+
+    Рабочая копия ``work_path`` хранит проекцию (это не FB2 для XSD, а внутренний слепок
+    правок). Не удалось собрать — ``target`` не создаётся и не портится. Правки, которые
+    нельзя перенести в разметку, возвращаются в проекции к исходному тексту: экран
+    проверки всегда совпадает с тем, что лежит в файле.
+    """
+    from .epub_native import revert_skipped, write_native_epub
+    from .epub_native.document import projection_to_xml
+    from .epub_native.writer import _parse_projection
+
+    target_p, work = Path(target), Path(work_path)
+    # Слепок правок кладём в рабочую папку до сборки: если сборка не удалась, его хватит
+    # для повторного сохранения, и правки пользователя не пропадут.
+    save_projection(work, projection_xml)
+    res = write_native_epub(baseline, projection_xml, target_p, fallback_title=fallback_title, lang=lang)
+    if not res.ok:
+        return fbs.Fb2SaveResult(
+            ok=False, valid=True, path=None, target_path=target_p,
+            errors=tuple(res.errors) or (res.message,), message=res.message,
+        ), res
+    xml_text = projection_xml
+    reverted = list(res.skipped)
+    if reverted:
+        try:
+            root = _parse_projection(projection_xml)
+            revert_skipped(root, reverted)
+            xml_text = projection_to_xml(root.getroottree())
+            save_projection(work, xml_text)
+        except Exception as exc:  # рабочая копия вторична: собранный файл уже на месте
+            _log.warning("Не удалось обновить рабочую копию нативного EPUB: %s", type(exc).__name__)
+    return fbs.Fb2SaveResult(
+        ok=True, valid=True, path=target_p, target_path=target_p, xml_text=xml_text,
+        message=res.message, actions=list(res.warnings),
+    ), res
+
+
 def write_book(
     xml_data,
     target: Path | str,

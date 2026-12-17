@@ -53,6 +53,8 @@ DEFAULT_SETTINGS_V2 = {
     "save_mode": "library",
     # Формат готовых книг по умолчанию: "fb2" | "epub" | "azw3" (у каждой книги можно переопределить).
     "output_format": fmt_registry.DEFAULT_OUTPUT_FORMAT,
+    # EPUB → EPUB без пересборки через FB2: правки вносятся прямо в исходный архив.
+    "epub_native": True,
     "library_dir": str(lib_store.get_default_library_output_dir()),
     "backup_source": True,
     "check_updates_on_start": True,
@@ -241,6 +243,8 @@ class SettingsStoreV2:
             out["save_mode"] = sm if sm in ("library", "sidecar", "overwrite") else "library"
         if "output_format" in raw:
             out["output_format"] = fmt_registry.normalize_output_format(raw.get("output_format"))
+        if "epub_native" in raw:
+            out["epub_native"] = _coerce_bool(raw.get("epub_native"), True)
         if "library_dir" in raw:
             ld = str(raw.get("library_dir") or "").strip()
             out["library_dir"] = ld if ld else str(lib_store.get_default_library_output_dir())

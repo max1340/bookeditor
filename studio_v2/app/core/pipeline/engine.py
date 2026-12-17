@@ -33,6 +33,7 @@ from PIL import Image
 from .. import diagnostics
 from .. import library as lib_store
 from .. import messages as msg_catalog
+from ..i18n import tr
 from ..config import (
     DEFAULT_BASE_URL,
     DEFAULT_SETTINGS_V2,
@@ -228,10 +229,13 @@ def make_preprocess_fingerprint(
     fast_no_think: bool = True,
     use_ai: bool = True,
     model: str = "",
+    pipeline_mode: str = fmt_registry.PIPELINE_FB2,
 ) -> str:
     """Детерминированный отпечаток настроек, влияющих на предварительные этапы.
 
     Используется для инвалидации Resume при смене режима/флагов препроцессинга.
+    Нативный EPUB → EPUB добавляет ключ ``pipeline_mode``: отпечатки прежних режимов
+    остаются прежними, а чекпоинт нативного контура не подхватывается конвертацией.
     """
     mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
     pre_ai = bool(use_ai and (ai_metadata or ai_headings or ai_ocr))
@@ -265,6 +269,8 @@ def make_preprocess_fingerprint(
         "use_ai": bool(use_ai),
         "model": str(model or "").strip() if pre_ai else "",
     }
+    if fmt_registry.normalize_pipeline_mode(pipeline_mode) == fmt_registry.PIPELINE_NATIVE_EPUB:
+        payload["pipeline_mode"] = fmt_registry.PIPELINE_NATIVE_EPUB
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return "pre2:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -2705,6 +2711,17 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 return ""
             if len(left_el) or len(right_el):
                 return ""
+            if getattr(self, "_native_mode", False):
+                # Нативный EPUB: склеить можно только блоки, привязанные к исходным файлам.
+                from ..formats.epub_native.projection import ATTR_MERGED, ATTR_REF
+
+                l_ref, r_ref = left_el.get(ATTR_REF), right_el.get(ATTR_REF)
+                if not l_ref or not r_ref:
+                    return ""
+                chain = [x for x in (left_el.get(ATTR_MERGED) or "").split(",") if x]
+                chain.append(r_ref)
+                chain.extend(x for x in (right_el.get(ATTR_MERGED) or "").split(",") if x)
+                left_el.set(ATTR_MERGED, ",".join(chain))
             merged_text = hw.merge_texts(left_el.text or "", right_el.text or "", join)
             left_el.text = merged_text
             pb.remove(right_el)
@@ -4796,7 +4813,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         openrouter_allow_fallbacks: bool = False,
         output_format: str = "fb2",
         work_dir: Path | str | None = None,
+        pipeline_mode: str = fmt_registry.PIPELINE_FB2,
+        native_info: dict | None = None,
     ) -> dict:
+        native = fmt_registry.normalize_pipeline_mode(pipeline_mode) == fmt_registry.PIPELINE_NATIVE_EPUB
+        native_info = native_info if (native and isinstance(native_info, dict)) else {}
+        self._native_mode = native
         eff_pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
         self._active_base_url = str(base_url or "").strip()
         self._active_provider_id = eff_pid
@@ -4854,6 +4876,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 fast_no_think=bool(fast_no_think),
                 use_ai=bool(use_ai),
                 model=model,
+                pipeline_mode=fmt_registry.PIPELINE_NATIVE_EPUB if native else fmt_registry.PIPELINE_FB2,
             )
         if not preset_sig:
             preset_sig = make_checkpoint_preset_sig(
@@ -4893,6 +4916,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "book_title": "",
             "book_author": "",
             "converted_from": None,
+            "pipeline_mode": fmt_registry.PIPELINE_NATIVE_EPUB if native else fmt_registry.PIPELINE_FB2,
             "tree": [],
             "preview_lines": [],
             "original_xml": "",
@@ -4907,6 +4931,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "finished_at": 0.0,
             "ai_usage": self.get_usage_snapshot(),
         }
+        if native:
+            stats["native_sha256"] = str(native_info.get("sha") or "")
+            stats["native_sig"] = str(native_info.get("sig") or "")
         if not getattr(self, "_checkpoint_runtime_active", False):
             self._init_checkpoint_runtime()
         self._checkpoint_runtime_active = True
@@ -4924,6 +4951,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._merge_usage_snapshot(resume_ckpt.get("usage") or resume_ckpt.get("ai_usage"))
                 self._resume_usage_merged = True
             self._resume_info = self._build_resume_info(resume_ckpt)
+            if native and isinstance(self._resume_info, dict):
+                self._resume_info["pipeline_mode"] = fmt_registry.PIPELINE_NATIVE_EPUB
             stats["resume"] = copy.deepcopy(self._resume_info)
             stats["ai_usage"] = self.get_usage_snapshot()
             ps = resume_ckpt.get("prelim_stats")
@@ -4982,6 +5011,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "encoding_in": str(stats.get("encoding_in") or source_enc or ""),
                 "prelim_stats": copy.deepcopy(prelim_stats),
             }
+            if native:
+                extra["pipeline_mode"] = fmt_registry.PIPELINE_NATIVE_EPUB
+                extra["native_sig"] = str(native_info.get("sig") or "")
             try:
                 update_checkpoint_progress(
                     path,
@@ -5072,8 +5104,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "resumed": True,
                 })
             elif fix_structure or fix_typography:
-                self._emit_event({"type": "stage", "stage_id": "structure", "state": "active"})
-                if fix_structure:
+                self._emit_event({
+                    "type": "stage", "stage_id": "structure", "state": "active",
+                    **({"detail": tr("epub.native.stage_structure", self._ui_lang)} if native else {}),
+                })
+                if fix_structure and not native:
                     self.deterministic_pass(
                         root,
                         stats,
@@ -5174,7 +5209,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         self._emit_event({"type": "stage", "stage_id": "ocr", "state": "skipped"})
                     self._progress(_ocr_range[1])
 
-                    if ai_headings:
+                    if native:
+                        self._emit_event({
+                            "type": "stage", "stage_id": "headings", "state": "skipped",
+                            "detail": tr("epub.native.stage_headings", self._ui_lang),
+                        })
+                    elif ai_headings:
                         if "headings" in resume_skip:
                             self._emit_event({
                                 "type": "stage", "stage_id": "headings",
@@ -5276,6 +5316,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     })
             else:
                 for sid in ("ocr", "headings", "metadata", "proofread"):
+                    if sid == "headings" and native:
+                        self._emit_event({
+                            "type": "stage", "stage_id": "headings", "state": "skipped",
+                            "detail": tr("epub.native.stage_headings", self._ui_lang),
+                        })
+                        self._progress(_headings_range[1])
+                        continue
                     if sid == "headings" and ai_headings:
                         # Офлайн-режим: формальные заголовки определяются детерминированно, без ИИ.
                         self._emit_event({"type": "stage", "stage_id": "headings", "state": "active"})
@@ -5302,10 +5349,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             self._progress(_save_start)
             self._emit_event({"type": "stage", "stage_id": "save", "state": "active"})
-            normalize_fb2_sections(root)
+            if not native:
+                normalize_fb2_sections(root)
             self.restore_binaries()
             xml_text = etree.tostring(
-                tree, encoding="utf-8", xml_declaration=True, pretty_print=True
+                tree, encoding="utf-8", xml_declaration=True, pretty_print=not native
             ).decode("utf-8")
             xml_text = XML_DECL_RE.sub('<?xml version="1.0" encoding="utf-8"?>', xml_text, count=1)
             if not xml_text.startswith("<?xml"):
@@ -5320,7 +5368,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             suffix = path.suffix.lower()
             stem = path.stem[:-4] if path.name.lower().endswith(".fb2.zip") else path.stem
-            requested_fmt = fmt_registry.normalize_output_format(output_format)
+            requested_fmt = (
+                fmt_registry.EPUB if native else fmt_registry.normalize_output_format(output_format)
+            )
             out_fmt = fmt_output.effective_format(requested_fmt)
             if out_fmt != requested_fmt:
                 self.warn(
@@ -5368,13 +5418,51 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
             stats["out_format"] = out_fmt
             stats["work_path"] = str(work_path) if work_path is not None else ""
-            save_result = fmt_output.write_book(
-                xml_text,
-                out_path,
-                fmt=out_fmt,
-                work_path=work_path,
-                fallback_title=final_title or stem,
-            )
+            if native:
+                from ..formats.epub_native import find_baseline
+
+                baseline_candidates = [
+                    Path(stats["backup_path"]) if stats.get("backup_path") else None,
+                    path,
+                ] if (save_mode == "overwrite" and out_path == path) else [
+                    path,
+                    Path(stats["backup_path"]) if stats.get("backup_path") else None,
+                ]
+                baseline = find_baseline(baseline_candidates, str(native_info.get("sha") or ""))
+                if baseline is None:
+                    _msg = tr("epub.native.baseline_missing", self._ui_lang)
+                    fmt_output.save_projection(work_path, xml_text)
+                    save_result = fbs.Fb2SaveResult(
+                        ok=False, valid=True, path=None, target_path=out_path,
+                        errors=(_msg,), message=_msg,
+                    )
+                else:
+                    save_result, native_res = fmt_output.write_native_book(
+                        xml_text,
+                        out_path,
+                        baseline=baseline,
+                        work_path=work_path,
+                        fallback_title=final_title or stem,
+                        lang=self._ui_lang,
+                    )
+                    stats["native_changed"] = int(native_res.changed_blocks)
+                    stats["native_merged"] = int(native_res.merged_blocks)
+                    stats["native_skipped"] = [
+                        {"ref": s.ref, "chapter": s.chapter, "reason": s.reason}
+                        for s in native_res.skipped
+                    ]
+                    for _w in native_res.warnings:
+                        self.warn(_w)
+                stats["native_sha256"] = str(native_info.get("sha") or "")
+                stats["native_sig"] = str(native_info.get("sig") or "")
+            else:
+                save_result = fmt_output.write_book(
+                    xml_text,
+                    out_path,
+                    fmt=out_fmt,
+                    work_path=work_path,
+                    fallback_title=final_title or stem,
+                )
             xml_text = save_result.xml_text or xml_text
             try:
                 final_root = fbs.parse_xml_text(xml_text)
@@ -5467,6 +5555,46 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     pass
         return stats
 
+    def _native_load_error(self, path: Path, exc: Exception, issue_texts: list[str]) -> dict:
+        """Результат для EPUB, который не удалось открыть в нативном режиме (DRM, не архив…)."""
+        detail = "; ".join(issue_texts) if issue_texts else diagnostics.mask_secrets(
+            f"{type(exc).__name__}: {exc}"
+        )
+        return {
+            "path": str(path),
+            "name": path.name,
+            "status": "error",
+            "error": issue_texts[0] if issue_texts else msg_catalog.full_text("load_failed"),
+            "error_detail": detail,
+            "error_stage": "load",
+            "encoding_in": "",
+            "converted_from": None,
+            "pipeline_mode": fmt_registry.PIPELINE_NATIVE_EPUB,
+            "paragraphs_fixed": 0,
+            "headings_found": 0,
+            "ocr_merged": 0,
+            "broken_links_removed": 0,
+            "empty_removed": 0,
+            "metadata_restored": 0,
+            "typography_fixed": 0,
+            "text_corrected": 0,
+            "fixed_path": None,
+            "backup_path": None,
+            "invalid_path": None,
+            "xsd_report_path": None,
+            "tree": [],
+            "preview_lines": [],
+            "original_xml": "",
+            "result_xml": "",
+            "used_ai": False,
+            "ai_model_used": "",
+            "import_warnings": list(issue_texts),
+            "xsd_valid": False,
+            "xsd_fixed": False,
+            "xsd_errors": [],
+            "xsd_actions": [],
+        }
+
     def process_file(
         self,
         path,
@@ -5506,11 +5634,37 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         openrouter_allow_fallbacks: bool = False,
         output_format: str = "fb2",
         work_dir: Path | str | None = None,
+        pipeline_mode: str = fmt_registry.PIPELINE_FB2,
     ) -> dict:
         path = Path(path)
         suffix = path.suffix.lower()
         if suffix not in ALL_EXTS:
             raise ValueError(f"Неподдерживаемый формат «{suffix or 'без расширения'}»")
+        # Нативный контур возможен только для EPUB; всё остальное идёт прежним путём.
+        native = (
+            fmt_registry.normalize_pipeline_mode(pipeline_mode) == fmt_registry.PIPELINE_NATIVE_EPUB
+            and suffix == ".epub"
+        )
+        native_doc = None
+        native_info: dict = {}
+        native_fallback_note = ""
+        if native:
+            from ..formats.epub_native import NativeEpubDocument, NativeEpubError
+
+            try:
+                native_doc = NativeEpubDocument.load(path)
+                native_info = {"sig": native_doc.sig, "sha": native_doc.sha256}
+            except core.StopRequested:
+                raise
+            except NativeEpubError as e:
+                texts = [i.text(self._ui_lang) for i in e.issues]
+                if e.code in ("not_zip", "drm", "too_big"):
+                    return self._native_load_error(path, e, texts)
+                # Необычный архив: пробуем прежний путь через конвертацию в FB2.
+                native, native_fallback_note = False, (texts[0] if texts else "")
+            except Exception:
+                native, native_fallback_note = False, tr("epub.native.fallback", self._ui_lang)
+        pipeline_mode = fmt_registry.PIPELINE_NATIVE_EPUB if native else fmt_registry.PIPELINE_FB2
 
         mode_norm = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
         workers = max(1, min(4, int(concurrency or 1)))
@@ -5526,6 +5680,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             fast_no_think=bool(fast_no_think),
             use_ai=bool(use_ai),
             model=model,
+            pipeline_mode=pipeline_mode,
         )
         preset_sig = make_checkpoint_preset_sig(
             mode_norm,
@@ -5583,9 +5738,26 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     restored_tree = None
                     restored_enc = ""
 
+        if native and isinstance(resume_ckpt, dict):
+            # Честный Resume: продолжаем только если исходный EPUB и разбор книги те же.
+            if str(resume_ckpt.get("native_sig") or "") != native_info["sig"]:
+                try:
+                    clear_proofread_checkpoint(path, checkpoint_dir)
+                    self._purge_source_checkpoints(path, checkpoint_dir)
+                except Exception:
+                    pass
+                resume_ckpt, restored_tree, restored_enc = None, None, ""
+
         import_warnings: list[str] = []
+        if native_fallback_note:
+            import_warnings.append(native_fallback_note)
+        if native:
+            import_warnings = [i.text(self._ui_lang) for i in native_doc.issues]
         if restored_tree is not None:
             tree, source_enc = restored_tree, restored_enc
+        elif native:
+            tree = native_doc.projection.tree
+            source_enc = tr("epub.native.label", self._ui_lang)
         elif suffix in FB2_EXTS:
             try:
                 tree, source_enc = self.load_and_clean(path, fix_encoding=fix_encoding)
@@ -5728,8 +5900,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             preset_sig=preset_sig,
             output_format=output_format,
             work_dir=work_dir,
+            pipeline_mode=pipeline_mode,
+            native_info=native_info,
         )
-        if suffix not in FB2_EXTS:
+        if native:
+            stats["converted_from"] = None
+            stats["import_warnings"] = list(import_warnings)
+        elif suffix not in FB2_EXTS:
             stats["converted_from"] = suffix
             stats["import_warnings"] = list(import_warnings)
         else:

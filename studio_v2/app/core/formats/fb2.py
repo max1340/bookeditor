@@ -1617,7 +1617,9 @@ def _add_para(out: list, text: str):
 
 def _blocks_from_element(el, out: list):
     """HTML-элемент → блоки FB2: h1 → новая секция; p/li/blockquote/h2 → абзацы."""
-    tag = (el.tag or "").lower() if isinstance(el.tag, str) else ""
+    if not isinstance(el.tag, str):
+        return  # комментарий или инструкция: у них нет текста абзаца, а itertext() падает
+    tag = (el.tag or "").lower()
     if tag in HTML_SKIP_TAGS:
         return
     text = " ".join("".join(el.itertext()).split())

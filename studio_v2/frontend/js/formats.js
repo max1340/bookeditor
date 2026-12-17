@@ -36,6 +36,8 @@ export function itemFormat(item) {
   if (item.status === "done" && item.out_format) return String(item.out_format).toLowerCase();
   const choice = String(item.output_format || "").toLowerCase();
   if (choice && availableFormats().some((f) => f.id === choice)) return choice;
+  // EPUB в очереди по умолчанию остаётся EPUB (нативный режим решает сервер и присылает pipeline_mode)
+  if (item.pipeline_mode === "native_epub") return "epub";
   return defaultFormat();
 }
 

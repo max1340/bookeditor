@@ -48,6 +48,7 @@ export const state = {
     library_dir: "",
     library_view: "list",
     backup_source: true,
+    epub_native: true,
     metadata_review_on_save: "ask",
     auto_normalize_authors: false,
     ui_lang: "ru",

@@ -1874,10 +1874,17 @@ class WebBridge:
         return 0
 
     def _serialize_item(self, it: dict) -> dict:
+        # Обработанная книга — режим, в котором она собрана; ещё не запущенная — тот, что будет.
+        mode = (
+            fmt_registry.normalize_pipeline_mode(it.get("pipeline_mode"))
+            if it.get("pipeline_mode")
+            else self._item_pipeline_mode(it, for_run=True)
+        )
         return self._serialize_queue_item(
             it,
             in_current_run=self._is_item_in_current_run(str(it.get("id") or "")),
             lang=self._lang(),
+            pipeline_mode=mode,
         )
 
     def _serialize_queue(self, items: list[dict] | None = None) -> list[dict]:
@@ -1896,7 +1903,9 @@ class WebBridge:
         return bool(work_s and Path(work_s).is_file())
 
     @staticmethod
-    def _serialize_queue_item(it: dict, *, in_current_run: bool = False, lang: str = "ru") -> dict:
+    def _serialize_queue_item(
+        it: dict, *, in_current_run: bool = False, lang: str = "ru", pipeline_mode: str = "",
+    ) -> dict:
         st = it.get("stats") or {}
         edits_list = it.get("edits") or []
         edits_total = len(edits_list) if edits_list else (
@@ -1930,6 +1939,8 @@ class WebBridge:
             # Выбор формата для этой книги ("" — как в настройках) и формат уже готового файла.
             "output_format": str(it.get("output_format") or ""),
             "out_format": str(it.get("out_format") or ""),
+            # Режим обработки: native_epub — EPUB → EPUB без пересборки, fb2_pipeline — через FB2.
+            "pipeline_mode": fmt_registry.normalize_pipeline_mode(pipeline_mode or it.get("pipeline_mode")),
             "can_retry_save": WebBridge._can_retry_save(it),
             "size_bytes": int(it.get("size_bytes", 0)),
             "has_checkpoint": ckpt_info is not None,
@@ -3601,6 +3612,11 @@ class WebBridge:
                 default=fmt_registry.format_from_output_path(out_path),
             ),
             "work_path": str(item.get("work_path") or st.get("work_path") or ""),
+            # Нативный EPUB → EPUB: режим и SHA-256 исходного архива (по ним находят основу при сохранении).
+            "pipeline_mode": fmt_registry.normalize_pipeline_mode(
+                item.get("pipeline_mode") or st.get("pipeline_mode")
+            ),
+            "native_sha256": str(item.get("native_sha256") or st.get("native_sha256") or ""),
             "size_bytes": size_bytes,
             "cover_url": str(item.get("cover_url") or ""),
             "file_saved": file_saved,
@@ -4263,6 +4279,9 @@ class WebBridge:
         )
         if not out_s or not Path(out_s).is_file():
             return None, None, fmt, "готового файла нет"
+        if fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB:
+            # EPUB без пересборки: название и автор попадут в файл при обычном «Сохранить»
+            return None, None, fmt, i18n.tr("epub.native.meta_blocked", self._lang())
         if fmt == fmt_registry.FB2:
             if Path(out_s).suffix.lower() != ".fb2":
                 return None, None, fmt, "файл не FB2"
@@ -4603,6 +4622,10 @@ class WebBridge:
             }
 
         work_s = str(entry.get("work_path") or "")
+        if (fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
+                and not (work_s and Path(work_s).is_file())):
+            # Готовый EPUB нельзя читать как FB2: правки ушли бы в чужие абзацы
+            return {"ok": False, "message": i18n.tr("epub.native.work_missing", self._lang())}
         load_p = None
         for cand in (
             Path(work_s) if work_s else None,
@@ -4648,7 +4671,12 @@ class WebBridge:
             )
             if orig_cand is not None:
                 try:
-                    o_full, _ = FB2Document.load(orig_cand).xml_with_encoding()
+                    if fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB:
+                        from app.core.formats.epub_native import NativeEpubDocument
+
+                        o_full = NativeEpubDocument.load(orig_cand).projection_xml()
+                    else:
+                        o_full, _ = FB2Document.load(orig_cand).xml_with_encoding()
                     baseline_xml, _ = pv.strip_binaries_for_editor(o_full)
                 except Exception:
                     baseline_xml = disk_stripped
@@ -4709,6 +4737,8 @@ class WebBridge:
             "ext": str(entry.get("ext") or (src_path_obj.suffix.lstrip(".") or "FB2").upper()[:5]),
             "out_format": str(entry.get("out_format") or ""),
             "work_path": work_s,
+            "pipeline_mode": fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")),
+            "native_sha256": str(entry.get("native_sha256") or ""),
             "size_bytes": size_b,
             "status": st_code,
             "status_label": st_label,
@@ -4844,6 +4874,9 @@ class WebBridge:
             return {"ok": False, "code": "unsaved", "message": "Сначала сохраните правки книги"}
         if entry.get("has_checkpoint") or entry.get("status") == "stopped":
             return {"ok": False, "code": "unfinished", "message": "Сначала завершите обработку книги"}
+        if fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB:
+            return {"ok": False, "code": "native_epub",
+                    "message": i18n.tr("epub.native.convert_blocked", self._lang())}
         with self._book_save_lock:
             out_s = str(entry.get("output_path") or "")
             out_p = Path(out_s) if out_s else None
@@ -5095,9 +5128,37 @@ class WebBridge:
         """
         chosen = str(item.get("output_format") or "")
         if for_run:
+            if not chosen and self._native_epub_enabled() and Path(str(item.get("path") or "")).suffix.lower() == ".epub":
+                return fmt_registry.EPUB  # EPUB в очереди по умолчанию остаётся EPUB без пересборки
             return fmt_output.effective_format(chosen or self._settings.get("output_format"))
         built = str(item.get("out_format") or "")
         return fmt_output.effective_format(built or chosen or self._settings.get("output_format"))
+
+    def _native_epub_enabled(self) -> bool:
+        return bool(self._settings.get("epub_native", True))
+
+    def _item_pipeline_mode(self, item: dict, *, for_run: bool = False) -> str:
+        """``native_epub`` (правки прямо в EPUB) или ``fb2_pipeline`` (через рабочий FB2).
+
+        Для нового прогона режим выбирается по источнику, формату результата и настройке;
+        для готовой книги берётся режим, в котором она была обработана (Resume и сохранение
+        не меняют контур за спиной у пользователя).
+        """
+        if for_run:
+            return fmt_registry.resolve_pipeline_mode(
+                str(item.get("path") or ""),
+                self._item_output_format(item, for_run=True),
+                native_enabled=self._native_epub_enabled(),
+            )
+        return fmt_registry.normalize_pipeline_mode(item.get("pipeline_mode"))
+
+    def _native_baseline_path(self, item: dict) -> Path | None:
+        """Исходный EPUB книги: сам источник или резервная копия — тот, чей SHA-256 совпал."""
+        from app.core.formats.epub_native import find_baseline
+
+        return find_baseline(
+            [item.get("backup_path"), item.get("path")], str(item.get("native_sha256") or "")
+        )
 
     def _item_work_path(self, item: dict) -> Path:
         """Рабочая FB2-копия книги (для EPUB/AZW3)."""
@@ -5108,6 +5169,33 @@ class WebBridge:
     def _write_item_book(self, item: dict, xml_data, target: Path, *, fallback_title: str = ""):
         """Запись книги в формат книги (FB2 проверяется XSD; для EPUB/AZW3 — через рабочую копию)."""
         fmt = self._item_output_format(item)
+        if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB:
+            baseline = self._native_baseline_path(item)
+            try:
+                if baseline is not None and Path(target).resolve() == baseline.resolve() == Path(item["path"]).resolve():
+                    # «Заменить» с экрана проверки: оригинал должен остаться в .bak, иначе
+                    # следующее сохранение уже не найдёт основу для сборки.
+                    bak = baseline.with_name(baseline.name + ".bak")
+                    if not bak.exists():
+                        import shutil
+
+                        shutil.copy2(baseline, bak)
+                    item["backup_path"] = str(bak)
+                    baseline = self._native_baseline_path(item)
+                    if baseline is not None and baseline.resolve() == Path(item["path"]).resolve():
+                        baseline = None  # .bak оказалась чужой — основы нет, исходник не трогаем
+            except OSError:
+                baseline = None
+            if baseline is None:
+                msg = i18n.tr("epub.native.baseline_missing", self._lang())
+                return fbs.Fb2SaveResult(
+                    ok=False, valid=True, path=None, target_path=target, errors=(msg,), message=msg,
+                )
+            save_result, _native = fmt_output.write_native_book(
+                xml_data, target, baseline=baseline, work_path=self._item_work_path(item),
+                fallback_title=fallback_title, lang=self._lang(),
+            )
+            return save_result
         return fmt_output.write_book(
             xml_data, target, fmt=fmt,
             work_path=self._item_work_path(item) if fmt != fmt_registry.FB2 else None,
@@ -5599,8 +5687,13 @@ class WebBridge:
 
             full0 = pv.restore_binaries_from_editor(editor0, bin_map)
             full1 = pv.restore_binaries_from_editor(fbs._serialize_root(root1), bin_map)
-            valid0, text0, _e0, _f0, _a0 = fbs.validate_or_fix_xml(full0, fallback_title=cur["title"])
-            valid1, text1, errors1, _f1, _a1 = fbs.validate_or_fix_xml(full1, fallback_title=vals["title"])
+            if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
+                # Слепок нативного EPUB — не FB2 для XSD; его целостность проверяет сборка EPUB.
+                valid0, text0, _e0 = True, full0, ()
+                valid1, text1, errors1 = True, full1, ()
+            else:
+                valid0, text0, _e0, _f0, _a0 = fbs.validate_or_fix_xml(full0, fallback_title=cur["title"])
+                valid1, text1, errors1, _f1, _a1 = fbs.validate_or_fix_xml(full1, fallback_title=vals["title"])
             if not valid1:
                 return {"ok": False, "code": "xsd_invalid",
                         "message": "После правки метаданных книга не проходит проверку FB2, файл не изменён",
@@ -6616,6 +6709,7 @@ class WebBridge:
                             openrouter_allow_fallbacks=bool(self._settings.get("openrouter_allow_fallbacks", False)),
                             output_format=self._item_output_format(item, for_run=True),
                             work_dir=str(self._library.work_dir),
+                            pipeline_mode=self._item_pipeline_mode(item, for_run=True),
                             **flags,
                         )
                     except Exception as exc:
@@ -6673,6 +6767,10 @@ class WebBridge:
                         item["book_dir"] = stats["book_dir"]
                     if stats.get("backup_path"):
                         item["backup_path"] = stats["backup_path"]
+                    item["pipeline_mode"] = fmt_registry.normalize_pipeline_mode(stats.get("pipeline_mode"))
+                    if stats.get("native_sha256"):
+                        item["native_sha256"] = str(stats["native_sha256"])
+                        item["native_sig"] = str(stats.get("native_sig") or "")
                     if stats.get("book_title"):
                         item["book_title"] = stats["book_title"]
                     if stats.get("book_author"):

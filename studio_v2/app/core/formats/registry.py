@@ -104,6 +104,28 @@ def can_overwrite_source(source_path: Path | str, fmt) -> bool:
     return bool(_FORMATS[fid].writable and source_format_of(source_path) == fid)
 
 
+# Режим обработки книги: через рабочий FB2 или нативный EPUB → EPUB (правки прямо в архиве).
+PIPELINE_FB2 = "fb2_pipeline"
+PIPELINE_NATIVE_EPUB = "native_epub"
+
+
+def normalize_pipeline_mode(value) -> str:
+    """Мусор и пусто → ``fb2_pipeline`` (так читаются все прежние записи и чекпоинты)."""
+    return PIPELINE_NATIVE_EPUB if str(value or "").strip().lower() == PIPELINE_NATIVE_EPUB else PIPELINE_FB2
+
+
+def resolve_pipeline_mode(source_path: Path | str, output_format, *, native_enabled: bool = True,
+                          forced: str = "") -> str:
+    """Нативный режим: источник ``.epub`` и результат EPUB (если не отключён настройкой или книгой)."""
+    if str(forced or "").strip().lower() == PIPELINE_FB2:
+        return PIPELINE_FB2
+    if Path(str(source_path)).suffix.lower() != ".epub" or normalize_output_format(output_format) != EPUB:
+        return PIPELINE_FB2
+    if native_enabled or str(forced or "").strip().lower() == PIPELINE_NATIVE_EPUB:
+        return PIPELINE_NATIVE_EPUB
+    return PIPELINE_FB2
+
+
 def result_name(stem: str, fmt, *, suffix: str = "_fixed") -> str:
     """Имя файла результата: ``Название`` + ``_fixed`` + расширение формата."""
     return f"{stem}{suffix}{output_ext(fmt)}"

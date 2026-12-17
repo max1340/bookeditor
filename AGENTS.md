@@ -32,7 +32,9 @@ studio_v2/
 │   │   │   ├── base.py        # BookDocument (ABC) + ParagraphInfo + фабрика
 │   │   │   ├── fb2.py         # FB2Document, legacy-движок, конвертеры, рендер
 │   │   │   ├── fb2_meta.py    # Запись только title-info в готовый FB2 (XSD, бэкап, откат)
-│   │   │   ├── output.py      # Запись готовой книги (FB2/EPUB/AZW3), convert_file, AZW3_ENABLED
+│   │   │   ├── epub_native/   # Нативный EPUB → EPUB: archive, opf, xhtml, projection,
+│   │   │   │                  # reconcile, writer, document (контракты — PLAN-native-epub.md)
+│   │   │   ├── output.py      # Запись готовой книги (FB2/EPUB/AZW3), convert_file, write_native_book, AZW3_ENABLED
 │   │   │   ├── preview.py     # Чистые XML/diff/metadata функции (без Tk)
 │   │   │   ├── registry.py    # Реестр форматов результата (FB2/EPUB/AZW3), расширения, overwrite
 │   │   │   ├── xsd.py         # XSD-валидация и безопасная запись FB2
@@ -90,8 +92,17 @@ studio_v2/
 - `app/server/` не зависит от pywebview: нативные ОС-операции приходят
   через `app/desktop/bridge.py` (dependency injection в StudioService).
 - Будущие форматы добавляются реализацией `BookDocument`; языки —
-  регистрацией `LanguageProfile` в `languages/base.py`. EN/generic и
-  нативное редактирование EPUB без промежуточного FB2 сейчас намеренно не реализованы.
+  регистрацией `LanguageProfile` в `languages/base.py`. EN/generic сейчас намеренно не реализован.
+- Нативный EPUB → EPUB (`pipeline_mode = native_epub`, настройка `epub_native`, по умолчанию вкл.):
+  пайплайн видит FB2-подобную *проекцию* EPUB (каждый листовой текстовый блок → `<p n:ref="doc.ord">`),
+  а при сохранении правки текста переносятся в текстовые узлы исходного XHTML побайтово
+  (`epub_native.reconcile` + `writer`); остальные члены архива копируются как есть. Правки,
+  которые нельзя перенести без изменения разметки (внутри ссылок/сносок, через теги), отклоняются
+  и возвращаются в проекции к оригиналу. Главы и оглавление в нативном режиме не пересобираются.
+  Рабочая копия `work/<id>.fb2` для таких книг — проекция, а не FB2 для XSD; конвертация такой
+  книги в другие форматы и запись метаданных «на месте» заблокированы (метаданные уходят в OPF
+  при обычном сохранении). Режим и SHA-256 исходника лежат в чекпоинте (`pipeline_mode`,
+  `native_sig`) и записи библиотеки (`pipeline_mode`, `native_sha256`).
 - FB2 остаётся внутренним рабочим форматом: пайплайн правит FB2-дерево, а вывод в EPUB и AZW3
   собирается из готового FB2 модулями `app/core/formats/export/` (без Calibre). Для EPUB/AZW3
   рабочая FB2-копия хранится в `%APPDATA%\FB2RepairStudio\library\work\<entry_id>.fb2`

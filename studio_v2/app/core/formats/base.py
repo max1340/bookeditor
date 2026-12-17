@@ -64,17 +64,21 @@ class BookDocument(ABC):
         """Метаданные: title, first_name, last_name, annotation, lang."""
 
 
-def get_document_format(path: Path | str):
-    """Фабрика формата по расширению файла.
+def get_document_format(path: Path | str, mode: str = "fb2_pipeline"):
+    """Фабрика формата по расширению файла и режиму обработки.
 
-    Реестр расширяется новыми форматами здесь; пока все поддерживаемые
-    расширения обслуживаются FB2Document (конвертация в FB2 при загрузке).
+    ``mode="native_epub"`` для ``.epub`` — нативный документ (правки прямо в архиве);
+    все остальные случаи обслуживает FB2Document (конвертация в FB2 при загрузке).
     """
+    if mode == "native_epub" and Path(str(path)).suffix.lower() == ".epub":
+        from .epub_native import NativeEpubDocument
+
+        return NativeEpubDocument
     from .fb2 import FB2Document
 
     return FB2Document
 
 
-def load_document(path: Path | str) -> BookDocument:
+def load_document(path: Path | str, mode: str = "fb2_pipeline") -> BookDocument:
     """Загрузить книгу через фабрику формата."""
-    return get_document_format(path).load(path)
+    return get_document_format(path, mode).load(path)

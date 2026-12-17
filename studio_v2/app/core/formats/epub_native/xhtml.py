@@ -1,0 +1,405 @@
+# -*- coding: utf-8 -*-
+"""Токенизатор XHTML/HTML и точечная замена текста без пересборки разметки.
+
+Документ не парсится в дерево и не сериализуется заново: мы находим текстовые
+узлы листовых блоков по смещениям в исходной строке и заменяем только их.
+Теги, атрибуты, классы, ссылки, сноски, комментарии и пробельное форматирование
+вне изменённых символов остаются побайтно прежними.
+"""
+
+from __future__ import annotations
+
+import difflib
+import html
+import re
+from dataclasses import dataclass, field
+
+from .errors import WARNING, ImportIssue
+
+BLOCK_TAGS = frozenset({
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "dt", "dd", "blockquote",
+    "figcaption", "caption", "td", "th", "div",
+})
+SKIP_TAGS = frozenset({"head", "script", "style", "svg", "math", "pre", "nav", "template"})
+VOID_TAGS = frozenset({
+    "br", "img", "hr", "meta", "link", "input", "col", "area", "base", "wbr",
+    "source", "embed", "param", "track",
+})
+PROTECTED_TAGS = frozenset({"a", "code", "kbd", "samp", "ruby", "rt", "rp"})
+_SKIP_EPUB_TYPES = {"toc", "landmarks", "page-list", "loi", "lot", "lov"}
+_IMPLICIT_CLOSE = {"p": {"p"}, "li": {"li"}, "dt": {"dt", "dd"}, "dd": {"dt", "dd"}}
+_WS = " \t\r\n\f"
+
+_TOKEN = re.compile(
+    r"<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<![^>]*>"
+    r"|<(/?)([A-Za-z][\w:.\-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>",
+    re.S,
+)
+_ENTITY = re.compile(r"&(#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);")
+_EPUB_TYPE = re.compile(r"""epub:type\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_ID_ATTR = re.compile(r"""(?:^|\s)id\s*=\s*["'][^"']+["']""", re.I)
+
+
+# ---------------------------------------------------------------------------
+# Кодировка
+# ---------------------------------------------------------------------------
+
+def decode_document(raw: bytes) -> tuple[str, str, list[ImportIssue]]:
+    """(текст, кодировка, замечания). Кодировку берём из BOM / XML-декларации / meta; иначе utf-8 → cp1251."""
+    issues: list[ImportIssue] = []
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig"), "utf-8-sig", issues
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16"), "utf-16", issues
+    head = raw[:1024]
+    m = re.match(rb'\s*<\?xml[^>]*encoding=["\']([\w.\-]+)["\']', head)
+    if m is None:
+        # Без объявления в XML-декларации XHTML — это UTF-8 по правилам XML. Пробуем строго UTF-8,
+        # и только если не подошло, верим <meta charset> (он часто врёт в «перекодированных» книгах).
+        try:
+            return raw.decode("utf-8"), "utf-8", issues
+        except UnicodeDecodeError:
+            m = re.search(rb'<meta[^>]+charset=["\']?([\w.\-]+)', head, re.I)
+    if m:
+        enc = m.group(1).decode("ascii").lower()
+        try:
+            return raw.decode(enc), enc, issues
+        except (UnicodeDecodeError, LookupError):
+            pass
+    try:
+        return raw.decode("utf-8"), "utf-8", issues
+    except UnicodeDecodeError:
+        issues.append(ImportIssue("encoding_guess", WARNING, detail="cp1251"))
+        return raw.decode("cp1251", errors="replace"), "cp1251", issues
+
+
+def encode_text(text: str, encoding: str) -> str:
+    """Экранирует ``& < >`` и заменяет символы, которых нет в кодировке документа, числовыми ссылками."""
+    out = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if encoding.startswith(("utf", "UTF")):
+        return out
+    res: list[str] = []
+    for ch in out:
+        try:
+            ch.encode(encoding)
+            res.append(ch)
+        except (UnicodeEncodeError, LookupError):
+            res.append(f"&#x{ord(ch):X};")
+    return "".join(res)
+
+
+# ---------------------------------------------------------------------------
+# Дерево элементов (только границы)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _El:
+    tag: str
+    start: int
+    open_end: int
+    attrs: str
+    parent: "_El | None" = None
+    close_start: int = -1
+    end: int = -1
+    children: list["_El"] = field(default_factory=list)
+    skip: bool = False
+    closed: bool = False
+
+
+def _build_tree(doc: str) -> list[_El]:
+    """Плоский список элементов (в порядке открытия) с границами."""
+    root = _El("#root", 0, 0, "")
+    stack: list[_El] = [root]
+    elements: list[_El] = []
+    for m in _TOKEN.finditer(doc):
+        closing, tag, attrs = m.group(1), m.group(2), m.group(3)
+        if tag is None:
+            continue
+        name = tag.lower()
+        if closing:
+            for i in range(len(stack) - 1, 0, -1):
+                if stack[i].tag == name:
+                    for el in stack[i + 1:]:  # вложенные незакрытые — закрываются неявно
+                        el.close_start = el.end = m.start()
+                        el.closed = True
+                    stack[i].close_start, stack[i].end, stack[i].closed = m.start(), m.end(), True
+                    del stack[i:]
+                    break
+            continue
+        # неявное закрытие <p>, <li>, <dt>/<dd>
+        implied = _IMPLICIT_CLOSE.get(name)
+        if implied:
+            for i in range(len(stack) - 1, 0, -1):
+                if stack[i].tag in implied:
+                    for el in stack[i:][::-1]:
+                        el.close_start = el.end = m.start()
+                        el.closed = True
+                    del stack[i:]
+                    break
+                if stack[i].tag in BLOCK_TAGS | {"ul", "ol", "table", "section", "body"}:
+                    break
+        self_closing = attrs.rstrip().endswith("/")
+        el = _El(name, m.start(), m.end(), attrs, parent=stack[-1])
+        et = _EPUB_TYPE.search(attrs)
+        if name in SKIP_TAGS or (et and _SKIP_EPUB_TYPES & set((et.group(1) or et.group(2) or "").lower().split())):
+            el.skip = True
+        stack[-1].children.append(el)
+        elements.append(el)
+        if name in VOID_TAGS or self_closing:
+            el.close_start = el.end = m.end()
+            el.closed = True
+        else:
+            stack.append(el)
+    for el in stack[1:]:  # не закрытые до конца документа
+        el.close_start = el.end = len(doc)
+    return elements
+
+
+def _in_skip(el: _El) -> bool:
+    cur: _El | None = el
+    while cur is not None:
+        if cur.skip:
+            return True
+        cur = cur.parent
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Блоки и слоты
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TextSlot:
+    start: int
+    end: int
+    raw: str
+    protected: bool
+
+
+@dataclass(frozen=True)
+class CharRef:
+    ch: str
+    slot: int | None  # None — виртуальный символ (<br/>), править нельзя
+    rs: int
+    re: int
+
+
+@dataclass
+class Block:
+    ordinal: int
+    tag: str
+    open_start: int
+    open_end: int
+    close_start: int
+    close_end: int
+    attrs: str
+    has_id: bool
+    parent_key: int
+    slots: list[TextSlot]
+    chars: list[CharRef]
+    text: str
+
+
+def _decode_chars(raw: str, base: int, slot_idx: int, protected: bool) -> list[CharRef]:
+    out: list[CharRef] = []
+    pos = 0
+    for m in _ENTITY.finditer(raw):
+        for k in range(pos, m.start()):
+            out.append(CharRef(raw[k], slot_idx, base + k, base + k + 1))
+        name = m.group(1)
+        dec = html.unescape(m.group(0))
+        if not name.startswith("#") and (name + ";") not in html.entities.html5:
+            dec = m.group(0)  # не настоящая сущность (html5-«префикс» вроде &copyright;) — литерал
+        if dec == m.group(0):  # неизвестная сущность — оставляем литералом
+            for k in range(m.start(), m.end()):
+                out.append(CharRef(raw[k], slot_idx, base + k, base + k + 1))
+        else:
+            for ch in dec:
+                out.append(CharRef(ch, slot_idx, base + m.start(), base + m.end()))
+        pos = m.end()
+    for k in range(pos, len(raw)):
+        out.append(CharRef(raw[k], slot_idx, base + k, base + k + 1))
+    return out
+
+
+def _collapse(chars: list[CharRef]) -> list[CharRef]:
+    out: list[CharRef] = []
+    run: list[CharRef] = []
+
+    def flush() -> None:
+        if run:
+            out.append(CharRef(" ", run[0].slot, run[0].rs, run[-1].re))
+            run.clear()
+
+    for c in chars:
+        if c.ch in _WS and c.slot is not None:
+            if run and run[-1].slot != c.slot:
+                flush()
+            run.append(c)
+        else:
+            flush()
+            out.append(c)
+    flush()
+    return out
+
+
+def _scan_block(doc: str, el: _El) -> tuple[list[TextSlot], list[CharRef]]:
+    slots: list[TextSlot] = []
+    chars: list[CharRef] = []
+    stack: list[tuple[str, bool]] = []  # (тег, skip)
+    pos = el.open_end
+    inner_end = el.close_start
+
+    def add_text(a: int, b: int) -> None:
+        if b <= a:
+            return
+        if any(s for _t, s in stack):
+            return
+        protected = any(t in PROTECTED_TAGS for t, _s in stack)
+        raw = doc[a:b]
+        idx = len(slots)
+        slots.append(TextSlot(a, b, raw, protected))
+        chars.extend(_decode_chars(raw, a, idx, protected))
+
+    for m in _TOKEN.finditer(doc, el.open_end, inner_end):
+        add_text(pos, m.start())
+        pos = m.end()
+        tag = m.group(2)
+        if tag is None:
+            continue
+        name, closing, attrs = tag.lower(), m.group(1), m.group(3)
+        if closing:
+            for i in range(len(stack) - 1, -1, -1):
+                if stack[i][0] == name:
+                    del stack[i:]
+                    break
+        elif name == "br":
+            chars.append(CharRef("\n", None, m.start(), m.end()))
+        elif name in VOID_TAGS or attrs.rstrip().endswith("/"):
+            continue
+        else:
+            stack.append((name, name in SKIP_TAGS))
+    add_text(pos, inner_end)
+    return slots, _collapse(chars)
+
+
+def _trim(chars: list[CharRef]) -> list[CharRef]:
+    a, b = 0, len(chars)
+    while a < b and chars[a].ch in (" ", "\n") :
+        a += 1
+    while b > a and chars[b - 1].ch in (" ", "\n"):
+        b -= 1
+    return chars[a:b]
+
+
+def extract_blocks(doc: str) -> list[Block]:
+    """Листовые текстовые блоки документа в порядке чтения (с текстом, слотами и привязкой символов)."""
+    elements = _build_tree(doc)
+    block_set = [e for e in elements if e.tag in BLOCK_TAGS and not _in_skip(e)]
+    ids = {id(e) for e in block_set}
+
+    def has_block_descendant(e: _El) -> bool:
+        stack = list(e.children)
+        while stack:
+            c = stack.pop()
+            if id(c) in ids:
+                return True
+            if not c.skip:
+                stack.extend(c.children)
+        return False
+
+    blocks: list[Block] = []
+    for el in block_set:
+        if has_block_descendant(el):
+            continue
+        slots, chars = _scan_block(doc, el)
+        chars = _trim(chars)
+        text = "".join(c.ch for c in chars)
+        if not text.strip():
+            continue
+        blocks.append(Block(
+            ordinal=len(blocks), tag=el.tag, open_start=el.start, open_end=el.open_end,
+            close_start=el.close_start, close_end=el.end, attrs=el.attrs,
+            has_id=bool(_ID_ATTR.search(el.attrs)), parent_key=id(el.parent) if el.parent else 0,
+            slots=slots, chars=chars, text=text,
+        ))
+    return blocks
+
+
+# ---------------------------------------------------------------------------
+# Патч блока
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PatchPlan:
+    patches: list[tuple[int, int, str]] = field(default_factory=list)
+    reason: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return not self.reason
+
+
+def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> PatchPlan:
+    """Превращает новый плоский текст блока в правки сырой строки; всё-или-ничего."""
+    old = block.text
+    if new_text == old:
+        return PatchPlan()
+    sm = difflib.SequenceMatcher(None, old, new_text, autojunk=False)
+    patches: list[tuple[int, int, str]] = []
+    cs = block.chars
+
+    def cuts_entity(i: int) -> bool:
+        """Граница перед символом ``i`` проходит внутри сущности, раскрытой в несколько символов."""
+        return (0 < i < len(cs) and cs[i - 1].slot is not None
+                and (cs[i - 1].rs, cs[i - 1].re) == (cs[i].rs, cs[i].re) and cs[i].re - cs[i].rs > 1)
+
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        if cuts_entity(i1) or cuts_entity(i2):
+            return PatchPlan(reason="crosses_markup")
+        new_seg = new_text[j1:j2]
+        if (i2 > i1 and not new_seg.strip()
+                and all(c.ch in (" ", "\n") for c in cs[i1:i2])
+                and any(c.ch == "\n" and c.slot is None for c in cs[i1:i2])):
+            # Конвейер склеивает пробельные символы: перенос строки <br/> превращается в пробел.
+            # Тег остаётся как есть — это не правка текста.
+            continue
+        repl = encode_text(new_seg, encoding)
+        if i2 > i1:  # замена или удаление: все символы в одном изменяемом слоте
+            span = cs[i1:i2]
+            slot = span[0].slot
+            if slot is None or any(c.slot != slot for c in span):
+                return PatchPlan(reason="crosses_markup")
+            if block.slots[slot].protected:
+                return PatchPlan(reason="protected")
+            patches.append((span[0].rs, span[-1].re, repl))
+            continue
+        # вставка: после символа слева, иначе перед символом справа
+        left = cs[i1 - 1] if i1 > 0 else None
+        right = cs[i1] if i1 < len(cs) else None
+        if left is not None and left.slot is not None and not block.slots[left.slot].protected:
+            patches.append((left.re, left.re, repl))
+        elif right is not None and right.slot is not None and not block.slots[right.slot].protected:
+            patches.append((right.rs, right.rs, repl))
+        else:
+            return PatchPlan(reason="protected")
+    return PatchPlan(patches=patches)
+
+
+def apply_patches(doc: str, patches: list[tuple[int, int, str]]) -> str:
+    """Применяет непересекающиеся правки ``(start, end, text)``."""
+    ordered = sorted(patches, key=lambda p: (p[0], p[1]))
+    for prev, cur in zip(ordered, ordered[1:]):
+        if cur[0] < prev[1]:
+            raise ValueError("overlapping patches")
+    out = doc
+    for start, end, repl in reversed(ordered):
+        out = out[:start] + repl + out[end:]
+    return out
+
+
+def tag_skeleton(doc: str) -> list[str]:
+    """Последовательность тегов документа — для проверки, что разметка не изменилась."""
+    return [m.group(0) for m in _TOKEN.finditer(doc) if m.group(2) is not None]

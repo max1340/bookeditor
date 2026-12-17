@@ -413,6 +413,8 @@ class LibraryStore:
         )
         work_s = str(out.get("work_path") or "")
         out["work_exists"] = bool(work_s and Path(work_s).is_file())
+        # У старых записей поля нет — это обработка через FB2.
+        out["pipeline_mode"] = fmt_registry.normalize_pipeline_mode(out.get("pipeline_mode"))
 
         out["output_exists"] = out_exists
         out["source_exists"] = src_exists

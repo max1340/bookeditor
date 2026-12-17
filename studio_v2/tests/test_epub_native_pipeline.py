@@ -1,0 +1,352 @@
+# -*- coding: utf-8 -*-
+"""Нативный EPUB → EPUB через движок: стадии, Resume, отпечаток, сохранение и библиотека."""
+
+from __future__ import annotations
+
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+STUDIO_DIR = Path(__file__).resolve().parent.parent
+if str(STUDIO_DIR) not in sys.path:
+    sys.path.insert(0, str(STUDIO_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from app.core.formats import base as fmt_base  # noqa: E402
+from app.core.formats import registry as fmt_registry  # noqa: E402
+from app.core.formats.epub_native import NativeEpubDocument  # noqa: E402
+from app.core.pipeline import engine as bc  # noqa: E402
+from app.core.pipeline.checkpoints import load_resume_checkpoint  # noqa: E402
+from test_epub_native import CH1, make_epub  # noqa: E402
+
+# абзац с неряшливой типографикой: прямые кавычки, пробел перед запятой, три точки
+CH1_DIRTY = CH1.replace("Вторая   строка", 'Он сказал "привет" , и ушёл ... Потом   - тихо.  Конец.')
+
+NO_AI = dict(use_ai=False, ai_metadata=False, ai_headings=True, ai_ocr=False, ai_proofread=False)
+NATIVE = fmt_registry.PIPELINE_NATIVE_EPUB
+
+
+def _run(src: Path, tmp: Path, **kw):
+    kw.setdefault("save_mode", "sidecar")
+    kw.setdefault("work_dir", tmp / "work")
+    kw.setdefault("checkpoint_dir", tmp / "ckpt")
+    kw.setdefault("pipeline_mode", NATIVE)
+    kw.setdefault("output_format", "epub")
+    events: list[dict] = []
+    eng = bc.FB2RepairEngineV2(on_event=events.append)
+    stats = eng.process_file(src, **{**NO_AI, **kw})
+    return stats, events
+
+
+def _members(path: Path) -> dict[str, bytes]:
+    with zipfile.ZipFile(path) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+@pytest.fixture()
+def epub(tmp_path):
+    return make_epub(tmp_path / "Книга.epub", ch1=CH1_DIRTY)
+
+
+# --- режим и отпечаток ----------------------------------------------------------------
+
+
+def test_resolve_pipeline_mode_only_native_for_epub_without_fb2_choice():
+    r = fmt_registry.resolve_pipeline_mode
+    assert r("a.epub", "epub") == NATIVE
+    assert r("a.epub", "fb2") == fmt_registry.PIPELINE_FB2
+    assert r("a.epub", "epub", native_enabled=False) == fmt_registry.PIPELINE_FB2
+    assert r("a.fb2", "epub") == fmt_registry.PIPELINE_FB2
+    assert r("a.fb2", "fb2", forced=NATIVE) == fmt_registry.PIPELINE_FB2
+
+
+def test_document_factory_picks_native_only_on_request(epub):
+    assert isinstance(fmt_base.get_document_format(epub, mode=NATIVE).load(epub), NativeEpubDocument)
+    assert not isinstance(fmt_base.get_document_format(epub).load(epub), NativeEpubDocument)
+
+
+def test_fingerprint_changes_only_for_native():
+    base = bc.make_preprocess_fingerprint()
+    assert bc.make_preprocess_fingerprint(pipeline_mode="fb2_pipeline") == base
+    assert bc.make_preprocess_fingerprint(pipeline_mode="garbage") == base
+    assert bc.make_preprocess_fingerprint(pipeline_mode=NATIVE) != base
+
+
+# --- прогон --------------------------------------------------------------------------
+
+
+def test_native_run_keeps_archive_and_fixes_typography(epub, tmp_path):
+    stats, events = _run(epub, tmp_path)
+    assert stats["status"] == "done", stats.get("error_detail")
+    assert stats["pipeline_mode"] == NATIVE
+    assert stats["converted_from"] is None
+    out = Path(stats["fixed_path"])
+    assert out.name == "Книга_fixed.epub"
+    src, res = _members(epub), _members(out)
+    assert list(res) == list(src)                      # порядок и состав архива те же
+    assert next(iter(res)) == "mimetype"
+    for name, data in src.items():
+        if name != "OEBPS/text/ch1.xhtml":
+            assert res[name] == data, name              # картинки, шрифты, CSS, nav, ncx, OPF — байт в байт
+    ch1 = res["OEBPS/text/ch1.xhtml"].decode("utf-8")
+    assert "<em>вернулся</em>" in ch1 and 'epub:type="noteref"' in ch1 and 'class="first"' in ch1
+    # типографика сработала внутри текстового узла, а лишние пробелы и разметка остались как были
+    assert "Он сказал «привет», и ушёл... Потом   — тихо.  Конец.\n  с переносом.</p>" in ch1
+    assert "<br/>Конец &amp; начало.</p>" in ch1 and "<!-- комментарий -->" in ch1
+    assert Path(stats["work_path"]).is_file()
+    assert stats["native_changed"] >= 1
+
+
+def test_native_stage_policy(epub, tmp_path):
+    stats, events = _run(epub, tmp_path)
+    stages = {e["stage_id"]: e for e in events if e.get("type") == "stage" and e.get("state") != "active"}
+    assert stages["headings"]["state"] == "skipped"
+    assert "оригинал" in stages["headings"]["detail"]
+    assert stages["save"]["state"] == "done"
+    assert stats["headings_found"] == 0
+
+
+def test_native_source_untouched_in_sidecar_mode(epub, tmp_path):
+    before = epub.read_bytes()
+    _run(epub, tmp_path)
+    assert epub.read_bytes() == before
+
+
+def test_native_overwrite_makes_bak_and_keeps_baseline(epub, tmp_path):
+    original = epub.read_bytes()
+    stats, _ = _run(epub, tmp_path, save_mode="overwrite")
+    assert stats["status"] == "done", stats.get("error_detail")
+    bak = Path(stats["backup_path"])
+    assert bak.read_bytes() == original
+    assert epub.read_bytes() != original
+    assert zipfile.ZipFile(epub).testzip() is None
+
+
+def test_native_library_mode_backs_up_source(epub, tmp_path):
+    stats, _ = _run(epub, tmp_path, save_mode="library", library_dir=tmp_path / "lib", backup_source=True)
+    assert stats["status"] == "done", stats.get("error_detail")
+    assert Path(stats["backup_path"]).is_file()
+    assert Path(stats["fixed_path"]).suffix == ".epub"
+    assert stats["native_sha256"]
+
+
+def test_fb2_mode_still_converts_epub(epub, tmp_path):
+    stats, _ = _run(epub, tmp_path, pipeline_mode="fb2_pipeline")
+    assert stats["status"] == "done", stats.get("error_detail")
+    assert stats["pipeline_mode"] == "fb2_pipeline"
+    assert stats["converted_from"] == ".epub"
+
+
+def test_broken_archive_is_an_error_and_drm_is_refused(tmp_path):
+    bad = tmp_path / "bad.epub"
+    bad.write_bytes(b"not a zip at all")
+    stats, _ = _run(bad, tmp_path)
+    assert stats["status"] == "error"
+    assert stats["import_warnings"]
+
+
+def test_odd_archive_falls_back_to_conversion(tmp_path):
+    # пустой spine: нативный контур отказывается, прежний путь берёт книгу сам
+    from test_epub_native import _opf
+
+    opf = _opf().replace('<itemref idref="c1"/><itemref idref="c2"/>', "")
+    odd = make_epub(tmp_path / "odd.epub", opf=opf)
+    stats, _ = _run(odd, tmp_path)
+    assert stats["pipeline_mode"] == "fb2_pipeline"
+
+
+
+
+# --- Resume ----------------------------------------------------------------------------
+
+
+def _interrupted_run(src: Path, tmp: Path):
+    """Запуск, прерванный на типографике: предварительный чекпоинт и снапшот остаются."""
+    eng = bc.FB2RepairEngineV2(on_event=lambda e: None)
+
+    def stop(root, stats):
+        raise bc.core.StopRequested()
+
+    eng.fix_typography_pass = stop
+    stats = eng.process_file(
+        src, **NO_AI, save_mode="sidecar", work_dir=tmp / "work", checkpoint_dir=tmp / "ckpt",
+        pipeline_mode=NATIVE, output_format="epub",
+    )
+    assert stats["status"] == "stopped"
+    return stats
+
+
+def test_resume_reopens_native_contour_and_finishes(epub, tmp_path):
+    _interrupted_run(epub, tmp_path)
+    ckpts = [json.loads(p.read_text(encoding="utf-8")) for p in (tmp_path / "ckpt").rglob("*.json")]
+    meta = [c for c in ckpts if c.get("pipeline_mode")]
+    assert meta and meta[0]["pipeline_mode"] == NATIVE and len(meta[0]["native_sig"]) == 64
+
+    stats, events = _run(epub, tmp_path)
+    assert stats["status"] == "done", stats.get("error_detail")
+    assert stats["resume"]["pipeline_mode"] == NATIVE
+    assert any(e.get("type") == "resume_info" for e in events)
+    assert Path(stats["fixed_path"]).is_file() and stats["native_changed"] >= 1
+
+
+def test_resume_is_not_offered_after_switching_to_conversion(epub, tmp_path):
+    _interrupted_run(epub, tmp_path)
+    stats, _ = _run(epub, tmp_path, pipeline_mode="fb2_pipeline")
+    assert stats["status"] == "done" and not stats.get("resume")
+    assert stats["pipeline_mode"] == "fb2_pipeline"
+
+
+def test_resume_with_replaced_source_starts_over(epub, tmp_path):
+    _interrupted_run(epub, tmp_path)
+    make_epub(epub, ch1=CH1_DIRTY.replace("Глава первая", "Совсем другая глава"))
+    stats, _ = _run(epub, tmp_path)
+    assert stats["status"] == "done", stats.get("error_detail")
+    assert not stats.get("resume")
+
+
+# --- сервис: очередь, сохранение, библиотека -------------------------------------------
+
+
+@pytest.fixture()
+def bridge(tmp_path):
+    import web_ui as wu
+
+    return wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+
+
+def _process(bridge, src: Path, **opts):
+    import time
+
+    added = bridge.add_paths([str(src)])
+    item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
+    res = bridge.start_processing({"use_ai": False, "save_mode": "sidecar", "item_id": item_id, **opts})
+    assert res["ok"], res
+    deadline = time.time() + 60
+    while bridge._running and time.time() < deadline:
+        time.sleep(0.02)
+    assert not bridge._running
+    return item_id, bridge._items_by_id[item_id]
+
+
+def test_service_epub_defaults_to_native_and_reports_mode(bridge, epub):
+    added = bridge.add_paths([str(epub)])
+    q = next(x for x in added["queue"])
+    assert q["pipeline_mode"] == NATIVE            # ещё не запущена, но план уже известен
+    item_id, item = _process(bridge, epub)
+    assert item["status"] == "done", item.get("error_detail")
+    assert item["pipeline_mode"] == NATIVE and item["out_format"] == "epub"
+    entry = bridge._library.get_entry(item["library_id"])
+    assert entry["pipeline_mode"] == NATIVE and len(entry["native_sha256"]) == 64
+    assert entry["saved_current"] is True and Path(entry["output_path"]).suffix == ".epub"
+
+
+def test_service_setting_off_goes_through_fb2(bridge, epub):
+    bridge._settings = bridge._store.save({"epub_native": False})
+    item_id, item = _process(bridge, epub)
+    assert item["status"] == "done", item.get("error_detail")
+    assert item["pipeline_mode"] == "fb2_pipeline"
+
+
+def test_service_explicit_fb2_choice_converts(bridge, epub):
+    added = bridge.add_paths([str(epub)])
+    iid = added["queue"][0]["id"]
+    assert bridge.set_item_output_format(iid, "fb2")["ok"]
+    assert next(q for q in bridge._serialize_queue() if q["id"] == iid)["pipeline_mode"] == "fb2_pipeline"
+
+
+def test_service_edit_in_review_is_written_into_chapter_and_source_is_kept(bridge, epub):
+    before = epub.read_bytes()
+    item_id, item = _process(bridge, epub)
+    editor = item["editor_xml"]
+    assert "Конец &amp; начало." in editor and 'ref="0.1"' in editor
+    item["editor_xml"] = editor.replace("Обычный абзац.", "Обычный правленый абзац.")
+    res = bridge.save_item_edits(item_id, None, "sidecar")
+    assert res["ok"], res
+    out = Path(res["path"])
+    ch2 = zipfile.ZipFile(out).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+    assert "<p>Обычный правленый абзац.</p>" in ch2 and "<h1>Глава вторая</h1>" in ch2
+    assert epub.read_bytes() == before
+    entry = bridge._library.get_entry(item["library_id"])
+    assert entry["saved_current"] is True
+
+
+def test_service_reopen_from_library_and_save_uses_baseline(bridge, epub):
+    item_id, item = _process(bridge, epub, save_mode="library")
+    lib_id = item["library_id"]
+    bridge.remove_item(item_id)
+    opened = bridge.open_from_library(lib_id, review_only=True)
+    assert opened["ok"], opened
+    new_item = bridge._items_by_id[opened["review_item"]["id"]]
+    assert new_item["pipeline_mode"] == NATIVE and len(new_item["native_sha256"]) == 64
+    new_item["editor_xml"] = new_item["editor_xml"].replace("Обычный абзац.", "Снова правка.")
+    new_item["_unsaved"] = True
+    res = bridge.save_item_edits(new_item["id"], None, "library")
+    assert res["ok"], res
+    assert "<p>Снова правка.</p>" in zipfile.ZipFile(res["path"]).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+
+
+def test_service_missing_baseline_is_a_calm_error_and_output_is_untouched(bridge, epub):
+    item_id, item = _process(bridge, epub)
+    out = Path(item["save_target"])
+    before = out.read_bytes()
+    epub.unlink()
+    item["editor_xml"] = item["editor_xml"].replace("Обычный абзац.", "Правка без основы.")
+    res = bridge.save_item_edits(item_id, None, "sidecar")
+    assert res["ok"] is False and "исходн" in res["message"].lower()
+    assert out.read_bytes() == before
+
+
+def test_service_native_book_blocks_conversion_and_file_metadata_rewrite(bridge, epub):
+    item_id, item = _process(bridge, epub)
+    lib_id = item["library_id"]
+    conv = bridge.convert_library_entry(lib_id, "fb2")
+    assert conv["ok"] is False and conv["code"] == "native_epub"
+    entry = bridge._library.get_entry(lib_id)
+    target, export_to, _fmt, blocked = bridge._meta_edit_target(entry)
+    assert target is None and export_to is None and blocked
+
+
+def test_settings_roundtrip_keeps_epub_native_flag(bridge):
+    assert bridge._settings.get("epub_native") is True
+    bridge._settings = bridge._store.save({"epub_native": False})
+    assert bridge._store.load().get("epub_native") is False
+
+
+def test_service_overwrite_from_review_keeps_original_in_bak(bridge, epub):
+    original = epub.read_bytes()
+    item_id, item = _process(bridge, epub)               # обработано «рядом»
+    item["editor_xml"] = item["editor_xml"].replace("Обычный абзац.", "Первая правка.")
+    res = bridge.save_item_edits(item_id, None, "overwrite")
+    assert res["ok"], res
+    assert Path(str(epub) + ".bak").read_bytes() == original
+    item["editor_xml"] = item["editor_xml"].replace("Первая правка.", "Вторая правка.")
+    res = bridge.save_item_edits(item_id, None, "overwrite")   # основа всё ещё находится
+    assert res["ok"], res
+    assert "<p>Вторая правка.</p>" in zipfile.ZipFile(epub).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+
+
+def test_service_native_entry_without_work_copy_is_not_opened_as_fb2(bridge, epub):
+    item_id, item = _process(bridge, epub, save_mode="library")
+    lib_id = item["library_id"]
+    Path(bridge._library.work_copy_path(lib_id)).unlink()
+    bridge.remove_item(item_id)
+    opened = bridge.open_from_library(lib_id, review_only=True)
+    assert opened["ok"] is False and "Рабочая копия" in opened["message"]
+
+
+def test_archive_with_duplicate_members_falls_back_to_conversion(tmp_path):
+    import warnings
+
+    dup = make_epub(tmp_path / "dup.epub", ch1=CH1_DIRTY)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(dup, "a") as z:
+            z.writestr("OEBPS/css/style.css", "p{color:red}")
+    stats, _ = _run(dup, tmp_path)
+    assert stats["pipeline_mode"] == "fb2_pipeline"
+    assert any("повторяется" in w for w in stats["import_warnings"])

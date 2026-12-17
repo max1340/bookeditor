@@ -1396,6 +1396,7 @@ export function populateSettingsModal() {
   renderSettingsUpdateBlock();
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
   if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
+  if ($("set-epub-native")) $("set-epub-native").checked = s.epub_native !== false;
   setSaveMode(state.saveMode || s.save_mode || "library", false);
 
   selectSettingsProvider(activePid, false);
@@ -1873,6 +1874,7 @@ export async function saveSettingsFromModal() {
       ? ($("set-meta-review").checked ? "ask" : "off")
       : (state.settings.metadata_review_on_save === "off" ? "off" : "ask"),
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
+    epub_native: $("set-epub-native") ? $("set-epub-native").checked : true,
     save_mode: state.saveMode,
     use_ai: Boolean(state.settings.use_ai),
     ui_lang: getLang(),

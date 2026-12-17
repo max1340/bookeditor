@@ -1,0 +1,227 @@
+# -*- coding: utf-8 -*-
+"""Сверка проекции с исходным EPUB: какие текстовые узлы и поля OPF изменились."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from lxml import etree
+
+from .archive import EpubArchive
+from .errors import ERROR, WARNING, ImportIssue, NativeEpubError
+from .opf import OpfData, is_placeholder
+from .projection import (
+    ATTR_MERGED, ATTR_REF, ATTR_SIG, F, make_ref, make_sig, opf_meta_view, projectable, root_meta_view,
+)
+from .xhtml import Block, apply_patches, decode_document, extract_blocks, plan_patch
+
+
+@dataclass
+class SkippedEdit:
+    ref: str
+    chapter: str
+    reason: str            # crosses_markup | protected | merge_unsafe | removed
+    before: str = ""
+    after: str = ""
+    restore: tuple[tuple[str, str], ...] = ()   # (ref, text) блоков, которые склейка убрала из проекции
+    after_ref: str = ""    # для removed: ref предыдущего блока документа (куда вернуть абзац)
+
+
+@dataclass
+class DocPatch:
+    member: str
+    encoding: str
+    text: str
+    patches: list[tuple[int, int, str]] = field(default_factory=list)
+    removed: list[tuple[int, int]] = field(default_factory=list)
+
+
+@dataclass
+class ReconcileResult:
+    docs: list[DocPatch] = field(default_factory=list)
+    skipped: list[SkippedEdit] = field(default_factory=list)
+    changed_blocks: int = 0
+    merged_blocks: int = 0
+    meta_changes: dict = field(default_factory=dict)
+    creators: list[str] | None = None
+    issues: list[ImportIssue] = field(default_factory=list)
+
+
+def p_text(p) -> str:
+    return "".join(p.itertext())
+
+
+def _chapter(p) -> str:
+    sec = p.getparent()
+    while sec is not None and sec.tag != f"{F}section":
+        sec = sec.getparent()
+    if sec is None:
+        return ""
+    title = sec.find(f"{F}title")
+    return " ".join("".join(title.itertext()).split())[:80] if title is not None else ""
+
+
+def _merge_ok(doc: str, a: Block, rights: list[Block]) -> bool:
+    prev = a
+    for b in rights:
+        if b.tag != a.tag or b.parent_key != a.parent_key or b.has_id:
+            return False
+        if len(b.slots) != 1 or b.slots[0].protected or "<" in doc[b.open_end:b.close_start]:
+            return False
+        if doc[prev.close_end:b.open_start].strip():
+            return False
+        prev = b
+    return True
+
+
+def _check_projection(root, expected_sig: str) -> None:
+    """Проекция цела и относится к этому EPUB: ссылки не повторяются, нет «чужих» абзацев, подпись та же."""
+    sig = (root.get(ATTR_SIG) or "").strip()
+    if sig and sig != expected_sig:
+        raise NativeEpubError(ImportIssue("projection_stale", ERROR))
+    seen: set[str] = set()
+    for p in root.iter(f"{F}p"):
+        ref = p.get(ATTR_REF)
+        parent = p.getparent()
+        in_section = parent is not None and parent.tag == f"{F}section"
+        if ref:
+            if ref in seen:
+                raise NativeEpubError(ImportIssue("projection_broken", ERROR, ref))
+            seen.add(ref)
+        elif in_section:
+            # абзац без привязки к исходному файлу: перенести его в EPUB некуда
+            raise NativeEpubError(ImportIssue("projection_broken", ERROR, "".join(p.itertext())[:40]))
+    if not seen:
+        raise NativeEpubError(ImportIssue("projection_unbound", ERROR))
+
+
+def reconcile(archive: EpubArchive, opf: OpfData, root, *, fallback_title: str = "") -> ReconcileResult:
+    res = ReconcileResult()
+    _check_projection(root, make_sig(archive.sha256))
+    by_ref = {p.get(ATTR_REF): p for p in root.iter(f"{F}p") if p.get(ATTR_REF)}
+    merged_left: dict[str, list[str]] = {}
+    merged_right: set[str] = set()
+    for ref, p in by_ref.items():
+        raw = (p.get(ATTR_MERGED) or "").strip()
+        if raw:
+            rs = [r for r in raw.split(",") if r]
+            merged_left[ref] = rs
+            merged_right.update(rs)
+
+    for idx, item in enumerate(opf.spine):
+        try:
+            text, enc, _ = decode_document(archive.read(item.member))
+            ordered = [b for b in extract_blocks(text) if projectable(b)]
+        except Exception as exc:
+            res.issues.append(ImportIssue("doc_unreadable", WARNING, item.member, type(exc).__name__))
+            continue
+        dp = DocPatch(item.member, enc, text)
+        for pos, b in enumerate(ordered):
+            ref = make_ref(idx, b.ordinal)
+            if ref in merged_right:
+                continue
+            p = by_ref.get(ref)
+            if p is None:
+                prev = next(
+                    (make_ref(idx, o.ordinal) for o in reversed(ordered[:pos])
+                     if make_ref(idx, o.ordinal) not in merged_right),
+                    "",
+                )
+                res.skipped.append(SkippedEdit(ref, "", "removed", b.text, "", after_ref=prev))
+                continue
+            new = p_text(p)
+            rights_refs = merged_left.get(ref)
+            if rights_refs:
+                rights = ordered[pos + 1:pos + 1 + len(rights_refs)]
+                same = [make_ref(idx, r.ordinal) for r in rights] == rights_refs
+                plan = plan_patch(b, new, encoding=enc) if same and _merge_ok(text, b, rights) else None
+                if plan is None or not plan.ok:
+                    res.skipped.append(SkippedEdit(
+                        ref, _chapter(p), "merge_unsafe", b.text, new,
+                        restore=tuple((make_ref(idx, r.ordinal), r.text) for r in rights),
+                    ))
+                    continue
+                dp.patches.extend(plan.patches)
+                dp.patches.append((b.close_end, rights[-1].close_end, ""))
+                dp.removed.append((b.close_end, rights[-1].close_end))
+                res.changed_blocks += 1
+                res.merged_blocks += len(rights)
+                continue
+            if new == b.text:
+                continue
+            plan = plan_patch(b, new, encoding=enc)
+            if not plan.ok:
+                res.skipped.append(SkippedEdit(ref, _chapter(p), plan.reason, b.text, new))
+                continue
+            if not plan.patches:
+                continue
+            dp.patches.extend(plan.patches)
+            res.changed_blocks += 1
+        if dp.patches:
+            res.docs.append(dp)
+
+    # метаданные: пишем только то, что явно изменено относительно проекции
+    base = opf_meta_view(opf, fallback_title)
+    cur = root_meta_view(root)
+    if cur["title"] and cur["title"] != base["title"] and not is_placeholder(cur["title"]):
+        res.meta_changes["title"] = cur["title"]
+    if cur["annotation"] and cur["annotation"] != base["annotation"] and not is_placeholder(cur["annotation"]):
+        res.meta_changes["description"] = cur["annotation"]
+    if cur["authors"] and cur["authors"] != base["authors"]:
+        from ..fb2 import _is_placeholder_author
+        opf_pos = [i for i, cr in enumerate(opf.metadata.creators) if not _is_placeholder_author(cr.file_as or cr.text)]
+        sparse = [""] * max(len(opf.metadata.creators), 1)
+        for k, name in enumerate(cur["authors"]):
+            if k < len(base["authors"]) and name == base["authors"][k]:
+                continue
+            slot = opf_pos[k] if k < len(opf_pos) else len(opf.metadata.creators) + k
+            if slot >= len(sparse):
+                sparse.extend([""] * (slot + 1 - len(sparse)))
+            sparse[slot] = name
+        if any(sparse):
+            res.creators = sparse
+    return res
+
+
+def revert_skipped(root, skipped: list[SkippedEdit]) -> int:
+    """Возвращает в проекции исходный текст непереносимых правок, чтобы экран = итоговому файлу."""
+    by_ref = {p.get(ATTR_REF): p for p in root.iter(f"{F}p") if p.get(ATTR_REF)}
+    n = 0
+    for sk in skipped:
+        p = by_ref.get(sk.ref)
+        if sk.reason == "removed":
+            # абзац удалили в редакторе: в EPUB он остаётся, возвращаем его и на экран
+            if p is not None:
+                continue
+            np_ = etree.Element(f"{F}p")
+            np_.set(ATTR_REF, sk.ref)
+            np_.text = sk.before
+            anchor = by_ref.get(sk.after_ref)
+            if anchor is not None:
+                anchor.addnext(np_)
+            else:
+                first = next((q for r, q in by_ref.items() if r.split(".")[0] == sk.ref.split(".")[0]), None)
+                if first is None:
+                    continue
+                first.addprevious(np_)
+            by_ref[sk.ref] = np_
+            n += 1
+            continue
+        if p is None:
+            continue
+        for child in list(p):
+            p.remove(child)
+        p.text = sk.before
+        if ATTR_MERGED in p.attrib:
+            del p.attrib[ATTR_MERGED]
+        anchor = p
+        for r_ref, r_text in sk.restore:
+            if r_ref in by_ref:
+                continue
+            np_ = etree.Element(f"{F}p")
+            np_.set(ATTR_REF, r_ref)
+            np_.text = r_text
+            anchor.addnext(np_)
+            anchor = np_
+        n += 1
+    return n
