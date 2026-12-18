@@ -657,6 +657,22 @@
 .lib-grid.is-shelf .lib-author-head {
   gap: 10px;
 }
+/* Свёрнутые полки в режиме плиток — ровная сетка одинаковых ячеек. Ширина не зависит
+   от числа книг: скрытая сетка обложек больше не растягивает группу, поэтому полки
+   не «разбрасывает» по ширине. Счётчик стоит сразу за именем, а не у правого края. */
+.lib-grid.is-shelf .lib-author-group.is-collapsed {
+  flex: 0 0 auto;
+  width: 180px;
+}
+.lib-grid.is-shelf .lib-author-group.is-collapsed .lib-author-head {
+  justify-content: flex-start;
+}
+.lib-grid.is-shelf .lib-author-group.is-collapsed .lib-author-name {
+  flex: 0 1 auto;
+}
+.lib-grid.is-shelf .lib-author-group.is-collapsed .lib-author-count {
+  flex: none;
+}
 .lib-grid.is-shelf .lib-tile .lib-cover {
   padding: 6px;
 }
