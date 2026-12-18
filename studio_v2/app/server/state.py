@@ -351,7 +351,7 @@ class WebBridge:
         self._connection_state: dict = {
             "connected": False,
             "kind": "idle",
-            "message": "Не проверено",
+            "message": i18n.tr("state.conn_not_checked", self._lang()),
             "latency_ms": None,
             "provider_id": self._current_provider_id(),
             "model": self._settings.get("model", ""),
@@ -1276,9 +1276,9 @@ class WebBridge:
         """Скачать и проверить пакет обновления. Установка запускается только отдельным подтверждением."""
         with self._update_lock:
             if self._update_state.get("downloading") or self._update_state.get("installing"):
-                return {"ok": False, "message": "Обновление уже выполняется"}
+                return {"ok": False, "message": i18n.tr("state.update_already_running", self._lang())}
             if self._update_state.get("checking"):
-                return {"ok": False, "message": "Дождитесь завершения проверки обновлений"}
+                return {"ok": False, "message": i18n.tr("state.update_wait_check", self._lang())}
             ready_path = (
                 str(self._update_state.get("downloaded_path") or "")
                 if self._update_state.get("ready_to_install")
@@ -1299,19 +1299,19 @@ class WebBridge:
                 "ok": False,
                 "dev_mode": True,
                 "release_url": rel_url,
-                "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
+                "message": i18n.tr("state.update_dev_mode", self._lang()),
             }
         if not isinstance(asset, dict) or not asset.get("browser_download_url"):
             return {
                 "ok": False,
-                "message": "В релизе не найден подходящий файл для Windows — откройте страницу на GitHub.",
+                "message": i18n.tr("state.update_no_windows_asset", self._lang()),
             }
 
         with self._update_lock:
             if (any(self._update_state.get(k) for k in ("checking", "downloading", "installing"))
                     or self._update_state.get("asset") != asset
                     or self._update_state.get("downloaded_path") != snap.get("downloaded_path")):
-                return {"ok": False, "message": "Состояние обновления изменилось"}
+                return {"ok": False, "message": i18n.tr("state.update_state_changed", self._lang())}
             self._update_stop_event.clear()
             self._verified_update_sha = ""
             self._update_state.update(code="", detail="", failed_step="")
@@ -1622,13 +1622,13 @@ class WebBridge:
                 "ok": False,
                 "dev_mode": True,
                 "release_url": rel_url,
-                "message": "В режиме запуска из исходников автообновление не перезаписывает python.exe — страница релиза открыта на GitHub.",
+                "message": i18n.tr("state.update_dev_mode", self._lang()),
             }
         if not ready or not dl_path_s or not Path(dl_path_s).is_file():
-            return {"ok": False, "message": "Сначала скачайте и проверьте обновление"}
+            return {"ok": False, "message": i18n.tr("state.update_download_first", self._lang())}
         self._cancel_all_lib_sync_timers(flush=True)  # черновики — в sessions/ до проверки
         if self._has_unsaved_changes():
-            return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
+            return {"ok": False, "message": i18n.tr("state.update_save_edits_first", self._lang())}
         if not self._running and not self._quiesce_writes():
             return {"ok": False, "code": "flush_busy", "message": i18n.tr("recovery.flush_busy", lang)}
 
@@ -1641,7 +1641,7 @@ class WebBridge:
         )
         with self._update_lock:
             if self._update_state.get("downloading") or self._update_state.get("installing"):
-                return {"ok": False, "message": "Обновление уже выполняется"}
+                return {"ok": False, "message": i18n.tr("state.update_already_running", self._lang())}
             if (self._update_state.get("checking") or not self._update_state.get("ready_to_install")
                     or self._update_state.get("downloaded_path") != dl_path_s):
                 return {"ok": False, "message": i18n.tr("state.update_not_ready", lang)}
@@ -1803,9 +1803,9 @@ class WebBridge:
         pid = str(provider_id or "").strip().lower()
         mid = str(model_id or "").strip()
         if pid not in aip.PROVIDER_ORDER:
-            return {"ok": False, "message": "Неизвестный провайдер"}
+            return {"ok": False, "message": i18n.tr("state.unknown_provider_short", self._lang())}
         if not mid:
-            return {"ok": False, "message": "Модель не указана"}
+            return {"ok": False, "message": i18n.tr("state.model_missing", self._lang())}
 
         cur_provs = self._settings.get("providers") or {}
         p_cfg = dict(cur_provs.get(pid) or {})
@@ -1828,7 +1828,7 @@ class WebBridge:
             self._connection_state = {
                 "connected": True,
                 "kind": "ok",
-                "message": f"Выбрана модель · {mid}",
+                "message": i18n.tr("state.model_selected", self._lang(), model=mid),
                 "latency_ms": self._connection_state.get("latency_ms"),
                 "provider_id": pid,
                 "model": mid,
@@ -3713,7 +3713,7 @@ class WebBridge:
         if blocked:
             return blocked
         if not str(editor_xml or "").strip():
-            return {"ok": False, "message": "Пустой XML не применяется — книга не изменена"}
+            return {"ok": False, "message": i18n.tr("state.xml_empty", self._lang())}
         self._qaudit_invalidate_item(item)
         self._cancel_lib_sync_timer(item_id)
         self._mark_unsaved(item)
@@ -3759,9 +3759,9 @@ class WebBridge:
         try:
             idx = int(p_idx)
         except (TypeError, ValueError):
-            return {"ok": False, "message": "Некорректный индекс абзаца"}
+            return {"ok": False, "message": i18n.tr("state.para_index_invalid", self._lang())}
         if not (0 <= idx < len(paras)):
-            return {"ok": False, "message": "Абзац не найден"}
+            return {"ok": False, "message": i18n.tr("state.para_not_found", self._lang())}
 
         p_el = paras[idx]
         ctx_map = bc.build_paragraph_context_map(root)
@@ -5439,7 +5439,7 @@ class WebBridge:
                 rec["titles"].append(title)
         chunks = author_merge.ai_chunks(by_name)
         if not chunks:
-            return {"ok": False, "message": "Для проверки нужно хотя бы два автора"}
+            return {"ok": False, "message": i18n.tr("state.authors_need_two", self._lang())}
         with self._author_ai_lock:
             if self._author_ai.get("running"):
                 already_running = True
@@ -5607,9 +5607,9 @@ class WebBridge:
         names = [str(s or "").strip() for s in (sources or []) if str(s or "").strip()]
         target = str(into or "").strip()
         if not names or not target:
-            return {"ok": False, "message": "Выберите, кого с кем объединить"}
+            return {"ok": False, "message": i18n.tr("state.merge_pick_pair", self._lang())}
         if target == "Без автора" or "Без автора" in names:
-            return {"ok": False, "message": "«Без автора» объединять нельзя"}
+            return {"ok": False, "message": i18n.tr("state.merge_no_author", self._lang())}
 
         source_keys = {author_merge.alias_key(s) for s in names}
         source_safe_keys = {sk for s in names if (sk := author_merge.safe_key(s))}
@@ -5679,7 +5679,7 @@ class WebBridge:
                     **self._authors_reply(merged=0, updated_books=0, skipped_processing=skipped_processing, failed=failed),
                     "ok": False, "message": str(failed[0].get("message") or "Не удалось объединить авторов"),
                 }
-            return {"ok": False, "message": "Эти авторы уже объединены"}
+            return {"ok": False, "message": i18n.tr("state.merge_already", self._lang())}
         return self._authors_reply(
             merged=max(alias_changed, len(batch_books)), updated_books=len(batch_books),
             skipped_processing=skipped_processing, failed=failed,
@@ -5874,9 +5874,9 @@ class WebBridge:
                         failed=failed,
                     ),
                     "ok": False,
-                    "message": "Автор книги уже был изменён вручную",
+                    "message": i18n.tr("state.author_changed_manually", self._lang()),
                 }
-            return {"ok": False, "message": "Для этого автора нет объединений"}
+            return {"ok": False, "message": i18n.tr("state.author_no_merges", self._lang())}
         return self._authors_reply(
             removed=max(removed, restored_books),
             restored_books=restored_books,
@@ -5888,7 +5888,7 @@ class WebBridge:
     def dismiss_author_suggestion(self, a: str, b: str) -> dict:
         """«Это разные люди»: пару больше не предлагаем."""
         if not str(a or "").strip() or not str(b or "").strip():
-            return {"ok": False, "message": "Не указана пара авторов"}
+            return {"ok": False, "message": i18n.tr("state.author_pair_missing", self._lang())}
         self._library.author_aliases.dismiss(str(a), str(b))
         self._clear_stale_queue_alias_hints()
         return self._authors_reply()
@@ -5959,7 +5959,7 @@ class WebBridge:
             )
         except Exception:
             _log.warning("Не удалось прочитать журнал расходов")
-            return {"ok": False, "message": "Не удалось прочитать журнал расходов"}
+            return {"ok": False, "message": i18n.tr("state.usage_read_failed", self._lang())}
         by_id = {str(e.get("id") or ""): e for e in self._library.list_entries()}
         for row in data["books"]:
             entry = by_id.get(row["book_id"])
@@ -6193,13 +6193,13 @@ class WebBridge:
     def integrity_cleanup(self, paths: list | None = None) -> dict:
         """Убирает в корзину лишние файлы, найденные проверкой целостности (после повторной проверки каждого пути)."""
         if self._running:
-            return {"ok": False, "message": "Идёт обработка книг: уборку лучше выполнить после неё"}
+            return {"ok": False, "message": i18n.tr("state.integrity_busy_processing", self._lang())}
         wanted = [str(x) for x in paths if str(x).strip()] if isinstance(paths, list) else []
         if not wanted:
-            return {"ok": False, "message": "Не выбрано ни одного файла"}
+            return {"ok": False, "message": i18n.tr("state.integrity_no_selection", self._lang())}
         with self._integrity_lock:
             if self._integrity_state.get("running"):
-                return {"ok": False, "message": "Проверка ещё идёт"}
+                return {"ok": False, "message": i18n.tr("state.integrity_still_running", self._lang())}
         data_dir, lib_dir = self._integrity_dirs()
         res = lib_integrity_cleanup.cleanup(data_dir, lib_dir, wanted, lang=self._lang())
         _log.info("Уборка по проверке целостности: в корзину %d, пропущено %d, ошибок %d",
@@ -6210,7 +6210,7 @@ class WebBridge:
         data_dir, lib_dir = self._integrity_dirs()
         target = lib_integrity_cleanup.revealable(data_dir, lib_dir, str(path or ""), self._lang())
         if target is None:
-            return {"ok": False, "message": "Файл не найден"}
+            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
         ok, msg = self._open_path_in_explorer(target, select_file=True)
         return {"ok": bool(ok), "message": msg}
 
@@ -7264,9 +7264,9 @@ class WebBridge:
             return {"ok": False, "message": i18n.tr("state.book_not_in_library", self._lang())}
         fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
         if not fix or fix.get("state") != mfix.STATE_APPLIED:
-            return {"ok": False, "message": "У этой книги нет исправления, которое можно вернуть"}
+            return {"ok": False, "message": i18n.tr("state.no_fix_to_revert", self._lang())}
         if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
-            return {"ok": False, "message": "Книга сейчас обрабатывается"}
+            return {"ok": False, "message": i18n.tr("meta.processing", self._lang())}
         orig = dict(fix.get("original") or {})
         o_title_hint = str(orig.get("title") or "")
         note = ""
@@ -7422,7 +7422,7 @@ class WebBridge:
                     for it in self._items_by_id.values():
                         if it.get("library_id") == entry_id:
                             it["metadata_verified"] = True
-            return {"ok": True, "changed": False, "message": "Данные не изменились",
+            return {"ok": True, "changed": False, "message": i18n.tr("state.meta_unchanged", self._lang()),
                     "library": self._list_library()}
         first = last = ""
         author_parts = None
@@ -7474,7 +7474,7 @@ class WebBridge:
                     return {"ok": True, "folder": folder}
                 except Exception as exc:
                     return msg_catalog.user_error("open_file_failed", detail=str(exc))
-        return {"ok": False, "message": "Папка книги не найдена на диске — возможно, её переместили."}
+        return {"ok": False, "message": i18n.tr("state.book_dir_missing", self._lang())}
 
     def open_library_book_file(self, entry_id: str) -> dict:
         entry = self._library.get_entry(entry_id)
@@ -7492,7 +7492,7 @@ class WebBridge:
                     return {"ok": True, "path": str(cand)}
                 except Exception as exc:
                     return msg_catalog.user_error("open_file_failed", detail=str(exc))
-        return {"ok": False, "message": "Файл книги не найден на диске — возможно, его переместили."}
+        return {"ok": False, "message": i18n.tr("state.book_file_missing", self._lang())}
 
     def open_from_library(self, entry_id: str, review_only: bool = False) -> dict:
         if self._running and not review_only:
@@ -7513,7 +7513,7 @@ class WebBridge:
         )
         if existing is not None:
             if review_only and self._is_item_in_current_run(existing["id"]):
-                return {"ok": False, "message": "Эта книга сейчас обрабатывается — вернитесь к ходу работы"}
+                return {"ok": False, "message": i18n.tr("state.book_busy_return", self._lang())}
             if not review_only:
                 self._active_id = existing["id"]
             pv_payload = self._build_preview_payload(existing)
@@ -7561,7 +7561,7 @@ class WebBridge:
                 load_p = cand
                 break
         if load_p is None:
-            return {"ok": False, "message": "Файлы этой книги удалены или перемещены на диске"}
+            return {"ok": False, "message": i18n.tr("state.book_files_gone", self._lang())}
 
         self._flush_pending_session(entry_id)
         sess = self._library.load_session(entry_id) or {}
@@ -7837,7 +7837,7 @@ class WebBridge:
             return {"ok": False, "code": "bad_format", "message": i18n.tr("state.unknown_format", self._lang())}
         if chosen and not fmt_output.is_available(chosen):
             return {"ok": False, "code": "unavailable",
-                    "message": f"Формат {fmt_registry.output_label(chosen)} пока не поддерживается"}
+                    "message": i18n.tr("state.format_unsupported", self._lang(), format=fmt_registry.output_label(chosen))}
         wanted = [str(x) for x in ids] if isinstance(ids, (list, tuple)) else [str(ids or "")]
         changed: list[str] = []
         skipped: list[str] = []
@@ -8024,16 +8024,16 @@ class WebBridge:
             return {"ok": False, "code": "bad_format", "message": i18n.tr("state.unknown_format", self._lang())}
         if not fmt_output.is_available(target_fmt):
             return {"ok": False, "code": "unavailable",
-                    "message": f"Формат {fmt_registry.output_label(target_fmt)} пока не поддерживается"}
+                    "message": i18n.tr("state.format_unsupported", self._lang(), format=fmt_registry.output_label(target_fmt))}
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         if entry is None:
             return {"ok": False, "code": "not_found", "message": i18n.tr("state.book_not_in_library_deleted", self._lang())}
         if self._running and self._processing_entry_match(entry_id, str(entry.get("source_path") or "")) is not None:
-            return {"ok": False, "code": "processing", "message": "Книга сейчас обрабатывается"}
+            return {"ok": False, "code": "processing", "message": i18n.tr("meta.processing", self._lang())}
         if entry.get("unsaved"):
-            return {"ok": False, "code": "unsaved", "message": "Сначала сохраните правки книги"}
+            return {"ok": False, "code": "unsaved", "message": i18n.tr("state.save_edits_first", self._lang())}
         if entry.get("has_checkpoint") or entry.get("status") == "stopped":
-            return {"ok": False, "code": "unfinished", "message": "Сначала завершите обработку книги"}
+            return {"ok": False, "code": "unfinished", "message": i18n.tr("state.finish_processing_first", self._lang())}
         if fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB:
             return {"ok": False, "code": "native_epub",
                     "message": i18n.tr("epub.native.convert_blocked", self._lang())}
@@ -8041,7 +8041,7 @@ class WebBridge:
             out_s = str(entry.get("output_path") or "")
             out_p = Path(out_s) if out_s else None
             if out_p is None or not out_p.is_file():
-                return {"ok": False, "code": "no_file", "message": "Готового файла нет на диске"}
+                return {"ok": False, "code": "no_file", "message": i18n.tr("state.output_file_missing", self._lang())}
             cur_fmt = fmt_registry.normalize_output_format(
                 entry.get("out_format"), default=fmt_registry.format_from_output_path(out_p)
             )
@@ -8085,13 +8085,13 @@ class WebBridge:
                             fbs._atomic_write_bytes(work_p, out_p.read_bytes())
                         else:
                             return {"ok": False, "code": "no_work_copy",
-                                    "message": "Рабочая копия книги не найдена. Откройте книгу из исходника и сохраните её заново."}
+                                    "message": i18n.tr("state.work_copy_missing_open", self._lang())}
                     title = str(entry.get("title") or "")
                     if target_fmt == fmt_registry.FB2:
                         try:
                             xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
                         except Exception:
-                            return {"ok": False, "code": "read_failed", "message": "Не удалось прочитать рабочую копию книги"}
+                            return {"ok": False, "code": "read_failed", "message": i18n.tr("state.work_copy_unreadable", self._lang())}
                         res = fbs.write_fb2_file(xml_text, new_out, fallback_title=title)
                         if not res.ok:
                             if res.error_kind:
@@ -9707,10 +9707,10 @@ class WebBridge:
             state = item.get("_meta_proposal") if item is not None else None
             if not isinstance(state, dict) or not token or str(token) != str(state.get("token") or ""):
                 return {"ok": False, "code": "stale_proposal",
-                        "message": "Данные книги изменились. Откройте окно сохранения ещё раз."}
+                        "message": i18n.tr("state.meta_changed_reopen", self._lang())}
             reason = self._meta_review_state_block(item)
             if reason:
-                return {"ok": False, "code": reason, "message": "Обработка книги не завершена"}
+                return {"ok": False, "code": reason, "message": i18n.tr("state.processing_not_finished", self._lang())}
             self._cancel_lib_sync_timer(item_id)
             self._materialize_pending_xml_decisions(item)
             self._ensure_item_loaded(item)
@@ -9718,7 +9718,7 @@ class WebBridge:
             bin_map = dict(item.get("bin_map") or {})
             root0 = self._editor_root(item)
             if root0 is None:
-                return {"ok": False, "code": "invalid_xml", "message": "XML книги не разобран, сохранение отменено"}
+                return {"ok": False, "code": "invalid_xml", "message": i18n.tr("state.xml_parse_cancelled", self._lang())}
             cur = fb2_meta.read_title_info(root0)
             vals, errors = mfix.sanitize_user_values(values, current_author=cur["author"], lang=self._lang())
             if errors:
@@ -9736,7 +9736,7 @@ class WebBridge:
                 return {"ok": False, "code": "no_title_info", "message": str(exc)}
             if fb2_meta.content_digest(root0) != fb2_meta.content_digest(root1):
                 return {"ok": False, "code": "content_changed",
-                        "message": "Правка метаданных затронула бы текст книги, сохранение отменено"}
+                        "message": i18n.tr("state.meta_would_touch_text", self._lang())}
             if not changed:
                 out = self._save_item_edits_locked(item, item_id, None, save_mode)
                 if out.get("ok"):
@@ -9759,7 +9759,7 @@ class WebBridge:
                 valid1, text1, errors1, _f1, _a1 = fbs.validate_or_fix_xml(full1, fallback_title=vals["title"])
             if not valid1:
                 return {"ok": False, "code": "xsd_invalid",
-                        "message": "После правки метаданных книга не проходит проверку FB2, файл не изменён",
+                        "message": i18n.tr("state.meta_fb2_invalid", self._lang()),
                         "xsd_errors": list(errors1)[:20], "xsd_valid": False}
             try:
                 d0 = fb2_meta.content_digest(fbs.parse_xml_text(text0))
@@ -9768,7 +9768,7 @@ class WebBridge:
                 d0, d1 = "a", "b"
             if d0 != d1:
                 return {"ok": False, "code": "content_changed",
-                        "message": "Проверка структуры по-разному меняет текст книги, сохранение отменено"}
+                        "message": i18n.tr("state.structure_check_diverges", self._lang())}
 
             src = Path(item["path"])
             entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
@@ -9781,7 +9781,7 @@ class WebBridge:
             if not bk["ok"]:
                 _log.warning("Не удалось подготовить копию для отката метаданных")
                 return {"ok": False, "code": "backup_failed",
-                        "message": "Не удалось сохранить копию для отката, файл не изменён"}
+                        "message": i18n.tr("state.backup_copy_failed", self._lang())}
 
             def _rollback_backup() -> None:
                 try:
@@ -9803,7 +9803,7 @@ class WebBridge:
                 _log.warning("Сохранение с метаданными не удалось: %s", type(exc).__name__)
                 if diskspace.error_kind(exc):
                     return self._space_error_payload(exc)
-                return {"ok": False, "code": "write_failed", "message": "Не удалось записать файл книги"}
+                return {"ok": False, "code": "write_failed", "message": i18n.tr("state.book_write_failed", self._lang())}
             if not hold.ok:
                 _rollback_backup()
                 return diskspace.verdict_payload(hold.verdict, self._lang())
@@ -10183,7 +10183,7 @@ class WebBridge:
         if not target.is_file():
             target = Path(item["path"])
         if not target.is_file():
-            return {"ok": False, "message": "Книга ещё не сохранена на диск."}
+            return {"ok": False, "message": i18n.tr("state.book_not_saved_yet", self._lang())}
         try:
             if os.name == "nt":
                 self._native_open_file(target)
@@ -10333,7 +10333,7 @@ class WebBridge:
             if not self._running:
                 return {"ok": False, "message": i18n.tr("state.processing_not_running", self._lang()), "enqueued": [], "total": 0}
             if self._stop_event.is_set():
-                return {"ok": False, "message": "Обработка останавливается", "enqueued": [], "total": self._run_total}
+                return {"ok": False, "message": i18n.tr("state.stopping_in_progress", self._lang()), "enqueued": [], "total": self._run_total}
             with self._queue_lock:
                 if item_ids is not None:
                     candidates = [
@@ -10443,7 +10443,7 @@ class WebBridge:
         if self._running:
             return {"ok": False, "message": i18n.tr("state.processing_already_running", self._lang())}
         if not self._queue:
-            return {"ok": False, "message": "Очередь пуста"}
+            return {"ok": False, "message": i18n.tr("state.queue_empty_title", self._lang())}
 
         opts = options or {}
         use_ai = bool(opts.get("use_ai", self._settings.get("use_ai", True))) and (not force_lxml)
@@ -10508,7 +10508,7 @@ class WebBridge:
                 return {"ok": False, "message": i18n.tr("state.processing_already_running", self._lang())}
             pending = self._select_pending_items(opts)
             if not pending:
-                return {"ok": False, "message": "Не выбрано ни одной книги для обработки"}
+                return {"ok": False, "message": i18n.tr("state.no_books_selected", self._lang())}
             pending, prompt = choose_sources(pending, lambda it: self._item_output_format(it, for_run=True),
                                              opts.get("source_choices"))
             if prompt:
