@@ -150,7 +150,7 @@ class FakeEngine:
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = Path(self._tmp.name).resolve()
         self._env = mock.patch.dict(os.environ, {"APPDATA": str(self.tmp / "appdata")})
         self._env.start()
@@ -173,6 +173,12 @@ class ServiceTests(unittest.TestCase):
     def tearDown(self):
         self._eng.stop()
         self._env.stop()
+        # Фоновые записи библиотеки могут ещё писать в папку: дожидаемся их, иначе на Windows
+        # очистка временной папки иногда падает с «The directory is not empty».
+        try:
+            self.bridge.flush_background_writes()
+        except Exception:
+            pass
         self._tmp.cleanup()
 
     def _run_check(self) -> dict:
