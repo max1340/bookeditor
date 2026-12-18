@@ -94,6 +94,30 @@ class BackendI18nTests(unittest.TestCase):
         self.assertTrue(en_msg["message"])
         self.assertFalse(any("А" <= ch <= "я" or ch in "Ёё" for ch in en_msg["message"]))
 
+    def test_backend_dictionaries_ru_en_parity(self):
+        """Ключ без пары на другом языке, расхождение {плейсхолдеров} и кириллица в en не проходят."""
+        import re
+
+        ph = lambda s: sorted(re.findall(r"\{(\w+)(?::[^}]*)?\}", s))  # noqa: E731
+        cyr = re.compile("[А-Яа-яЁё]")
+
+        def check(name: str, ru: dict, en: dict) -> None:
+            self.assertEqual(sorted(set(ru) - set(en)), [], f"{name}: нет в en")
+            self.assertEqual(sorted(set(en) - set(ru)), [], f"{name}: нет в ru")
+            for key in ru:
+                ru_v, en_v = ru[key], en[key]
+                ru_parts = ru_v if isinstance(ru_v, tuple) else (ru_v,)
+                en_parts = en_v if isinstance(en_v, tuple) else (en_v,)
+                self.assertEqual(len(ru_parts), len(en_parts), f"{name}: {key} — разная форма значения")
+                for r, e in zip(ru_parts, en_parts):
+                    self.assertEqual(ph(r), ph(e), f"{name}: {key} — плейсхолдеры ru/en различаются")
+                    self.assertFalse(cyr.search(e), f"{name}: {key} — кириллица в en")
+
+        check("i18n._STRINGS", i18n._STRINGS["ru"], i18n._STRINGS["en"])
+        check("messages._CATALOG", msg_catalog._CATALOG, msg_catalog._CATALOG_EN)
+        check("messages.STATUS_LABELS", msg_catalog.STATUS_LABELS, msg_catalog.STATUS_LABELS_EN)
+        check("messages.IMPORT_KIND_LABELS", msg_catalog.IMPORT_KIND_LABELS, msg_catalog.IMPORT_KIND_LABELS_EN)
+
     def test_provider_defs_eta_cost_and_formats_en(self):
         defs_en = get_provider_defs_localized("en")
         local_en = next(p for p in defs_en if p["id"] == "local")
