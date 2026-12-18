@@ -34,7 +34,10 @@ for (const [lang, label, compare] of [["ru", "Файл для действий",
     assert.equal(header.textContent, "2");
     assert.equal((grid.innerHTML.match(/<article /g) || []).length, 2);
     assert.match(grid.innerHTML, /class="lib-author-count">2</);
-    assert.match(grid.innerHTML, />EPUB 1<\/button><button[^>]*>EPUB 2<\/button><button[^>]*>FB2<\/button>/);
+    // По одной вкладке на формат: два EPUB сворачиваются в «EPUB 1/2», FB2 отдельно.
+    assert.match(grid.innerHTML, />EPUB<span class="lib-fmt-n">1\/2<\/span><\/button><button[^>]*>FB2<\/button>/);
+    assert.doesNotMatch(grid.innerHTML, />EPUB 1<\/button>/);
+    assert.ok(view !== "list" || grid.innerHTML.includes('class="lib-row-formats"'));
     assert.ok(grid.innerHTML.includes(label) && grid.innerHTML.includes(compare));
     for (const [i, count] of [2, 2, 1, 0, 0].entries()) assert.ok(buttons[i].innerHTML.endsWith(`>${count}</span>`));
     state.libFilter = "draft";
@@ -49,8 +52,10 @@ for (const [lang, label, compare] of [["ru", "Файл для действий",
     const card = workCards(groups, () => true, new Map([["work:approved", "ep2"]]))[0];
     const html = renderLibraryCardHtml(card, { view });
     assert.match(html, /data-lib-id="ep2"/);
-    assert.match(html, /data-lib-pick="ep2"[^>]*aria-pressed="true"/);
-    assert.match(html, /data-lib-pick="ep1"[^>]*aria-pressed="false"/);
+    // Активная вкладка формата переключает на следующий файл того же формата, чужой формат — на его первый файл.
+    assert.match(html, /data-lib-pick="ep1"[^>]*aria-pressed="true"/);
+    assert.match(html, /data-lib-pick="fb"[^>]*aria-pressed="false"/);
+    assert.match(html, /<span class="lib-fmt-n">2\/2<\/span>/);
     for (const path of ["A/Forest.epub", "B/Forest.epub", "C/input"]) assert.ok(html.includes(path));
   }
 }

@@ -735,7 +735,7 @@
 /* --- Список --- */
 .lib-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 124px 148px 156px;
+  grid-template-columns: 44px minmax(0, 1fr) 132px 124px 148px 156px;
   align-items: center;
   column-gap: 14px;
   padding: 10px 8px;
@@ -853,7 +853,7 @@
 }
 @container lib (max-width: 780px) {
   .lib-row {
-    grid-template-columns: 44px minmax(0, 1fr) 118px 100px 156px;
+    grid-template-columns: 44px minmax(0, 1fr) 118px 118px 100px 156px;
   }
   .lib-row-edits small {
     display: none;
@@ -861,7 +861,7 @@
 }
 @container lib (max-width: 600px) {
   .lib-row {
-    grid-template-columns: 44px minmax(0, 1fr) 118px 156px;
+    grid-template-columns: 44px minmax(0, 1fr) 118px 118px 156px;
   }
   .lib-row-edits {
     display: none;
@@ -894,6 +894,9 @@
     grid-column: 3;
     grid-row: 1 / span 2;
     align-self: center;
+  }
+  .lib-row-formats {
+    display: none;
   }
 }
 /* Линия прогресса 2px у обрабатываемой книги (transform, без спиннера) */
@@ -3975,36 +3978,47 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
   min-width: 0;
+  gap: 2px 14px;
 }
 .lib-fmt-chip {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   height: 20px;
-  padding: 0 7px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--bg-muted);
-  color: var(--ink-2);
+  padding: 0;
+  border: 0;
+  border-bottom: 1.5px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-3);
   font-family: var(--font-ui);
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   line-height: 1;
 }
-/* Чип-переключатель файла издания: активный — графитовый, остальные — светлые */
+.lib-fmt-n {
+  font-weight: var(--fw-regular);
+  letter-spacing: 0;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+/* Формат издания: тихая вкладка, активная подчёркнута */
 button.lib-fmt-chip {
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 button.lib-fmt-chip:hover:not(.is-active) {
-  background: var(--bg-hover);
   color: var(--ink);
 }
 button.lib-fmt-chip.is-active {
-  background: var(--accent);
-  color: var(--accent-ink);
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+button.lib-fmt-chip:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 /* Строка под названием в списке: серия слева, форматы справа от неё */
 .lib-row-line {

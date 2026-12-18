@@ -47,31 +47,26 @@ function fileDescription(entry) {
 // кнопки карточки («Открыть», меню); полный путь файла лежит в подсказке чипа.
 export function workFilesHtml(entry) {
   const variants = entry.variants || [entry];
-  const labels = variants.map(entryFormatLabel);
-  if (variants.length === 1) {
-    return labels[0] ? `<span class="lib-fmt-chip" title="${escapeHtml(fileDescription(entry))}">${escapeHtml(labels[0])}</span>` : "";
+  const byFormat = new Map();
+  for (const e of variants) {
+    const label = entryFormatLabel(e) || "?";
+    if (!byFormat.has(label)) byFormat.set(label, []);
+    byFormat.get(label).push(e);
   }
-  if (
-    variants.length > 3
-  ) {
-    const index = Math.max(0, variants.findIndex((e) => e.id === entry.id));
-    const text = `${labels[index] || "?"} ${index + 1}/${variants.length}`;
-    const next = variants[(index + 1) % variants.length];
-    const title = variants.map((e) => fileDescription(e)).join("\n");
-    return `<button type="button" class="lib-fmt-chip is-pick is-active is-cycle" data-lib-pick="${escapeHtml(next.id)}" data-lib-work="${escapeHtml(entry.workKey)}" aria-pressed="true" aria-label="${escapeHtml(workLabels().file)}: ${escapeHtml(text)}" title="${escapeHtml(title)}">${escapeHtml(text)}</button>`;
+  const current = entryFormatLabel(entry) || "?";
+  if (byFormat.size === 1 && variants.length === 1) {
+    return current === "?" ? "" : `<span class="lib-fmt-chip" title="${escapeHtml(fileDescription(entry))}">${escapeHtml(current)}</span>`;
   }
-  const total = new Map();
-  for (const label of labels) total.set(label, 1 + (total.get(label) || 0));
-  const seen = new Map();
-  const chips = variants.map((e, i) => {
-    const base = labels[i] || "?";
-    const n = 1 + (seen.get(base) || 0);
-    seen.set(base, n);
-    const text = total.get(base) > 1 ? `${base} ${n}` : base;
-    const active = e.id === entry.id;
-    return `<button type="button" class="lib-fmt-chip is-pick${active ? " is-active" : ""}" data-lib-pick="${escapeHtml(e.id)}" data-lib-work="${escapeHtml(entry.workKey)}" aria-pressed="${active}" title="${escapeHtml(fileDescription(e))}">${escapeHtml(text)}</button>`;
+  const tabs = [...byFormat].map(([label, files]) => {
+    const active = label === current;
+    const index = Math.max(0, files.findIndex((e) => e.id === entry.id));
+    const target = active ? files[(index + 1) % files.length] : files[0];
+    let count = "";
+    if (files.length > 1) count = `<span class="lib-fmt-n">${active ? `${index + 1}/${files.length}` : `×${files.length}`}</span>`;
+    const title = files.map(fileDescription).join("\n");
+    return `<button type="button" class="lib-fmt-chip is-pick${active ? " is-active" : ""}" data-lib-pick="${escapeHtml(target.id)}" data-lib-work="${escapeHtml(entry.workKey)}" aria-pressed="${active}" aria-label="${escapeHtml(workLabels().file)}: ${escapeHtml(label)}" title="${escapeHtml(title)}">${escapeHtml(label)}${count}</button>`;
   }).join("");
-  return `<span class="lib-fmt-group" role="group" aria-label="${escapeHtml(workLabels().file)}">${chips}</span>`;
+  return `<span class="lib-fmt-group" role="group" aria-label="${escapeHtml(workLabels().file)}">${tabs}</span>`;
 }
 
 function editionDetails(entry) {

@@ -385,9 +385,10 @@ export function renderLibraryCardHtml(e, opts = {}) {
         <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
         <div class="lib-row-line">
           ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
-          <div class="lib-work-files">${filesHtml}${compareButton}</div>
+          ${compareButton ? `<div class="lib-work-files">${compareButton}</div>` : ""}
         </div>
       </div>
+      <div class="lib-row-formats">${filesHtml}</div>
       <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
       <div class="lib-row-edits" title="${escapeHtml(metaTitle)}">
         <span>${editsText ? escapeHtml(editsText) : "—"}</span>
