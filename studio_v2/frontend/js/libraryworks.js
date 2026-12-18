@@ -62,7 +62,7 @@ export function workFilesHtml(entry) {
     const index = Math.max(0, files.findIndex((e) => e.id === entry.id));
     const target = active ? files[(index + 1) % files.length] : files[0];
     let count = "";
-    if (files.length > 1) count = `<span class="lib-fmt-n">${active ? `${index + 1}/${files.length}` : `×${files.length}`}</span>`;
+    if (files.length > 1) count = `<span class="lib-fmt-n">${active ? `${index + 1}/${files.length}` : `&times;${files.length}`}</span>`;
     const title = files.map(fileDescription).join("\n");
     return `<button type="button" class="lib-fmt-chip is-pick${active ? " is-active" : ""}" data-lib-pick="${escapeHtml(target.id)}" data-lib-work="${escapeHtml(entry.workKey)}" aria-pressed="${active}" aria-label="${escapeHtml(workLabels().file)}: ${escapeHtml(label)}" title="${escapeHtml(title)}">${escapeHtml(label)}${count}</button>`;
   }).join("");
