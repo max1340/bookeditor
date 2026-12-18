@@ -735,7 +735,7 @@
 /* --- Список --- */
 .lib-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 132px 124px 148px 156px;
+  grid-template-columns: 44px minmax(0, 1fr) 100px 100px 116px 156px;
   align-items: center;
   column-gap: 14px;
   padding: 10px 8px;
@@ -853,7 +853,7 @@
 }
 @container lib (max-width: 780px) {
   .lib-row {
-    grid-template-columns: 44px minmax(0, 1fr) 118px 118px 100px 156px;
+    grid-template-columns: 44px minmax(0, 1fr) 100px 100px 72px 156px;
   }
   .lib-row-edits small {
     display: none;
@@ -861,7 +861,7 @@
 }
 @container lib (max-width: 600px) {
   .lib-row {
-    grid-template-columns: 44px minmax(0, 1fr) 118px 118px 156px;
+    grid-template-columns: 44px minmax(0, 1fr) 100px 100px 156px;
   }
   .lib-row-edits {
     display: none;
