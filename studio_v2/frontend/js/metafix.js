@@ -128,6 +128,7 @@ function rowHtml(r) {
       ${kLabel ? `<span class="bpass-kind">${escapeHtml(kLabel)}</span>` : ""}
       <span class="metafix-conf${r.auto ? "" : " is-weak"}" title="${escapeHtml((p.notes || []).join("; "))}">${escapeHtml(confidenceText(r))}</span>
       ${cBadge}
+      <button type="button" class="btn btn-ghost btn-xs metafix-dismiss" data-metafix-dismiss="${escapeHtml(r.id)}" title="${escapeHtml(t("mfix.dismissTitle"))}">${escapeHtml(t("mfix.dismiss"))}</button>
       ${srcText && !kLabel ? `<span class="metafix-source">${escapeHtml(srcText)}</span>` : ""}
     </div>
     ${reasonText ? `<div class="bpass-note">${escapeHtml(reasonText)}</div>` : ""}
@@ -360,7 +361,28 @@ export function initMetaFixUi(hooks) {
       else view.checked.delete(id);
       syncFooter();
     });
-    body.addEventListener("click", (e) => {
+    body.addEventListener("click", async (e) => {
+      const dismissBtn = e.target.closest("[data-metafix-dismiss]");
+      if (dismissBtn) {
+        e.preventDefault();
+        const id = dismissBtn.dataset.metafixDismiss;
+        dismissBtn.disabled = true;
+        const res = await api().dismiss_metadata_check(id);
+        if (res && res.ok) {
+          if (res.author_suggestions != null) state.authorSuggestions = Number(res.author_suggestions || 0);
+          if (Array.isArray(res.library)) view.hooks.onLibrary(res.library);
+          view.checked.delete(id);
+          view.edits.delete(id);
+          const snap = await api().get_metadata_scan();
+          if (snap && snap.ok) applyScan(snap);
+          render();
+          view.hooks.toast(t("mfix.dismissedToast"), "ok");
+        } else {
+          dismissBtn.disabled = false;
+          view.hooks.toast((res && res.message) || t("mfix.applyError"), "warn");
+        }
+        return;
+      }
       const editBtn = e.target.closest("[data-metafix-edit]");
       if (editBtn) {
         e.preventDefault();

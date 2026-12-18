@@ -15,6 +15,8 @@ const view = {
   filter: "issues",
   timer: 0,
   starting: false,
+  confirm: "",
+  busy: false,
   hooks: { toast: () => {} },
 };
 
@@ -74,6 +76,8 @@ function issueListHtml(issues) {
   }).join("")}</ul>`;
 }
 
+const CLEAN_CODES = new Set(["orphan_work", "orphan_session", "orphan_baseline", "orphan_library_file", "temp_leftover"]);
+const REVEAL_CODES = new Set(["orphan_library_file"]);
 const GROUP_MIN = 4;
 const GROUP_OPEN_MAX = 6;
 
@@ -95,14 +99,29 @@ function groupedIssuesHtml(issues) {
       continue;
     }
     const head = list[0];
+    const canClean = CLEAN_CODES.has(head.code);
+    const canReveal = REVEAL_CODES.has(head.code);
     const items = list.map((iss) => {
       const name = String(iss.path).split(/[\\/]/).filter(Boolean).pop() || iss.path;
-      return `<li title="${escapeHtml(iss.path)}">${escapeHtml(name)}</li>`;
+      const reveal = canReveal
+        ? `<button type="button" class="integrity-link" data-integrity-reveal="${escapeHtml(iss.path)}">${escapeHtml(t("integrity.reveal"))}</button>`
+        : "";
+      return `<li title="${escapeHtml(iss.path)}"><span class="integrity-file-name">${escapeHtml(name)}</span>${reveal}</li>`;
     }).join("");
-    html.push(`<details class="integrity-group is-${escapeHtml(head.severity || "warning")}"${list.length <= GROUP_OPEN_MAX ? " open" : ""}>`
+    const code = escapeHtml(head.code);
+    let actions = "";
+    if (canClean) {
+      actions = view.confirm === head.code
+        ? `<div class="integrity-group-actions"><span class="integrity-confirm-text">${escapeHtml(t("integrity.cleanConfirm", { count: list.length }))}</span>`
+          + `<button type="button" class="btn btn-sm" data-integrity-clean-yes="${code}"${view.busy ? " disabled" : ""}>${escapeHtml(t("integrity.cleanYes"))}</button>`
+          + `<button type="button" class="btn btn-ghost btn-sm" data-integrity-clean-no="1">${escapeHtml(t("integrity.cleanNo"))}</button></div>`
+        : `<div class="integrity-group-actions"><button type="button" class="btn btn-sm" data-integrity-clean="${code}">${escapeHtml(t("integrity.cleanBtn", { count: list.length }))}</button>`
+          + `<span class="integrity-hint">${escapeHtml(t("integrity.cleanHint"))}</span></div>`;
+    }
+    html.push(`<details class="integrity-group is-${escapeHtml(head.severity || "warning")}"${canClean || list.length <= GROUP_OPEN_MAX ? " open" : ""}>`
       + `<summary><span class="integrity-group-msg">${escapeHtml(head.message || head.code || "")}</span>`
       + `<span class="integrity-group-count">${list.length}</span></summary>`
-      + `<ul class="integrity-group-files">${items}</ul></details>`);
+      + `<ul class="integrity-group-files">${items}</ul>${actions}</details>`);
   }
   return html.join("") + issueListHtml(single);
 }
@@ -337,8 +356,63 @@ export async function cancelIntegrityScan() {
   }
 }
 
+function pathsForCode(code) {
+  const extras = (view.report && Array.isArray(view.report.extras)) ? view.report.extras : [];
+  return extras.filter((x) => x.code === code && x.path).map((x) => x.path);
+}
+
+async function runCleanup(code) {
+  const paths = pathsForCode(code);
+  if (!paths.length || view.busy || !api() || !api().integrity_cleanup) return;
+  view.busy = true;
+  render();
+  try {
+    const res = await api().integrity_cleanup(paths);
+    if (res && res.ok) {
+      const n = Array.isArray(res.moved) ? res.moved.length : 0;
+      const bad = Array.isArray(res.errors) ? res.errors.length : 0;
+      view.hooks.toast(t(bad ? "integrity.cleanedPartial" : "integrity.cleanedToast", { count: n, errors: bad }), bad ? "warn" : "ok");
+    } else {
+      view.hooks.toast((res && res.message) || t("integrity.cleanFail"), "warn");
+    }
+  } finally {
+    view.busy = false;
+    view.confirm = "";
+  }
+  await startIntegrityScan();
+}
+
 export function initIntegrityUi(hooks = {}) {
   view.hooks = { ...view.hooks, ...hooks };
+  const body = $("integrity-body");
+  if (body) {
+    body.addEventListener("click", async (e) => {
+      const reveal = e.target.closest("[data-integrity-reveal]");
+      if (reveal) {
+        e.preventDefault();
+        if (api() && api().integrity_reveal) await api().integrity_reveal(reveal.dataset.integrityReveal);
+        return;
+      }
+      const ask = e.target.closest("[data-integrity-clean]");
+      if (ask) {
+        e.preventDefault();
+        view.confirm = ask.dataset.integrityClean;
+        render();
+        return;
+      }
+      const yes = e.target.closest("[data-integrity-clean-yes]");
+      if (yes) {
+        e.preventDefault();
+        await runCleanup(yes.dataset.integrityCleanYes);
+        return;
+      }
+      if (e.target.closest("[data-integrity-clean-no]")) {
+        e.preventDefault();
+        view.confirm = "";
+        render();
+      }
+    });
+  }
   const startBtn = $("btn-integrity-start");
   if (startBtn) startBtn.addEventListener("click", () => startIntegrityScan());
   const cancelBtn = $("btn-integrity-cancel");

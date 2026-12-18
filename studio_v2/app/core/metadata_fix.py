@@ -1169,7 +1169,7 @@ def check_signature(title, author) -> str:
 
 
 def is_open_suspect(fix: dict | None, title: str, author: str, stem: str = "", *, now_ms: int | None = None,
-                    checked_at=0, checked_sig="") -> bool:
+                    checked_at=0, checked_sig="", ignored_sig="") -> bool:
     """Нужна ли книге проверка с учётом прошлых исправлений.
 
     «Отменено» пользователем не трогаем. «Исправлено» перепроверяем, пока автор не указан,
@@ -1181,6 +1181,8 @@ def is_open_suspect(fix: dict | None, title: str, author: str, stem: str = "", *
     state = str((fix or {}).get("state") or "")
     if state == STATE_REVERTED:
         return False
+    if ignored_sig and ignored_sig == check_signature(title, author):
+        return False  # пользователь оставил как есть; вернётся, если название или автор изменятся
     if state == STATE_APPLIED:
         if not (blank_author(author) or is_abbreviated_author(author) or has_oblique_author(author)):
             return False

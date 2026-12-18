@@ -47,6 +47,7 @@ from app.core import diskspace
 from app.core import durable
 from app.core import i18n
 from app.core import integrity as lib_integrity
+from app.core import integrity_cleanup as lib_integrity_cleanup
 from app.core import messages as msg_catalog
 from app.core import library as lib_store
 from app.core import metadata_audit as maudit
@@ -918,7 +919,7 @@ class WebBridge:
             fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
             entry["metadata_suspect"] = bool(
                 (
-                    mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem, checked_at=entry.get("metadata_checked_at") or 0, checked_sig=str(entry.get("metadata_checked_sig") or ""))
+                    mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem, checked_at=entry.get("metadata_checked_at") or 0, checked_sig=str(entry.get("metadata_checked_sig") or ""), ignored_sig=str(entry.get("metadata_ignored_sig") or ""))
                     or fc is not None
                 )
                 and not entry.get("is_processing")
@@ -6093,7 +6094,7 @@ class WebBridge:
             if ids is None:
                 stem = Path(str(e.get("source_path") or "")).stem
                 has_conflict = isinstance(e.get("format_conflict"), dict)
-                if not has_conflict and not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem, checked_at=e.get("metadata_checked_at") or 0, checked_sig=str(e.get("metadata_checked_sig") or "")):
+                if not has_conflict and not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem, checked_at=e.get("metadata_checked_at") or 0, checked_sig=str(e.get("metadata_checked_sig") or ""), ignored_sig=str(e.get("metadata_ignored_sig") or "")):
                     continue
             out.append(e)
         return out
@@ -6184,6 +6185,34 @@ class WebBridge:
         with self._integrity_lock:
             snap = dict(self._integrity_state)
         return {"ok": True, **lib_integrity.localize_report(snap, lang)}
+
+    def _integrity_dirs(self) -> tuple[Path, Path | None]:
+        lib = self._settings.get("library_dir") or lib_store.get_default_library_output_dir()
+        return Path(self._library.data_dir), (Path(lib) if lib else None)
+
+    def integrity_cleanup(self, paths: list | None = None) -> dict:
+        """Убирает в корзину лишние файлы, найденные проверкой целостности (после повторной проверки каждого пути)."""
+        if self._running:
+            return {"ok": False, "message": "Идёт обработка книг: уборку лучше выполнить после неё"}
+        wanted = [str(x) for x in paths if str(x).strip()] if isinstance(paths, list) else []
+        if not wanted:
+            return {"ok": False, "message": "Не выбрано ни одного файла"}
+        with self._integrity_lock:
+            if self._integrity_state.get("running"):
+                return {"ok": False, "message": "Проверка ещё идёт"}
+        data_dir, lib_dir = self._integrity_dirs()
+        res = lib_integrity_cleanup.cleanup(data_dir, lib_dir, wanted, lang=self._lang())
+        _log.info("Уборка по проверке целостности: в корзину %d, пропущено %d, ошибок %d",
+                  len(res["moved"]), len(res["skipped"]), len(res["errors"]))
+        return {"ok": True, **res}
+
+    def integrity_reveal(self, path: str) -> dict:
+        data_dir, lib_dir = self._integrity_dirs()
+        target = lib_integrity_cleanup.revealable(data_dir, lib_dir, str(path or ""), self._lang())
+        if target is None:
+            return {"ok": False, "message": "Файл не найден"}
+        ok, msg = self._open_path_in_explorer(target, select_file=True)
+        return {"ok": bool(ok), "message": msg}
 
     def cancel_integrity_check(self) -> dict:
         """Запрашивает отмену активной проверки целостности."""
@@ -7210,6 +7239,20 @@ class WebBridge:
             "library": lib_entries,
             "author_suggestions": self._count_author_suggestions(lib_entries),
         }
+
+    def dismiss_metadata_check(self, entry_id: str) -> dict:
+        """«Оставить как есть»: книга больше не считается требующей паспорта, пока название и автор не изменятся."""
+        eid = str(entry_id or "")
+        entry = self._library.get_entry(eid)
+        if entry is None:
+            return {"ok": False, "message": i18n.tr("state.book_not_in_library", self._lang())}
+        self._library.patch_entry(eid, {
+            "metadata_ignored_sig": mfix.check_signature(entry.get("title"), entry.get("author")),
+        })
+        with self._meta_lock:
+            self._meta_scan["results"] = [r for r in (self._meta_scan.get("results") or []) if str(r["id"]) != eid]
+        lib_entries = self._list_library()
+        return {"ok": True, "library": lib_entries, "author_suggestions": self._count_author_suggestions(lib_entries)}
 
     def revert_metadata_fix(self, entry_id: str) -> dict:
         with self._book_save_lock:

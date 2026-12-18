@@ -68,6 +68,23 @@ class ScanMarksCleanBookTests(unittest.TestCase):
             store.patch_entry("lib_z", {"author": "Петров И."})
             self.assertTrue(bridge.get_library()["library"][0]["metadata_suspect"])
 
+    def test_dismiss_keeps_book_as_is_until_it_changes(self):
+        sys.path.insert(0, str(STUDIO_DIR / "tests"))
+        from test_metadata_fix import BridgeMetadataFixTests
+
+        with tempfile.TemporaryDirectory() as td:
+            helper = BridgeMetadataFixTests("test_scan_without_ai_gives_clean_suggestion")
+            bridge, store, _out, _orig = helper._bridge(Path(td), False)
+            store.patch_entry("lib_z", {"title": "Зона дремлет", "author": ""})
+            self.assertTrue(bridge.get_library()["library"][0]["metadata_suspect"])
+            res = bridge.dismiss_metadata_check("lib_z")
+            self.assertTrue(res["ok"])
+            self.assertFalse(bridge.get_library()["library"][0]["metadata_suspect"])
+            self.assertIn("metadata_ignored_sig", lib.PRESERVED_ENTRY_FIELDS)
+            store.patch_entry("lib_z", {"author": "Петров И."})
+            self.assertTrue(bridge.get_library()["library"][0]["metadata_suspect"])
+            self.assertFalse(bridge.dismiss_metadata_check("missing")["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

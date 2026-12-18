@@ -4172,30 +4172,24 @@ button.lib-fmt-chip.is-active {
 .integrity-stat {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  gap: 6px;
+  padding: 0 14px 0 0;
+  border: 0;
+  background: transparent;
   color: var(--ink-2);
   font-size: var(--text-xs);
-  font-weight: var(--fw-medium);
 }
-.integrity-stat.is-ok {
-  color: var(--ok);
-  background: var(--ok-bg);
-  border-color: var(--ok-border);
+.integrity-stat::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
 }
-.integrity-stat.is-warn,
-.integrity-stat.is-unavail {
-  color: var(--warn);
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-}
-.integrity-stat.is-err {
-  color: var(--err);
-  background: var(--err-bg);
-  border-color: var(--err-border);
-}
+.integrity-stat.is-ok::before { background: var(--ok-dot); }
+.integrity-stat.is-warn::before,
+.integrity-stat.is-unavail::before { background: var(--warn-dot); }
+.integrity-stat.is-err::before { background: var(--err-dot); }
 .integrity-body {
   display: flex;
   flex-direction: column;
@@ -4247,28 +4241,27 @@ button.lib-fmt-chip.is-active {
 }
 .integrity-badge {
   flex: 0 0 auto;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
 }
-.integrity-badge.is-ok {
-  color: var(--ok);
-  background: var(--ok-bg);
-  border-color: var(--ok-border);
+.integrity-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
 }
-.integrity-badge.is-warn,
-.integrity-badge.is-unavail {
-  color: var(--warn);
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-}
-.integrity-badge.is-err {
-  color: var(--err);
-  background: var(--err-bg);
-  border-color: var(--err-border);
-}
+.integrity-badge.is-ok::before { background: var(--ok-dot); }
+.integrity-badge.is-warn::before,
+.integrity-badge.is-unavail::before { background: var(--warn-dot); }
+.integrity-badge.is-err::before { background: var(--err-dot); }
 .integrity-issues {
   margin: 0;
   padding-left: 16px;
@@ -4346,6 +4339,41 @@ button.lib-fmt-chip.is-active {
   font-size: var(--text-2xs);
   color: var(--ink-3);
 }
+.integrity-group-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.integrity-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.integrity-link {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-hover);
+  cursor: pointer;
+}
+.integrity-link:hover { color: var(--ink); }
+.integrity-group-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.integrity-hint,
+.integrity-confirm-text { color: var(--ink-3); font-size: var(--text-xs); }
+.integrity-confirm-text { color: var(--ink); }
 .integrity-group-files li {
   /* Длинный список прокручивается, иначе flex сжимает строки до отступов. */
   flex-shrink: 0;

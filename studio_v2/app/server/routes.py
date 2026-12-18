@@ -466,6 +466,19 @@ def _integrity_status(service, p, body, q):
     return service.get_integrity_check()
 
 
+@route("POST", r"/api/library/integrity/cleanup")
+def _integrity_cleanup(service, p, body, q):
+    b = _body_dict(body)
+    paths = b.get("paths")
+    return service.integrity_cleanup(paths if isinstance(paths, list) else None)
+
+
+@route("POST", r"/api/library/integrity/reveal")
+def _integrity_reveal(service, p, body, q):
+    b = _body_dict(body)
+    return service.integrity_reveal(str(b.get("path") or ""))
+
+
 @route("POST", r"/api/library/integrity/cancel")
 def _integrity_cancel(service, p, body, q):
     return service.cancel_integrity_check()
@@ -496,6 +509,11 @@ def _meta_fix_apply(service, p, body, q):
         ids if isinstance(ids, list) else None,
         overrides=overrides if isinstance(overrides, dict) else None,
     )
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/metadata-fix/dismiss")
+def _meta_fix_dismiss(service, p, body, q):
+    return service.dismiss_metadata_check(p["entry_id"])
 
 
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/metadata-fix/revert")
