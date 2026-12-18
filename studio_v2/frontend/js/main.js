@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
+import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { applyDomTranslations, getLang, initLangFromStorage, setLang, t, tp } from "./i18n.js";
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
 import { TERMS, formatNumberRu } from "./messages.js";
@@ -11,7 +11,7 @@ import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { askPendingBeforeSave, passportChipText } from "./review.js";
 import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
-import { addCustomDictTerms, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
+import { addCustomDictTerms, autoConnectOnStartup, resetSettingsConnection, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
@@ -273,7 +273,6 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const pendingN = Number(e.pending_review_count || 0);
   const fileSaved = Boolean(e.file_saved || e.output_exists);
   const unsaved = Boolean(e.unsaved);
-  const savedCurrent = Boolean(e.saved_current || (fileSaved && !unsaved));
   const isProcessing = Boolean(e.is_processing);
   const isPaused = !isProcessing && e.status !== "done" && e.status !== "error";
 
@@ -286,9 +285,9 @@ export function renderLibraryCardHtml(e, opts = {}) {
   } else if (e.status === "done") {
     if (pendingN > 0) {
       badges.push(reviewLabel());
-    } else if (e.is_draft) {
+    } else if (libraryFilters.draft(e)) {
       badges.push(statusLabelHtml({ tone: "warn", cls: "is-draft", lead: icon("pencil", "sm"), text: t("lib.statusDraft"), title: t("lib.statusDraftTitle") }));
-    } else if (savedCurrent) {
+    } else if (libraryFilters.done(e)) {
       badges.push(statusLabelHtml({ tone: "ok", cls: "is-ready", lead: icon("check", "sm"), text: t("lib.statusDone") }));
     }
   } else if (e.status === "error") {
@@ -298,7 +297,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
     badges.push(statusLabelHtml({ tone: "warn", cls: "is-paused", lead: progressRing(pct, { size: "sm", paused: true }), text: t("lib.statusPaused"), pct }));
     if (pendingN > 0) badges.push(reviewLabel());
   }
-  if (!savedCurrent && fileSaved && unsaved && !e.is_draft) {
+  if (fileSaved && unsaved && !e.is_draft) {
     badges.push(statusLabelHtml({ tone: "warn", cls: "is-unsaved", lead: icon("unsaved", "sm"), text: t("lib.statusUnsaved"), title: t("lib.statusUnsavedTitle") }));
   }
   if (e.missing_files) {
@@ -857,17 +856,11 @@ export function renderLibraryShelf() {
     });
   }
 
-  let cntDone = 0;
-  let cntStopped = 0;
-  let cntReview = 0;
-  for (const item of items) {
-    const pending = Number(item.pending_review_count || 0);
-    if (item.status === "done" && pending === 0) cntDone += 1;
-    else if (item.status !== "done") cntStopped += 1;
-    if (pending > 0) cntReview += 1;
+  const filterCounts = { all: items.length };
+  for (const [key, matches] of Object.entries(libraryFilters)) {
+    filterCounts[key] = items.reduce((count, item) => count + Number(matches(item)), 0);
   }
-  const filterCounts = { all: items.length, done: cntDone, stopped: cntStopped, review: cntReview };
-  const filterNames = { all: t("lib.filterAll"), done: t("lib.filterDone"), stopped: t("lib.filterStopped"), review: t("lib.filterReview") };
+  const filterNames = { all: t("lib.filterAll"), done: t("lib.filterDone"), draft: t("lib.filterDraft"), stopped: t("lib.filterStopped"), review: t("lib.filterReview") };
   // Вкладка с нулевым счётчиком скрыта (кроме «Все» и выбранной в данный момент)
   if (state.libFilter !== "all" && !filterCounts[state.libFilter]) state.libFilter = "all";
   if ($("lib-filters")) {
@@ -888,9 +881,7 @@ export function renderLibraryShelf() {
 
   const q = String(state.libQuery || "").trim().toLowerCase();
   const filtered = items.filter((e) => {
-    if (state.libFilter === "done" && (e.status !== "done" || Number(e.pending_review_count || 0) > 0)) return false;
-    if (state.libFilter === "stopped" && e.status === "done") return false;
-    if (state.libFilter === "review" && Number(e.pending_review_count || 0) <= 0) return false;
+    if (state.libFilter !== "all" && !libraryFilters[state.libFilter](e)) return false;
     if (q) {
       const hay = `${e.title || ""} ${e.author || ""} ${e.author_display || ""} ${e.author_group || ""} ${e.source_path || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -2490,6 +2481,9 @@ export function bindEvents() {
   $("btn-close-settings").addEventListener("click", closeSettingsModal);
   $("btn-cancel-settings").addEventListener("click", closeSettingsModal);
   $("btn-save-settings").addEventListener("click", saveSettingsFromModal);
+  for (const id of ["set-url", "set-key", "set-timeout"]) {
+    $(id).addEventListener("input", resetSettingsConnection);
+  }
   $("btn-test-conn").addEventListener("click", testSettingsConnection);
   $("btn-refresh-models").addEventListener("click", testSettingsConnection);
 
@@ -2503,6 +2497,7 @@ export function bindEvents() {
     const res = await api().read_clipboard_text();
     if (res && res.ok && res.text) {
       $("set-key").value = res.text.replace(/[\r\n]/g, "").trim();
+      resetSettingsConnection();
       showToast(t("set.keyPasted"), "ok");
     } else {
       showToast(t("set.clipboardEmpty"), "warn");
@@ -3566,6 +3561,7 @@ export function rerenderForLanguage() {
 export async function setUiLanguage(lang, persist = true) {
   const next = setLang(lang);
   if (state.settings) state.settings.ui_lang = next;
+  if (!$("modal-settings").classList.contains("hidden")) resetSettingsConnection();
   rerenderForLanguage();
   if (persist && api() && api().save_settings) {
     try {
@@ -3674,20 +3670,7 @@ export async function bootstrap() {
   }
   setPollRate(750);
 
-  // Автопроверка подключения при старте (если включена и есть URL)
-  if (state.settings.auto_connect && state.settings.use_ai) {
-    const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
-    const res = await api().test_connection("", "", 6.0, activePid);
-    state.connection = res;
-    if (res.ok) {
-      state.models = res.models || [];
-      if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
-      if (res.active_pricing) state.activePricing = res.active_pricing;
-      if (res.settings) state.settings = res.settings;
-    }
-    renderHeaderAiStatus();
-    renderModelSwitcher();
-  }
+  await autoConnectOnStartup();
 }
 
 if (document.readyState === "loading") {

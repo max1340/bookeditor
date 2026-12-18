@@ -18,7 +18,7 @@ from lxml import etree
 
 from .archive import EpubArchive, safe_xml_parser
 from .errors import WARNING, ImportIssue
-from .opf import OpfData, _fmt_index as _series_number, is_placeholder
+from .opf import OpfData, _fmt_index as _series_number, creator_name, pick_creator_name
 from .xhtml import Block, decode_document, extract_blocks
 
 EXTRACTOR_VERSION = 1
@@ -112,22 +112,53 @@ def _root_series(ti) -> tuple[str, str]:
     return (" ".join((seq.get("name") or "").split()), _series_number(seq.get("number") or ""))
 
 
-def opf_meta_view(opf: OpfData, fallback_title: str = "") -> dict:
-    """Метаданные OPF так, как их видит проекция: именно с ними сравнивается итог."""
-    from ..fb2 import _is_placeholder_author, parse_author_name
+def projected_authors(opf: OpfData, *, include_other_roles: bool = False) -> list[str]:
+    from ..fb2 import parse_author_name
 
     authors: list[str] = []
     for cr in opf.metadata.creators:
-        if _is_placeholder_author(cr.file_as or cr.text):
+        raw_name = pick_creator_name(cr.text, cr.file_as) if include_other_roles else creator_name(cr)
+        if not raw_name:
             continue
-        f, m, l = parse_author_name(cr.file_as or cr.text)
+        f, m, l = parse_author_name(raw_name)
         authors.append(" ".join(x for x in (f, m, l) if x))
+    return authors
+
+
+def opf_meta_view(opf: OpfData, fallback_title: str = "") -> dict:
+    """Метаданные OPF так, как их видит проекция: именно с ними сравнивается итог."""
     return {
         "title": " ".join((opf.metadata.title or fallback_title or "Книга").split()),
-        "authors": authors,
+        "authors": projected_authors(opf),
         "annotation": " ".join(_BAD_XML.sub("", opf.metadata.description or "").split()),
         "series": (" ".join((opf.metadata.series or "").split()), _series_number(opf.metadata.series_index)),
     }
+
+
+def creator_changes(opf: OpfData, base: list[str], wanted: list[str]) -> list[str] | None:
+    """Сопоставляет видимых авторов с физическими позициями dc:creator для обоих путей записи."""
+    if not wanted or wanted == base:
+        return None
+    changes = [""] * len(opf.metadata.creators)
+    old = new = 0
+    for i, creator in enumerate(opf.metadata.creators):
+        if new == len(wanted):
+            break
+        if creator_name(creator):
+            if wanted[new] != base[old]:
+                changes[i] = wanted[new]
+            old += 1
+            new += 1
+        elif creator.can_fill:
+            # До настоящего соавтора занимаем заглушку только при добавлении
+            # имени перед ним. При переименовании сохраняем его собственный id.
+            extra = (len(wanted) - new) - (len(base) - old)
+            if old == len(base) or (extra > 0 and wanted[new] != base[old]
+                                    and base[old] in wanted[new + 1:new + extra + 1]):
+                changes[i] = wanted[new]
+                new += 1
+    changes.extend(wanted[new:])
+    return changes if any(changes) else None
 
 
 def root_meta_view(root) -> dict:
@@ -157,7 +188,7 @@ def root_meta_view(root) -> dict:
 # ---------------------------------------------------------------------------
 
 def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str = "") -> NativeProjection:
-    from ..fb2 import _detect_image_mime_and_ext, parse_author_name, _is_placeholder_author
+    from ..fb2 import _detect_image_mime_and_ext, parse_author_name
 
     issues: list[ImportIssue] = list(archive.issues) + list(opf.issues)
     toc = _toc_labels(archive, opf)
@@ -166,7 +197,7 @@ def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str 
     desc = etree.SubElement(fb2, f"{F}description")
     ti = etree.SubElement(desc, f"{F}title-info")
 
-    authors = [cr.file_as or cr.text for cr in opf.metadata.creators if not _is_placeholder_author(cr.file_as or cr.text)] or [""]
+    authors = [name for cr in opf.metadata.creators if (name := creator_name(cr))] or [""]
     for name in authors:
         au = etree.SubElement(ti, f"{F}author")
         first, middle, last = parse_author_name(name)

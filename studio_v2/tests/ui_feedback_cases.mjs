@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { formatPctDisplay } from "../frontend/js/utils.js";
+import { formatPctDisplay, libraryFilters } from "../frontend/js/utils.js";
 import ruLocale from "../frontend/js/locales/ru.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -13,6 +13,16 @@ const read = (rel) => readFileSync(join(here, "..", "frontend", rel), "utf8").re
 assert.equal(formatPctDisplay(8, 100), "8%");
 assert.equal(formatPctDisplay(0, 0), "0%");
 assert.equal(formatPctDisplay(null, 42), "42%");
+
+const ready = { status: "done", file_saved: true, saved_current: true };
+const draft = { status: "done", is_draft: true, saved_current: false };
+const pendingDraft = { ...draft, pending_review_count: 1 };
+const shelf = [ready, draft, pendingDraft, { ...ready, unsaved: true },
+  { ...ready, saved_current: false }, { ...ready, is_processing: true }, { status: "stopped" }];
+assert.deepEqual(shelf.filter(libraryFilters.done), [ready]);
+assert.deepEqual(shelf.filter(libraryFilters.draft), [draft, pendingDraft]);
+assert.deepEqual(shelf.filter(libraryFilters.review), [pendingDraft]);
+assert.deepEqual(shelf.filter(libraryFilters.stopped), [shelf.at(-1)]);
 
 // A1: экран результата различает ошибку; тост зависит от итога прогона.
 const progress = read("js/progress.js");
@@ -106,8 +116,8 @@ assert.ok(updaterJs.includes("update-detail-text"), "сырой detail выво�
 
 // F8/F9/A3.
 assert.ok(settings.includes('#modal-settings .settings-content'), "F8: вкладка сбрасывает прокрутку");
-// A3: причина видна в модалке; тост — «warn» (закрывается сам), иначе ошибка висела поверх всех экранов.
-assert.ok(settings.includes('showToast(res.message || t("set.connFailToast"), "warn")') && ruLocale["set.connFailToast"].includes("Не удалось подключиться к ИИ"), "A3: тост при ручной проверке");
+// A3: проверяем показ причины в открытом окне и сброс устаревшего ответа.
+await import("./settings_connection_cases.mjs");
 
 // A4: при неудачной загрузке превью лента не зависает в «Правки загружаются…».
 assert.ok(reviewJs.includes('t("rev.loadErrTitle")') && ruLocale["rev.loadErrTitle"] === "Не удалось загрузить правки" && reviewJs.includes("data-retry-preview"), "A4: ошибка превью с «Повторить»");

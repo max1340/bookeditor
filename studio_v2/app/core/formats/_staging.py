@@ -1,9 +1,10 @@
 """Временные файлы в каталоге назначения, с отдельным именем для каждой записи."""
 
-import gc
 import os
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -41,18 +42,36 @@ def discard_part(part: Path | None) -> None:
             pass
 
 
-def replace_with_retry(src: Path | str, dst: Path | str, *, attempts: int = 8, delay: float = 0.1) -> None:
+# Ограниченный набор блокировок: не храним пути всех прочитанных книг.
+_file_locks = tuple(threading.RLock() for _ in range(64))
+
+
+def book_file_lock(path: Path | str):
+    raw = os.fspath(path)
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\\\" + raw[8:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    key = os.path.normcase(os.path.abspath(raw))
+    return _file_locks[hash(key) % len(_file_locks)]
+
+
+def replace_with_retry(src: Path | str, dst: Path | str, *, attempts: int = 8, delay: float = 0.1,
+                       check: Callable[[], bool] | None = None) -> bool:
     """``os.replace`` с короткими повторами при ``PermissionError``.
 
     На Windows файл на миг блокируют антивирус, индексатор или чужое чтение (WinError 5/32):
-    замена, которая через долю секунды проходит, не должна ронять сохранение книги.
+    Перед каждой попыткой проверяем цель под той же блокировкой, что и чтение аудита.
+    False означает, что цель изменилась.
     """
     for n in range(max(1, attempts)):
         try:
-            os.replace(src, dst)
-            return
+            with book_file_lock(dst):
+                if check is not None and not check():
+                    return False
+                os.replace(src, dst)
+                return True
         except PermissionError:
             if n + 1 >= attempts:
                 raise
-            gc.collect()  # забытый (не закрытый) дескриптор ZipFile освобождается только сборщиком мусора
             time.sleep(delay * (n + 1))

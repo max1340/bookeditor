@@ -24,16 +24,18 @@ studio_v2/
 │   │   ├── schemas.py         # EditItem, ProgressEvent, JobConfig, CostEstimate
 │   │   ├── config.py          # APP_VERSION, SettingsStoreV2, пути %APPDATA%
 │   │   ├── diagnostics.py     # Лог с ротацией, маскирование секретов
-│   │   ├── library.py         # LibraryStore, папки библиотеки, бэкапы, patch_entry
-│   │   ├── author_merge.py    # Один автор под разными именами: ключи, подсказки, author_aliases.json (только показ на полке), разбор и проверка ответа ИИ о дублях
+│   │   ├── library.py         # LibraryStore, папки библиотеки, relocate_book_dir, baselines/<id>.epub, бэкапы, patch_entry
+│   │   ├── author_merge.py    # Один автор под разными именами: ключи, нечёткие подсказки, AuthorAiCache, author_aliases.json (правило импорта + батч-история)
 │   │   ├── usage_ledger.py    # Журнал расходов на ИИ (usage_ledger.jsonl), агрегация для «Расходов»
+│   │   ├── metadata_audit.py  # Пакетный аудит паспортов («Приёмка»), детектор дублей и конфликтов форматов
 │   │   ├── metadata_fix.py    # Очистка названий, проверка ответов ИИ, предложения, запись об исправлении
 │   │   ├── formats/
+│   │   │   ├── _staging.py    # Уникальные .part-файлы и win_long_path (\\?\... для Windows)
 │   │   │   ├── base.py        # BookDocument (ABC) + ParagraphInfo + фабрика
 │   │   │   ├── fb2.py         # FB2Document, legacy-движок, конвертеры, рендер
 │   │   │   ├── fb2_meta.py    # Запись только title-info в готовый FB2 (XSD, бэкап, откат)
 │   │   │   ├── epub_native/   # Нативный EPUB → EPUB: archive, opf, xhtml, projection,
-│   │   │   │                  # reconcile, writer, document (контракты — PLAN-native-epub.md)
+│   │   │   │                  # reconcile, writer (write_metadata_only_epub), document (контракты — PLAN-native-epub.md)
 │   │   │   ├── output.py      # Запись готовой книги (FB2/EPUB/AZW3), convert_file, write_native_book, AZW3_ENABLED
 │   │   │   ├── preview.py     # Чистые XML/diff/metadata функции (без Tk)
 │   │   │   ├── registry.py    # Реестр форматов результата (FB2/EPUB/AZW3), расширения, overwrite
@@ -63,9 +65,9 @@ studio_v2/
 │   │                    # library-settings, v23 (порядок каскада сохранён)
 │   ├── js/              # main.js, api.js (HTTP/SSE+fallback), state.js,
 │   │                    # utils.js, progress.js, review.js, settings.js, updater.js,
-│   │                    # usage.js (окно «Расходы»), metafix.js («Исправить названия»),
-│   │                    # metareview.js (окно «Данные книги» только по кнопке «Сохранить»),
-│   │                    # authors.js (окно «Авторы»: объединение имён одного автора),
+│   │                    # usage.js (окно «Расходы»), batchpassport.js («Паспорт пачки»),
+│   │                    # metafix.js + authors.js (единое окно «Порядок в библиотеке» + реальное слияние),
+│   │                    # metareview.js (окно «Данные книги»: unverified|always|off + режим правки и автодополнение авторов),
 │   │                    # formats.js (переключатели и меню формата книги)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
@@ -78,7 +80,13 @@ studio_v2/
 └── tests/               # test_studio_v2, test_v23_features, test_release_backend,
                          # test_ota_and_batch, test_architecture, test_design_tokens,
                          # test_output_formats, test_epub_export, test_azw3_export,
-                         # test_multiformat_pipeline, регрессия корректора
+                         # test_multiformat_pipeline, test_import_perf_and_events,
+                         # test_review_and_undo, test_native_skipped_edits,
+                         # test_epub_security_and_paths, test_resume_modes,
+                         # test_native_*_safety, test_metadata_ssot, test_native_epub_meta_only,
+                         # test_book_relocation, test_draft_and_finalize_lifecycle,
+                         # test_metadata_batch_audit, test_author_real_merge, test_stage04_draft_recovery,
+                         # регрессия корректора
 ```
 
 Корень репозитория: `fb2_repair_app.py` / `fb2_preview.py` — legacy фасады
@@ -99,10 +107,20 @@ studio_v2/
   (`epub_native.reconcile` + `writer`); остальные члены архива копируются как есть. Правки,
   которые нельзя перенести без изменения разметки (внутри ссылок/сносок, через теги), отклоняются
   и возвращаются в проекции к оригиналу. Главы и оглавление в нативном режиме не пересобираются.
-  Рабочая копия `work/<id>.fb2` для таких книг — проекция, а не FB2 для XSD; конвертация такой
-  книги в другие форматы и запись метаданных «на месте» заблокированы (метаданные уходят в OPF
-  при обычном сохранении, серия — как `calibre:series` или коллекция EPUB3). Режим и SHA-256 исходника лежат в чекпоинте (`pipeline_mode`,
+  Рабочая копия `work/<id>.fb2` для таких книг — проекция (черновик пишется в `.draft.fb2`
+  до замены целевого EPUB для безопасного Retry/восстановления), а не FB2 для XSD; конвертация такой
+  книги в другие форматы заблокирована, а метаданные правятся в OPF через `write_metadata_only_epub`
+  (серия — как `calibre:series` или коллекция EPUB3). Сессия хранит `draft_sha256` — хэш `.draft.fb2`, который она
+  уже содержит: при открытии берётся сессия, если снимок не новее её (`LibraryStore.session_supersedes_draft`).
+  Отложенные записи библиотеки завершает `StudioService.flush_background_writes()`. Режим и SHA-256 исходника лежат в чекпоинте (`pipeline_mode`,
   `native_sig`) и записи библиотеки (`pipeline_mode`, `native_sha256`).
+- Жизненный цикл и паспорт книги (SSOT): после обработки в библиотеку (`process_file(write_output=False)`)
+  книга хранится как черновик (`work/<id>.fb2` + `baselines/<id>.epub` для native EPUB) и пишется в
+  итоговую папку только при финализации (`finalize_item`, `finalize_all_ready`, `POST /api/library/finalize-all`).
+  Единственный путь записи паспорта — `StudioService._apply_book_metadata_locked` с переносом папки
+  (`relocate_book_dir`). Настройки v3: `metadata_review_on_save` (`unverified|always|off`),
+  `metadata_write_to_file` (всегда `True`), `auto_audit_queue_metadata`. Плашка паспорта в шапке
+  ревью открывает `POST /api/items/{id}/passport` в режиме «только правка» без финализации.
 - FB2 остаётся внутренним рабочим форматом: пайплайн правит FB2-дерево, а вывод в EPUB и AZW3
   собирается из готового FB2 модулями `app/core/formats/export/` (без Calibre). Для EPUB/AZW3
   рабочая FB2-копия хранится в `%APPDATA%\FB2RepairStudio\library\work\<entry_id>.fb2`

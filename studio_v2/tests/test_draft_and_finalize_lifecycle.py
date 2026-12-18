@@ -96,6 +96,25 @@ def _files_under(root: Path) -> list[Path]:
 # --- движок ---------------------------------------------------------------------------
 
 
+def test_english_author_check_and_passport_errors(tmp_path, books_dir):
+    bridge = _bridge(tmp_path, books_dir, ui_lang="en", use_ai=False)
+    assert "Select a model" in bridge.start_author_ai_check()["message"]
+    src = tmp_path / "book.fb2"
+    src.write_text(_fb2(), encoding="utf-8")
+    iid, item = _process(bridge, src)
+    invalid = {"title": ""}
+    proposal = bridge.get_metadata_proposal(iid, force=True)
+    assert proposal["ok"]
+    for result in (
+        bridge.confirm_metadata_and_save(iid, item["_meta_proposal"]["token"], invalid, "library"),
+        bridge.update_item_passport(iid, invalid),
+        bridge.edit_library_book_metadata(item["library_id"], invalid),
+    ):
+        assert result["code"] == "invalid_values"
+        assert result["message"] == "Check the fields"
+        assert result["errors"]["title"] == "Title cannot be empty"
+
+
 def test_engine_default_still_writes_output(tmp_path):
     src = tmp_path / "book.fb2"
     src.write_text(_fb2(), encoding="utf-8")
@@ -374,6 +393,57 @@ def test_resave_after_passport_change_moves_folder(tmp_path, books_dir, bridge):
     assert not first.parent.exists(), "старая папка книги переехала, а не осталась рядом"
 
 
+@pytest.mark.parametrize("backup", [True, False])
+def test_batch_same_passport_and_filename_keep_distinct_owners(tmp_path, books_dir, bridge, backup):
+    bridge._settings["backup_source"] = backup
+    books = []
+    for n in ("Первая", "Вторая"):
+        src = tmp_path / n / "book.fb2"
+        src.parent.mkdir()
+        src.write_text(_fb2().replace("Обычный", n), encoding="utf-8")
+        books.append(_process(bridge, src))
+    result = bridge.finalize_all_ready()
+    assert result["saved"] == 2, result
+    paths = [Path(item["save_target"]) for _, item in books]
+    assert paths[0].parent != paths[1].parent
+    for (iid, item), path in zip(books, paths):
+        src = Path(item["path"])
+        assert src.parent.name in path.read_text(encoding="utf-8")
+        assert bridge._library.get_entry(item["library_id"])["output_path"] == str(path)
+        bak = path.parent / "backup" / src.name
+        assert bak.exists() == backup
+        if backup:
+            assert bak.read_bytes() == src.read_bytes()
+        assert Path(bridge.save_item_edits(iid, None, "library")["path"]) == path
+    first = paths[0].read_bytes()
+    iid, item = books[1]
+    for title in ("Бункер", "Песок"):
+        bridge.apply_metadata(iid, title, "Хью", "Хауи")
+        saved = Path(bridge.finalize_item(iid)["path"])
+        assert saved == Path(item["save_target"]) != paths[0]
+        assert Path(bridge._library.get_entry(item["library_id"])["output_path"]) == saved
+        assert paths[0].read_bytes() == first
+        assert set(books_dir.rglob("*_fixed.fb2")) == {paths[0], saved}
+
+
+@pytest.mark.parametrize("backup", [True, False])
+def test_first_save_refuses_author_junction(tmp_path, books_dir, bridge, backup):
+    from test_book_relocation import _make_junction
+
+    bridge._settings["backup_source"] = backup
+    src = tmp_path / "book.fb2"
+    src.write_text(_fb2(), encoding="utf-8")
+    iid, item = _process(bridge, src)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    books_dir.mkdir(exist_ok=True)
+    if not _make_junction(books_dir / "Хью Хауи", outside):
+        pytest.skip("junction недоступен")
+    result = bridge.finalize_item(iid)
+    assert not result["ok"] and not item["finalized"]
+    assert not list(outside.iterdir())
+
+
 def test_finalize_all_ready_skips_books_needing_review(tmp_path, books_dir, bridge):
     a = tmp_path / "a.fb2"
     a.write_text(_fb2(title="Первая"), encoding="utf-8")
@@ -435,10 +505,152 @@ def test_native_epub_draft_and_finalize_from_app_baseline(tmp_path, books_dir, b
     assert res["ok"], res
     out = Path(res["path"])
     assert out.suffix == ".epub" and books_dir in out.parents
-    assert "<p>Правка черновика.</p>" in zipfile.ZipFile(out).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+    with zipfile.ZipFile(out) as archive:
+        assert "<p>Правка черновика.</p>" in archive.read("OEBPS/text/ch2.xhtml").decode("utf-8")
     assert bridge._library.get_entry(lib_id)["saved_current"] is True
     # резервная копия исходника в папке книги — тот самый исходный EPUB
     assert any(p.read_bytes() == original for p in (out.parent / "backup").glob("*.epub"))
+
+
+def test_native_passport_uses_app_baseline_without_source_or_backup(tmp_path, bridge):
+    bridge._settings["backup_source"] = False
+    epub = make_epub(tmp_path / "book.epub", ch1=CH1)
+    iid, item = _process(bridge, epub)
+    epub.unlink()
+    assert bridge.finalize_item(iid)["ok"]
+    assert not item.get("backup_path")
+    res = bridge.edit_library_book_metadata(item["library_id"], {"title": "Новый паспорт"})
+    assert res["file_written"], res
+    with zipfile.ZipFile(item["save_target"]) as archive:
+        assert any("Новый паспорт" in archive.read(n).decode() for n in archive.namelist() if n.endswith(".opf"))
+
+
+@pytest.mark.parametrize("stale_session", [False, True])
+def test_reopen_after_relocation_preserves_paths_and_does_not_steal_old_slot(
+    tmp_path, books_dir, bridge, stale_session
+):
+    # Книга 1 — «Песок», книга 2 — «Бункер». Книга 1 переезжает в «Бункер» (с коллизией),
+    # затем новая книга 3 занимает освободившуюся папку «Песок». После перезапуска и
+    # повторного открытия книга 1 должна остаться на своём перенесённом пути и не трогать книги 2 и 3.
+    src1 = tmp_path / "one" / "book.fb2"
+    src2 = tmp_path / "two" / "book.fb2"
+    src3 = tmp_path / "three" / "book.fb2"
+    for p, title, marker in (
+        (src1, "Песок", "Первая"),
+        (src2, "Бункер", "Вторая"),
+        (src3, "Песок", "Третья"),
+    ):
+        p.parent.mkdir()
+        p.write_text(_fb2(title=title).replace("Обычный", marker), encoding="utf-8")
+
+    iid1, it1 = _process(bridge, src1)
+    iid2, it2 = _process(bridge, src2)
+    assert bridge.finalize_all_ready()["saved"] == 2
+    old_path1 = Path(it1["save_target"])
+    path2 = Path(it2["save_target"])
+    eid1, eid2 = it1["library_id"], it2["library_id"]
+    bridge.remove_item(iid1)
+
+    res_move = bridge.edit_library_book_metadata(eid1, {"title": "Бункер"})
+    assert res_move["ok"] and res_move["relocated"], res_move
+    moved_path1 = Path(bridge._library.get_entry(eid1)["output_path"])
+    assert moved_path1.is_file() and moved_path1 != old_path1 and moved_path1 != path2
+    assert not old_path1.exists()
+
+    # Книга 3 занимает освободившийся путь «Песок».
+    iid3, it3 = _process(bridge, src3)
+    assert bridge.finalize_item(iid3)["ok"]
+    path3 = Path(it3["save_target"])
+    eid3 = it3["library_id"]
+    assert path3 == old_path1
+
+    if stale_session:
+        # Имитация старой сессии на диске, где stats.fixed_path ещё помнит путь до переноса.
+        sess = bridge._library.load_session(eid1)
+        assert sess is not None
+        sess.setdefault("stats", {})["fixed_path"] = str(old_path1)
+        sess["stats"]["book_dir"] = str(old_path1.parent)
+        bridge._library.patch_entry(eid1, {}, session_payload=sess)
+
+    again = _bridge(tmp_path, books_dir)
+    opened = again.open_from_library(eid1)
+    assert opened["ok"], opened
+    rid = opened["active_id"]
+    reopened = again._items_by_id[rid]
+    assert Path(reopened["save_target"]) == moved_path1
+    assert Path(reopened["stats"]["fixed_path"]) == moved_path1
+    assert Path(reopened["stats"]["book_dir"]) == moved_path1.parent
+
+    # Правка в ревью синхронизирует индекс библиотеки — старый путь не должен вернуться.
+    edit_res = again.edit_paragraph(rid, 1, "Правка после повторного открытия.")
+    assert edit_res["ok"], edit_res
+    again._cancel_all_lib_sync_timers(flush=True)
+    assert Path(again._library.get_entry(eid1)["output_path"]) == moved_path1
+    assert again._library.exclusive_output(eid1) == moved_path1
+    assert again._library.exclusive_output(eid3) == path3
+
+    saved = again.save_item_edits(rid, None, "library")
+    assert saved["ok"], saved
+    assert Path(saved["path"]) == moved_path1
+    assert "Правка после повторного открытия." in moved_path1.read_text(encoding="utf-8")
+    assert "Вторая абзац" in path2.read_text(encoding="utf-8")
+    assert "Третья абзац" in path3.read_text(encoding="utf-8")
+    assert set(books_dir.rglob("*_fixed.fb2")) == {moved_path1, path2, path3}
+
+
+def test_native_epub_reopen_after_relocation_and_resave(tmp_path, books_dir, bridge):
+    bridge._settings["backup_source"] = False
+    epub = make_epub(tmp_path / "native.epub", ch1=CH1)
+    iid, item = _process(bridge, epub)
+    eid = item["library_id"]
+    epub.unlink()
+    assert bridge.finalize_item(iid)["ok"]
+    old_out = Path(item["save_target"])
+    bridge.remove_item(iid)
+
+    moved_res = bridge.edit_library_book_metadata(eid, {"title": "Переехавший EPUB", "author": "Новый Автор"})
+    assert moved_res["ok"] and moved_res["relocated"] and moved_res["file_written"], moved_res
+    new_out = Path(bridge._library.get_entry(eid)["output_path"])
+    assert new_out.is_file() and new_out != old_out and not old_out.exists()
+
+    again = _bridge(tmp_path, books_dir)
+    opened = again.open_from_library(eid)
+    assert opened["ok"], opened
+    rid = opened["active_id"]
+    reopened = again._items_by_id[rid]
+    assert Path(reopened["save_target"]) == new_out
+    assert Path(reopened["stats"]["fixed_path"]) == new_out
+    assert Path(reopened["stats"]["book_dir"]) == new_out.parent
+
+    modified = reopened["editor_xml"].replace("Обычный абзац.", "После переноса и открытия.")
+    res = again.save_item_edits(rid, modified, "library")
+    assert res["ok"], res
+    assert Path(res["path"]) == new_out
+    assert not old_out.parent.exists()
+    with zipfile.ZipFile(new_out, "r") as archive:
+        assert "После переноса и открытия." in archive.read("OEBPS/text/ch2.xhtml").decode("utf-8")
+        assert any("Переехавший EPUB" in archive.read(n).decode("utf-8")
+                   for n in archive.namelist() if n.endswith(".opf"))
+
+
+def test_revert_metadata_fix_refuses_shared_output_path(tmp_path, books_dir, bridge):
+    src1 = tmp_path / "a" / "book.fb2"
+    src2 = tmp_path / "b" / "book.fb2"
+    for p, marker in ((src1, "Первая"), (src2, "Вторая")):
+        p.parent.mkdir()
+        p.write_text(_fb2().replace("Обычный", marker), encoding="utf-8")
+    iid1, it1 = _process(bridge, src1)
+    iid2, it2 = _process(bridge, src2)
+    assert bridge.finalize_all_ready()["saved"] == 2
+    eid1, eid2 = it1["library_id"], it2["library_id"]
+    assert bridge.edit_library_book_metadata(eid1, {"title": "Исправленная"})["file_written"]
+    out1 = Path(bridge._library.get_entry(eid1)["output_path"])
+    before = out1.read_bytes()
+    # Имитация старого индекса, где вторая запись указывает на тот же файл.
+    bridge._library.patch_entry(eid2, {"output_path": str(out1)})
+    res = bridge.revert_metadata_fix(eid1)
+    assert res["ok"] and res["message"]
+    assert out1.read_bytes() == before
 
 
 def test_frontend_contract_single_save_button():

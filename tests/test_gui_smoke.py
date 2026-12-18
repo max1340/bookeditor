@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import customtkinter as ctk  # noqa: E402
 
 import fb2_repair_app as m  # noqa: E402
+from app.core import messages  # noqa: E402
 from make_fixtures import OUT_DEFAULT  # noqa: E402
 from test_live_preview_and_api import start_mock_openai_server  # noqa: E402
 
@@ -152,15 +153,22 @@ def main():
     check(app.refresh_btn.cget("command") is not None, "кнопка «Обновить» привязана к обработчику")
 
     secret = "atomic-gui-key"
-    server, base_url, _ = start_mock_openai_server(secret)
+    server, base_url, auth_log = start_mock_openai_server(secret)
     try:
         app.url_entry.delete(0, "end")
         app.url_entry.insert(0, base_url)
         app.api_key_entry.delete(0, "end")
         app.api_key_entry.insert(0, "wrong-key")
         app.refresh_btn.invoke()
-        ok_401 = wait_until(app, lambda: "401" in app.status_badge.cget("text"), timeout=10.0)
-        check(ok_401, f"при неверном ключе бейдж показывает ошибку 401 ({app.status_badge.cget('text')})")
+        ok_401 = wait_until(app, lambda: app.status_badge._state == "error", timeout=10.0)
+        badge_text = app.status_badge.cget("text")
+        check("Bearer wrong-key" in auth_log, "сервер получил неверный Bearer-ключ из поля ввода")
+        check(ok_401 and badge_text.startswith(messages.describe("ai_auth")["message"]),
+              f"после HTTP 401 бейдж показывает ошибку авторизации ({badge_text})")
+        check("поле API-ключа рядом с адресом сервера" in badge_text
+              and "«Обновить»" in badge_text and "настройк" not in badge_text.lower()
+              and "wrong-key" not in badge_text,
+              "подсказка ведёт к полю ключа и кнопке «Обновить» без раскрытия ключа")
 
         app.api_key_entry.delete(0, "end")
         app.api_key_entry.insert(0, secret)

@@ -2016,15 +2016,22 @@ _STRUCTURAL_HEADING_RE = re.compile(
 
 _PATRONYMIC_RE = re.compile(r"(?:ович|евич|ич|овна|евна|ична)$", re.IGNORECASE)
 _AUTHOR_PLACEHOLDERS = {
-    "unknown", "unknown author", "неизвестный", "неизвестно",
-    "неизвестный автор", "автор неизвестен", "n/a", "none",
+    "unknown", "unknown author", "anonymous", "неизвестен", "неизвестный", "неизвестно",
+    "неизвестная", "неизвестный автор", "автор неизвестен", "автор не указан",
+    "без автора", "n/a", "none", "null",
 }
 
 
 def _is_placeholder_author(name: str) -> bool:
     """True для пустых и шаблонных имён автора (Unknown, Неизвестный и т.п.)."""
     norm = " ".join(str(name or "").split()).strip().lower()
-    return not norm or norm in _AUTHOR_PLACEHOLDERS
+    if not norm or norm in _AUTHOR_PLACEHOLDERS:
+        return True
+    if "," in norm:
+        parts = [p.strip() for p in norm.split(",") if p.strip()]
+        if not parts or all(p in _AUTHOR_PLACEHOLDERS for p in parts):
+            return True
+    return False
 
 
 def parse_author_name(creator: str) -> tuple[str, str, str]:
@@ -2447,14 +2454,17 @@ def _epub_to_fb2_v2(
                     if t:
                         title = t
                 elif ln == "creator":
+                    from app.core.formats.epub_native.opf import pick_creator_name
+
                     c = " ".join("".join(el.itertext()).split()).strip()
-                    if c:
-                        file_as = ""
-                        for attr_name, attr_val in el.attrib.items():
-                            if _local_name(attr_name) == "file-as" and attr_val:
-                                file_as = " ".join(str(attr_val).split()).strip()
-                                break
-                        creators.append(file_as or c)
+                    file_as = ""
+                    for attr_name, attr_val in el.attrib.items():
+                        if _local_name(attr_name) == "file-as" and attr_val:
+                            file_as = " ".join(str(attr_val).split()).strip()
+                            break
+                    chosen = pick_creator_name(c, file_as)
+                    if chosen:
+                        creators.append(chosen)
                 elif ln == "description" and description is None:
                     d = _clean_description_text(el)
                     if d:

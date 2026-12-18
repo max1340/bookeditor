@@ -11,7 +11,8 @@ from .archive import EpubArchive
 from .errors import ERROR, WARNING, ImportIssue, NativeEpubError
 from .opf import OpfData, is_placeholder
 from .projection import (
-    ATTR_MERGED, ATTR_REF, ATTR_SIG, F, make_ref, make_sig, opf_meta_view, projectable, root_meta_view,
+    ATTR_MERGED, ATTR_REF, ATTR_SIG, F, creator_changes, make_ref, make_sig, opf_meta_view,
+    projectable, projected_authors, root_meta_view,
 )
 from .xhtml import Block, decode_document, extract_blocks, plan_patch
 
@@ -186,19 +187,10 @@ def reconcile(archive: EpubArchive, opf: OpfData, root, *, fallback_title: str =
         res.meta_changes["description"] = cur["annotation"]
     if cur["series"] != base["series"]:
         res.meta_changes["series"] = cur["series"]
-    if cur["authors"] and cur["authors"] != base["authors"]:
-        from ..fb2 import _is_placeholder_author
-        opf_pos = [i for i, cr in enumerate(opf.metadata.creators) if not _is_placeholder_author(cr.file_as or cr.text)]
-        sparse = [""] * max(len(opf.metadata.creators), 1)
-        for k, name in enumerate(cur["authors"]):
-            if k < len(base["authors"]) and name == base["authors"][k]:
-                continue
-            slot = opf_pos[k] if k < len(opf_pos) else len(opf.metadata.creators) + k
-            if slot >= len(sparse):
-                sparse.extend([""] * (slot + 1 - len(sparse)))
-            sparse[slot] = name
-        if any(sparse):
-            res.creators = sparse
+    # В старых черновиках в список авторов попадали также редакторы и переводчики.
+    # Не считаем неизменённый список из такого черновика запросом на переименование.
+    if cur["authors"] != base["authors"] and cur["authors"] != projected_authors(opf, include_other_roles=True):
+        res.creators = creator_changes(opf, base["authors"], cur["authors"])
     return res
 
 

@@ -339,7 +339,7 @@ const httpFacade = {
   save_provider_config: (provider_id, patch) => post(`/api/providers/${encodeURIComponent(provider_id)}/config`, { patch: patch || {} }),
   select_quick_model: (provider_id, model_id) => post(`/api/providers/${encodeURIComponent(provider_id)}/select-model`, { model: model_id }),
   fetch_provider_models: (provider_id, base_url, api_key) => post(`/api/providers/${encodeURIComponent(provider_id)}/models`, { base_url: base_url || "", api_key: api_key || "" }),
-  test_connection: (base_url, api_key, timeout, provider_id) => post("/api/connection/test", { base_url: base_url || "", api_key: api_key || "", timeout: timeout === undefined ? null : timeout, provider_id: provider_id || "" }),
+  test_connection: (base_url, api_key, timeout, provider_id, draft = false) => post("/api/connection/test", { base_url: base_url || "", api_key: api_key || "", timeout: timeout === undefined ? null : timeout, provider_id: provider_id || "", draft }),
   get_book_dictionary: (item_id) => post("/api/dictionary/book", { item_id: item_id || "" }),
   exclude_book_auto_term: (term, item_id) => post("/api/book/auto-terms/exclude", { term: term || "", item_id: item_id || "" }),
   save_custom_dictionary: (terms) => post("/api/dictionary/custom", { terms: terms || [] }),

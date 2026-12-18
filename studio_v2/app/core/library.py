@@ -29,6 +29,8 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _MS_THRESHOLD = 100_000_000_000
 # Поля записи, которые переносятся из прежней записи при повторном сохранении книги
 PRESERVED_ENTRY_FIELDS = ("metadata_fix", "series", "series_no", "metadata_verified", "metadata_verified_at")
+# Необязательный ключ сессии: хэш аварийного снимка ``.draft.fb2``, который сессия уже содержит.
+SESSION_DRAFT_SHA_KEY = "draft_sha256"
 _WIN_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -225,27 +227,10 @@ def _files_equal(a: Path, b: Path) -> bool:
         return False
 
 
-def _book_dir_matches_source(book_dir: Path, src: Path) -> bool:
-    """Проверяет, что существующая папка книги уже принадлежит этому источнику.
-
-    Если в backup/ есть файл с тем же именем, что и исходник, считаем папку
-    «своей» (повторный прогон той же книги). Если backup/ нет, но папка книги
-    не пуста — тоже считаем «своей» (повторный прогон без бэкапа). Пустая
-    папка или backup/ с другим именем означают коллизию с другой книгой.
-    """
-    backup_dir = book_dir / "backup"
-    if backup_dir.is_dir():
-        try:
-            for child in backup_dir.iterdir():
-                if child.is_file() and child.name == src.name:
-                    return True
-        except OSError:
-            pass
-        return False
-    try:
-        return any(book_dir.iterdir())
-    except OSError:
-        return False
+def _check_library_path(root: Path, path: Path) -> None:
+    if (not _within(path, root) or _has_link(path)
+            or not LibraryStore._is_strictly_within(path, root)):
+        raise ValueError("Небезопасный путь в библиотеке")
 
 
 def resolve_library_book_paths(
@@ -255,6 +240,9 @@ def resolve_library_book_paths(
     title: str,
     source_path: Path | str,
     ext: str = ".fb2",
+    owned_output: Path | None = None,
+    pin_in_place: bool = False,
+    create: bool = False,
 ) -> tuple[Path, Path, Path]:
     """Строит пути (book_dir, output_path, backup_path) в общей библиотеке с разбиением по авторам.
 
@@ -270,13 +258,40 @@ def resolve_library_book_paths(
     raw_stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
     author_dir = sanitize_fs_name(author, fallback="Без автора")
     title_dir = sanitize_fs_name(title, fallback=sanitize_fs_name(raw_stem, fallback="Без названия"))
-    book_dir = root / author_dir / title_dir
-    if book_dir.exists() and not _book_dir_matches_source(book_dir, src):
-        title_dir = f"{title_dir}_{_source_hash(src)}"
-        book_dir = root / author_dir / title_dir
     ext_clean = "." + (str(ext or "").strip().lower().lstrip(".") or "fb2")
-    output_path = book_dir / f"{title_dir}_fixed{ext_clean}"
+    if not re.fullmatch(r"\.[a-z0-9]+", ext_clean):
+        raise ValueError("Недопустимое расширение книги")
+    base = root / author_dir / title_dir
+    hashed = f"{title_dir}_{_source_hash(src)}"
+    # Только индекс может подтвердить владение. Сохраняем также имя после
+    # переноса с коллизией, даже если исходная папка с тех пор освободилась.
+    reuse = False
+    if owned_output is not None:
+        old = owned_output.parent
+        reuse = pin_in_place or (old.parent == base.parent and (
+            old == base or old.name == hashed or re.fullmatch(re.escape(hashed) + r"_\d+", old.name)
+        ))
+    if reuse:
+        book_dir = owned_output.parent if pin_in_place or old != base else base
+        output_path = owned_output.with_suffix(ext_clean)
+        if output_path != owned_output and os.path.lexists(win_long_path(output_path)):
+            raise FileExistsError(output_path)
+    else:
+        for number in range(1000):
+            book_dir = base if not number else base.with_name(hashed if number == 1 else f"{hashed}_{number}")
+            _check_library_path(root, book_dir)
+            if not os.path.lexists(win_long_path(book_dir)):
+                break
+        else:
+            raise FileExistsError(base)
+        output_path = book_dir / f"{book_dir.name}_fixed{ext_clean}"
     backup_path = book_dir / "backup" / src.name
+    _check_library_path(root, output_path)
+    _check_library_path(root, backup_path)
+    if create:
+        win_long_path(book_dir).mkdir(parents=True, exist_ok=bool(reuse))
+        _check_library_path(root, output_path)
+        _check_library_path(root, backup_path)
     return book_dir, output_path, backup_path
 
 
@@ -296,6 +311,8 @@ def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Pa
             return bak if bak.is_file() else None
     except OSError:
         pass
+    if _has_link(bak):
+        raise ValueError("Небезопасный путь резервной копии")
     bak.parent.mkdir(parents=True, exist_ok=True)
     if bak.exists():
         if _files_equal(src, bak):
@@ -315,6 +332,8 @@ def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Pa
                 if _files_equal(src, candidate):
                     return candidate
                 counter += 1
+        if _has_link(alt):
+            raise ValueError("Небезопасный путь резервной копии")
         shutil.copy2(src, alt)
         return alt if alt.is_file() else None
     shutil.copy2(src, bak)
@@ -523,6 +542,7 @@ class LibraryStore:
         # Слияния авторов лежат отдельным файлом: формат library.json не меняется.
         self.author_aliases = AuthorAliasStore(self.data_dir)
         self.author_ai_cache = AuthorAiCache(self.data_dir)
+        self._draft_sha_cache: dict[str, tuple[tuple, str]] = {}
 
     def work_copy_path(self, entry_id: str) -> Path:
         """Путь рабочей FB2-копии книги (``work/<entry_id>.fb2``); файл может ещё не существовать."""
@@ -541,10 +561,73 @@ class LibraryStore:
         except OSError:
             pass
 
+    def draft_copy_path(self, entry_id: str) -> Path:
+        """Аварийный снимок нативного EPUB (``work/<entry_id>.draft.fb2``); может не существовать."""
+        work = self.work_copy_path(entry_id)
+        return work.with_name(work.stem + ".draft.fb2")
+
+    def draft_sha256(self, entry_id: str) -> str:
+        """SHA-256 текущего ``.draft.fb2`` книги («» — снимка нет или он не читается).
+
+        Хэш кэшируется по (размер, mtime): сессия пишется часто, а снимок меняется редко.
+        """
+        p = self.draft_copy_path(entry_id)
+        try:
+            if not p.is_file() or p.is_symlink():
+                return ""
+            st = p.stat()
+            key = (str(p), int(st.st_size), int(st.st_mtime_ns))
+            cached = self._draft_sha_cache.get(key[0])
+            if cached and cached[0] == key:
+                return cached[1]
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            sha = h.hexdigest()
+            self._draft_sha_cache[key[0]] = (key, sha)
+            return sha
+        except OSError:
+            return ""
+
+    def session_supersedes_draft(self, entry_id: str, session: dict | None) -> bool:
+        """Сессия новее аварийного снимка ``.draft.fb2``: её ``editor_xml`` — актуальный текст черновика.
+
+        При записи сессии в неё кладётся ``draft_sha256`` — хэш снимка, лежавшего на диске в тот
+        момент (сессия пишется из актуального состояния книги, значит, этот снимок она уже
+        содержит). Снимок, записанный позже (сбой посреди «Сохранить»), имеет другой хэш —
+        тогда новее он. Старые сессии без метки сравниваются по времени изменения файлов.
+        """
+        if not isinstance(session, dict) or not str(session.get("editor_xml") or "").strip():
+            return False
+        cur = self.draft_sha256(entry_id)
+        if not cur:
+            return True
+        stamp = session.get(SESSION_DRAFT_SHA_KEY)
+        if isinstance(stamp, str):
+            return stamp == cur
+        try:
+            sess_path = self.sessions_dir / f"{str(entry_id).strip()}.json.gz"
+            return sess_path.stat().st_mtime_ns > self.draft_copy_path(entry_id).stat().st_mtime_ns
+        except OSError:
+            return False
+
+    def _write_session_unlocked(self, eid: str, session_payload: dict) -> None:
+        """Атомарная запись ``sessions/<id>.json.gz`` с меткой текущего аварийного снимка."""
+        payload = dict(session_payload)
+        payload[SESSION_DRAFT_SHA_KEY] = self.draft_sha256(eid)
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        sess_path = self.sessions_dir / f"{eid}.json.gz"
+        tmp = sess_path.with_suffix(".gz.tmp")
+        raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        with gzip.open(tmp, "wb", compresslevel=5) as gz:
+            gz.write(raw_bytes)
+        os.replace(tmp, sess_path)
+
     def _remove_work_copy(self, entry_id: str) -> None:
         """Удаляет рабочую FB2-копию книги и её черновик (служебные файлы приложения)."""
         work = self.work_copy_path(entry_id)
-        for p in (work, work.with_name(work.stem + ".draft.fb2")):
+        for p in (work, self.draft_copy_path(entry_id)):
             try:
                 if p.exists() and not p.is_symlink():
                     p.unlink(missing_ok=True)
@@ -708,6 +791,22 @@ class LibraryStore:
             "merged": self.author_aliases.entries(),
         }
 
+    def exclusive_output(self, entry_id: str) -> Path | None:
+        """Готовый файл этого ID, если на него не указывает другая запись старого индекса."""
+        with self._lock:
+            entries = self._read_index_unlocked()
+        entry = next((e for e in entries if e.get("id") == entry_id), None)
+        if not entry or not entry.get("output_path"):
+            return None
+        target = Path(entry["output_path"])
+        for other in entries:
+            if other.get("id") == entry_id:
+                continue
+            for key in ("output_path", "source_path", "backup_path"):
+                if other.get(key) and _norm_abs(other[key]) == _norm_abs(target):
+                    return None
+        return target
+
     def get_entry(
         self,
         entry_id: str,
@@ -754,13 +853,7 @@ class LibraryStore:
             self._write_index_unlocked(entries)
 
             if session_payload is not None:
-                self.sessions_dir.mkdir(parents=True, exist_ok=True)
-                sess_path = self.sessions_dir / f"{eid}.json.gz"
-                tmp = sess_path.with_suffix(".gz.tmp")
-                raw_bytes = json.dumps(session_payload, ensure_ascii=False).encode("utf-8")
-                with gzip.open(tmp, "wb", compresslevel=5) as gz:
-                    gz.write(raw_bytes)
-                os.replace(tmp, sess_path)
+                self._write_session_unlocked(eid, session_payload)
 
             return self._annotate_entry(rec)
 
@@ -784,13 +877,7 @@ class LibraryStore:
             entries[idx] = rec
             self._write_index_unlocked(entries)
             if session_payload is not None:
-                self.sessions_dir.mkdir(parents=True, exist_ok=True)
-                sess_path = self.sessions_dir / f"{eid}.json.gz"
-                tmp = sess_path.with_suffix(".gz.tmp")
-                raw_bytes = json.dumps(session_payload, ensure_ascii=False).encode("utf-8")
-                with gzip.open(tmp, "wb", compresslevel=5) as gz:
-                    gz.write(raw_bytes)
-                os.replace(tmp, sess_path)
+                self._write_session_unlocked(eid, session_payload)
             return self._annotate_entry(rec)
 
     def load_session(self, entry_id: str) -> dict | None:

@@ -161,6 +161,7 @@ def _test_connection(service, p, body, q):
         str(b.get("api_key") or ""),
         b.get("timeout"),
         str(b.get("provider_id") or ""),
+        draft=b.get("draft") is True,
     )
 
 

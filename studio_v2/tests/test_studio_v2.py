@@ -3834,6 +3834,11 @@ class StudioV2PersistentStatsTests(unittest.TestCase):
                 self.assertEqual(rs3["rejected_count"], 1)
                 self.assertAlmostEqual(rs3["ai_usage"]["cost_usd"], 0.0027, places=6)
             finally:
+                # Отложенная запись решения (таймер ~1 с) не должна пережить тест и заново
+                # создать library.json в уже удалённой временной папке.
+                for _b in (locals().get("bridge2"), locals().get("bridge")):
+                    if _b is not None:
+                        self.assertTrue(_b.flush_background_writes())
                 srv.shutdown()
                 srv.server_close()
 

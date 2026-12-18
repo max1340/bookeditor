@@ -26,6 +26,23 @@ from .xhtml import apply_patches, decode_document, tag_skeleton
 MIMETYPE = b"application/epub+zip"
 
 
+def replace_epub(part: Path, target: Path, expected_sha: str = "") -> bool:
+    """Для новой цели запоминаем её состояние до первой попытки, включая отсутствие файла."""
+    expected = expected_sha or None
+
+    def unchanged() -> bool:
+        nonlocal expected
+        try:
+            current = file_sha256(target)
+        except FileNotFoundError:
+            current = ""
+        if expected is None:
+            expected = current
+        return current == expected
+
+    return replace_with_retry(part, target, check=unchanged)
+
+
 @dataclass
 class NativeExportResult:
     ok: bool
@@ -152,9 +169,8 @@ def write_native_epub(
                     if back != apply_patches_text.get(n):
                         raise ValueError(f"encoding changed: {n}")
             output_sha = built.sha256
-        if expected_target_sha and file_sha256(target_p) != expected_target_sha:
+        if not replace_epub(part, target_p, expected_target_sha):
             return NativeExportResult(False, message=tr("epub.native.changed", lang), errors=("target_changed",))
-        replace_with_retry(part, target_p)
         part = None
         summary = []
         if rec.skipped:
@@ -184,9 +200,8 @@ def _norm(value) -> str:
 
 def _metadata_changes(opf, *, title, authors, series, series_no) -> tuple[dict, list[str] | None]:
     """Какие поля OPF отличаются от желаемых (в тех же терминах, что и ``reconcile``)."""
-    from ..fb2 import _is_placeholder_author
     from .opf import _fmt_index
-    from .projection import opf_meta_view
+    from .projection import creator_changes, opf_meta_view
 
     base = opf_meta_view(opf)
     changes: dict = {}
@@ -199,24 +214,8 @@ def _metadata_changes(opf, *, title, authors, series, series_no) -> tuple[dict, 
         cur = (_norm(opf.metadata.series), _fmt_index(opf.metadata.series_index) if opf.metadata.series else "")
         if (s, no) != cur and not (s == "" and cur[0] == ""):
             changes["series"] = (s, no)
-    creators = None
-    if authors is not None:
-        wanted = [_norm(a) for a in authors if _norm(a)]
-        if wanted and wanted != base["authors"]:
-            # Те же слоты, что и при обычном сохранении нативного EPUB (reconcile)
-            opf_pos = [i for i, cr in enumerate(opf.metadata.creators)
-                       if not _is_placeholder_author(cr.file_as or cr.text)]
-            sparse = [""] * max(len(opf.metadata.creators), 1)
-            for k, name in enumerate(wanted):
-                if k < len(base["authors"]) and name == base["authors"][k]:
-                    continue
-                slot = opf_pos[k] if k < len(opf_pos) else len(opf.metadata.creators) + k
-                if slot >= len(sparse):
-                    sparse.extend([""] * (slot + 1 - len(sparse)))
-                sparse[slot] = name
-            if any(sparse):
-                creators = sparse
-    return changes, creators
+    wanted = [_norm(a) for a in authors or [] if _norm(a)]
+    return changes, creator_changes(opf, base["authors"], wanted)
 
 
 def write_metadata_only_epub(
@@ -328,9 +327,9 @@ def write_metadata_only_epub(
                     discard_part(tmp)
                 backup_created = bk
                 res["backup_created"] = True
-        if file_sha256(target) != res["sha256_before"]:
-            raise RuntimeError("target changed during write")
-        replace_with_retry(part, target)
+        if not replace_epub(part, target, res["sha256_before"]):
+            res["message"] = tr("epub.native.changed", lang)
+            return res
         part = None
         backup_created = None
         res.update(ok=True, changed=True, written=list(written),

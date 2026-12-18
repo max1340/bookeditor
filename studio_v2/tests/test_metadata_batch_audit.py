@@ -7,7 +7,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import shutil
+import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -79,13 +83,46 @@ def test_same_title_different_authors_is_not_duplicate():
     assert audit.find_duplicate_conflicts([a, b]) == []
 
 
+@pytest.mark.parametrize("title_a,title_b,fmt,cover", [
+    ("Песок", "Песок", "epub", b""),
+    ("Песок", "Песок", "epub", b"another cover"),
+    ("Песок", "Дюна", "epub", b"cover"),
+    ("Песок", "Песок", "fb2", b"cover"),
+    ("Песок", "Песок", "FB2", b"cover"),
+    ("Песок", "Песок", "", b"cover"),
+    ("Песок", "Песок", "unknown", b"cover"),
+    ("Я", "Я", "epub", b"cover"),
+    ("", "", "epub", b"cover"),
+])
+def test_author_conflict_requires_title_cover_and_distinct_formats(title_a, title_b, fmt, cover):
+    a = B("a", title=title_a, fmt="fb2", author="Джеймс Роллинс",
+          cover_sha=hashlib.sha256(b"cover").hexdigest() if cover else "")
+    b = B("b", title=title_b, fmt=fmt, author="Хью Хауи",
+          cover_sha=hashlib.sha256(cover).hexdigest() if cover else "")
+    assert audit.find_duplicate_conflicts([a, b]) == []
+    assert audit.find_library_format_conflicts([a, b]) == []
+
+
+def test_author_conflict_does_not_copy_even_a_fuller_library_passport():
+    sha = hashlib.sha256(b"cover").hexdigest()
+    a = B("q", title="ПЕСОК", author="Джеймс Роллинс", fmt="fb2", cover_sha=sha)
+    b = B("lib:1", title="Песок", author="Хью Хауи", fmt="epub", cover_sha=sha,
+          series="Песчаные хроники", series_no=1, source="library")
+    conflicts = audit.find_duplicate_conflicts([a], [b])
+    row, = audit.conflict_suggestions(conflicts, [b, a])
+    assert row.book_id == a.book_id and row.proposed == a.passport()
+    assert row.kind == audit.KIND_FORMAT_CONFLICT and not row.changed_fields()
+
+
 def test_duplicates_by_text_shingles_and_cover():
     text = " ".join(f"слово{i % 40} фраза{i}" for i in range(120))
     a = B("q1", title="Первая", author="А Автор", text_head=text, fmt="fb2")
     b = B("q2", title="", author="А Автор", text_head=text, fmt="epub")
     confs = audit.find_duplicate_conflicts([a, b])
     assert confs and "text" in confs[0].reasons
-    other = B("q9", title="Совсем иначе", author="А Автор", text_head=text, fmt="epub")  # явно другое название`n    assert audit.find_duplicate_conflicts([a, other]) == []`n    # одна обложка без совпадения названия/текста — не повод считать дублем (обложка серии)
+    other = B("q9", title="Совсем иначе", author="А Автор", text_head=text, fmt="epub")
+    assert audit.find_duplicate_conflicts([a, other]) == []
+    # Одна обложка без совпадения названия/текста — не повод считать дублем (обложка серии).
     c = B("q3", title="Том 1", cover_sha="abc")
     d = B("q4", title="Том 2", cover_sha="abc")
     assert audit.find_duplicate_conflicts([c, d]) == []
@@ -137,7 +174,10 @@ def test_parse_ai_response_validates_against_text_and_library():
     assert by["a"].kind == audit.KIND_MISSING_AUTHOR and by["a"].proposed["author"] == "Хью Хауи"
     assert by["a"].proposed["title"] == "Песок" and by["a"].origin == audit.ORIGIN_AI
     assert by["c"].kind == audit.KIND_AUTHOR_VARIANT and by["c"].proposed["author"] == "Хью Хауи"
-    assert audit.parse_ai_response(None, books) == [] and audit.parse_ai_response({"books": 5}, books) == []
+    assert audit.parse_ai_response({"books": []}, books) == []
+    for malformed in (None, {}, {"books": 5}, []):
+        with pytest.raises(ValueError, match="books array"):
+            audit.parse_ai_response(malformed, books)
 
 
 def test_author_variant_must_come_from_library_list():
@@ -173,7 +213,6 @@ def test_read_book_head_fb2_and_epub(tmp_path):
     p.write_text(_fb2(cover=cover), encoding="utf-8")
     head = audit.read_book_head(p)
     assert head["fmt"] == "fb2" and "Обычный абзац номер 0" in head["text_head"]
-    import hashlib
     assert head["cover_sha"] == hashlib.sha256(cover).hexdigest()
     z = tmp_path / "b.fb2.zip"
     with zipfile.ZipFile(z, "w") as zf:
@@ -226,6 +265,31 @@ def _bridge(tmp_path, **settings):
     return b
 
 
+@pytest.mark.parametrize("count", [500, 502])
+def test_library_conflict_cache_reuses_heads_and_evicts_removed_books(tmp_path, monkeypatch, count):
+    service = _bridge(tmp_path)
+    entries = [
+        dict(id=str(i), title=f"Книга номер {i // 2}", author="Иван Иванов",
+             out_format=("fb2", "epub")[i % 2], series=("Север", "Юг")[i % 2], updated_at=1)
+        for i in range(count)
+    ]
+    reads = []
+    monkeypatch.setattr(service, "_meta_entry_file", lambda e: tmp_path / e["id"])
+    monkeypatch.setattr(audit, "read_book_head", lambda path: reads.append(path.name) or {})
+    conflicts = service._library_format_conflicts(entries)
+    assert len(conflicts) == count // 2
+    assert len(reads) == count
+    reads.clear()
+    assert service._library_format_conflicts(entries) == conflicts
+    assert reads == []
+    entries[1]["updated_at"] += 1
+    service._library_format_conflicts(entries)
+    assert reads == ["1"]
+    assert len(service._lib_head_cache) == count
+    service._library_format_conflicts([])
+    assert not service._lib_head_cache
+
+
 def _wait_audit(b, timeout=30):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -272,6 +336,122 @@ def test_audit_without_ai_runs_local_clean_and_duplicates(tmp_path):
     assert by[i1]["proposed"]["title"] == "Песок" and by[i1]["origin"] == "local"
     assert i2 not in by
     assert snap["conflicts"] and set(snap["conflicts"][0]["book_ids"]) == {i1, i2}
+
+
+def test_sand_manual_author_conflict_in_queue_and_library(tmp_path, monkeypatch):
+    from test_epub_native import _opf, _png, make_epub
+
+    service = _bridge(tmp_path, use_ai=False)
+    fb2 = tmp_path / "sand.fb2"
+    fb2.write_text(_fb2(first="Джеймс", last="Роллинс", series="Песчаные хроники", cover=_png())
+                   .replace('number="2"', 'number="1"'), encoding="utf-8")
+    opf = _opf("Песок", "Хью Хауи", extra=(
+        '<meta name="calibre:series" content="Песчаные хроники"/>'
+        '<meta name="calibre:series_index" content="1"/>'
+    )).replace("Петров, Иван", "Хауи, Хью")
+    epub = make_epub(tmp_path / "sand.epub", opf=opf)
+    left, right = map(audit.read_book_head, (fb2, epub))
+    assert left["cover_sha"] == right["cover_sha"] == hashlib.sha256(_png()).hexdigest()
+    assert left["text_head"] and right["text_head"]
+    assert audit.text_similarity(left["text_head"], right["text_head"]) == 0
+
+    ids = [service.add_paths([str(path)])["added_ids"][0] for path in (fb2, epub)]
+    authors = dict(zip(ids, ("Джеймс Роллинс", "Хью Хауи")))
+    assert service.start_queue_metadata_audit()["ok"]
+    _wait_audit(service)
+    snap = service.get_queue_metadata_audit()
+    assert snap["phase"] == "done" and not snap["ai_used"] and not snap["error"]
+    conflict, = snap["conflicts"]
+    assert conflict["has_conflict"] and conflict["fields"] == {"author": authors}
+    assert set(conflict["reasons"]) == {"title", "cover"}
+    assert snap["count"] == 2
+    assert {s["item_id"] for s in snap["suggestions"]} == set(ids)
+    for row in snap["suggestions"]:
+        assert row["kind"] == "format_conflict" and row["origin"] == "duplicate"
+        assert row["conflict_id"] == conflict["conflict_id"]
+        assert row["proposed"] == row["current"] and not row["changes"]
+        assert row["current"]["author"] == authors[row["item_id"]]
+        assert not service._items_by_id[row["item_id"]].get("_pending_passport")
+
+    for iid, path in zip(ids, (fb2, epub)):
+        service._library.upsert_entry(dict(
+            id=iid, title="Песок", author=authors[iid], out_format=path.suffix[1:],
+            source_path=str(path), output_path=str(path), status="done", finalized=True,
+        ))
+    shelf = service.get_library()
+    assert shelf["format_conflicts"] == 1
+    assert {e["id"]: e["author"] for e in shelf["library"]} == authors
+    assert all(e["format_conflict"]["fields"] == ["author"] for e in shelf["library"])
+    monkeypatch.setattr(service, "_meta_ai_settings", lambda: None)
+    assert service.start_metadata_scan()["ok"]
+    deadline = time.monotonic() + 10
+    while (scan := service.get_metadata_scan())["running"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert not scan["error"]
+    assert {r["id"]: r["proposal"]["author"] for r in scan["results"]} == authors
+    assert all(r["kind"] == "format_conflict" and not r["auto"] for r in scan["results"])
+
+
+def test_queue_checks_only_matching_library_cover_once(tmp_path, monkeypatch):
+    from test_epub_native import _opf, _png, make_epub
+
+    service = _bridge(tmp_path, use_ai=True)
+    iid = _add(service, tmp_path, "queue.fb2", first="Джеймс", last="Роллинс", cover=_png())
+    other = _add(service, tmp_path, "bare.fb2", title="Дюна", first="Фрэнк", last="Герберт")
+    for eid, title, fmt in [
+        ("sand", "ПЕСОК", "epub"),
+        ("same_format", "Песок", "fb2"),
+        ("unrelated", "Маяк", "epub"),
+        ("no_queue_cover", "Дюна", "epub"),
+        ("same_source", "Песок", "epub"),
+    ]:
+        path = tmp_path / f"{eid}.{fmt}"
+        if fmt == "fb2":
+            path.write_text(_fb2(title=title, cover=_png()), encoding="utf-8")
+        else:
+            make_epub(path, opf=_opf(title, "Хью Хауи"))
+        service._library.upsert_entry(dict(
+            id=eid, title=title, author="Хью Хауи", out_format=fmt,
+            source_path=str(tmp_path / "queue.fb2" if eid == "same_source" else path),
+            output_path=str(path), status="done", finalized=True,
+        ))
+
+    reads, batches, library_inputs = [], [], []
+    read_head, audit_local = audit.read_book_head, audit.audit_local
+
+    def track_read(path):
+        reads.append(Path(path).name)
+        return read_head(path)
+
+    def track_local(books, library):
+        library_inputs.append(library)
+        return audit_local(books, library)
+
+    def fake_ai(self, client, model, *, books, **kwargs):
+        batches.append([b.book_id for b in books])
+        return []
+
+    monkeypatch.setattr(audit, "read_book_head", track_read)
+    monkeypatch.setattr(audit, "audit_local", track_local)
+    _ai(service, monkeypatch, fake_ai)
+    for expected_reads in (["sand.epub"], []):
+        reads.clear()
+        assert service.start_queue_metadata_audit()["ok"]
+        _wait_audit(service)
+        snap = service.get_queue_metadata_audit()
+        assert snap["phase"] == "done" and snap["ai_used"] and not snap["error"]
+        conflict, = snap["conflicts"]
+        assert conflict["fields"]["author"] == {iid: "Джеймс Роллинс", "lib:sand": "Хью Хауи"}
+        row, = snap["suggestions"]
+        assert row["item_id"] == iid and row["conflict_id"] == conflict["conflict_id"]
+        assert row["kind"] == "format_conflict" and row["origin"] == "duplicate"
+        assert row["current"] == row["proposed"] and row["proposed"]["author"] == "Джеймс Роллинс"
+        assert "Хью Хауи" in row["reason"] and not row["changes"]
+        assert [p for p in reads if p not in {"queue.fb2", "bare.fb2"}] == expected_reads
+        assert [b.book_id for b in library_inputs[-1] if b.cover_sha] == ["lib:sand"]
+        assert all(not b.text_head and not b.sample for b in library_inputs[-1])
+    assert batches == [[iid, other], [iid, other]]
 
 
 def test_audit_ai_batches_partial_failure_and_ledger_sink(tmp_path, monkeypatch):
@@ -472,7 +652,6 @@ def test_audit_of_processed_book_does_not_open_source_file(tmp_path, monkeypatch
     _wait_audit(b)
     assert opened == []
     # сохранение с перезаписью исходника идёт параллельно с аудитом и не ломается
-    import threading
     t = threading.Thread(target=lambda: [b.start_queue_metadata_audit(ids=[iid]) for _ in range(20)])
     t.start()
     res = b.save_item_edits(iid, None, "overwrite")
@@ -480,3 +659,146 @@ def test_audit_of_processed_book_does_not_open_source_file(tmp_path, monkeypatch
     _wait_audit(b)
     assert res["ok"], res
     assert opened == []
+
+
+def test_autostart_rechecks_use_ai_after_debounce(tmp_path, monkeypatch):
+    monkeypatch.delenv("FB2_STUDIO_NO_AUTO_AUDIT", raising=False)
+    b = _bridge(tmp_path, auto_audit_queue_metadata=True, use_ai=True)
+    monkeypatch.setattr(type(b), "AUDIT_DEBOUNCE_SEC", 60)
+    calls = []
+    _ai(b, monkeypatch, lambda *a, **k: calls.append(k) or [])
+    _add(b, tmp_path, "book.fb2", title="01_Песок_-spcs_me")
+    timer = b._qaudit_timer
+    assert timer is not None
+    timer.cancel()
+    b.save_settings({"use_ai": False})
+    # Выполняем тот же callback, который вызвал бы таймер после debounce.
+    b._qaudit_autostart(b._qaudit_timer_token)
+    _wait_audit(b)
+    assert not calls
+    snap = b.get_queue_metadata_audit()
+    assert snap["count"] == 1 and not snap["ai_used"]
+
+
+def test_disabling_ai_between_batches_keeps_only_local_results(tmp_path, monkeypatch):
+    b = _bridge(tmp_path, use_ai=True)
+    ids = [_add(b, tmp_path, f"{i}.fb2", title=f"01_Книга {i}_-spcs_me") for i in range(3)]
+    monkeypatch.setattr(audit, "chunk_books", lambda books: [[book] for book in books])
+    calls = []
+
+    def fake(self, client, model, *, books, **kwargs):
+        book = books[0]
+        calls.append(book.book_id)
+        if len(calls) == 2:
+            b.save_settings({"use_ai": False})
+        return [audit.AuditSuggestion(book.book_id, audit.KIND_WRONG_AUTHOR, book.passport(),
+                                      {**book.passport(), "author": "Другой Автор"}, origin=audit.ORIGIN_AI)]
+
+    _ai(b, monkeypatch, fake)
+    b.start_queue_metadata_audit()
+    _wait_audit(b)
+    snap = b.get_queue_metadata_audit()
+    assert calls == ids[:2] and not snap["ai_used"] and not snap["partial"]
+    assert len(snap["suggestions"]) == 3
+    assert {s["origin"] for s in snap["suggestions"]} == {audit.ORIGIN_LOCAL}
+
+
+def test_only_invalid_envelopes_count_as_partial(tmp_path, monkeypatch):
+    b = _bridge(tmp_path, use_ai=True)
+    for i in range(3):
+        _add(b, tmp_path, f"{i}.fb2", title=f"01_Книга {i}_-spcs_me")
+    monkeypatch.setattr(audit, "chunk_books", lambda books: [[book] for book in books])
+    monkeypatch.setattr(b, "_meta_ai_settings", lambda: {
+        "provider_id": "openrouter", "model": "stub", "base_url": "http://127.0.0.1:9",
+        "api_key": "fake", "timeout": 5.0, "pricing": None, "fast_no_think": True})
+    monkeypatch.setattr(bc.FB2RepairEngineV2, "make_client", lambda *a, **k: object())
+    responses = iter([{"books": []}, {}, {"books": []}])
+    monkeypatch.setattr(bc.FB2RepairEngineV2, "_ask_llm", lambda *a, **k: next(responses))
+    b.start_queue_metadata_audit()
+    _wait_audit(b)
+    snap = b.get_queue_metadata_audit()
+    assert snap["count"] == 3
+    assert snap["done"] == 3 and snap["partial"] and snap["failed_batches"] == 1
+
+
+@pytest.mark.parametrize("action", ["apply", "process", "replace"])
+def test_late_ai_result_for_changed_queue_book_is_discarded(tmp_path, monkeypatch, action):
+    b = _bridge(tmp_path, use_ai=True)
+    iid = _add(b, tmp_path, "book.fb2", title="01_Песок_-spcs_me")
+    entered, release = threading.Event(), threading.Event()
+
+    def fake(self, client, model, *, books, **kwargs):
+        book = books[0]
+        entered.set()
+        assert release.wait(10)
+        return [audit.AuditSuggestion(book.book_id, audit.KIND_WRONG_AUTHOR, book.passport(),
+                                      {**book.passport(), "author": "Другой Автор"}, origin=audit.ORIGIN_AI)]
+
+    _ai(b, monkeypatch, fake)
+    b.start_queue_metadata_audit()
+    try:
+        assert entered.wait(10)
+        suggestion, = b.get_queue_metadata_audit()["suggestions"]
+        row = {"item_id": iid, "title": "Песок", "revision": suggestion["revision"]}
+        if action == "apply":
+            assert b.apply_queue_metadata_audit([row])["applied"] == 1
+        elif action == "process":
+            assert b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})["ok"]
+            _wait_run(b)
+        else:
+            assert b.remove_item(iid)["ok"]
+            assert _add(b, tmp_path, "replacement.fb2", title="Другая книга") != iid
+        assert b.get_queue_metadata_audit()["count"] == 0
+        rejected, = b.apply_queue_metadata_audit([row])["results"]
+        assert rejected["code"] == "stale"
+    finally:
+        release.set()
+    _wait_audit(b)
+    assert b.get_queue_metadata_audit()["count"] == 0
+
+
+@pytest.mark.parametrize("fmt", ["fb2", "epub"])
+def test_audit_title_patch_preserves_series_and_supports_explicit_clear(tmp_path, fmt):
+    title = "01_Песок_-spcs_me"
+    series = "Трилогия"
+    b = _bridge(tmp_path, use_ai=False)
+    source = tmp_path / f"book.{fmt}"
+    if fmt == "fb2":
+        source.write_text(_fb2(title=title, series=series).replace('number="2"', 'number="3"'), encoding="utf-8")
+    else:
+        from test_epub_native import _opf, make_epub
+
+        make_epub(source, opf=_opf(title, extra=(
+            f'<meta name="calibre:series" content="{series}"/>'
+            '<meta name="calibre:series_index" content="3"/>'
+        )))
+    iid, = b.add_paths([str(source)])["added_ids"]
+    b.start_queue_metadata_audit()
+    _wait_audit(b)
+    row, = b.get_queue_metadata_audit()["suggestions"]
+    assert row["current"]["series"] == row["proposed"]["series"] == series
+    assert row["current"]["series_no"] == row["proposed"]["series_no"] == 3
+    out = b.apply_queue_metadata_audit([{"item_id": iid, "title": "Песок", "revision": row["revision"]}])
+    assert out["applied"] == 1
+    assert b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})["ok"]
+    _wait_run(b)
+    assert b.finalize_all_ready("library")["saved"] == 1
+    entry_id = b._items_by_id[iid]["library_id"]
+    book = Path(b._library.get_entry(entry_id)["output_path"])
+    assert book.is_file() and book.suffix == f".{fmt}"
+    info, error = b._probe_book_light(book, fmt)
+    assert error is None
+    assert (info["book_title"], info["book_series"], info["book_series_no"]) == ("Песок", series, 3)
+    assert b.apply_queue_metadata_audit([{"item_id": iid, "series_no": None}])["applied"] == 1
+    assert b._library.get_entry(entry_id)["series_no"] is None
+    assert b._probe_book_light(book, fmt)[0]["book_series"] == series
+    assert b._probe_book_light(book, fmt)[0]["book_series_no"] is None
+    assert b.apply_queue_metadata_audit([{"item_id": iid, "series": ""}])["applied"] == 1
+    assert b._probe_book_light(book, fmt)[0]["book_series"] == ""
+
+
+def test_batch_passport_frontend_preserves_edits_and_selection():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is unavailable")
+    subprocess.run([node, str(TESTS_DIR / "batch_passport_cases.mjs")], check=True, timeout=15)

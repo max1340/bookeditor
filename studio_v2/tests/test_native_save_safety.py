@@ -5,6 +5,7 @@ import zipfile
 import pytest
 
 from app.core.formats import output
+from app.core.formats._staging import win_long_path
 from app.core.formats.epub_native import write_native_epub
 from test_epub_native_pipeline import _process, _run, bc, bridge, epub, make_epub
 
@@ -24,7 +25,7 @@ def test_locked_target_retry_keeps_epub(bridge, epub, monkeypatch):
     replace = os.replace
 
     def locked(src, dst):
-        if Path(dst) == target:
+        if win_long_path(dst) == win_long_path(target):
             raise PermissionError("busy")
         replace(src, dst)
 
@@ -55,6 +56,48 @@ def test_library_backup_never_authorizes_replacing_new_source(bridge, epub):
     replaced = epub.read_bytes()
     assert not bridge.save_item_edits(iid, None, "overwrite")["ok"]
     assert epub.read_bytes() == replaced
+
+
+def test_passport_cannot_authorize_overwrite_of_substituted_epub(bridge, epub):
+    original = epub.read_bytes()
+    iid, item = _process(bridge, epub, save_mode="overwrite")
+    eid = item["library_id"]
+    trusted = item["native_overwrite_sha256"]
+    make_epub(epub, ch1="<html><body><p>Чужая книга</p></body></html>")
+    foreign = epub.read_bytes()
+    res = bridge.edit_library_book_metadata(eid, {"title": "Новый паспорт"})
+    assert res["ok"] and not res["file_written"] and res["message"]
+    assert item["native_overwrite_sha256"] == trusted
+    assert bridge._library.get_entry(eid)["native_overwrite_sha256"] == trusted
+    assert not bridge.save_item_edits(iid, None, "overwrite")["ok"]
+    assert epub.read_bytes() == foreign
+    assert Path(str(epub) + ".bak").read_bytes() == original
+
+
+@pytest.mark.parametrize("substitute", [False, True])
+def test_final_replace_rechecks_sha_on_retry(bridge, epub, monkeypatch, substitute):
+    iid, item = _process(bridge, epub)
+    real_replace = os.replace
+    attempts = []
+
+    def busy_once(src, dst):
+        if win_long_path(dst) == win_long_path(epub):
+            attempts.append(dst)
+            if len(attempts) == 1:
+                if substitute:
+                    epub.write_bytes(b"foreign")
+                raise PermissionError("busy")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    res = bridge.save_item_edits(iid, None, "overwrite")
+    if substitute:
+        assert not res["ok"] and len(attempts) == 1
+        assert epub.read_bytes() == b"foreign"
+        assert not item.get("native_overwrite_sha256")
+    else:
+        assert res["ok"] and len(attempts) == 2
+        assert zipfile.is_zipfile(epub)
 
 
 def test_overwrite_reopen_switch_modes(bridge, epub):
@@ -183,7 +226,7 @@ def test_locked_target_preserves_old_epub_and_confirmed_work_and_allows_retry_af
     real_replace = os.replace
 
     def fail_target_replace(src_p, dst_p, *a, **kw):
-        if Path(dst_p) == target:
+        if win_long_path(dst_p) == win_long_path(target):
             raise PermissionError("target locked")
         return real_replace(src_p, dst_p, *a, **kw)
 
@@ -234,7 +277,7 @@ def test_crash_between_target_replace_and_work_promote_recovers_draft_on_reopen(
     real_replace = os.replace
 
     def fail_work_promote(src_p, dst_p, *a, **kw):
-        if Path(dst_p) == work and Path(src_p) == draft:
+        if win_long_path(dst_p) == win_long_path(work) and win_long_path(src_p) == win_long_path(draft):
             raise PermissionError("work locked")
         return real_replace(src_p, dst_p, *a, **kw)
 
@@ -252,3 +295,62 @@ def test_crash_between_target_replace_and_work_promote_recovers_draft_on_reopen(
     reopened = svc2.open_from_library(item["library_id"])
     assert reopened["ok"] is True
     assert "После падения." in svc2._items_by_id[reopened["active_id"]]["editor_xml"]
+
+
+def test_book_file_lock_normalizes_paths(tmp_path):
+    from app.core.formats._staging import book_file_lock
+
+    p = tmp_path / "sub" / "book.epub"
+    dotdot = tmp_path / "sub" / ".." / "sub" / "book.epub"
+    assert book_file_lock(p) is book_file_lock(dotdot)
+    assert book_file_lock(p) is book_file_lock(win_long_path(p))
+    if os.name == "nt":
+        prefixed = "\\\\?\\" + os.path.abspath(p)
+        assert book_file_lock(p) is book_file_lock(prefixed)
+
+
+def test_concurrent_audit_read_and_epub_replace(bridge, epub):
+    import threading
+    from app.core import metadata_audit
+
+    iid, item = _process(bridge, epub, save_mode="overwrite")
+    eid = item["library_id"]
+    stop = threading.Event()
+    started = threading.Event()
+    reads = []
+    errors = []
+
+    def audit_reader():
+        started.set()
+        while not stop.is_set():
+            try:
+                head = metadata_audit.read_book_head(epub)
+                reads.append(head)
+            except Exception as exc:
+                errors.append(exc)
+
+    t = threading.Thread(target=audit_reader, daemon=True)
+    t.start()
+    assert started.wait(timeout=2.0)
+    try:
+        base_xml = item["editor_xml"]
+        assert "Обычный абзац." in base_xml
+        for n in range(15):
+            xml_n = base_xml.replace("Обычный абзац.", f"Прогон {n}.")
+            res = bridge.save_item_edits(iid, xml_n, "overwrite")
+            assert res["ok"], f"save #{n} failed: {res}"
+            meta_res = bridge.edit_library_book_metadata(eid, {"title": f"Книга {n}"})
+            assert meta_res["ok"] and meta_res["file_written"], f"meta #{n} failed: {meta_res}"
+    finally:
+        stop.set()
+        t.join(timeout=5.0)
+
+    assert not errors, errors
+    assert reads and all(r["fmt"] == "epub" and r["text_head"] for r in reads)
+    with zipfile.ZipFile(epub, "r") as archive:
+        assert "Прогон 14." in archive.read("OEBPS/text/ch2.xhtml").decode("utf-8")
+        assert any("Книга 14" in archive.read(n).decode("utf-8") for n in archive.namelist() if n.endswith(".opf"))
+    # Ни один дескриптор не утёк: файл можно сразу переименовать и вернуть обратно.
+    probe = epub.with_name("probe_unlocked.epub")
+    os.replace(epub, probe)
+    os.replace(probe, epub)

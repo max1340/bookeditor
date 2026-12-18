@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..i18n import tr
-from ._staging import discard_part, new_part, win_long_path
+from ._staging import discard_part, new_part, replace_with_retry, win_long_path
 from . import registry as fmt_registry
 from . import xsd as fbs
 from .export.azw3 import export_azw3
@@ -86,7 +86,7 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
         res = exporter(Path(source), staging, fallback_title=fallback_title)
         if not res.ok:
             return res
-        os.replace(staging, target_p)
+        replace_with_retry(staging, win_long_path(target_p))
         staging = None
         return dataclasses.replace(res, path=target_p)
     except Exception as exc:  # экспорт не должен ронять сохранение книги
@@ -155,9 +155,9 @@ def write_native_book(
     нельзя перенести в разметку, возвращаются в проекции к исходному тексту: экран
     проверки всегда совпадает с тем, что лежит в файле.
     """
-    from .epub_native import NativeExportResult, file_sha256, revert_skipped, write_native_epub
+    from .epub_native import NativeExportResult, revert_skipped, write_native_epub
     from .epub_native.document import projection_to_xml
-    from .epub_native.writer import _parse_projection
+    from .epub_native.writer import _parse_projection, replace_epub
 
     target_p, work = Path(target), Path(work_path)
     draft = draft_projection_path(work)
@@ -184,9 +184,8 @@ def write_native_book(
             xml_text = projection_to_xml(root.getroottree())
         if not save_projection(draft, xml_text):
             return failure(NativeExportResult(False, message=tr("epub.native.work_failed", lang)))
-        if expected_target_sha and file_sha256(win_long_path(target_p)) != expected_target_sha:
+        if not replace_epub(staged, win_long_path(target_p), expected_target_sha):
             return failure(NativeExportResult(False, message=tr("epub.native.changed", lang)))
-        os.replace(staged, win_long_path(target_p))
         staged = None
         try:
             os.replace(win_long_path(draft), win_long_path(work))

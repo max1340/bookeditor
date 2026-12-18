@@ -17,12 +17,54 @@ from .errors import ERROR, WARNING, ImportIssue, NativeEpubError
 HTML_TYPES = ("application/xhtml+xml", "text/html", "application/x-dtbook+xml")
 _PLACEHOLDERS = {
     "", "unknown", "unknown author", "anonymous", "n/a", "none", "null", "untitled",
-    "неизвестен", "неизвестный", "неизвестный автор", "автор неизвестен", "без названия", "без автора",
+    "неизвестен", "неизвестный", "неизвестно", "неизвестная", "неизвестный автор",
+    "автор неизвестен", "автор не указан", "без названия", "без автора",
 }
 
 
 def is_placeholder(value: str) -> bool:
-    return " ".join(str(value or "").split()).strip().lower() in _PLACEHOLDERS
+    norm = " ".join(str(value or "").split()).strip().lower()
+    if norm in _PLACEHOLDERS:
+        return True
+    if "," in norm:
+        parts = [p.strip() for p in norm.split(",") if p.strip()]
+        if not parts or all(p in _PLACEHOLDERS for p in parts):
+            return True
+    return False
+
+
+_CREATOR_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+def pick_creator_name(text: str, file_as: str = "") -> str:
+    """Выбирает имя автора из dc:creator и opf:file-as.
+
+    Заглушка («Неизвестный», «Unknown» и т.п.) в одном поле никогда не вытесняет
+    настоящее имя в другом. Когда оба поля заполнены, ``file-as`` используется
+    только если он задаёт раскладку «Фамилия, Имя» для того же набора слов;
+    иначе берётся отображаемый текст ``dc:creator``.
+    """
+    t = " ".join(str(text or "").split()).strip()
+    f = " ".join(str(file_as or "").split()).strip()
+    t_ok = bool(t) and not is_placeholder(t)
+    f_ok = bool(f) and not is_placeholder(f)
+    if t_ok and f_ok:
+        if "," in f:
+            t_words = sorted(_CREATOR_WORD_RE.findall(t.casefold().replace("ё", "е")))
+            f_words = sorted(_CREATOR_WORD_RE.findall(f.casefold().replace("ё", "е")))
+            if t_words and t_words == f_words:
+                return f
+        return t
+    if t_ok:
+        return t
+    if f_ok:
+        return f
+    return ""
+
+
+def creator_name(cr: Creator) -> str:
+    """Эффективное имя автора из ``Creator`` (с защитой от заглушки в ``file-as``)."""
+    return pick_creator_name(cr.text, cr.file_as) if cr.is_author else ""
 
 
 def _txt(el) -> str:
@@ -43,6 +85,8 @@ class Creator:
     text: str
     file_as: str = ""
     role: str = ""
+    is_author: bool = True
+    can_fill: bool = False
 
 
 @dataclass
@@ -90,6 +134,38 @@ def _metas(md):
 def _refinements(md, el):
     ref = el.get("id")
     return [m for m in _metas(md) if ref and m.get("refines") == "#" + ref]
+
+
+def _creator_refs(md):
+    refs = {}
+    for ref in _metas(md):
+        if ref.get("refines"):
+            refs.setdefault(ref.get("refines"), []).append(ref)
+    return refs
+
+
+def _read_creator(el, refs) -> Creator:
+    """Учитываем и атрибуты EPUB 2, и связанные по id свойства EPUB 3."""
+    roles = [el.get(f"{{{_OPF}}}role"), el.get("role")]
+    sort_names = [el.get(f"{{{_OPF}}}file-as"), el.get("file-as")]
+    # Не приписываем новому автору чужой идентификатор, вариант имени и т.п.
+    can_fill = len(el) == 0
+    for ref in refs:
+        prop = ref.get("property", "").strip()
+        if prop == "role":
+            roles.append(_txt(ref))
+        elif prop == "file-as":
+            sort_names.append(_txt(ref))
+        elif prop != "display-seq":
+            can_fill = False
+    roles = [r.strip() for r in roles if r and r.strip()]
+    author_roles = [r.casefold() in ("aut", "author") for r in roles]
+    is_author = not roles or any(author_roles)
+    names = [" ".join(n.split()) for n in sort_names if n and n.strip()]
+    file_as = next((n for n in names if not is_placeholder(n)), names[0] if names else "")
+    text = _txt(el)
+    return Creator(text, file_as, roles[0] if roles else "", is_author=is_author,
+                   can_fill=can_fill and all(author_roles) and is_placeholder(text) and is_placeholder(file_as))
 
 
 def _all_series_fields(md):
@@ -189,6 +265,7 @@ def parse_opf(archive: EpubArchive) -> OpfData:
     meta = OpfMetadata()
     md = _metadata(root)
     if md is not None:
+        refs = _creator_refs(md)
         for el in md:
             if not isinstance(el.tag, str) or etree.QName(el).namespace not in (_DC, None, _OPF):
                 continue
@@ -196,10 +273,8 @@ def parse_opf(archive: EpubArchive) -> OpfData:
             if ln == "title" and not meta.title:
                 meta.title = _txt(el)
             elif ln == "creator":
-                file_as = el.get(f"{{{_OPF}}}file-as") or el.get("file-as") or ""
-                role = next((v for k, v in el.attrib.items() if etree.QName(k).localname == "role"), "")
                 # Пустой dc:creator тоже занимает место: индексы авторов должны совпадать с элементами файла
-                meta.creators.append(Creator(_txt(el), " ".join(file_as.split()), role))
+                meta.creators.append(_read_creator(el, refs.get("#" + el.get("id", ""), ())))
             elif ln == "description" and not meta.description:
                 meta.description = _txt(el)
             elif ln == "language" and not meta.language:
@@ -373,7 +448,7 @@ class _Patcher:
                 if attr in el.attrib:
                     self.attr(el, attr, file_as)
             for ref in _refinements(self.md, el):
-                if ref.get("property") == "file-as":
+                if ref.get("property", "").strip() == "file-as":
                     self.content(ref, file_as)
 
     def series(self, series):
@@ -442,6 +517,30 @@ class _Patcher:
         return "".join(chunks)
 
 
+def _author_before_unknown(text, root):
+    """В старом результате Unknown мог остаться перед автором с собственным id.
+
+    Переносим сам элемент автора целиком. Ссылки по id и чужие роли остаются в силе.
+    """
+    md = _metadata(root)
+    fields = _dc_fields(md, "creator")
+    if len(fields) < 2 or not _txt(fields[0]) or not is_placeholder(_txt(fields[0])):
+        return text
+    refs = _creator_refs(md)
+    for el in fields:
+        cr = _read_creator(el, refs.get("#" + el.get("id", ""), ()))
+        if not creator_name(cr):
+            continue
+        if el is fields[0]:
+            return text  # Настоящее имя в file-as.
+        spans = _bounds(text, root)
+        pos = spans[fields[0]][0].start()
+        opening, close = spans[el]
+        start, end = opening.start(), (close or opening).end()
+        return text[:pos] + text[start:end] + text[pos:start] + text[end:]
+    return text
+
+
 def patch_opf_metadata(
     opf_bytes: bytes, changes: dict[str, str | tuple[str, str]], *, creators: list[str] | None = None
 ) -> tuple[bytes, list[str]]:
@@ -472,8 +571,14 @@ def patch_opf_metadata(
             if len(patch.edits) > before:
                 written.append("author" if i == 0 else f"author{i + 1}")
         if written:
-            out = patch.render().encode(enc)
-            etree.fromstring(out, safe_xml_parser())
+            rendered = patch.render()
+            out = rendered.encode(enc)
+            root = etree.fromstring(out, safe_xml_parser())
+            if any(key.startswith("author") for key in written):
+                ordered = _author_before_unknown(rendered, root)
+                if ordered != rendered:
+                    out = ordered.encode(enc)
+                    etree.fromstring(out, safe_xml_parser())
             return out, written
     except (ValueError, etree.XMLSyntaxError):
         pass

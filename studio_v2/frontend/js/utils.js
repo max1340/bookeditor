@@ -7,6 +7,15 @@ import { getLang, t } from "./i18n.js";
 
 export const STAGE_ORDER = ["encoding", "structure", "ocr", "headings", "metadata", "proofread", "save"];
 
+export const libraryFilters = {
+  done: e => e.status === "done" && !e.is_processing && !e.is_draft && !e.unsaved
+    && Number(e.pending_review_count || 0) === 0
+    && Boolean(e.saved_current ?? (e.file_saved || e.output_exists)),
+  draft: e => e.status === "done" && !e.is_processing && Boolean(e.is_draft),
+  stopped: e => e.status !== "done",
+  review: e => Number(e.pending_review_count || 0) > 0,
+};
+
 export function resolveDoneStageStates(payload) {
   const p = payload && typeof payload === "object" ? payload : null;
   if (!p) return null;

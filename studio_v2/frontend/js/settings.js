@@ -14,6 +14,9 @@ import { renderQueue } from "./review.js";
 import { pickProviderTag } from "./provider_utils.js";
 import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
 
+let pendingConnection = null;
+let settingsConnectionResult = null;
+
 export function getFallbackProviderDefs() {
   return [
     {
@@ -748,6 +751,7 @@ export function setSettingsTab(tabId) {
     if (panel) panel.classList.toggle("hidden", id !== clean);
   });
   syncSettingsNavIndicator();
+  if (clean === "dictionary") refreshSettingsDictionary();
 }
 
 // Единый скользящий индикатор активной вкладки (transform через --ind-y).
@@ -1316,6 +1320,7 @@ export async function excludeAutoDictTerm(term) {
 }
 
 export function selectSettingsProvider(pid, flushPrev = true) {
+  if (flushPrev) resetSettingsConnection();
   if (flushPrev && $("set-url") && $("set-key")) {
     flushCurrentProviderDraft();
   }
@@ -1344,7 +1349,7 @@ export function selectSettingsProvider(pid, flushPrev = true) {
   state.settingsModelQuery = "";
   if ($("set-model-search")) $("set-model-search").value = "";
   renderSettingsModelOptions();
-  syncOpenRouterProviderUi();
+  renderOpenRouterProviderBlock();
 
   const normUrl = (u) => String(u || "").replace(/\/+$/, "").toLowerCase();
   const presetsEl = $("settings-presets");
@@ -1357,19 +1362,12 @@ export function selectSettingsProvider(pid, flushPrev = true) {
       btn.addEventListener("click", () => {
         $("set-url").value = btn.dataset.url;
         presetsEl.querySelectorAll("button").forEach((b) => b.classList.toggle("is-active", b === btn));
-        testSettingsConnection();
+        resetSettingsConnection();
       });
     });
   }
 
-  const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
-  if (clean === activePid) {
-    renderModalConnStatus(state.connection);
-  } else if (d.requires_key && !d.api_key) {
-    renderModalConnStatus({ connected: false, kind: "idle", message: t("set.keyNeedKey") });
-  } else {
-    renderModalConnStatus({ connected: false, kind: "idle", message: t("ai.unverified") });
-  }
+  renderSettingsConnection();
 }
 
 export function syncUiLangControl(lang = getLang()) {
@@ -1479,18 +1477,22 @@ export function renderModalConnStatus(c) {
 }
 
 export function openSettingsModal(tabId = "providers") {
+  if (!$("modal-settings").classList.contains("hidden")) {
+    setSettingsTab(typeof tabId === "string" ? tabId : "providers");
+    return;
+  }
   toggleModelSwitcher(false);
   toggleSettingsModelDropdown(false);
   populateSettingsModal();
   setSettingsTab(typeof tabId === "string" ? tabId : "providers");
   $("modal-settings").classList.remove("hidden");
   syncSettingsNavIndicator(true);
-  refreshSettingsDictionary();
 }
 
 export function closeSettingsModal() {
   toggleSettingsModelDropdown(false);
   $("modal-settings").classList.add("hidden");
+  resetSettingsConnection();
 }
 
 export function setGuideTab(tabId) {
@@ -1783,58 +1785,120 @@ export async function copyBookStatsReport() {
   }
 }
 
-export async function testSettingsConnection() {
-  if (!api()) return;
-  flushCurrentProviderDraft();
-  const pid = String(state.editingProvider || "local").toLowerCase();
-  const btn = $("btn-test-conn");
-  const refBtn = $("btn-refresh-models");
-  if (btn) btn.disabled = true;
-  if (refBtn) {
-    refBtn.disabled = true;
-    refBtn.classList.add("is-spin");
-  }
-  if ($("settings-conn-status")) $("settings-conn-status").className = "conn-inline-status";
-  if ($("settings-conn-text")) $("settings-conn-text").textContent = t("set.connChecking");
-
-  const res = await api().test_connection(
-    $("set-url").value.trim(),
-    $("set-key").value.trim(),
-    Number($("set-timeout").value || 120),
-    pid
-  );
-  if (btn) btn.disabled = false;
-  if (refBtn) {
-    refBtn.disabled = false;
-    refBtn.classList.remove("is-spin");
-  }
-
-  state.connection = res;
-  if (res.ok) {
-    state.models = res.models || [];
-    if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
-    if (res.active_pricing) state.activePricing = res.active_pricing;
-    if (res.settings) state.settings = res.settings;
-    state.draftProviders[pid] = {
-      ...getProviderSlot(pid),
-      model: res.selected_model || (state.draftProviders[pid] && state.draftProviders[pid].model) || "",
-    };
-    selectSettingsProvider(pid, false);
-    renderModalConnStatus(res);
-    renderModelSwitcher();
-    showToast(t("set.connOkToast", { provider: getProviderDef(pid).label, model: formatShortModelName(res.selected_model) }), "ok");
+function renderSettingsConnection() {
+  const pid = state.editingProvider;
+  const key = $("set-key").value.trim();
+  const saved = getProviderSlot(pid);
+  if (pendingConnection?.showInSettings) {
+    renderModalConnStatus({ kind: "idle", message: t("set.connChecking") });
+  } else if (settingsConnectionResult) {
+    renderModalConnStatus(settingsConnectionResult);
+  } else if (getProviderDef(pid).requires_key && !key) {
+    renderModalConnStatus({ kind: "idle", message: t("set.keyNeedKey") });
+  } else if (state.connection?.connected && state.connection.provider_id === pid
+      && saved.base_url === $("set-url").value.trim() && saved.api_key === key) {
+    renderModalConnStatus(state.connection);
   } else {
-    renderModalConnStatus(res);
-    // A3/F5: ручная проверка, которая не удалась, сообщает об этом тостом с причиной.
-    // «warn», а не «error»: причина уже видна в модалке, а тост ошибки не закрывается сам
-    // и оставался висеть поверх всех следующих экранов.
-    showToast(res.message || t("set.connFailToast"), "warn");
+    renderModalConnStatus({ kind: "idle", message: t("ai.unverified") });
   }
-  renderHeaderAiStatus();
+}
+
+export function resetSettingsConnection() {
+  settingsConnectionResult = null;
+  if (pendingConnection) pendingConnection.showInSettings = false;
+  $("btn-refresh-models").classList.remove("is-spin");
+  renderSettingsConnection();
+}
+
+function setConnectionBusy(request) {
+  pendingConnection = request;
+  $("btn-test-conn").disabled = Boolean(request);
+  const refresh = $("btn-refresh-models");
+  refresh.disabled = Boolean(request);
+  refresh.classList.toggle("is-spin", Boolean(request?.showInSettings));
+  $("btn-save-settings").disabled = Boolean(request?.automatic);
+}
+
+export async function testSettingsConnection() {
+  const client = api();
+  if (!client || pendingConnection) return;
+  flushCurrentProviderDraft();
+  const pid = state.editingProvider;
+  const draft = getEditingProviderDraft(pid);
+  if (getProviderDef(pid).requires_key && !draft.api_key) {
+    renderSettingsConnection();
+    return;
+  }
+
+  const request = { showInSettings: true };
+  setConnectionBusy(request);
+  renderSettingsConnection();
+  try {
+    const res = await client.test_connection(
+      draft.base_url,
+      draft.api_key,
+      Number($("set-timeout").value || 120),
+      pid,
+      true
+    );
+    if (!request.showInSettings || $("modal-settings").classList.contains("hidden")) return;
+
+    settingsConnectionResult = res?.message || res?.ok ? res : {
+      kind: "connection", message: t("set.connFailed"),
+    };
+    if (res?.ok) {
+      const current = getEditingProviderDraft(pid);
+      state.draftProviders[pid] = {
+        ...current,
+        models_cache: res.models_meta || [],
+        model: res.models?.includes(current.model) ? current.model : res.selected_model,
+      };
+      renderSettingsModelOptions();
+      renderOpenRouterProviderBlock();
+    }
+  } catch (_e) {
+    if (request.showInSettings) {
+      settingsConnectionResult = { kind: "connection", message: t("set.connFailed") };
+    }
+  } finally {
+    setConnectionBusy(null);
+    if (request.showInSettings) renderSettingsConnection();
+  }
+}
+
+export async function autoConnectOnStartup() {
+  const settings = state.settings;
+  const client = api();
+  if (!client || pendingConnection || !settings.auto_connect || !settings.use_ai) return;
+  const pid = String(settings.active_provider || "local").toLowerCase();
+  const slot = getProviderSlot(pid);
+  if (!slot.base_url || (getProviderDef(pid).requires_key && !slot.api_key) || (!slot.model && !slot.api_key)) return;
+  if (!$("modal-settings").classList.contains("hidden")) return;
+
+  setConnectionBusy({ automatic: true });
+  try {
+    const res = await client.test_connection("", "", 6.0, pid);
+    if (!res) return;
+    state.connection = res;
+    if (res.ok) {
+      state.models = res.models || [];
+      if (Array.isArray(res.models_meta)) state.modelsMeta = res.models_meta;
+      if (res.active_pricing) state.activePricing = res.active_pricing;
+      if (res.settings) state.settings = res.settings;
+    }
+    renderHeaderAiStatus();
+    renderModelSwitcher();
+  } catch (_e) {
+    // A startup check can be retried explicitly from Settings.
+  } finally {
+    setConnectionBusy(null);
+    if (!$("modal-settings").classList.contains("hidden")) renderSettingsConnection();
+  }
 }
 
 export async function saveSettingsFromModal() {
-  if (!api()) return;
+  if (!api() || pendingConnection?.automatic) return;
+  if (pendingConnection) resetSettingsConnection();
   flushCurrentProviderDraft();
   const pid = String(state.editingProvider || state.settings.active_provider || "local").toLowerCase();
   const activeDraft = getEditingProviderDraft(pid);
@@ -1936,11 +2000,7 @@ export function rerenderSettingsIfOpen() {
     renderCustomDictTags();
     renderAutoDictPills();
     renderSettingsUpdateBlock();
-    const activePid = String((state.settings && state.settings.active_provider) || "local").toLowerCase();
-    const d = getEditingProviderDraft(pid);
-    if (pid === activePid) renderModalConnStatus(state.connection);
-    else if (d.requires_key && !d.api_key) renderModalConnStatus({ connected: false, kind: "idle", message: t("set.keyNeedKey") });
-    else renderModalConnStatus({ connected: false, kind: "idle", message: t("ai.unverified") });
+    renderSettingsConnection();
     const keyHelpPop = $("key-help-pop");
     if (keyHelpPop && !keyHelpPop.classList.contains("hidden")) {
       toggleKeyHelp(true);

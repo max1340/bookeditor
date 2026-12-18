@@ -5462,8 +5462,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     title=final_title,
                     source_path=path,
                     ext=fmt_registry.output_ext(out_fmt),
+                    create=True,
                 )
-                book_dir.mkdir(parents=True, exist_ok=True)
                 if backup_source:
                     created_bak = lib_store.ensure_source_backup(path, bak_path)
                     if created_bak is not None:

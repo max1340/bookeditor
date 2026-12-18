@@ -1146,6 +1146,9 @@ class FB2RepairApp(ctk.CTk):
                 self._ui(ok)
             except Exception as e:
                 kind, msg = classify_api_error(e)
+                if kind == "auth":
+                    reason = msg_catalog.describe("ai_auth")["message"]
+                    msg = f"{reason}\nПроверьте поле API-ключа рядом с адресом сервера и нажмите «Обновить»."
 
                 def fail():
                     state = "error" if kind == "auth" else ("warn" if kind == "empty" else "idle")

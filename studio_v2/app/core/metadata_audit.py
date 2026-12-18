@@ -40,11 +40,14 @@ import hashlib
 import re
 import zipfile
 from dataclasses import asdict, dataclass, field
+from itertools import combinations
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from . import author_merge
 from . import metadata_fix as mfix
+from .formats._staging import book_file_lock, win_long_path
+from .formats.registry import OUTPUT_FORMATS
 
 BATCH_SIZE = 20
 SAMPLE_CHARS = 700          # сколько текста книги уходит в запрос (на книгу)
@@ -71,6 +74,15 @@ ORIGIN_DUPLICATE = "duplicate"
 PASSPORT_FIELDS = ("title", "author", "series", "series_no")
 
 
+def series_number(value: str) -> int | float | None:
+    from .formats.epub_native.opf import _fmt_index
+
+    number = _fmt_index(value)
+    if not number:
+        return None
+    return float(number) if "." in number else int(number)
+
+
 # -- Данные -------------------------------------------------------------------------------------
 
 
@@ -80,7 +92,7 @@ class AuditBookInput:
     title: str = ""
     author: str = ""
     series: str = ""
-    series_no: int | None = None
+    series_no: int | float | None = None
     fmt: str = ""
     filename: str = ""
     sample: str = ""
@@ -262,9 +274,15 @@ class _DSU:
 def _link_reasons(a: AuditBookInput, b: AuditBookInput) -> list[str]:
     reasons: list[str] = []
     ka, kb = title_key(a.title), title_key(b.title)
-    if ka and ka == kb and len(ka) >= 3 and _authors_compatible(a.author, b.author):
-        reasons.append("title")
-    if a.cover_sha and a.cover_sha == b.cover_sha:
+    same_cover = bool(a.cover_sha and a.cover_sha.strip()) and a.cover_sha == b.cover_sha
+    if ka == kb and len(ka) >= 3:
+        # В разных форматах перед основным текстом могут идти аннотация и копирайт.
+        formats = {str(bk.fmt).strip().lower() for bk in (a, b)}
+        if _authors_compatible(a.author, b.author) or (
+            same_cover and len(formats) == 2 and formats.issubset(OUTPUT_FORMATS)
+        ):
+            reasons.append("title")
+    if same_cover:
         reasons.append("cover")
     if a.text_head and b.text_head and text_similarity(a.text_head, b.text_head) >= TEXT_SIMILARITY:
         reasons.append("text")
@@ -317,7 +335,7 @@ def find_duplicate_conflicts(batch: Sequence[AuditBookInput],
     """Группы «одна и та же книга» среди пачки и библиотеки (минимум одна книга пачки в группе).
 
     Связь: совпадение нормализованного названия при непротиворечивых авторах, совпадение начала
-    текста (шинглы ~1000 символов) или обложки вместе с одним из них. Книги библиотеки между собой
+    текста (шинглы ~1000 символов) или названия и обложки в разных форматах. Книги библиотеки между собой
     сравниваются отдельной функцией :func:`find_library_format_conflicts`.
     """
     books = list(batch) + [b for b in library if b.book_id not in {x.book_id for x in batch}]
@@ -376,8 +394,8 @@ def conflict_suggestions(conflicts: Iterable[BookDuplicateConflict],
                          sources: tuple[str, ...] | set[str] = ("queue",)) -> list[AuditSuggestion]:
     """``format_conflict`` для каждой книги из ``sources`` в группе с расхождением метаданных.
 
-    Предлагается паспорт «самой полной» книги группы (больше заполненных полей; при равенстве — первая),
-    чтобы форматы одной книги показывали одно и то же. Применяется только по выбору пользователя.
+    Если при совпадении названия и обложки авторы противоречат друг другу, показываем текущие
+    паспорта для ручной проверки. Иначе предлагаем самый полный паспорт группы.
     """
     by_id = {b.book_id: b for b in books}
     allowed = set(sources)
@@ -386,6 +404,24 @@ def conflict_suggestions(conflicts: Iterable[BookDuplicateConflict],
         if not c.has_conflict:
             continue
         members = [by_id[i] for i in c.book_ids if i in by_id]
+        # Очередь показывает только строки предложений. Не назначаем автора по полноте
+        # паспорта или порядку импорта, даже если в группе есть книга без автора.
+        authors = set(c.fields.get("author", {}).values())
+        if "title" in c.reasons and "cover" in c.reasons and any(
+            not _authors_compatible(a, b) for a, b in combinations(authors, 2)
+        ):
+            reason = "В разных форматах указаны разные авторы. Проверьте автора вручную."
+            if len(members) == 1 and len(authors) == 2:
+                first, second = sorted(authors)
+                reason = f"В разных форматах указаны «{first}» и «{second}». Проверьте автора вручную."
+            for m in members:
+                if m.source in allowed:
+                    out.append(AuditSuggestion(
+                        book_id=m.book_id, kind=KIND_FORMAT_CONFLICT, current=m.passport(), proposed=m.passport(),
+                        reason=reason,
+                        origin=ORIGIN_DUPLICATE, conflict_id=c.conflict_id,
+                    ))
+            continue
         if len(members) < 2:
             continue
 
@@ -485,11 +521,9 @@ def parse_ai_response(data, batch: Sequence[AuditBookInput],
     Неизвестные ``kind`` и книги, у которых после проверки нечего менять, отбрасываются.
     Один сбой одной записи не ломает остальные.
     """
-    if not isinstance(data, dict):
-        return []
-    rows = data.get("books")
+    rows = data.get("books") if isinstance(data, dict) else None
     if not isinstance(rows, list):
-        return []
+        raise ValueError("Invalid metadata audit response: expected a books array")
     canon = canonical_author_list(canonical_authors)
     out: list[AuditSuggestion] = []
     seen: set[int] = set()
@@ -530,7 +564,9 @@ def parse_ai_response(data, batch: Sequence[AuditBookInput],
                     proposed["author"] = new_author
             if checked["series"]:
                 proposed["series"] = checked["series"]
-                proposed["series_no"] = checked["series_no"] if checked["series_no"] else book.series_no
+                proposed["series_no"] = checked["series_no"] or (
+                    book.series_no if checked["series"] == book.series else None
+                )
             sug = AuditSuggestion(
                 book_id=book.book_id, kind=kind, current=book.passport(), proposed=proposed,
                 reason=_clean_reason(row.get("reason")), confidence=checked["confidence"], origin=ORIGIN_AI,
@@ -707,7 +743,7 @@ def read_book_head(path) -> dict:
     try:
         if name.endswith(".epub"):
             out["fmt"] = "epub"
-            with zipfile.ZipFile(p, "r") as zf:
+            with book_file_lock(p), zipfile.ZipFile(win_long_path(p), "r") as zf:
                 out.update(_epub_head(zf))
         elif name.endswith(".fb2.zip") or name.endswith(".zip"):
             out["fmt"] = "fb2"

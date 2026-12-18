@@ -10,17 +10,21 @@ import { escapeHtml } from "./utils.js";
 import { t } from "./i18n.js";
 
 const AUTO_CHECK_CONFIDENCE = 0.6;
+const PASSPORT_FIELDS = ["title", "author", "series", "series_no"];
 
 const view = {
   mode: "audit", // audit | confirm
   rows: [],
   conflicts: [],
   checked: new Set(),
+  choices: new Map(),
   edits: new Map(),
   editingId: null,
   applying: false,
   dismissedCount: -1,
   snap: null,
+  pendingSnap: null,
+  modalSession: 0,
   hooks: { toast: () => {}, onApplied: () => {}, onFinalized: () => {} },
 };
 
@@ -59,6 +63,7 @@ function confidenceText(r) {
 function rowsFromSuggestions(snap) {
   return (snap.suggestions || []).map((s) => ({
     item_id: s.item_id,
+    revision: s.revision,
     entry_id: "",
     name: s.name || "",
     kind: s.kind,
@@ -92,13 +97,13 @@ function rowKey(r) {
 
 function valuesOf(r) {
   const ed = view.edits.get(rowKey(r));
-  const p = r.proposed || {};
-  return {
-    title: ed ? ed.title : (p.title || (r.current || {}).title || ""),
-    author: ed ? ed.author : (p.author || (r.current || {}).author || ""),
-    series: ed && ed.series != null ? ed.series : (p.series != null ? p.series : ""),
-    series_no: p.series_no == null ? "" : p.series_no,
-  };
+  return { ...r.current, ...r.proposed, ...ed?.fields };
+}
+
+function fieldValue(field, value) {
+  const text = String(value ?? "").trim();
+  if (field === "series_no") return text ? Number(text) : null;
+  return text;
 }
 
 function conflictBadge(r) {
@@ -187,7 +192,7 @@ function syncFooter() {
   const n = rows.filter((r) => view.checked.has(rowKey(r))).length;
   const btn = $("btn-batchpass-apply");
   const confirm = view.mode === "confirm";
-  btn.disabled = view.applying || (!confirm && !n) || (confirm && !rows.length);
+  btn.disabled = view.applying || view.editingId !== null || (!confirm && !n) || (confirm && !rows.length);
   if (confirm) btn.textContent = t("bpass.confirmApply", { count: rows.length });
   else btn.textContent = n ? t("bpass.applyCount", { count: n }) : t("bpass.apply");
   const all = $("batchpass-select-all");
@@ -207,11 +212,28 @@ function defaultChecked(r) {
 }
 
 function setRows(rows) {
-  const prev = new Set(view.rows.map(rowKey));
-  view.rows = rows;
-  for (const r of rows) if (!prev.has(rowKey(r)) && defaultChecked(r)) view.checked.add(rowKey(r));
-  const alive = new Set(rows.map(rowKey));
-  for (const k of Array.from(view.checked)) if (!alive.has(k)) view.checked.delete(k);
+  view.checked.clear();
+  view.rows = rows.map((r) => {
+    const key = rowKey(r);
+    const edit = view.edits.get(key);
+    if (edit && edit.revision !== r.revision) view.edits.delete(key);
+    const choice = view.choices.get(key);
+    if (choice && choice.revision === r.revision) {
+      if (choice.checked) view.checked.add(key);
+      // Оставляем выбранное предложение, пока паспорт, на котором оно основано, актуален.
+      if (choice.checked) return choice.row;
+    } else if (!choice && defaultChecked(r)) {
+      view.checked.add(key);
+    }
+    return r;
+  });
+}
+
+function chooseRow(r, checked) {
+  const key = rowKey(r);
+  view.choices.set(key, { revision: r.revision, checked, row: r });
+  if (checked) view.checked.add(key);
+  else view.checked.delete(key);
 }
 
 export function isBatchPassportOpen() {
@@ -228,18 +250,46 @@ export function closeBatchPassport() {
   if (m) m.classList.add("hidden");
   view.editingId = null;
   view.mode = "audit";
+  view.modalSession += 1;
+  view.pendingSnap = null;
+}
+
+function acceptSnapshot(snap) {
+  if ((snap.snapshot_id || 0) < (view.snap?.snapshot_id || 0)) return false;
+  view.snap = snap;
+  updateAuditBar(snap);
+  return true;
+}
+
+function renderAuditSnapshot(snap) {
+  if (view.editingId !== null || view.applying) {
+    view.pendingSnap = snap;
+    return;
+  }
+  view.pendingSnap = null;
+  view.conflicts = snap.conflicts || [];
+  if (!snap.ai_used) {
+    for (const [key, choice] of view.choices) {
+      if (choice.row.origin === "ai") {
+        view.choices.delete(key);
+        view.edits.delete(key);
+      }
+    }
+  }
+  setRows(rowsFromSuggestions(snap));
+  renderModal();
+}
+
+function finishEditing() {
+  view.editingId = null;
+  if (view.pendingSnap) renderAuditSnapshot(view.pendingSnap);
+  else renderModal();
 }
 
 async function refreshSnapshot() {
   if (!api() || !api().get_queue_metadata_audit) return null;
   const res = await api().get_queue_metadata_audit();
-  if (res && res.ok) {
-    view.snap = res;
-    view.conflicts = res.conflicts || [];
-    updateAuditBar(res);
-    return res;
-  }
-  return null;
+  return res?.ok && acceptSnapshot(res) ? res : null;
 }
 
 /** Плашка над очередью: «Найдены N уточнения — проверить». Ненавязчивая, закрывается крестиком. */
@@ -265,16 +315,12 @@ export function updateAuditBar(snap) {
 
 /** Событие SSE ``queue_meta_audit`` (прогресс и итог фонового аудита). */
 export function handleQueueAuditEvent(ev) {
-  const snap = { ...(view.snap || {}), ...ev };
-  view.snap = snap;
-  updateAuditBar(snap);
+  if (!acceptSnapshot({ ...(view.snap || {}), ...ev })) return;
   if (isBatchPassportOpen() && view.mode === "audit") {
+    const session = view.modalSession;
     refreshSnapshot().then((s) => {
-      if (s && isBatchPassportOpen() && view.mode === "audit") {
-        setRows(rowsFromSuggestions(s));
-        renderModal();
-      }
-    });
+      if (s && session === view.modalSession) renderAuditSnapshot(s);
+    }).catch(() => {});
   }
 }
 
@@ -283,15 +329,15 @@ export async function openBatchPassport() {
   view.editingId = null;
   view.edits = new Map();
   view.checked = new Set();
+  view.choices = new Map();
+  view.pendingSnap = null;
   view.rows = [];
   view.snap = view.snap || {};
   showModal();
   renderModal();
+  const session = ++view.modalSession;
   const s = await refreshSnapshot();
-  if (s) {
-    setRows(rowsFromSuggestions(s));
-    renderModal();
-  }
+  if (s && session === view.modalSession) renderAuditSnapshot(s);
 }
 
 /** «Сохранить все готовые»: книги с неподтверждённым паспортом — подтвердить и сохранить. */
@@ -300,6 +346,9 @@ export function openBatchPassportConfirm(needsPassport) {
   view.editingId = null;
   view.edits = new Map();
   view.checked = new Set();
+  view.choices = new Map();
+  view.pendingSnap = null;
+  view.modalSession += 1;
   view.rows = [];
   view.snap = view.snap || {};
   setRows(rowsFromNeedsPassport(needsPassport));
@@ -312,11 +361,18 @@ function collectPayload() {
   const out = [];
   for (const r of view.rows) {
     const key = rowKey(r);
-    const use = confirm ? view.checked.has(key) : view.checked.has(key);
+    const use = view.checked.has(key);
     if (!confirm && !use) continue;
     const cur = r.current || {};
-    const v = use ? valuesOf(r) : { title: cur.title, author: cur.author, series: cur.series, series_no: cur.series_no };
-    const row = { title: v.title, author: v.author || "", series: v.series || "", series_no: v.series_no === "" ? null : v.series_no };
+    const row = {};
+    if (use) {
+      const v = valuesOf(r);
+      for (const field of PASSPORT_FIELDS) {
+        const value = fieldValue(field, v[field]);
+        if (value !== fieldValue(field, cur[field])) row[field] = value;
+      }
+    }
+    if (!confirm && r.revision != null) row.revision = r.revision;
     if (r.item_id) row.item_id = r.item_id;
     if (r.entry_id) row.entry_id = r.entry_id;
     out.push(row);
@@ -325,11 +381,12 @@ function collectPayload() {
 }
 
 async function applyRows() {
-  if (view.applying || !api() || !api().apply_queue_metadata_audit) return;
+  if (view.applying || view.editingId !== null || !api() || !api().apply_queue_metadata_audit) return;
   const confirm = view.mode === "confirm";
   const items = collectPayload();
   if (!items.length && !confirm) return;
   view.applying = true;
+  const session = view.modalSession;
   syncFooter();
   try {
     const res = await api().apply_queue_metadata_audit(items, confirm, state.saveMode);
@@ -340,26 +397,32 @@ async function applyRows() {
     view.hooks.onApplied(res);
     const bad = (res.results || []).filter((x) => !x.ok);
     if (confirm) {
-      closeBatchPassport();
+      if (session === view.modalSession) closeBatchPassport();
       if (res.finalize) view.hooks.onFinalized(res.finalize);
       if (bad.length) view.hooks.toast(t("bpass.someFailed", { count: bad.length }), "warn");
       return;
     }
     view.hooks.toast(t("bpass.appliedToast", { count: Number(res.applied || 0) }), res.applied ? "ok" : "warn");
     if (bad.length) view.hooks.toast(t("bpass.someFailed", { count: bad.length }), "warn");
-    for (const r of items) view.edits.delete(r.item_id);
-    const snap = res.audit || (await refreshSnapshot());
-    if (snap) {
-      view.snap = snap;
-      view.conflicts = snap.conflicts || [];
-      updateAuditBar(snap);
-      setRows(rowsFromSuggestions(snap));
+    if (session !== view.modalSession) return;
+    for (const r of res.results || []) {
+      if (r.ok || r.code === "stale") {
+        view.edits.delete(r.item_id);
+        view.choices.delete(r.item_id);
+      }
     }
-    renderModal();
-    if (!view.rows.length && !(view.snap && view.snap.running)) closeBatchPassport();
+    if (res.audit && acceptSnapshot(res.audit)) view.pendingSnap = res.audit;
+    else {
+      const snap = await refreshSnapshot();
+      if (snap && session === view.modalSession) view.pendingSnap = snap;
+    }
   } finally {
     view.applying = false;
-    if (isBatchPassportOpen()) syncFooter();
+    if (isBatchPassportOpen()) {
+      if (view.pendingSnap) renderAuditSnapshot(view.pendingSnap);
+      else syncFooter();
+      if (session === view.modalSession && !view.rows.length && !view.snap?.running) closeBatchPassport();
+    }
   }
 }
 
@@ -400,16 +463,17 @@ export function initBatchPassportUi(hooks) {
         view.hooks.toast(t("mrev.errTitleEmpty"), "warn");
         return;
       }
-      view.edits.set(key, { title, author });
-      view.checked.add(key);
-      view.editingId = null;
-      renderModal();
+      const r = view.rows.find((row) => rowKey(row) === key);
+      if (!r) return;
+      view.edits.set(key, { revision: r.revision, fields: { title, author } });
+      chooseRow(r, true);
+      finishEditing();
     };
     body.addEventListener("change", (e) => {
       const cb = e.target.closest("[data-bpass-check]");
       if (!cb) return;
-      if (cb.checked) view.checked.add(cb.dataset.bpassCheck);
-      else view.checked.delete(cb.dataset.bpassCheck);
+      const r = view.rows.find((row) => rowKey(row) === cb.dataset.bpassCheck);
+      if (r) chooseRow(r, cb.checked);
       syncFooter();
     });
     body.addEventListener("click", (e) => {
@@ -430,8 +494,7 @@ export function initBatchPassportUi(hooks) {
       }
       if (e.target.closest("[data-bpass-edit-cancel]")) {
         e.preventDefault();
-        view.editingId = null;
-        renderModal();
+        finishEditing();
       }
     });
     body.addEventListener("keydown", (e) => {
@@ -442,16 +505,16 @@ export function initBatchPassportUi(hooks) {
         saveInline(editor.dataset.bpassEditor);
       } else if (e.key === "Escape") {
         e.preventDefault();
-        view.editingId = null;
-        renderModal();
+        finishEditing();
       }
     });
   }
   const all = $("batchpass-select-all");
   if (all) {
     all.addEventListener("change", () => {
-      view.checked = all.checked ? new Set(view.rows.map(rowKey)) : new Set();
-      renderModal();
+      for (const r of view.rows) chooseRow(r, all.checked);
+      for (const cb of body.querySelectorAll("[data-bpass-check]")) cb.checked = all.checked;
+      syncFooter();
     });
   }
   const apply = $("btn-batchpass-apply");

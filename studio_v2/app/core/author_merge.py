@@ -34,6 +34,7 @@ ALIASES_FILE = "author_aliases.json"
 ALIASES_VERSION = 2
 AI_CACHE_FILE = "author_ai_cache.json"
 AI_CACHE_VERSION = 1
+AI_CACHE_TTL_SEC = 7 * 86400
 
 # Сокращение — до трёх букв с точкой, не хвост длинного слова: «Н.», «Дж.», «Ю.»
 _INITIAL_DOT_RE = re.compile(r"(?<![^\W\d_])([^\W\d_]{1,3})\.")
@@ -209,6 +210,33 @@ def _first_names_fuzzy_match(fa: str, fb: str) -> bool:
     return difflib.SequenceMatcher(None, fa, fb).ratio() >= 0.80
 
 
+def is_fuzzy_pair(a: str, b: str) -> bool:
+    """True, если пара авторов совпадает лишь нечётко по разным полным именам («Алина» / «Арина»)."""
+    if not a or not b:
+        return False
+    if alias_key(a) == alias_key(b):
+        return False
+    sa, sb = safe_key(a), safe_key(b)
+    if sa and sb and sa == sb:
+        return False
+    wa, wb = parse_name(a) or [], parse_name(b) or []
+    # Если хотя бы у одной стороны есть инициалы — это не нечёткое сравнение полных имён.
+    if any(len(w) == 1 for w in wa) or any(len(w) == 1 for w in wb):
+        return False
+    ca, cb = _candidates(a), _candidates(b)
+    saw_fuzzy = False
+    for sur_a, init_a, full_a in ca:
+        for sur_b, init_b, full_b in cb:
+            if sur_a != sur_b or init_a != init_b:
+                continue
+            if full_a and full_b:
+                if full_a == full_b:
+                    return False
+                if _first_names_fuzzy_match(full_a, full_b):
+                    saw_fuzzy = True
+    return saw_fuzzy
+
+
 def suggest_duplicates(
     groups: Mapping[str, int],
     dismissed: Iterable[Iterable[str]] = (),
@@ -238,8 +266,13 @@ def suggest_duplicates(
                 (a, fa), (b, fb) = members[i], members[j]
                 if a == b or (fa and fb and not _first_names_fuzzy_match(fa, fb)):
                     continue
+                is_fuzzy = bool(fa and fb and fa != fb)
                 pair = frozenset((alias_key(a), alias_key(b)))
-                if pair in skip or pair in found:
+                if pair in skip:
+                    continue
+                if pair in found:
+                    if not is_fuzzy and found[pair].get("fuzzy"):
+                        found[pair]["fuzzy"] = False
                     continue
                 # Целевое имя — то, что без инициалов; иначе — где больше книг.
                 a_has_initials = any(len(w) == 1 for w in (parse_name(a) or []))
@@ -255,6 +288,7 @@ def suggest_duplicates(
                     "source": source,
                     "into_count": int(groups[into]),
                     "source_count": int(groups[source]),
+                    "fuzzy": is_fuzzy,
                 }
     return sorted(
         found.values(),
@@ -443,9 +477,16 @@ class AuthorAiCache:
         self.path = Path(data_dir) / AI_CACHE_FILE
         self._lock = threading.RLock()
 
-    def get(self, names_hash: str) -> dict | None:
+    def get(
+        self,
+        names_hash: str,
+        *,
+        model: str = "",
+        max_age_sec: float | None = AI_CACHE_TTL_SEC,
+    ) -> dict | None:
         if not names_hash:
             return None
+        wanted_model = str(model or "").strip()
         with self._lock:
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -455,6 +496,14 @@ class AuthorAiCache:
                 return None
             if raw.get("version") != AI_CACHE_VERSION or raw.get("names_hash") != names_hash:
                 return None
+            cached_model = str(raw.get("model") or "").strip()
+            if wanted_model and cached_model and cached_model != wanted_model:
+                return None
+            checked_at = int(raw.get("checked_at") or 0)
+            if max_age_sec is not None:
+                now_ms = int(time.time() * 1000)
+                if checked_at <= 0 or (now_ms - checked_at) > int(float(max_age_sec) * 1000):
+                    return None
             groups = raw.get("groups")
             if not isinstance(groups, list):
                 return None
@@ -469,8 +518,8 @@ class AuthorAiCache:
             ]
             return {
                 "names_hash": names_hash,
-                "model": str(raw.get("model") or ""),
-                "checked_at": int(raw.get("checked_at") or 0),
+                "model": cached_model,
+                "checked_at": checked_at,
                 "groups": clean_groups,
             }
 
@@ -607,20 +656,50 @@ class AuthorAliasStore:
                 self._write(data)
             return changed
 
-    def unmerge(self, name: str) -> int:
-        """Разъединяет: убирает слияния, где ``name`` источник или цель."""
+    def unmerge(self, name: str, *, keep_sources: Iterable[str] | None = None) -> int:
+        """Разъединяет: убирает слияния, где ``name`` источник или цель.
+
+        ``keep_sources`` — ключи источников, которые нельзя удалять (книги не откатились
+        из-за ошибки или обработки и остаются в истории для повтора).
+        """
         key = alias_key(name)
+        keep_keys: set[str] = set()
+        for x in (keep_sources or ()):
+            s = str(x or "").strip()
+            if s:
+                keep_keys.add(s)
+                keep_keys.add(alias_key(s))
         with self._lock:
             data = self._read()
             keep = {
                 k: v for k, v in data["aliases"].items()
-                if k != key and alias_key(v["to"]) != key
+                if (k != key and alias_key(v["to"]) != key) or k in keep_keys
             }
             removed = len(data["aliases"]) - len(keep)
             if removed:
                 data["aliases"] = keep
                 self._write(data)
             return removed
+
+    def repoint_aliases(self, sources: Iterable[str], target: str) -> int:
+        """Перенаправляет существующие правила ``sources`` на новую цель ``target`` (например при откате B→C в цепочке A→B→C)."""
+        target = str(target or "").strip()
+        if not target or target == NO_AUTHOR:
+            return 0
+        tkey = alias_key(target)
+        src_keys = {alias_key(s) for s in sources if str(s or "").strip()}
+        if not src_keys:
+            return 0
+        with self._lock:
+            data = self._read()
+            changed = 0
+            for k, rec in data["aliases"].items():
+                if k in src_keys and k != tkey and rec.get("to") != target:
+                    rec["to"] = target
+                    changed += 1
+            if changed:
+                self._write(data)
+            return changed
 
     def dismiss(self, a: str, b: str) -> None:
         """Запоминает «это разные люди»."""
@@ -683,10 +762,16 @@ class AuthorAliasStore:
         batch_ids: Iterable[str],
         *,
         remaining_books: Mapping[str, list[dict]] | None = None,
+        prune_entries: Mapping[str, Iterable[str]] | None = None,
     ) -> int:
-        """Удаляет завершённые батчи или оставляет только книги, пропущенные из-за обработки."""
+        """Удаляет завершённые батчи, оставляет невосстановленные книги и чистит откаченные книги из последующих батчей."""
         ids = {str(x) for x in batch_ids if str(x)}
-        if not ids:
+        prune = {
+            str(bid): {str(eid) for eid in eids if str(eid)}
+            for bid, eids in (prune_entries or {}).items()
+            if str(bid) and eids
+        }
+        if not ids and not prune:
             return 0
         rem = remaining_books or {}
         with self._lock:
@@ -694,16 +779,27 @@ class AuthorAliasStore:
             new_hist: list[dict] = []
             changed = 0
             for b in data["history"]:
-                bid = b.get("id")
-                if bid not in ids:
-                    new_hist.append(b)
+                bid = str(b.get("id") or "")
+                if bid in ids:
+                    changed += 1
+                    left = rem.get(bid)
+                    if left:
+                        nb = dict(b)
+                        nb["books"] = list(left)
+                        new_hist.append(nb)
                     continue
-                changed += 1
-                left = rem.get(bid)
-                if left:
-                    nb = dict(b)
-                    nb["books"] = list(left)
-                    new_hist.append(nb)
+                drop_eids = prune.get(bid)
+                if drop_eids:
+                    books_before = list(b.get("books") or [])
+                    kept = [bk for bk in books_before if str(bk.get("entry_id") or "") not in drop_eids]
+                    if len(kept) != len(books_before):
+                        changed += 1
+                    if kept:
+                        nb = dict(b)
+                        nb["books"] = kept
+                        new_hist.append(nb)
+                    continue
+                new_hist.append(b)
             if changed:
                 data["history"] = new_hist
                 self._write(data)

@@ -296,12 +296,11 @@ class FrontendV25ContractTests(unittest.TestCase):
 
     def test_library_filter_counts_sync_contract(self):
         main_js = self._read("frontend/js/main.js")
-        self.assertIn('if (item.status === "done" && pending === 0) cntDone += 1;', main_js)
-        self.assertIn("if (pending > 0) cntReview += 1;", main_js)
-        self.assertIn(
-            'e.status !== "done" || Number(e.pending_review_count || 0) > 0',
-            main_js,
-        )
+        # Счётчики и отбор используют одни и те же условия, проверенные в ui_feedback_cases.mjs.
+        self.assertIn("Object.entries(libraryFilters)", main_js)
+        self.assertIn("Number(matches(item))", main_js)
+        self.assertIn("libraryFilters[state.libFilter](e)", main_js)
+        self.assertIn('data-lib-filter="draft"', self._read("frontend/index.html"))
 
     def test_left_sidebar_scrollbar_and_density_contract(self):
         layout_css = self._read("frontend/css/layout.css")

@@ -330,7 +330,8 @@ def test_service_overwrite_from_review_keeps_original_in_bak(bridge, epub):
     item["editor_xml"] = item["editor_xml"].replace("Первая правка.", "Вторая правка.")
     res = bridge.save_item_edits(item_id, None, "overwrite")   # основа всё ещё находится
     assert res["ok"], res
-    assert "<p>Вторая правка.</p>" in zipfile.ZipFile(epub).read("OEBPS/text/ch2.xhtml").decode("utf-8")
+    with zipfile.ZipFile(epub) as archive:
+        assert "<p>Вторая правка.</p>" in archive.read("OEBPS/text/ch2.xhtml").decode("utf-8")
 
 
 def test_service_native_entry_without_work_copy_is_not_opened_as_fb2(bridge, epub):

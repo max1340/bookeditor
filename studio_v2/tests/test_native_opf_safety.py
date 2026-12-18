@@ -7,7 +7,136 @@ import pytest
 from lxml import etree
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[i]) for i in (1, 0)]
-from test_epub_native import F, _opf, _proj, make_epub, patch_opf_metadata
+from test_epub_native import F, _opf, _opf_text, _proj, make_epub, patch_opf_metadata
+from app.core.formats.epub_native import write_metadata_only_epub
+
+
+@pytest.fixture(params=["passport", "native"])
+def save_creators(request, tmp_path):
+    """Оба пути пишут настоящий архив. Второй раз читаем результат первой записи."""
+    def save(creators, authors):
+        xml = _opf().replace('<dc:creator opf:file-as="Петров, Иван">Иван Петров</dc:creator>', creators)
+        src = make_epub(tmp_path / "source.epub", opf=xml)
+        for attempt in range(2):
+            before = _opf_text(src)
+            if request.param == "passport":
+                result = write_metadata_only_epub(src, authors=authors, title="Новое")
+                assert result["ok"], result
+                if attempt:
+                    assert not result["changed"]
+            else:
+                doc, root = _proj(src)
+                ti = root.find(f".//{F}title-info")
+                ti.find(f"{F}book-title").text = "Новое"
+                if authors is not None:
+                    for au in ti.findall(f"{F}author"):
+                        ti.remove(au)
+                    for name in authors:
+                        au = etree.SubElement(ti, f"{F}author")
+                        etree.SubElement(au, f"{F}nickname").text = name
+                target = tmp_path / f"out{attempt}.epub"
+                result = doc.save(target)
+                assert result.ok, result.errors
+                src = target
+                if attempt:
+                    assert not result.metadata_written
+            if attempt:
+                assert _opf_text(src) == before
+        return _opf_text(src)
+    return save
+
+
+def test_fill_unknown_creator_in_place(save_creators):
+    creator = ('<dc:creator id="a" opf:role="aut" opf:file-as="Unknown">Unknown</dc:creator>'
+               '<meta refines="#a" property="role">aut</meta>'
+               '<meta refines="#a" property="file-as">Неизвестный</meta>'
+               '<meta refines="#a" property="display-seq">1</meta>')
+    out = save_creators(creator, ["Николай Грошев"])
+    assert out.count("<dc:creator") == 1
+    assert creator.replace(">Unknown<", ">Николай Грошев<").replace(
+        "Unknown", "Грошев, Николай").replace("Неизвестный", "Грошев, Николай") in out
+
+
+def test_fill_unknown_before_existing_coauthor(save_creators):
+    coauthor = ('<dc:creator id="b">Иван Петров</dc:creator>'
+                '<meta refines="#b" property="file-as">Петров, Иван</meta>')
+    out = save_creators('<dc:creator id="a">Unknown</dc:creator>' + coauthor,
+                        ["Николай Грошев", "Иван Петров"])
+    assert '<dc:creator id="a">Николай Грошев</dc:creator>' + coauthor in out
+    assert out.count("<dc:creator") == 2
+
+
+def test_no_author_change_preserves_placeholders(save_creators):
+    creators = ('<dc:creator id="a">Unknown</dc:creator>'
+                '<dc:creator id="b">Иван Петров</dc:creator>')
+    assert creators in save_creators(creators, None)
+    assert creators in save_creators(creators, ["Иван Петров"])
+
+
+def test_non_author_roles_are_not_reassigned(save_creators):
+    others = ('<dc:creator opf:role="edt">Unknown</dc:creator>'
+              '<dc:creator id="tr">Unknown</dc:creator>'
+              '<meta refines="#tr" property="role" scheme="marc:relators">trl</meta>'
+              '<dc:creator opf:role="ill">Иван Петров</dc:creator>')
+    out = save_creators(others, ["Николай Грошев"])
+    assert others in out
+    assert etree.fromstring(out.encode()).find(".//{*}creator").text == "Николай Грошев"
+
+
+def test_creator_with_real_file_as_is_not_an_empty_slot(save_creators):
+    creator = ('<dc:creator id="a">Unknown</dc:creator>'
+               '<meta refines="#a" property="file-as">Петров, Иван</meta>')
+    out = save_creators(creator, ["Иван Петров", "Николай Грошев"])
+    assert creator in out and out.count("<dc:creator") == 2
+    assert ">Николай Грошев</dc:creator>" in out
+
+
+def test_rename_in_previously_saved_archive_keeps_real_creator_id(save_creators):
+    placeholder = ('<dc:creator id="p">Unknown</dc:creator>'
+                   '<meta refines="#p" property="alternate-script">Имя</meta>')
+    real = ('<dc:creator id="a">Иван Петров</dc:creator>'
+            '<meta refines="#a" property="role">aut</meta>')
+    coauthor = '<dc:creator id="b">Пётр Сидоров</dc:creator>'
+    out = save_creators(placeholder + real + coauthor, ["Николай Грошев"])
+    assert placeholder in out and coauthor in out
+    assert '<meta refines="#a" property="role">aut</meta>' in out
+    first = etree.fromstring(out.encode()).find(".//{*}creator")
+    assert first.get("id") == "a" and first.text == "Николай Грошев"
+
+
+def test_protected_placeholder_does_not_lend_identity(save_creators):
+    placeholder = ('<dc:creator id="p">Unknown</dc:creator>'
+                   '<meta refines="#p" property="identifier">12345</meta>')
+    out = save_creators(placeholder, ["Николай Грошев", "Пётр Сидоров"])
+    assert placeholder in out
+    assert [c.text for c in etree.fromstring(out.encode()).findall(".//{*}creator")] == [
+        "Николай Грошев", "Unknown", "Пётр Сидоров"]
+
+
+def test_unchanged_projection_with_legacy_editor_does_not_rename_author(tmp_path):
+    editor = '<dc:creator opf:role="edt">Анна Орлова</dc:creator>'
+    xml = _opf().replace("<dc:creator ", editor + "<dc:creator ")
+    src = make_epub(tmp_path / "source.epub", opf=xml)
+    doc, root = _proj(src)
+    ti = root.find(f".//{F}title-info")
+    assert len(ti.findall(f"{F}author")) == 1
+    # До учёта ролей проекция включала редактора как ещё одного автора.
+    au = etree.Element(f"{F}author")
+    etree.SubElement(au, f"{F}first-name").text = "Анна"
+    etree.SubElement(au, f"{F}last-name").text = "Орлова"
+    ti.insert(0, au)
+    target = tmp_path / "saved.epub"
+    result = doc.save(target)
+    assert result.ok and not result.metadata_written
+    assert _opf_text(target) == xml
+
+
+def test_fill_empty_creator_and_append_in_order(save_creators):
+    out = save_creators('<dc:creator id="a"/><dc:creator>Неизвестный</dc:creator>',
+                        ["Пётр Сидоров", "Мария Иванова", "Велес"])
+    creators = etree.fromstring(out.encode()).findall(".//{*}creator")
+    assert creators[0].get("id") == "a"
+    assert [c.text for c in creators] == ["Пётр Сидоров", "Мария Иванова", "Велес"]
 
 
 def _raw(body):

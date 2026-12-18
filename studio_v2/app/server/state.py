@@ -288,15 +288,18 @@ class WebBridge:
         self._meta_seq = 0
         self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "conflicts": [],
                                  "ai_used": False, "model": "", "error": "", "seq": 0}
-        self._lib_head_cache: dict[tuple[str, int], dict] = {}
+        self._lib_head_lock = threading.Lock()
+        self._lib_head_cache: dict[str, tuple[int, dict]] = {}
         # Проверка авторов через ИИ: найденные группы кэшируются в %APPDATA% по хэшу набора имён
-        self._author_ai_lock = threading.Lock()
+        self._author_ai_lock = threading.RLock()
         self._author_ai: dict = {"running": False, "done": 0, "total": 0, "groups": [], "error": "",
-                                 "model": "", "checked": False, "seq": 0}
+                                 "model": "", "checked": False, "checked_names": set(), "seq": 0}
 
         # Фоновый пакетный аудит паспортов очереди («Приёмка»): состояние под _qaudit_lock
         self._qaudit_lock = threading.Lock()
         self._qaudit_timer: threading.Timer | None = None
+        self._qaudit_timer_token: object | None = None
+        self._qaudit_snapshot_id = 0
         self._qaudit: dict = {"seq": 0, "running": False, "phase": "idle", "done": 0, "total": 0,
                               "suggestions": {}, "conflicts": [], "ai_used": False, "model": "",
                               "error": "", "partial": False, "failed_batches": 0, "settled": set()}
@@ -338,6 +341,10 @@ class WebBridge:
         self._run_state_lock = threading.Lock()
         self._run_cond = threading.Condition(self._queue_lock)
         self._lib_sync_timers: dict[str, threading.Timer] = {}
+        # Все запущенные таймеры отложенной записи (и уже выполняющиеся): их дожидается
+        # flush_background_writes, иначе запись library.json могла бы прийти после закрытия.
+        self._lib_sync_active: set[threading.Timer] = set()
+        self._lib_sync_active_lock = threading.Lock()
         self._bg_meta_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="book-meta")
         atexit.register(self._shutdown_bg_pool)
         self._update_lock = threading.Lock()
@@ -618,11 +625,19 @@ class WebBridge:
             return None
         with self._update_lock:
             run_ids = set(self._run_item_ids)
+        norm_src = os.path.normcase(os.path.abspath(source_path)) if source_path else ""
         for item_id in run_ids:
             it = self._items_by_id.get(item_id)
             if not isinstance(it, dict):
                 continue
-            if (entry_id and it.get("library_id") == entry_id) or (source_path and it.get("path") == source_path):
+            it_path = str(it.get("path") or "")
+            path_match = bool(
+                source_path and (
+                    it_path == source_path
+                    or (it_path and os.path.normcase(os.path.abspath(it_path)) == norm_src)
+                )
+            )
+            if (entry_id and it.get("library_id") == entry_id) or path_match:
                 return it
         return None
 
@@ -642,10 +657,10 @@ class WebBridge:
         """Кэшированное чтение начала книги для детектора конфликтов форматов библиотеки."""
         eid = str(entry.get("id") or "")
         upd = int(entry.get("updated_at") or 0)
-        key = (eid, upd)
-        cached = self._lib_head_cache.get(key)
-        if cached is not None:
-            return cached
+        with self._lib_head_lock:
+            cached = self._lib_head_cache.get(eid)
+        if cached is not None and cached[0] == upd:
+            return cached[1]
         path = self._meta_entry_file(entry)
         if path is None:
             for k in ("output_path", "source_path", "backup_path"):
@@ -654,13 +669,17 @@ class WebBridge:
                     path = Path(raw)
                     break
         head = maudit.read_book_head(path) if path is not None else {"fmt": "", "sample": "", "text_head": "", "cover_sha": ""}
-        if len(self._lib_head_cache) > 500:
-            self._lib_head_cache.clear()
-        self._lib_head_cache[key] = head
+        with self._lib_head_lock:
+            self._lib_head_cache[eid] = (upd, head)
         return head
 
     def _library_format_conflicts(self, entries: list[dict]) -> list[maudit.BookDuplicateConflict]:
         """Находит одинаковые книги в разных форматах с расходящимися метаданными (без O(n²))."""
+        # Один снимок на книгу. Удаляем выбывшие книги, сохраняя кэш аудита одиночных книг.
+        live_ids = {str(e.get("id") or "") for e in entries}
+        with self._lib_head_lock:
+            for eid in self._lib_head_cache.keys() - live_ids:
+                del self._lib_head_cache[eid]
         if len(entries) < 2:
             return []
         by_title: dict[str, list[dict]] = {}
@@ -1448,17 +1467,38 @@ class WebBridge:
             return msg_catalog.user_error("open_file_failed", detail=str(exc))
 
     def save_settings(self, patch: dict | None = None) -> dict:
+        prev_use_ai = bool(self._settings.get("use_ai", True))
         prev_active = self._current_provider_id()
         prev_url = self._settings.get("base_url")
         prev_key = self._settings.get("api_key")
+        prev_model = str(self._settings.get("model") or "").strip()
         prev_auto_norm = bool(self._settings.get("auto_normalize_authors"))
         prev_epub_native = bool(self._settings.get("epub_native", True))
         prev_output_fmt = str(self._settings.get("output_format") or "")
         self._settings = self._store.save(patch or {})
+        if prev_use_ai and not self._settings.get("use_ai", True):
+            with self._qaudit_lock:
+                had_ai = self._qaudit["ai_used"] or any(
+                    s["origin"] == maudit.ORIGIN_AI for s in self._qaudit["suggestions"].values()
+                )
+            if had_ai:
+                self.cancel_queue_metadata_audit()
+                self.start_queue_metadata_audit()
         self._register_known_secrets()
         if not prev_auto_norm and bool(self._settings.get("auto_normalize_authors")):
             self._maybe_auto_merge_authors()
         new_active = self._current_provider_id()
+        new_model = str(self._settings.get("model") or "").strip()
+        if new_active != prev_active or new_model != prev_model:
+            with self._author_ai_lock:
+                self._author_ai["seq"] += 1
+                self._author_ai.update({
+                    "running": False,
+                    "checked": False,
+                    "groups": [],
+                    "error": "",
+                    "checked_names": set(),
+                })
         if (
             new_active != prev_active
             or self._settings.get("base_url") != prev_url
@@ -1735,30 +1775,28 @@ class WebBridge:
         api_key: str = "",
         timeout: float | None = None,
         provider_id: str = "",
+        *,
+        draft: bool = False,
     ) -> dict:
         pid = str(provider_id or "").strip().lower() or self._current_provider_id()
         if pid not in aip.PROVIDER_ORDER:
             pid = self._current_provider_id()
 
         p_cfg = dict((self._settings.get("providers") or {}).get(pid) or {})
-        eff_url = aip.normalize_provider_url(pid, base_url or p_cfg.get("base_url") or self._settings.get("base_url", ""))
-        eff_key = (api_key if api_key != "" else (p_cfg.get("api_key") or self._settings.get("api_key") or "")).strip()
-        p_patch: dict = {"base_url": eff_url}
-        if api_key != "":
-            p_patch["api_key"] = eff_key
-
-        self._settings = self._store.save({
-            "active_provider": pid,
-            "base_url": eff_url,
-            "api_key": eff_key,
-            "providers": {pid: p_patch},
-        })
+        url = base_url if draft else base_url or p_cfg.get("base_url") or self._settings.get("base_url", "")
+        eff_url = aip.normalize_provider_url(pid, url)
+        eff_key = (api_key if draft or api_key else p_cfg.get("api_key") or "").strip()
+        is_local = aip.get_provider_def(pid).get("is_local", False) or aip.is_local_url(eff_url)
 
         eff_timeout = min(float(timeout or self._settings.get("timeout", 15)), 20.0)
-        engine = bc.FB2RepairEngineV2()
-
+        engine = None
         t0 = time.perf_counter()
+        cur_model = str(p_cfg.get("model") or "").strip()
+        result = {"ok": False, "connected": False, "provider_id": pid, "models": [],
+                  "models_meta": [], "selected_model": "", "model": cur_model}
         try:
+            if aip.get_provider_def(pid).get("requires_key") and not eff_key:
+                return {**result, "kind": "auth", "message": i18n.tr("state.conn_key_required", self._lang())}
             models_meta: list[dict] = []
             try:
                 models_meta = aip.fetch_provider_models(pid, eff_url, eff_key, timeout=eff_timeout)
@@ -1767,19 +1805,18 @@ class WebBridge:
                 fk, _ = core.classify_api_error(fetch_exc)
                 if fk == "auth":
                     raise
-                if pid in ("local", "custom"):
+                if not draft and pid in ("local", "custom"):
+                    engine = bc.FB2RepairEngineV2()
                     client = engine.make_client(eff_url, api_key=eff_key, timeout=eff_timeout, provider_id=pid)
                     raw_ids = engine.list_models(client)
-                    is_loc = aip.get_provider_def(pid).get("is_local", False) or aip.is_local_url(eff_url)
-                    models_meta = aip.sanitize_models_cache(raw_ids, is_local=is_loc)
+                    models_meta = aip.sanitize_models_cache(raw_ids, is_local=is_local)
                 else:
                     raise
 
             models = [m["id"] for m in models_meta if m.get("id")]
             latency_ms = int(round((time.perf_counter() - t0) * 1000))
             if not models:
-                self._connected_models = []
-                self._connection_state = {
+                conn = {
                     "connected": False,
                     "kind": "empty",
                     "message": i18n.tr("state.server_no_models_long", self._lang()),
@@ -1787,10 +1824,18 @@ class WebBridge:
                     "provider_id": pid,
                     "model": "",
                 }
-                return {"ok": False, "provider_id": pid, "models": [], "models_meta": [], "selected_model": "", **self._connection_state}
+                if not draft:
+                    self._connected_models = []
+                    self._connection_state = conn
+                return {**result, **conn}
 
-            cur_model = str((self._settings.get("providers") or {}).get(pid, {}).get("model") or self._settings.get("model") or "").strip()
             selected = cur_model if cur_model in models else models[0]
+            if draft:
+                return {
+                    **result, "ok": True, "connected": True, "kind": "ok", "message": "",
+                    "latency_ms": latency_ms, "models": models, "models_meta": models_meta,
+                    "selected_model": selected, "model": selected,
+                }
             self._settings = self._store.save({
                 "active_provider": pid,
                 "base_url": eff_url,
@@ -1810,7 +1855,7 @@ class WebBridge:
             self._connection_state = {
                 "connected": True,
                 "kind": "ok",
-                "message": f"Подключено ({len(models)}) · {latency_ms} мс",
+                "message": i18n.tr("state.conn_model_count", self._lang(), count=len(models)),
                 "latency_ms": latency_ms,
                 "provider_id": pid,
                 "model": selected,
@@ -1827,31 +1872,29 @@ class WebBridge:
             }
         except Exception as exc:
             latency_ms = int(round((time.perf_counter() - t0) * 1000))
-            kind, msg = core.classify_api_error(exc)
-            user_kind = diag.classify_user_error(exc)["kind"]
-            if kind != "empty":
-                msg = diag.format_user_error(exc)
-            if user_kind == "auth":
-                kind = "auth"
-            elif user_kind in ("timeout", "rate_limit", "payment", "not_found"):
-                kind = "connection"
-            self._connected_models = []
-            self._connection_state = {
+            error = diag.classify_user_error(exc)
+            reason = getattr(exc, "reason", None)
+            if error["kind"] == "unknown" and isinstance(reason, OSError):
+                error = diag.classify_user_error(reason)
+            _log.warning("Connection test (%s): %s", error["kind"], error["tech"])
+            message_key = f"state.conn_error_{error['kind']}"
+            if error["kind"] == "timeout" and is_local:
+                message_key = "state.conn_error_local"
+            conn = {
                 "connected": False,
-                "kind": kind,
-                "message": msg,
+                "kind": "auth" if error["kind"] == "auth" else "connection",
+                "message": i18n.tr(message_key, self._lang()),
                 "latency_ms": latency_ms,
                 "provider_id": pid,
-                "model": self._settings.get("model", ""),
+                "model": cur_model,
             }
-            return {
-                "ok": False,
-                "provider_id": pid,
-                "models": [],
-                "models_meta": [],
-                "selected_model": self._settings.get("model", ""),
-                **self._connection_state,
-            }
+            if not draft:
+                self._connected_models = []
+                self._connection_state = conn
+            return {**result, **conn}
+        finally:
+            if engine is not None:
+                engine._close_active_http_client()
 
     def read_clipboard_text(self) -> dict:
         """Чтение буфера обмена — нативная операция desktop bridge."""
@@ -2369,9 +2412,17 @@ class WebBridge:
             return
         try:
             meta = pv.extract_metadata(root)
-            item["book_title"] = meta.get("title") or ""
-            author = " ".join(p for p in (meta.get("first_name"), meta.get("last_name")) if p).strip()
+            passport = fb2_meta.read_title_info(root)
+            item["book_title"] = meta.get("title") or passport["title"] or ""
+            author = (
+                " ".join(
+                    p for p in (meta.get("first_name"), meta.get("middle_name"), meta.get("last_name")) if p
+                ).strip()
+                or passport["author"]
+            )
             item["book_author"] = str(item.get("_alias_author_target") or author)
+            item["book_series"] = passport["series"]
+            item["book_series_no"] = passport["series_no"]
             if not item.get("cover_url"):
                 raw_url = bc.extract_cover_data_url(root)
                 if raw_url and "," in raw_url:
@@ -2446,9 +2497,13 @@ class WebBridge:
             ln_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", ln.group(1)).split())) if ln else ""
             nn_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", nn.group(1)).split())) if nn else ""
             author = " ".join(p for p in (fn_t, ln_t) if p).strip() or nn_t
+        seq = re.search(r"<sequence\b([^>]*)>", ti_src, re.I)
+        attrs = dict(re.findall(r"""\b(name|number)\s*=\s*["']([^"']*)["']""", seq[1])) if seq else {}
         return {
             "book_title": title or stem,
             "book_author": author,
+            "book_series": _html.unescape(attrs.get("name", "")).strip(),
+            "book_series_no": maudit.series_number(attrs.get("number", "")),
             "encoding": enc.replace("utf-8-sig", "utf-8"),
         }
 
@@ -2479,17 +2534,19 @@ class WebBridge:
                 info["has_cover_hint"] = True
                 return info, None
             if ext_kind == "epub":
+                from contextlib import ExitStack
+                from app.core.formats._staging import book_file_lock
                 from app.core.formats.epub_native.archive import (
                     EpubArchive,
                     _names_are_unflagged_utf8,
                     check_archive_size,
                 )
                 from app.core.formats.epub_native.opf import parse_opf
-                zf = zipfile.ZipFile(lp, "r")
-                try:
+                with book_file_lock(path), ExitStack() as stack:
+                    zf = stack.enter_context(zipfile.ZipFile(lp, "r"))
                     if _names_are_unflagged_utf8(zf):
                         zf.close()
-                        zf = zipfile.ZipFile(lp, "r", metadata_encoding="utf-8")
+                        zf = stack.enter_context(zipfile.ZipFile(lp, "r", metadata_encoding="utf-8"))
                     check_archive_size(zf)
                     arch = EpubArchive(path, zf, "")
                     dup = next((i for i in arch.issues if i.code == "duplicate_member"), None)
@@ -2498,21 +2555,17 @@ class WebBridge:
                         raise NativeEpubError(ImportIssue("duplicate_member", ERROR, dup.member))
                     arch._check_drm()
                     opf = parse_opf(arch)
-                finally:
-                    try:
-                        zf.close()
-                    except Exception:
-                        pass
+                from app.core.formats.epub_native.projection import opf_meta_view
+                meta_view = opf_meta_view(opf, fallback_title=stem)
                 title = (opf.metadata.title or "").strip() or stem
-                author = ""
-                if opf.metadata.creators:
-                    cr = opf.metadata.creators[0]
-                    author = (cr.text or cr.file_as or "").strip()
+                author = meta_view["authors"][0] if meta_view["authors"] else ""
                 native_on = self._native_epub_enabled()
                 enc_label = i18n.tr("epub.native.label", lang) if native_on else "UTF-8 (EPUB)"
                 return {
                     "book_title": title,
                     "book_author": author,
+                    "book_series": opf.metadata.series,
+                    "book_series_no": maudit.series_number(opf.metadata.series_index),
                     "encoding": enc_label,
                     "cover_member": opf.cover_member or "",
                 }, None
@@ -2529,14 +2582,19 @@ class WebBridge:
         thumb_url = ""
         try:
             if ext_kind == "epub" and cover_member:
+                from contextlib import ExitStack
+                from app.core.formats._staging import book_file_lock, win_long_path
                 from app.core.formats.epub_native.archive import _names_are_unflagged_utf8, check_archive_size
-                with zipfile.ZipFile(path, "r") as zf:
+                lp_cover = win_long_path(path)
+                with book_file_lock(path), ExitStack() as stack:
+                    zf = stack.enter_context(zipfile.ZipFile(lp_cover, "r"))
                     if _names_are_unflagged_utf8(zf):
                         zf.close()
-                        zf = zipfile.ZipFile(path, "r", metadata_encoding="utf-8")
+                        zf = stack.enter_context(zipfile.ZipFile(lp_cover, "r", metadata_encoding="utf-8"))
                     check_archive_size(zf)
-                    if cover_member in zf.namelist():
-                        thumb_url = self._make_cover_thumb_from_bytes(zf.read(cover_member))
+                    cover = zf.read(cover_member) if cover_member in zf.namelist() else b""
+                if cover:
+                    thumb_url = self._make_cover_thumb_from_bytes(cover)
             elif ext_kind in ("fb2", "fb2_zip"):
                 raw = b""
                 if ext_kind == "fb2":
@@ -3007,8 +3065,18 @@ class WebBridge:
                     if raw_author:
                         try:
                             aliases = self._library.author_aliases.aliases()
+                            dismissed_pairs = {
+                                frozenset(author_merge.alias_key(x) for x in pair)
+                                for pair in self._library.author_aliases.dismissed()
+                            }
                             resolved_author = author_merge.resolve_alias(raw_author, aliases)
-                            if resolved_author and resolved_author != raw_author and resolved_author != author_merge.NO_AUTHOR:
+                            pair = frozenset((author_merge.alias_key(raw_author), author_merge.alias_key(resolved_author)))
+                            if (
+                                resolved_author
+                                and resolved_author != raw_author
+                                and resolved_author != author_merge.NO_AUTHOR
+                                and pair not in dismissed_pairs
+                            ):
                                 alias_target = resolved_author
                         except Exception:
                             alias_target = ""
@@ -3024,6 +3092,8 @@ class WebBridge:
                         "encoding": str(probe_info.get("encoding") or "—"),
                         "book_title": str(probe_info.get("book_title") or ""),
                         "book_author": alias_target or raw_author,
+                        "book_series": str(probe_info.get("book_series") or ""),
+                        "book_series_no": probe_info.get("book_series_no"),
                         "original_full_xml": "",
                         "current_full_xml": "",
                         "baseline_editor_xml": "",
@@ -3043,6 +3113,7 @@ class WebBridge:
                         item["source_sha256"] = source_sha256
                     if alias_target:
                         item["_alias_author_target"] = alias_target
+                        item["_alias_author_source"] = raw_author
                     self._queue.append(item)
                     self._items_by_id[item_id] = item
                     queue_norm_paths.add(norm)
@@ -3384,6 +3455,8 @@ class WebBridge:
                 self._active_id = self._queue[0]["id"] if self._queue else None
             queue_snapshot = list(self._queue)
             active_id = self._active_id
+        if item:
+            self._qaudit_invalidate_item(item)
         preview = None
         if active_id and active_id in self._items_by_id:
             try:
@@ -3410,11 +3483,11 @@ class WebBridge:
         if self._running:
             return {"ok": False, "message": i18n.tr("state.cannot_clear_running", self._lang())}
         self._cancel_all_lib_sync_timers(flush=True)
-        self.cancel_queue_metadata_audit()
         with self._queue_lock:
             self._queue.clear()
             self._items_by_id.clear()
             self._active_id = None
+        self.cancel_queue_metadata_audit()
         self._push_event({"type": "queue_updated", "queue": [], "active_id": None})
         return {"ok": True, "queue": [], "active_id": None, "preview": None}
 
@@ -3439,6 +3512,7 @@ class WebBridge:
             return blocked
         if not str(editor_xml or "").strip():
             return {"ok": False, "message": "Пустой XML не применяется — книга не изменена"}
+        self._qaudit_invalidate_item(item)
         self._cancel_lib_sync_timer(item_id)
         self._mark_unsaved(item)
         item["_xml_dirty_decisions"] = False
@@ -3456,6 +3530,7 @@ class WebBridge:
             return blocked
         self._ensure_item_loaded(item)
         self._materialize_pending_xml_decisions(item)
+        self._qaudit_invalidate_item(item)
         self._mark_unsaved(item)
         updated_editor = pv.apply_metadata_to_xml(item["editor_xml"], title, first_name, last_name)
         item["editor_xml"] = updated_editor
@@ -3670,19 +3745,46 @@ class WebBridge:
         self._cancel_lib_sync_timer(item_id)
 
         def _bg():
-            self._lib_sync_timers.pop(item_id, None)
-            if self._is_item_in_current_run(item_id):
-                return
             try:
-                self._materialize_pending_xml_decisions(item)
-                self._sync_library_if_tracked(item)
-            except Exception:
-                pass
+                if self._lib_sync_timers.get(item_id) is timer:
+                    self._lib_sync_timers.pop(item_id, None)
+                if self._is_item_in_current_run(item_id):
+                    return
+                try:
+                    self._materialize_pending_xml_decisions(item)
+                    self._sync_library_if_tracked(item)
+                except Exception:
+                    pass
+            finally:
+                with self._lib_sync_active_lock:
+                    self._lib_sync_active.discard(timer)
 
         timer = threading.Timer(delay, _bg)
         timer.daemon = True
+        with self._lib_sync_active_lock:
+            self._lib_sync_active = {t for t in self._lib_sync_active if t.is_alive()}
+            self._lib_sync_active.add(timer)
         self._lib_sync_timers[item_id] = timer
         timer.start()
+
+    def flush_background_writes(self, timeout: float = 10.0) -> bool:
+        """Сбрасывает отложенные записи библиотеки и дожидается уже идущих фоновых записей.
+
+        Отложенные таймеры отменяются, их данные пишутся сразу (как при закрытии окна), а таймер,
+        который уже выполняется, дожидается завершения. После возврата ни одна отложенная запись
+        ``library.json``/сессии этого сервиса больше не придёт. ``False`` — не дождались за ``timeout``.
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        self._cancel_all_lib_sync_timers(flush=True)
+        with self._lib_sync_active_lock:
+            active = list(self._lib_sync_active)
+        for t in active:
+            if t is threading.current_thread():
+                continue
+            t.join(max(0.0, deadline - time.monotonic()))
+        with self._lib_sync_active_lock:
+            self._lib_sync_active = {t for t in self._lib_sync_active if t.is_alive()}
+            return not self._lib_sync_active
 
     def _materialize_pending_xml_decisions(self, item: dict) -> bool:
         """Применяет накопленные пакетные решения (pending/accepted/rejected) к XML за 1 проход O(N)."""
@@ -4170,9 +4272,38 @@ class WebBridge:
         if item.get("status") != "done":
             return False  # книга очереди до обработки: save_target — лишь будущий путь (часто сам исходник)
         if file_saved is None:
-            out_s = str((item.get("stats") or {}).get("fixed_path") or item.get("save_target") or "")
+            out_s = str(item.get("save_target") or (item.get("stats") or {}).get("fixed_path") or "")
             file_saved = bool(out_s and not self._is_app_service_path(out_s) and Path(out_s).is_file())
         return bool(file_saved)
+
+    def _prior_final_output(self, item: dict) -> str:
+        """Готовый файл книги от прошлого «Сохранить» («» — его нет).
+
+        Флаг ``finalized`` после первой повторной обработки уже ``False``, поэтому прежний файл
+        подтверждается и записью библиотеки: её ``output_path`` принадлежит только этой книге.
+        Путь очереди до первой обработки (часто сам исходник) готовым файлом не считается.
+        """
+        cur = str(item.get("save_target") or "")
+        if not cur or self._is_app_service_path(cur):
+            return ""
+        try:
+            if not Path(cur).is_file():
+                return ""
+        except OSError:
+            return ""
+        if self._item_finalized(item):
+            return cur
+        eid = str(item.get("library_id") or "")
+        if not eid:
+            return ""
+        try:
+            owned = self._library.exclusive_output(eid)
+        except Exception:
+            return ""
+        if owned is None:
+            return ""
+        same = os.path.normcase(os.path.abspath(str(owned))) == os.path.normcase(os.path.abspath(cur))
+        return cur if same else ""
 
     def _save_item_to_library(
         self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True,
@@ -4186,7 +4317,7 @@ class WebBridge:
         item["library_id"] = entry_id
 
         st = item.get("stats") or {}
-        out_path = str(st.get("fixed_path") or item.get("save_target") or "")
+        out_path = str(item.get("save_target") or st.get("fixed_path") or "")
         if out_path and self._is_app_service_path(out_path):
             out_path = ""  # рабочая копия черновика — не итоговый файл книги
         file_saved = bool(out_path and Path(out_path).is_file())
@@ -4217,6 +4348,7 @@ class WebBridge:
         title = str(item.get("book_title") or st.get("book_title") or "").strip() or src.stem
         author = str(item.get("book_author") or st.get("book_author") or "").strip()
         # Повторное сохранение (в т.ч. после нового прогона) не должно откатывать исправление названия
+        prev_entry = None
         try:
             prev_entry = self._library.get_entry(entry_id)
             prev_fix = (prev_entry or {}).get("metadata_fix")
@@ -4297,6 +4429,14 @@ class WebBridge:
             "totals": totals_clean,
             "updated_at": time.time(),
         }
+        # При первом сохранении берём серию из текущего XML, а не из имени файла или
+        # исходного EPUB. При повторном upsert сохраняет уже отредактированные поля.
+        if not prev_entry or ("series" not in prev_entry and "series_no" not in prev_entry):
+            root = self._editor_root(item)
+            if root is not None:
+                entry["series"], entry["series_no"] = self._series_from_xml(root)
+            elif "book_series" in item:
+                entry.update(series=item["book_series"], series_no=item.get("book_series_no"))
         if extra_fields:
             # Диалог метаданных: поля записи (название, автор, серия, исправление) одной записью индекса
             entry.update(extra_fields)
@@ -4375,7 +4515,7 @@ class WebBridge:
         return len(self._library.author_overview(rows)["suggestions"])
 
     def _maybe_auto_merge_authors(self) -> int:
-        """При включённой авто-нормализации объединяет очевидные дубли авторов на полке и в паспортах."""
+        """При включённой авто-нормализации объединяет только однозначные (не нечёткие) дубли авторов."""
         if not self._settings.get("auto_normalize_authors"):
             return 0
         entries = self._library.list_entries()
@@ -4383,13 +4523,24 @@ class WebBridge:
             return 0
         overview = self._library.author_overview(entries)
         suggestions = overview.get("suggestions") or []
-        merged = 0
+        non_fuzzy: list[tuple[str, str]] = []
+        src_counts: dict[str, int] = {}
         for s in suggestions:
             src = str(s.get("source") or "").strip()
             into = str(s.get("into") or "").strip()
             if not src or not into or src == "Без автора" or into == "Без автора":
                 continue
-            res = self.merge_authors([src], into)
+            # Нечёткие совпадения («Алина» / «Арина», «Джоан» / «Джоанн») только предлагаются пользователю.
+            if s.get("fuzzy") or author_merge.is_fuzzy_pair(src, into):
+                continue
+            skey = author_merge.alias_key(src)
+            src_counts[skey] = src_counts.get(skey, 0) + 1
+            non_fuzzy.append((src, into))
+        merged = 0
+        for src, into in non_fuzzy:
+            if src_counts.get(author_merge.alias_key(src), 0) > 1:
+                continue  # неоднозначные инициалы (например, подходят разным авторам) — только предлагать
+            res = self.merge_authors([src], into, mark_verified=False)
             if res.get("ok"):
                 merged += int(res.get("merged") or 0)
         return merged
@@ -4413,19 +4564,30 @@ class WebBridge:
 
     AUDIT_DEBOUNCE_SEC = 0.8
 
+    def _qaudit_auto_enabled(self) -> bool:
+        return bool(self._settings.get("auto_audit_queue_metadata", True)
+                    and not os.environ.get("FB2_STUDIO_NO_AUTO_AUDIT"))
+
     def _schedule_queue_audit(self) -> None:
         """Автозапуск аудита после добавления файлов: debounce, не блокирует обработку."""
-        if not self._settings.get("auto_audit_queue_metadata", True) or os.environ.get("FB2_STUDIO_NO_AUTO_AUDIT"):
+        if not self._qaudit_auto_enabled():
             return
         with self._qaudit_lock:
             if self._qaudit_timer is not None:
                 self._qaudit_timer.cancel()
-            timer = threading.Timer(self.AUDIT_DEBOUNCE_SEC, self._qaudit_autostart)
+            token = object()
+            timer = threading.Timer(self.AUDIT_DEBOUNCE_SEC, self._qaudit_autostart, args=(token,))
             timer.daemon = True
             self._qaudit_timer = timer
+            self._qaudit_timer_token = token
         timer.start()
 
-    def _qaudit_autostart(self) -> None:
+    def _qaudit_autostart(self, token: object) -> None:
+        with self._qaudit_lock:
+            if self._qaudit_timer_token is not token:
+                return
+            self._qaudit_timer = None
+            self._qaudit_timer_token = None
         try:
             self.start_queue_metadata_audit(auto=True)
         except Exception as exc:
@@ -4451,6 +4613,8 @@ class WebBridge:
 
     def start_queue_metadata_audit(self, ids: list | None = None, *, auto: bool = False) -> dict:
         """Запускает аудит очереди (новый запуск отменяет устаревший по ``seq``). Ответ — состояние."""
+        if auto and not self._qaudit_auto_enabled():
+            return self.get_queue_metadata_audit()
         only = [str(x) for x in ids] if isinstance(ids, list) and ids else None
         books = self._qaudit_candidates(only)
         if not books:
@@ -4458,18 +4622,21 @@ class WebBridge:
                 if not self._qaudit["running"]:
                     self._qaudit.update({"phase": "idle", "done": 0, "total": 0})
             return {"ok": True, **self._qaudit_snapshot()}
-        ai = self._meta_ai_settings()
+        ai = self._meta_ai_settings() if self._settings.get("use_ai", True) else None
         with self._qaudit_lock:
             self._qaudit["seq"] += 1
             seq = self._qaudit["seq"]
             keep = {k: v for k, v in self._qaudit["suggestions"].items()
-                    if k not in {str(b.get("id")) for b in books} and k in self._items_by_id}
+                    if k not in {str(b.get("id")) for b in books} and k in self._items_by_id
+                    and (ai or v["origin"] != maudit.ORIGIN_AI)}
+            revisions = {str(b["id"]): b.get("_qaudit_revision", 0) for b in books
+                         if only is not None or str(b["id"]) not in self._qaudit["settled"]}
             self._qaudit.update({
                 "running": True, "phase": "reading", "done": 0, "total": 0, "suggestions": keep, "conflicts": [],
                 "ai_used": bool(ai), "model": (ai or {}).get("model", ""), "error": "", "partial": False,
                 "failed_batches": 0,
             })
-        threading.Thread(target=self._qaudit_worker, args=(seq, [str(b["id"]) for b in books], ai),
+        threading.Thread(target=self._qaudit_worker, args=(seq, revisions, ai, auto),
                          daemon=True, name="queue-meta-audit").start()
         self._qaudit_emit()
         return {"ok": True, **self._qaudit_snapshot()}
@@ -4477,10 +4644,36 @@ class WebBridge:
     def cancel_queue_metadata_audit(self) -> None:
         with self._qaudit_lock:
             self._qaudit["seq"] += 1
-            self._qaudit.update({"running": False, "phase": "idle", "suggestions": {}, "conflicts": []})
+            for iid in self._qaudit["suggestions"]:
+                it = self._items_by_id.get(iid)
+                if it is not None:
+                    it["_qaudit_revision"] = it.get("_qaudit_revision", 0) + 1
+            self._qaudit.update({"running": False, "phase": "idle", "suggestions": {}, "conflicts": [],
+                                 "ai_used": False, "model": "", "done": 0, "total": 0,
+                                 "partial": False, "failed_batches": 0, "error": ""})
             if self._qaudit_timer is not None:
                 self._qaudit_timer.cancel()
                 self._qaudit_timer = None
+                self._qaudit_timer_token = None
+        self._qaudit_emit()
+
+    def _qaudit_invalidate_item(self, item: dict, *, settled: bool = False) -> None:
+        iid = str(item["id"])
+        with self._qaudit_lock:
+            item["_qaudit_revision"] = item.get("_qaudit_revision", 0) + 1
+            invalid_conflicts = {c["conflict_id"] for c in self._qaudit["conflicts"] if iid in c["book_ids"]}
+            for key, suggestion in list(self._qaudit["suggestions"].items()):
+                if key == iid or suggestion.get("conflict_id") in invalid_conflicts:
+                    self._qaudit["suggestions"].pop(key, None)
+            self._qaudit["conflicts"] = [c for c in self._qaudit["conflicts"] if iid not in c["book_ids"]]
+            if settled:
+                self._qaudit["settled"].add(iid)
+        self._qaudit_emit()
+
+    def _qaudit_item_current(self, iid: str, revisions: dict[str, int]) -> bool:
+        item = self._items_by_id.get(iid)
+        return bool(item is not None and item.get("_qaudit_revision", 0) == revisions.get(iid)
+                    and item.get("status") not in ("running", "error") and not self._is_item_in_current_run(iid))
 
     def _qaudit_current(self, seq: int) -> bool:
         with self._qaudit_lock:
@@ -4490,11 +4683,14 @@ class WebBridge:
         with self._qaudit_lock:
             st = self._qaudit
             order = {str(it.get("id")): n for n, it in enumerate(self._queue)}
-            sugs = [dict(v) for k, v in st["suggestions"].items() if k in self._items_by_id]
+            sugs = [dict(v) for k, v in st["suggestions"].items()
+                    if self._qaudit_item_current(k, {k: v["revision"]})]
             alive = set(self._items_by_id)
             conflicts = [dict(c) for c in st["conflicts"] if any(i in alive for i in c.get("book_ids", []))]
             snap = {k: st[k] for k in ("running", "phase", "done", "total", "ai_used", "model", "error",
                                        "partial", "failed_batches")}
+            self._qaudit_snapshot_id += 1
+            snap["snapshot_id"] = self._qaudit_snapshot_id
         sugs.sort(key=lambda s: order.get(str(s.get("item_id")), 1 << 30))
         snap["suggestions"] = sugs
         snap["conflicts"] = conflicts
@@ -4507,7 +4703,7 @@ class WebBridge:
     def _qaudit_emit(self) -> None:
         snap = self._qaudit_snapshot()
         self._push_event({"type": "queue_meta_audit", **{k: snap[k] for k in (
-            "running", "phase", "done", "total", "count", "ai_used", "error", "partial")}})
+            "snapshot_id", "running", "phase", "done", "total", "count", "ai_used", "error", "partial")}})
 
     def _qaudit_inputs(self, seq: int, item_ids: list[str]) -> list[maudit.AuditBookInput]:
         books: list[maudit.AuditBookInput] = []
@@ -4526,19 +4722,32 @@ class WebBridge:
             else:
                 head = {"fmt": Path(str(it.get("path") or "")).suffix.lstrip(".").lower(),
                         "sample": "", "text_head": "", "cover_sha": ""}
+            entry_id = it.get("library_id")
+            entry = self._library.get_entry(entry_id) if entry_id and it.get("status") != "pending" else None
+            passport = self._passport_current(it, entry)
             books.append(maudit.AuditBookInput(
-                book_id=iid, title=str(it.get("book_title") or ""), author=str(it.get("book_author") or ""),
+                book_id=iid, **passport,
                 fmt=head["fmt"], filename=str(it.get("name") or Path(str(it.get("path") or "")).name),
                 sample=head["sample"], text_head=head["text_head"], cover_sha=head["cover_sha"], source="queue",
             ))
         return books
 
-    def _qaudit_library_inputs(self, queue_paths: set[str]) -> tuple[list[maudit.AuditBookInput], list[str]]:
+    def _qaudit_library_inputs(self, seq: int, queue_paths: set[str],
+                              books: list[maudit.AuditBookInput]) -> tuple[list[maudit.AuditBookInput], list[str]]:
         """Книги библиотеки для детектора дублей и частотный список авторов для подсказки модели."""
         try:
             entries = self._library.list_entries()
         except Exception:
             return [], []
+        # Заранее определяем, для каких названий и форматов нужен хеш обложки.
+        wanted_covers: set[tuple[str, str]] = set()
+        for book in books:
+            fmt = book.fmt.strip().lower()
+            if not book.cover_sha or fmt not in fmt_registry.OUTPUT_FORMATS:
+                continue
+            key = maudit.title_key(book.title)
+            if len(key) >= 3:
+                wanted_covers.update((key, alt) for alt in fmt_registry.OUTPUT_FORMATS if alt != fmt)
         lib: list[maudit.AuditBookInput] = []
         freq: dict[str, int] = {}
         for e in entries:
@@ -4548,39 +4757,62 @@ class WebBridge:
                 freq[shown] = freq.get(shown, 0) + 1
             if str(e.get("source_path") or "") in queue_paths:
                 continue
+            title = str(e.get("title") or "")
+            fmt = str(e.get("out_format") or "").strip().lower()
+            cover_sha = ""
+            if wanted_covers and (maudit.title_key(title), fmt) in wanted_covers:
+                if not self._qaudit_current(seq):
+                    return [], []
+                # Текст библиотечной книги остаётся в локальном кэше.
+                cover_sha = str(self._lib_entry_head(e).get("cover_sha") or "")
             lib.append(maudit.AuditBookInput(
-                book_id="lib:" + str(e.get("id") or ""), title=str(e.get("title") or ""), author=author,
+                book_id="lib:" + str(e.get("id") or ""), title=title, author=author,
                 series=str(e.get("series") or ""), series_no=e.get("series_no"),
-                fmt=str(e.get("out_format") or ""), filename=Path(str(e.get("source_path") or "")).name,
-                source="library",
+                fmt=fmt, filename=Path(str(e.get("source_path") or "")).name,
+                cover_sha=cover_sha, source="library",
             ))
         names = [n for n, _c in sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))]
         return lib, names
 
-    def _qaudit_store(self, seq: int, sugs: list, conflicts: list | None = None) -> None:
+    def _qaudit_store(self, seq: int, revisions: dict[str, int], sugs: list,
+                      conflicts: list | None = None) -> None:
         with self._qaudit_lock:
             if self._qaudit["seq"] != seq:
                 return
-            for s in sugs:
-                d = s.to_dict()
-                d["item_id"] = d["book_id"]
-                it = self._items_by_id.get(d["book_id"])
-                d["name"] = str((it or {}).get("name") or "")
-                self._qaudit["suggestions"][d["book_id"]] = d
             if conflicts is not None:
-                self._qaudit["conflicts"] = [c.to_dict() for c in conflicts]
+                self._qaudit["conflicts"] = [
+                    c.to_dict() for c in conflicts if all(
+                        iid.startswith("lib:") or self._qaudit_item_current(iid, revisions) for iid in c.book_ids
+                    )
+                ]
+            conflict_ids = {c["conflict_id"] for c in self._qaudit["conflicts"]}
+            for s in sugs:
+                if (not self._qaudit_item_current(s.book_id, revisions)
+                        or (s.conflict_id and s.conflict_id not in conflict_ids)):
+                    continue
+                it = self._items_by_id.get(s.book_id) or {}
+                self._qaudit["suggestions"][s.book_id] = {
+                    **s.to_dict(), "item_id": s.book_id, "revision": revisions[s.book_id],
+                    "name": str(it.get("name") or ""),
+                }
 
-    def _qaudit_worker(self, seq: int, item_ids: list[str], ai: dict | None) -> None:
+    def _qaudit_ai_enabled(self, auto: bool) -> bool:
+        return bool(self._settings.get("use_ai", True) and (not auto or self._qaudit_auto_enabled()))
+
+    def _qaudit_worker(self, seq: int, revisions: dict[str, int], ai: dict | None, auto: bool) -> None:
         engine = None
         try:
-            books = self._qaudit_inputs(seq, item_ids)
+            books = self._qaudit_inputs(seq, [iid for iid in revisions if self._qaudit_item_current(iid, revisions)])
+            books = [b for b in books if self._qaudit_item_current(b.book_id, revisions)]
             if not books or not self._qaudit_current(seq):
                 return
-            q_paths = {str(self._items_by_id[b.book_id].get("path") or "") for b in books if b.book_id in self._items_by_id}
-            lib_books, canon = self._qaudit_library_inputs(q_paths)
+            q_paths = {str(self._items_by_id.get(b.book_id, {}).get("path") or "") for b in books}
+            lib_books, canon = self._qaudit_library_inputs(seq, q_paths, books)
+            if not self._qaudit_current(seq):
+                return
             local, conflicts = maudit.audit_local(books, lib_books)
             local_by_id = {s.book_id: s for s in local}
-            self._qaudit_store(seq, local, conflicts)
+            self._qaudit_store(seq, revisions, local, conflicts)
             batches = maudit.chunk_books(books)
             with self._qaudit_lock:
                 if self._qaudit["seq"] != seq:
@@ -4597,16 +4829,26 @@ class WebBridge:
                 for batch in batches:
                     if not self._qaudit_current(seq):
                         return
+                    if not self._qaudit_ai_enabled(auto):
+                        break
                     try:
-                        if client is None:
-                            client = engine.make_client(ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"],
-                                                        provider_id=ai["provider_id"])
-                        found = engine.audit_books_metadata_batch(
-                            client, ai["model"], books=batch, canonical_authors=canon,
-                            fast_no_think=ai["fast_no_think"],
-                        )
-                        for s in found:
-                            final[s.book_id] = maudit.merge_suggestions(local_by_id.get(s.book_id), s)
+                        batch = [b for b in batch if self._qaudit_item_current(b.book_id, revisions)]
+                        if batch:
+                            if client is None:
+                                client = engine.make_client(ai["base_url"], api_key=ai["api_key"], timeout=ai["timeout"],
+                                                            provider_id=ai["provider_id"])
+                            if not self._qaudit_current(seq):
+                                return
+                            if not self._qaudit_ai_enabled(auto):
+                                break
+                            found = engine.audit_books_metadata_batch(
+                                client, ai["model"], books=batch, canonical_authors=canon,
+                                fast_no_think=ai["fast_no_think"],
+                            )
+                            if not self._qaudit_ai_enabled(auto):
+                                break
+                            for s in found:
+                                final[s.book_id] = maudit.merge_suggestions(local_by_id.get(s.book_id), s)
                     except Exception as exc:
                         _log.warning("Пакетный аудит: запрос к ИИ не удался: %s", diag.mask_secrets(str(exc))[:200])
                         with self._qaudit_lock:
@@ -4614,16 +4856,25 @@ class WebBridge:
                                 self._qaudit["partial"] = True
                                 self._qaudit["failed_batches"] += 1
                                 self._qaudit["error"] = diag.mask_secrets(str(exc))[:160] or "ai_failed"
-                    self._qaudit_store(seq, [s for s in final.values() if s is not None])
+                    self._qaudit_store(seq, revisions, [s for s in final.values() if s is not None])
                     with self._qaudit_lock:
                         if self._qaudit["seq"] == seq:
                             self._qaudit["done"] += 1
                     self._qaudit_emit()
+                if not self._qaudit_ai_enabled(auto):
+                    with self._qaudit_lock:
+                        if self._qaudit["seq"] != seq:
+                            return
+                        self._qaudit.update(ai_used=False, model="", done=0, total=0, partial=False,
+                                            failed_batches=0, error="")
+                        for iid in revisions:
+                            self._qaudit["suggestions"].pop(iid, None)
+                    final = dict(local_by_id)
             # конфликты форматов: только для книг без другого предложения
             for cs in maudit.conflict_suggestions(conflicts, books):
                 if final.get(cs.book_id) is None:
                     final[cs.book_id] = cs
-            self._qaudit_store(seq, [s for s in final.values() if s is not None], conflicts)
+            self._qaudit_store(seq, revisions, [s for s in final.values() if s is not None], conflicts)
         except Exception as exc:
             _log.warning("Пакетный аудит очереди завершился ошибкой: %s", diag.mask_secrets(str(exc))[:200])
             with self._qaudit_lock:
@@ -4645,14 +4896,19 @@ class WebBridge:
     # -- применение паспорта из аудита / «Паспорта пачки» --
 
     def _passport_current(self, item: dict | None, entry: dict | None) -> dict:
-        src = entry or {}
         it = item or {}
-        return {
-            "title": str(src.get("title") or it.get("book_title") or ""),
-            "author": str(src.get("author") or it.get("book_author") or ""),
-            "series": str(src.get("series") or ""),
-            "series_no": src.get("series_no"),
+        src = entry if entry is not None else {
+            key: it.get(f"book_{key}") for key in maudit.PASSPORT_FIELDS
         }
+        cur = {key: str(src.get(key) or "") for key in ("title", "author", "series")}
+        cur["series_no"] = src.get("series_no")
+        pending = it.get("_pending_passport") or {}
+        for key in ("title", "series", "series_no"):
+            if key in pending:
+                cur[key] = pending[key]
+        if pending.get("author_parts"):
+            cur["author"] = " ".join(p for p in pending["author_parts"] if p)
+        return cur
 
     def _apply_pending_passport(self, item: dict) -> bool:
         """Конец обработки: паспорт, подтверждённый до обработки, ложится на готовую книгу (через SSOT)."""
@@ -4683,43 +4939,68 @@ class WebBridge:
     def _apply_author_alias_after_run(self, item: dict) -> bool:
         """Применяет правило автоподстановки автора из ``author_aliases.json`` к новой книге."""
         hint = str(item.pop("_alias_author_target", "") or "").strip()
+        hint_src = str(item.pop("_alias_author_source", "") or "").strip()
         entry_id = str(item.get("library_id") or "")
         if not entry_id:
             return False
-        entry = self._library.get_entry(entry_id)
-        if entry is None:
-            return False
-        cur_author = str(entry.get("author") or "").strip()
         try:
             aliases = self._library.author_aliases.aliases()
+            dismissed_pairs = {
+                frozenset(author_merge.alias_key(x) for x in pair)
+                for pair in self._library.author_aliases.dismissed()
+            }
         except Exception:
             aliases = {}
-        resolved = ""
-        if cur_author and cur_author != author_merge.NO_AUTHOR:
-            cand = author_merge.resolve_alias(cur_author, aliases)
-            if cand and cand != cur_author and cand != author_merge.NO_AUTHOR:
-                resolved = cand
-        if not resolved and hint and hint != cur_author:
-            resolved = hint
-        if not resolved:
-            return False
-        if author_merge.alias_key(resolved) == author_merge.alias_key(cur_author) and resolved == cur_author:
-            return False
-        parts = mfix.split_author(resolved)
-        fn, mn, ln = parts
-        first = f"{fn} {mn}".strip() if mn else fn
-        prop = {
-            "title": str(entry.get("title") or ""),
-            "first_name": first,
-            "last_name": ln,
-            "series": str(entry.get("series") or ""),
-            "series_no": entry.get("series_no"),
-            "exact": True,
-            "author_parts": parts,
-            "method": "alias",
-            "confidence": 1.0,
-        }
+            dismissed_pairs = set()
+
+        def _is_dismissed(a: str, b: str) -> bool:
+            if not a or not b:
+                return False
+            return frozenset((author_merge.alias_key(a), author_merge.alias_key(b))) in dismissed_pairs
+
         with self._book_save_lock:
+            entry = self._library.get_entry(entry_id)
+            if entry is None:
+                return False
+            cur_author = str(entry.get("author") or "").strip()
+            resolved = ""
+            if cur_author and cur_author != author_merge.NO_AUTHOR:
+                cand = author_merge.resolve_alias(cur_author, aliases)
+                if (
+                    cand
+                    and cand != cur_author
+                    and cand != author_merge.NO_AUTHOR
+                    and not _is_dismissed(cur_author, cand)
+                ):
+                    resolved = cand
+            if not resolved and hint and hint != cur_author and hint != author_merge.NO_AUTHOR:
+                # Подсказка с этапа импорта применяется только если правило до сих пор активно и не отклонено.
+                src_check = hint_src or cur_author
+                live_target = author_merge.resolve_alias(src_check, aliases) if src_check else ""
+                if (
+                    live_target
+                    and author_merge.alias_key(live_target) == author_merge.alias_key(hint)
+                    and live_target != src_check
+                    and not _is_dismissed(cur_author, live_target)
+                    and not _is_dismissed(src_check, live_target)
+                ):
+                    resolved = live_target
+            if not resolved:
+                return False
+            if author_merge.alias_key(resolved) == author_merge.alias_key(cur_author) and resolved == cur_author:
+                return False
+            parts = mfix.split_author(resolved)
+            fn, mn, ln = parts
+            first = f"{fn} {mn}".strip() if mn else fn
+            prop = {
+                "title": str(entry.get("title") or ""),
+                "first_name": first,
+                "last_name": ln,
+                "exact": True,
+                "author_parts": parts,
+                "method": "alias",
+                "confidence": 1.0,
+            }
             res = self._apply_book_metadata_locked(
                 entry_id, prop, verified=bool(entry.get("metadata_verified"))
             )
@@ -4732,20 +5013,27 @@ class WebBridge:
         lang = self._lang()
         item_id = str(row.get("item_id") or "")
         item = self._items_by_id.get(item_id) if item_id else None
+        if "revision" in row and not self._qaudit_item_current(item_id, {item_id: row["revision"]}):
+            return {"item_id": item_id, "ok": False, "code": "stale"}
         entry_id = str(item.get("library_id") or "") if item else str(row.get("entry_id") or "")
         entry = self._library.get_entry(entry_id) if entry_id else None
         if item is None and entry is None:
             return {"item_id": item_id, "ok": False, "code": "not_found",
                     "message": i18n.tr("state.item_not_in_queue", lang)}
         cur = self._passport_current(item, entry)
-        raw = {k: (row[k] if k in row else cur[k]) for k in ("title", "author", "series", "series_no")}
+        raw = {k: row.get(k, cur[k]) for k in ("title", "series")}
+        raw.update(author=row.get("author"), series_no=row.get("series_no"))
         vals, errors = mfix.sanitize_user_values(raw, current_author=cur["author"], lang=lang)
         if errors:
             return {"item_id": item_id, "entry_id": entry_id, "ok": False, "code": "invalid", "errors": errors}
+        if "series_no" not in row and vals["series"]:
+            vals["series_no"] = cur["series_no"]
         author = vals["author"] or ""
+        if author in (cur["author"].strip(), lib_store.normalize_author_display(cur["author"])):
+            author = ""
         unchanged = (
             vals["title"] == cur["title"].strip()
-            and (not author or author == cur["author"].strip() or author == lib_store.normalize_author_display(cur["author"]))
+            and not author
             and vals["series"] == cur["series"].strip()
             and (vals["series_no"] or None) == (cur["series_no"] or None)
         )
@@ -4761,7 +5049,7 @@ class WebBridge:
             if entry is not None:
                 self._library.patch_entry(entry_id, {"metadata_verified": True, "metadata_verified_at": now_ms})
             return {"item_id": item_id, "entry_id": entry_id, "ok": True, "mode": mode}
-        parts = mfix.split_author(author) if author else None
+        parts = mfix.split_author(author) if author else (item or {}).get("_pending_passport", {}).get("author_parts")
         prop = {"title": vals["title"], "exact": True, "series": vals["series"], "series_no": vals["series_no"],
                 "author_parts": parts, "first_name": " ".join(p for p in parts[:2] if p) if parts else "",
                 "last_name": parts[2] if parts else "", "method": "audit", "confidence": 1.0}
@@ -4803,16 +5091,15 @@ class WebBridge:
         for row in (rows if isinstance(rows, list) else []):
             if isinstance(row, dict):
                 try:
-                    results.append(self._qaudit_apply_row(row))
+                    with self._book_save_lock:
+                        res = self._qaudit_apply_row(row)
+                        results.append(res)
+                        it = self._items_by_id.get(res.get("item_id"))
+                        if res.get("ok") and it is not None:
+                            self._qaudit_invalidate_item(it, settled=True)
                 except Exception as exc:
                     _log.warning("Паспорт пачки: строка не применена: %s", type(exc).__name__)
                     results.append({"item_id": str(row.get("item_id") or ""), "ok": False, "code": "apply_failed"})
-        done_ids = {r["item_id"] for r in results if r.get("ok") and r.get("item_id")}
-        with self._qaudit_lock:
-            for iid in done_ids:
-                self._qaudit["suggestions"].pop(iid, None)
-                self._qaudit["settled"].add(iid)
-        self._qaudit_emit()
         out = {
             "ok": True, "results": results,
             "applied": sum(1 for r in results if r.get("ok")),
@@ -4821,7 +5108,18 @@ class WebBridge:
             "audit": self._qaudit_snapshot(),
         }
         if finalize:
-            out["finalize"] = self.finalize_all_ready(save_mode)
+            # Пользователь только что подтвердил паспорта этих книг в «Паспорте пачки»: в режиме
+            # «всегда» окно «Данные книги» для них не повторяется — один раз, только для этого
+            # сохранения и только для строк, которые применились успешно.
+            confirmed: set[str] = set()
+            for r in results:
+                if not r.get("ok"):
+                    continue
+                for key in ("item_id", "entry_id"):
+                    v = str(r.get(key) or "")
+                    if v:
+                        confirmed.add(v)
+            out["finalize"] = self.finalize_all_ready(save_mode, confirmed_ids=confirmed)
         return out
 
     # -- Слияние авторов ------------------------------------------------------------
@@ -4842,30 +5140,45 @@ class WebBridge:
         """Состояние проверки ИИ + подсказки, актуальные после уже сделанных слияний (с кэшем на диске)."""
         cur_names = {str(a["name"]).casefold() for a in overview["authors"] if str(a.get("name") or "").strip()}
         names_hash = author_merge.author_names_hash(a["name"] for a in overview["authors"])
+        cur_model = str(self._settings.get("model") or "").strip()
         with self._author_ai_lock:
             st = dict(self._author_ai)
+            seq = int(st.get("seq") or 0)
             groups = list(st.pop("groups"))
             checked_names = set(st.pop("checked_names", ()) or ())
-            if st.get("checked") and checked_names and not (cur_names <= checked_names):
+            model_stale = bool(cur_model and st.get("model") and st["model"] != cur_model)
+            names_stale = bool(len(cur_names) < 2 or not checked_names or not (cur_names <= checked_names))
+            if st.get("checked") and (names_stale or model_stale):
                 st["checked"] = False
                 groups = []
                 self._author_ai.update({"checked": False, "groups": [], "checked_names": set()})
-        if not st.get("running") and not st.get("checked") and names_hash:
-            cached = self._library.author_ai_cache.get(names_hash)
+        if not st.get("running") and not st.get("checked") and not st.get("error") and names_hash and len(cur_names) >= 2:
+            cached = self._library.author_ai_cache.get(names_hash, model=cur_model)
             if cached is not None:
-                groups = list(cached.get("groups") or [])
-                st["checked"] = True
-                st["model"] = str(cached.get("model") or "")
-                st["error"] = ""
+                cached_groups = list(cached.get("groups") or [])
+                cached_model = str(cached.get("model") or "")
                 with self._author_ai_lock:
-                    if not self._author_ai.get("running") and not self._author_ai.get("checked"):
+                    if (
+                        int(self._author_ai.get("seq") or 0) == seq
+                        and not self._author_ai.get("running")
+                        and not self._author_ai.get("checked")
+                        and not self._author_ai.get("error")
+                    ):
+                        groups = cached_groups
+                        st["checked"] = True
+                        st["model"] = cached_model
+                        st["error"] = ""
                         self._author_ai.update({
                             "checked": True,
-                            "model": st["model"],
+                            "model": cached_model,
                             "groups": list(groups),
                             "error": "",
                             "checked_names": set(cur_names),
                         })
+                    else:
+                        st = dict(self._author_ai)
+                        groups = list(st.pop("groups"))
+                        st.pop("checked_names", None)
         counts = {a["name"]: a["count"] for a in overview["authors"]}
         st.pop("seq", None)
         st["suggestions"] = author_merge.ai_suggestions(
@@ -4876,11 +5189,12 @@ class WebBridge:
     def start_author_ai_check(self) -> dict:
         """Запускает проверку имён авторов моделью; ответ — состояние, дальше опрос ``get_author_overview``."""
         with self._author_ai_lock:
-            if self._author_ai.get("running"):
-                return self._authors_reply()
+            already_running = bool(self._author_ai.get("running"))
+        if already_running:
+            return self._authors_reply()
         ai = self._meta_ai_settings()
         if not ai:
-            return {"ok": False, "message": "Для проверки нужна настроенная модель: выберите её и введите ключ в «Настройках ИИ»"}
+            return {"ok": False, "message": i18n.tr("state.author_check_model", self._lang())}
         entries = self._list_library()
         by_name: dict[str, dict] = {}
         for e in entries:
@@ -4896,10 +5210,22 @@ class WebBridge:
         if not chunks:
             return {"ok": False, "message": "Для проверки нужно хотя бы два автора"}
         with self._author_ai_lock:
-            self._author_ai["seq"] += 1
-            seq = self._author_ai["seq"]
-            self._author_ai.update({"running": True, "done": 0, "total": len(chunks), "groups": [],
-                                    "error": "", "model": ai["model"], "checked": False})
+            if self._author_ai.get("running"):
+                already_running = True
+                seq = 0
+            else:
+                self._author_ai["seq"] += 1
+                seq = self._author_ai["seq"]
+                self._author_ai.update({
+                    "running": True, "done": 0, "total": len(chunks), "groups": [],
+                    "error": "", "model": ai["model"], "checked": False, "checked_names": set(),
+                })
+        if already_running:
+            return self._authors_reply()
+        try:
+            self._library.author_ai_cache.clear()
+        except Exception:
+            pass
         threading.Thread(target=self._author_ai_worker, args=(seq, chunks, by_name, ai), daemon=True).start()
         return self._authors_reply()
 
@@ -4907,6 +5233,7 @@ class WebBridge:
         error = ""
         engine = None
         found: list[dict] = []
+        is_current = False
         try:
             engine = bc.FB2RepairEngineV2()
             engine.reset_usage_tracking(ai["pricing"], model=ai["model"], provider_id=ai["provider_id"])
@@ -4937,13 +5264,14 @@ class WebBridge:
             except Exception:
                 pass
             with self._author_ai_lock:
-                if self._author_ai.get("seq") == seq:
+                is_current = self._author_ai.get("seq") == seq
+                if is_current:
                     self._author_ai.update({
                         "running": False, "error": error, "checked": not error,
                         "groups": list(found),
                         "checked_names": {str(n).casefold() for n in by_name} if not error else set(),
                     })
-            if not error:
+            if is_current and not error:
                 try:
                     self._library.author_ai_cache.save(
                         author_merge.author_names_hash(by_name.keys()), found, model=ai["model"]
@@ -4967,7 +5295,73 @@ class WebBridge:
                 return True
         return False
 
-    def merge_authors(self, sources: list | None, into: str) -> dict:
+    def _clear_stale_queue_alias_hints(self) -> None:
+        """Сбрасывает устаревшие подсказки псевдонимов на книгах очереди после отмены или отклонения."""
+        try:
+            aliases = self._library.author_aliases.aliases()
+            dismissed_pairs = {
+                frozenset(author_merge.alias_key(x) for x in pair)
+                for pair in self._library.author_aliases.dismissed()
+            }
+        except Exception:
+            return
+        with self._queue_lock:
+            for it in self._items_by_id.values():
+                hint = str(it.get("_alias_author_target") or "").strip()
+                if not hint:
+                    continue
+                src = str(it.get("_alias_author_source") or "").strip()
+                live = author_merge.resolve_alias(src, aliases) if src else ""
+                pair = frozenset((author_merge.alias_key(src), author_merge.alias_key(hint))) if src else frozenset()
+                still_valid = bool(
+                    src
+                    and live
+                    and live != src
+                    and author_merge.alias_key(live) == author_merge.alias_key(hint)
+                    and pair not in dismissed_pairs
+                )
+                if not still_valid:
+                    it.pop("_alias_author_target", None)
+                    it.pop("_alias_author_source", None)
+                    if it.get("status") == "pending" and src and it.get("book_author") == hint:
+                        it["book_author"] = src
+
+    def _entry_author_matches_live(
+        self, entry: dict, source_keys: set[str], source_safe_keys: set[str], live_aliases: dict[str, str],
+    ) -> bool:
+        prev_author = str(entry.get("author") or "").strip()
+        author_disp = lib_store.normalize_author_display(prev_author)
+        resolved_prev = (
+            author_merge.resolve_alias(author_disp, live_aliases)
+            if author_disp and author_disp != author_merge.NO_AUTHOR else author_disp
+        )
+        return self._entry_matches_author_source(
+            {"author": prev_author, "author_display": author_disp, "author_group": resolved_prev},
+            source_keys, source_safe_keys,
+        )
+
+    def _merge_author_candidate_locked(
+        self, eid: str, *, target: str, target_key: str, first: str, last: str, parts: tuple,
+        source_keys: set[str], source_safe_keys: set[str], live_aliases: dict[str, str],
+    ) -> tuple[str, dict | None, str, bool]:
+        entry = self._library.get_entry(eid, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+        if entry is None or not self._entry_author_matches_live(entry, source_keys, source_safe_keys, live_aliases):
+            return "skip", None, "", False, {}
+        prev_author = str(entry.get("author") or "").strip()
+        if prev_author == target or (
+            prev_author and author_merge.alias_key(prev_author) == target_key
+            and not author_merge._is_oblique_display(prev_author)
+        ):
+            return "skip", None, "", False, {}
+        if self._entry_is_processing(eid, entry):
+            return "processing", entry, prev_author, False, {}
+        prop = {
+            "title": str(entry.get("title") or ""), "first_name": first, "last_name": last,
+            "exact": True, "author_parts": parts, "method": "merge", "confidence": 1.0,
+        }
+        return "ready", entry, prev_author, bool(entry.get("metadata_verified")), prop
+
+    def merge_authors(self, sources: list | None, into: str, *, mark_verified: bool = True) -> dict:
         """Реальное слияние авторов: обновляет паспорта книг через SSOT, хранит батч-историю и правило на будущее."""
         names = [str(s or "").strip() for s in (sources or []) if str(s or "").strip()]
         target = str(into or "").strip()
@@ -4982,44 +5376,30 @@ class WebBridge:
         parts = mfix.split_author(target)
         fn, mn, ln = parts
         first = f"{fn} {mn}".strip() if mn else fn
+        candidate_ids = [
+            str(e["id"]) for e in self._list_library()
+            if e.get("id") and self._entry_matches_author_source(e, source_keys, source_safe_keys)
+        ]
+        live_aliases = self._library.author_aliases.aliases()
+        batch_books, skipped_processing, failed = [], [], []
 
-        entries = self._list_library()
-        batch_books: list[dict] = []
-        skipped_processing: list[dict] = []
-        failed: list[dict] = []
-
-        for entry in entries:
-            eid = str(entry.get("id") or "")
-            if not eid or not self._entry_matches_author_source(entry, source_keys, source_safe_keys):
-                continue
-            prev_author = str(entry.get("author") or "").strip()
-            if prev_author == target or (prev_author and author_merge.alias_key(prev_author) == target_key and not author_merge._is_oblique_display(prev_author)):
-                continue
-            if self._entry_is_processing(eid, entry):
-                skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
-                continue
-            prop = {
-                "title": str(entry.get("title") or ""),
-                "first_name": first,
-                "last_name": ln,
-                "series": str(entry.get("series") or ""),
-                "series_no": entry.get("series_no"),
-                "exact": True,
-                "author_parts": parts,
-                "method": "merge",
-                "confidence": 1.0,
-            }
+        for eid in candidate_ids:
             with self._book_save_lock:
-                res = self._apply_book_metadata_locked(eid, prop, verified=True)
+                # Перечитываем актуальный паспорт под блокировкой, чтобы не перетереть параллельную правку.
+                state, entry, prev_author, prev_verified, prop = self._merge_author_candidate_locked(
+                    eid, target=target, target_key=target_key, first=first, last=ln, parts=parts,
+                    source_keys=source_keys, source_safe_keys=source_safe_keys, live_aliases=live_aliases,
+                )
+                if state == "skip":
+                    continue
+                if state == "processing":
+                    skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+                    continue
+                res = self._apply_book_metadata_locked(eid, prop, verified=(True if mark_verified else prev_verified))
             if res.get("code") == "processing":
                 skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
             elif res.get("ok"):
-                batch_books.append({
-                    "entry_id": eid,
-                    "prev_author": prev_author,
-                    "new_author": target,
-                    "prev_verified": bool(entry.get("metadata_verified")),
-                })
+                batch_books.append({"entry_id": eid, "prev_author": prev_author, "new_author": target, "prev_verified": prev_verified})
             else:
                 failed.append({"id": eid, "title": str(entry.get("title") or ""), "message": str(res.get("message") or "")})
 
@@ -5027,40 +5407,81 @@ class WebBridge:
         if batch_books:
             self._library.author_aliases.record_batch(names, target, batch_books)
         if not alias_changed and not batch_books and not skipped_processing:
+            if failed:
+                return {
+                    **self._authors_reply(merged=0, updated_books=0, skipped_processing=skipped_processing, failed=failed),
+                    "ok": False, "message": str(failed[0].get("message") or "Не удалось объединить авторов"),
+                }
             return {"ok": False, "message": "Эти авторы уже объединены"}
         return self._authors_reply(
-            merged=max(alias_changed, len(batch_books)),
-            updated_books=len(batch_books),
-            skipped_processing=skipped_processing,
-            failed=failed,
+            merged=max(alias_changed, len(batch_books)), updated_books=len(batch_books),
+            skipped_processing=skipped_processing, failed=failed,
         )
 
     def unmerge_author(self, name: str) -> dict:
-        """Реальный откат слияния: возвращает паспорта книг по батч-истории и снимает правило псевдонима."""
+        """Реальный откат слияния: возвращает паспорта книг по батч-истории (включая цепочки A→B→C)."""
         target_name = str(name or "").strip()
-        batches = self._library.author_aliases.find_batches_for(target_name)
+        tkey = author_merge.alias_key(target_name)
+        all_history = self._library.author_aliases.batches()
+        cur_aliases = self._library.author_aliases.aliases()
+        is_source_alias = bool(tkey and tkey in cur_aliases)
+        is_target_alias = bool(tkey and any(author_merge.alias_key(v) == tkey for v in cur_aliases.values()))
+
+        # Если отменяют конечную цель C в цепочке A→B→C, снимаем также все входящие в неё правила (A, B).
+        if is_target_alias and not is_source_alias:
+            target_keys = {tkey} | {k for k, v in cur_aliases.items() if author_merge.alias_key(v) == tkey}
+        else:
+            target_keys = {tkey} if tkey else set()
+
+        indexed_batches: list[tuple[int, dict]] = []
+        for idx, b in enumerate(all_history):
+            src_keys = {author_merge.alias_key(s) for s in (b.get("sources") or []) if str(s or "").strip()}
+            into_key = author_merge.alias_key(str(b.get("into") or ""))
+            if is_source_alias and not is_target_alias:
+                matched = bool(src_keys & target_keys)
+            else:
+                matched = bool((src_keys & target_keys) or (into_key and into_key in target_keys))
+            if matched:
+                indexed_batches.append((idx, b))
+
         restored_books = 0
         skipped_processing: list[dict] = []
+        skipped_changed: list[dict] = []
         failed: list[dict] = []
         remaining_books: dict[str, list[dict]] = {}
+        prune_entries: dict[str, set[str]] = {}
+        keep_sources: set[str] = set()
         restored_ids: set[str] = set()
+        deferred_ids: set[str] = set()
 
-        for batch in batches:
+        for hist_idx, batch in indexed_batches:
             bid = str(batch.get("id") or "")
+            batch_sources = [str(s) for s in (batch.get("sources") or []) if str(s).strip()]
             for bk in (batch.get("books") or []):
                 eid = str(bk.get("entry_id") or "")
-                if not eid or eid in restored_ids:
+                if not eid:
                     continue
-                entry = self._library.get_entry(eid, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
-                if entry is None:
+                if eid in restored_ids:
+                    # Книга уже откатилась в более раннем (целевом) батче этого же вызова (цепочка A→B→C при отмене C).
                     continue
-                if self._entry_is_processing(eid, entry):
-                    skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+                if eid in deferred_ids:
                     remaining_books.setdefault(bid, []).append(bk)
                     continue
-                cur_author = str(entry.get("author") or "").strip()
-                if cur_author and author_merge.alias_key(cur_author) != author_merge.alias_key(bk.get("new_author", "")):
-                    continue
+                # Отслеживаем цепочку последующих слияний для этой книги (A→B→C):
+                # если книга дошла до C через последующие батчи, её можно корректно откатить к A.
+                expected_author = str(bk.get("new_author") or "").strip()
+                downstream_bids: list[str] = []
+                for later in all_history[hist_idx + 1:]:
+                    lbid = str(later.get("id") or "")
+                    for lbk in (later.get("books") or []):
+                        if str(lbk.get("entry_id") or "") != eid:
+                            continue
+                        lprev = str(lbk.get("prev_author") or "").strip()
+                        lnew = str(lbk.get("new_author") or "").strip()
+                        if expected_author and lprev and author_merge.alias_key(lprev) == author_merge.alias_key(expected_author):
+                            expected_author = lnew
+                            if lbid:
+                                downstream_bids.append(lbid)
                 prev_author = str(bk.get("prev_author") or "").strip()
                 if prev_author:
                     parts = mfix.split_author(prev_author)
@@ -5069,39 +5490,131 @@ class WebBridge:
                 else:
                     parts = None
                     first, ln = "", ""
-                prop = {
-                    "title": str(entry.get("title") or ""),
-                    "first_name": first,
-                    "last_name": ln,
-                    "series": str(entry.get("series") or ""),
-                    "series_no": entry.get("series_no"),
-                    "exact": True,
-                    "author_parts": parts,
-                    "method": "unmerge",
-                    "confidence": 1.0,
-                }
+
+                status = ""
+                err_msg = ""
+                entry_title = ""
+                cur_author = ""
                 with self._book_save_lock:
-                    res = self._apply_book_metadata_locked(eid, prop, verified=bool(bk.get("prev_verified", False)))
-                if res.get("code") == "processing":
-                    skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
+                    entry = self._library.get_entry(eid, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+                    if entry is None:
+                        continue
+                    entry_title = str(entry.get("title") or "")
+                    if self._entry_is_processing(eid, entry):
+                        status = "processing"
+                    else:
+                        cur_author = str(entry.get("author") or "").strip()
+                        if (
+                            cur_author
+                            and expected_author
+                            and author_merge.alias_key(cur_author) != author_merge.alias_key(expected_author)
+                        ):
+                            status = "changed"
+                        else:
+                            prop = {
+                                "title": entry_title,
+                                "first_name": first,
+                                "last_name": ln,
+                                "exact": True,
+                                "author_parts": parts,
+                                "method": "unmerge",
+                                "confidence": 1.0,
+                            }
+                            res = self._apply_book_metadata_locked(
+                                eid, prop, verified=bool(bk.get("prev_verified", False))
+                            )
+                            if res.get("code") == "processing":
+                                status = "processing"
+                            elif res.get("ok"):
+                                status = "ok"
+                            else:
+                                status = "failed"
+                                err_msg = str(res.get("message") or "")
+
+                if status == "processing":
+                    deferred_ids.add(eid)
+                    skipped_processing.append({"id": eid, "title": entry_title})
                     remaining_books.setdefault(bid, []).append(bk)
-                elif res.get("ok"):
+                    if prev_author:
+                        keep_sources.add(prev_author)
+                    keep_sources.update(batch_sources)
+                    if target_name and is_source_alias:
+                        keep_sources.add(target_name)
+                elif status == "changed":
+                    deferred_ids.add(eid)
+                    skipped_changed.append({"id": eid, "title": entry_title, "author": cur_author})
+                    remaining_books.setdefault(bid, []).append(bk)
+                elif status == "ok":
                     restored_ids.add(eid)
                     restored_books += 1
-                else:
-                    failed.append({"id": eid, "title": str(entry.get("title") or ""), "message": str(res.get("message") or "")})
+                    for dbid in downstream_bids:
+                        prune_entries.setdefault(dbid, set()).add(eid)
+                elif status == "failed":
+                    deferred_ids.add(eid)
+                    failed.append({"id": eid, "title": entry_title, "message": err_msg})
+                    remaining_books.setdefault(bid, []).append(bk)
+                    if prev_author:
+                        keep_sources.add(prev_author)
+                    keep_sources.update(batch_sources)
+                    if target_name and is_source_alias:
+                        keep_sources.add(target_name)
 
-        if batches:
+        if indexed_batches or prune_entries:
             self._library.author_aliases.remove_batches(
-                [b["id"] for b in batches], remaining_books=remaining_books
+                [b["id"] for _, b in indexed_batches],
+                remaining_books=remaining_books,
+                prune_entries=prune_entries,
             )
-        removed = self._library.author_aliases.unmerge(target_name)
+        removed = self._library.author_aliases.unmerge(target_name, keep_sources=keep_sources)
+        if is_source_alias and not is_target_alias and removed:
+            old_target = cur_aliases.get(tkey, "")
+            old_tkey = author_merge.alias_key(old_target) if old_target else ""
+            if old_tkey:
+                rem_batches = self._library.author_aliases.batches()
+                to_repoint: list[str] = []
+                for k, v in cur_aliases.items():
+                    if k == tkey or author_merge.alias_key(v) != old_tkey:
+                        continue
+                    if any(
+                        author_merge.alias_key(rb.get("into", "")) == tkey
+                        and k in {author_merge.alias_key(s) for s in (rb.get("sources") or []) if str(s or "").strip()}
+                        for rb in rem_batches
+                    ):
+                        to_repoint.append(k)
+                if to_repoint:
+                    self._library.author_aliases.repoint_aliases(to_repoint, target_name)
+        self._clear_stale_queue_alias_hints()
         if not removed and not restored_books and not skipped_processing:
+            if failed:
+                return {
+                    **self._authors_reply(
+                        removed=0,
+                        restored_books=0,
+                        skipped_processing=skipped_processing,
+                        skipped_changed=skipped_changed,
+                        failed=failed,
+                    ),
+                    "ok": False,
+                    "message": str(failed[0].get("message") or "Не удалось отменить слияние"),
+                }
+            if skipped_changed:
+                return {
+                    **self._authors_reply(
+                        removed=0,
+                        restored_books=0,
+                        skipped_processing=skipped_processing,
+                        skipped_changed=skipped_changed,
+                        failed=failed,
+                    ),
+                    "ok": False,
+                    "message": "Автор книги уже был изменён вручную",
+                }
             return {"ok": False, "message": "Для этого автора нет объединений"}
         return self._authors_reply(
             removed=max(removed, restored_books),
             restored_books=restored_books,
             skipped_processing=skipped_processing,
+            skipped_changed=skipped_changed,
             failed=failed,
         )
 
@@ -5110,6 +5623,7 @@ class WebBridge:
         if not str(a or "").strip() or not str(b or "").strip():
             return {"ok": False, "message": "Не указана пара авторов"}
         self._library.author_aliases.dismiss(str(a), str(b))
+        self._clear_stale_queue_alias_hints()
         return self._authors_reply()
 
     # -- Журнал расходов ------------------------------------------------------------
@@ -5594,10 +6108,19 @@ class WebBridge:
                 fb2_meta.transplant_title_info(root, donor_root)
             elif kw.pop("exact", False):
                 # Ручная правка: значения выставляются ровно как введены.
+                from app.core.formats.epub_native.projection import ATTR_SIG
+
                 fb2_meta.set_title_info(
                     root, title=str(kw.get("title") or ""), author=kw.get("author_parts"),
                     series=str(kw.get("series") or ""), series_no=kw.get("series_no"),
                 )
+                # В проекции EPUB допустимы ноль и дробные позиции. FB2 считает 0
+                # пустым номером и округляет дроби до шести значащих цифр.
+                number = kw.get("series_no")
+                if root.get(ATTR_SIG) and kw.get("series") and (number == 0 or isinstance(number, float)):
+                    seq = root.find(f".//{core.F}title-info/{core.F}sequence")
+                    if seq is not None:
+                        seq.set("number", str(number))
             else:
                 fb2_meta.apply_title_info(root, **kw)
             return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True).decode("utf-8")
@@ -5743,9 +6266,16 @@ class WebBridge:
             entry.get("out_format"), default=fmt_registry.format_from_output_path(out_s)
         )
         src = Path(str(entry.get("source_path") or out_s))
-        new_dir, _o, _b = lib_store.resolve_library_book_paths(
-            lib_root, author=f_author, title=f_title, source_path=src, ext=fmt_registry.output_ext(fmt),
-        )
+        try:
+            owned = self._library.exclusive_output(entry_id)
+            if owned != Path(out_s):
+                return {}, i18n.tr("meta.relocate_failed", self._lang())
+            new_dir, _o, _b = lib_store.resolve_library_book_paths(
+                lib_root, author=f_author, title=f_title, source_path=src, ext=fmt_registry.output_ext(fmt),
+                owned_output=owned,
+            )
+        except (OSError, ValueError):
+            return {}, i18n.tr("meta.relocate_failed", self._lang())
         if os.path.normcase(os.path.abspath(new_dir)) == os.path.normcase(os.path.abspath(book_dir)) \
                 and new_dir.name == book_dir.name:
             return {}, ""
@@ -5795,6 +6325,22 @@ class WebBridge:
                         st[key] = remap(st[key])
         return {"book_dir": new_dir_s, "output_path": new_out, "backup_path": new_bak}, ""
 
+    @staticmethod
+    def _sync_session_paths(sess: dict | None, moved: dict) -> dict | None:
+        if not sess or not moved:
+            return sess
+        st = sess.get("stats")
+        if not isinstance(st, dict):
+            return sess
+        new_st = dict(st)
+        if "output_path" in moved:
+            new_st["fixed_path"] = moved["output_path"]
+        if "book_dir" in moved:
+            new_st["book_dir"] = moved["book_dir"]
+        if "backup_path" in moved:
+            new_st["backup_path"] = moved["backup_path"]
+        return {**sess, "stats": new_st}
+
     def _patch_work_copies_title_info(self, entry_id: str, kw: dict) -> None:
         """Рабочая копия ``work/<id>.fb2`` и черновик ``.draft.fb2`` получают тот же паспорт."""
         work = self._library.work_copy_path(entry_id)
@@ -5808,11 +6354,19 @@ class WebBridge:
             except (OSError, UnicodeError) as exc:
                 _log.warning("Рабочая копия книги не обновлена: %s", type(exc).__name__)
 
+    @staticmethod
+    def _trusted_native_source_sha(record: dict, path: Path) -> str:
+        """Резервная копия подтверждает основу проекции, но не право перезаписать источник."""
+        from app.core.formats.epub_native import file_sha256
+
+        current = file_sha256(path)
+        return current if current in (record.get("native_sha256"), record.get("native_overwrite_sha256")) else ""
+
     def _write_native_meta_locked(self, entry: dict, out_p: Path, *, title: str, authors: list[str] | None,
                                   series: str | None, series_no) -> dict:
         """Паспорт в готовый нативный EPUB (только OPF). Основа для будущих сохранений не теряется."""
         from app.core.formats.epub_native import write_metadata_only_epub
-        from app.core.formats.epub_native.document import backup_original, file_sha256, find_baseline
+        from app.core.formats.epub_native.document import backup_original, find_baseline
 
         lang = self._lang()
         res = {"ok": False, "changed": False, "message": "", "sha256_before": "", "sha256_after": "", "fields": {}}
@@ -5820,15 +6374,21 @@ class WebBridge:
         src_s = str(entry.get("source_path") or "")
         try:
             same_as_source = bool(src_s) and out_p.resolve() == Path(src_s).resolve()
-        except OSError:
-            same_as_source = False
+            expected = self._trusted_native_source_sha(entry, out_p) if same_as_source else ""
+        except (OSError, RuntimeError):
+            res["message"] = i18n.tr("epub.native.changed", lang)
+            return res
+        if same_as_source and (not expected or not native_sha):
+            res["message"] = i18n.tr("epub.native.changed", lang)
+            return res
         if native_sha:
-            cands = [entry.get("backup_path"), src_s, src_s + ".bak" if src_s else None]
+            cands = [entry.get("backup_path"), src_s, src_s + ".bak" if src_s else None,
+                     self._library.baseline_path(entry["id"])]
             cands = [c for c in cands if c and (not same_as_source or Path(str(c)).resolve() != out_p.resolve())]
             if find_baseline(cands, native_sha) is None:
                 # Исходный EPUB, кроме самого результата, нигде не лежит: сначала копия .bak.
                 try:
-                    if same_as_source and file_sha256(out_p) == native_sha:
+                    if same_as_source and expected == native_sha:
                         res["fields"]["backup_path"] = str(backup_original(out_p, native_sha))
                     else:
                         res["message"] = i18n.tr("epub.native.baseline_missing", lang)
@@ -5837,7 +6397,7 @@ class WebBridge:
                     res["message"] = i18n.tr("epub.native.baseline_missing", lang)
                     return res
         w = write_metadata_only_epub(out_p, title=title, authors=authors, series=series, series_no=series_no,
-                                     lang=lang)
+                                     expected_sha256=expected, lang=lang)
         res.update(ok=bool(w["ok"]), changed=bool(w["changed"]), message=str(w.get("message") or ""),
                    sha256_before=w["sha256_before"], sha256_after=w["sha256_after"])
         if w["ok"] and w["changed"] and same_as_source:
@@ -5859,13 +6419,62 @@ class WebBridge:
         """Совместимость: исправление из «Исправить названия» и ручная правка — через паспорт книги."""
         return self._apply_book_metadata_locked(entry_id, prop)
 
+    @staticmethod
+    def _series_from_xml(root) -> tuple[str, int | float | None]:
+        from app.core.formats.epub_native.projection import ATTR_SIG, root_meta_view
+
+        if root.get(ATTR_SIG):
+            name, number = root_meta_view(root)["series"]
+            return name, maudit.series_number(number)
+        info = fb2_meta.read_title_info(root)
+        return info["series"], info["series_no"]
+
+    def _series_for_author_change(self, entry: dict, edit_path: Path | None) -> tuple[str, int | float | None]:
+        """В старом индексе может не хватать любого из двух полей. Читаем пару целиком,
+        без подстановки из исходника, где могла остаться уже удалённая пользователем серия.
+        """
+        def file_series(path: Path):
+            try:
+                return self._series_from_xml(fbs._parse_xml_bytes(path.read_bytes()))
+            except (OSError, ValueError, etree.XMLSyntaxError):
+                return None
+
+        if edit_path is not None:
+            if edit_path.suffix.lower() == ".epub":
+                meta, err = self._probe_book_light(edit_path, "epub")
+                if err is None:
+                    return meta["book_series"], meta["book_series_no"]
+            else:
+                pair = file_series(edit_path)
+                if pair is not None:
+                    return pair
+
+        # Черновик или несохранённые правки важнее прежнего готового файла.
+        eid = entry["id"]
+        for item in list(self._items_by_id.values()):
+            if item.get("library_id") == eid:
+                root = self._editor_root(item)
+                if root is not None:
+                    return self._series_from_xml(root)
+        session = self._library.load_session(eid)
+        if not self._library.session_supersedes_draft(eid, session):
+            pair = file_series(self._library.draft_copy_path(eid))
+            if pair is not None:
+                return pair
+        root = self._editor_root(session or {})
+        if root is not None:
+            return self._series_from_xml(root)
+        work = Path(entry["work_path"]) if entry.get("work_path") else self._library.work_copy_path(eid)
+        return file_series(work) or (str(entry.get("series") or ""), entry.get("series_no"))
+
     def _apply_book_metadata_locked(self, entry_id: str, prop: dict, *, verified: bool = True,
                                     book_saved: bool = False) -> dict:
         """Единственный путь записи паспорта книги (название, автор, серия, номер). Под ``_book_save_lock``.
 
         ``prop``: ``title``, ``first_name``, ``last_name``, ``series``, ``series_no``, ``method``,
         ``confidence``; ``exact=True`` + ``author_parts=(имя, отчество, фамилия) | None`` — значения
-        выставляются ровно как введены (ручная правка, пустая серия убирает серию); без ``exact``
+        выставляются ровно как введены (пустая серия убирает серию, отсутствие обоих ключей
+        при смене автора сохраняет серию и номер); без ``exact``
         действуют мягкие правила автоисправления (``fb2_meta.apply_title_info``).
 
         Цепочка (книга из текущего запуска обработки не правится — ``code="processing"``):
@@ -5904,11 +6513,12 @@ class WebBridge:
                          "metadata_verified_at": now_ms if verified else None}
 
         def touch_items(root_holder: list) -> None:
-            for it in self._items_by_id.values():
+            for it in list(self._items_by_id.values()):
                 if it.get("library_id") != entry_id:
                     continue
                 it.pop("_meta_proposal", None)
                 it["metadata_verified"] = bool(verified)
+                self._qaudit_invalidate_item(it, settled=verified)
                 if not root_holder and it.get("editor_xml"):
                     root_holder.append(self._editor_root(it))
 
@@ -5917,8 +6527,22 @@ class WebBridge:
             touch_items(holder)
             root = holder[0] if holder else None
             moved, note = self._relocate_book_for_passport_locked(entry, root, title=title, author=new_author)
-            self._library.patch_entry(entry_id, {**verify_fields, **moved})
+            sess_moved = self._sync_session_paths(self._library.load_session(entry_id), moved) if moved else None
+            self._library.patch_entry(entry_id, {**verify_fields, **moved}, session_payload=sess_moved)
             return {"id": entry_id, "ok": True, "file_written": True, "message": note, "relocated": bool(moved)}
+
+        edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
+        if not blocked and self._library.exclusive_output(entry_id) != (export_to or edit_p):
+            blocked = "файл используется другой книгой"
+        if not blocked and entry.get("unsaved"):
+            blocked = "в книге есть несохранённые правки"
+        elif not blocked and (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
+            blocked = "обработка книги не завершена"
+        draft_entry = entry.get("status") == "done" and not entry.get("finalized")
+        keep_series = exact and "series" not in prop and "series_no" not in prop
+        if keep_series:
+            series, series_no = self._series_for_author_change(entry, None if blocked or draft_entry else edit_p)
+            entry = {**entry, "series": series, "series_no": series_no}
 
         prev_fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
         if prev_fix and prev_fix.get("state") == mfix.STATE_APPLIED:
@@ -5934,15 +6558,9 @@ class WebBridge:
         note = ""
         sha_before = sha_after = ""
         extra_fields: dict = {}
-        edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
-        if not blocked and entry.get("unsaved"):
-            blocked = "в книге есть несохранённые правки"
-        elif not blocked and (entry.get("has_checkpoint") or entry.get("status") == "stopped"):
-            blocked = "обработка книги не завершена"
         is_native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
         # Черновик (этап 2): итогового файла по последней обработке ещё нет — паспорт уходит в
         # XML, сессию и рабочие копии, а в файл попадёт при «Сохранить книгу». Это не ошибка.
-        draft_entry = entry.get("status") == "done" and not entry.get("finalized")
         if draft_entry:
             blocked = ""
         elif blocked:
@@ -5951,7 +6569,7 @@ class WebBridge:
             cur_author = str(entry.get("author") or "")
             if exact:
                 authors = [" ".join(p for p in author_parts if p)] if author_parts else None
-                n_series, n_no = series, series_no
+                n_series, n_no = (None, None) if keep_series else (series, series_no)
             else:
                 proposed = f"{first} {last}".strip()
                 has_named = lib_store.normalize_author_display(cur_author) != "Без автора"
@@ -5984,11 +6602,16 @@ class WebBridge:
                     exp = fmt_output.convert_file(edit_p, export_to, out_fmt, fallback_title=title)
                     if not exp.ok:
                         # рабочая копия и готовый файл должны оставаться согласованными
-                        fbs._atomic_write_bytes(edit_p, snapshot)
+                        if snapshot is not None:
+                            try:
+                                fbs._atomic_write_bytes(edit_p, snapshot)
+                            except OSError as exc:
+                                _log.warning("Не удалось откатить рабочую копию после сбоя конвертации: %s", type(exc).__name__)
                         file_written = False
-                        work_updated = False
+                        work_updated = snapshot is not None
                         sha_before = sha_after = ""
-                        note = i18n.tr("meta.not_written", lang, reason=str(exp.message))
+                        reason = str(exp.message or "").strip() or str(out_fmt)
+                        note = i18n.tr("meta.not_written", lang, reason=reason)
             else:
                 note = i18n.tr("meta.not_written", lang, reason=str(w["message"]))
 
@@ -6017,6 +6640,8 @@ class WebBridge:
         moved, move_note = self._relocate_book_for_passport_locked(
             {**entry, **extra_fields}, root, title=title, author=new_author,
         )
+        if moved:
+            sess = self._sync_session_paths(sess or self._library.load_session(entry_id), moved)
         if move_note:
             note = f"{note} · {move_note}" if note else move_note
 
@@ -6111,6 +6736,8 @@ class WebBridge:
                     donor = None
         elif fix.get("file_written"):
             edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
+            if not blocked and self._library.exclusive_output(entry_id) != (export_to or edit_p):
+                edit_p, blocked = None, "файл используется другой книгой"
             if edit_p is None:
                 note = "Готового файла нет" if blocked == "готового файла нет" else blocked.capitalize()
             else:
@@ -6132,8 +6759,12 @@ class WebBridge:
                 if not note and export_to is not None:
                     exp = fmt_output.convert_file(edit_p, export_to, out_fmt, fallback_title=o_title_hint)
                     if not exp.ok:
-                        fbs._atomic_write_bytes(edit_p, snapshot)
-                        note = str(exp.message)
+                        if snapshot is not None:
+                            try:
+                                fbs._atomic_write_bytes(edit_p, snapshot)
+                            except OSError as exc:
+                                _log.warning("Не удалось откатить рабочую копию после сбоя конвертации: %s", type(exc).__name__)
+                        note = str(exp.message or "").strip() or i18n.tr("meta.not_written", self._lang(), reason=str(out_fmt))
             if bk_path.is_file():
                 try:
                     donor = fbs._parse_xml_bytes(bk_path.read_bytes())
@@ -6141,16 +6772,36 @@ class WebBridge:
                     donor = None
         o_title = str(orig.get("title") or "")
         o_author = str(orig.get("author") or "")
-        parts = o_author.split(" ", 1)
-        o_first, o_last = (parts[0], parts[1]) if len(parts) == 2 else ("", o_author)
+        if o_author:
+            fn, mn, ln = mfix.split_author(o_author)
+            o_first = f"{fn} {mn}".strip() if mn else fn
+            o_last = ln
+            o_parts = (fn, mn, ln)
+        else:
+            o_first, o_last, o_parts = "", "", None
+        use_exact = bool(donor is None and o_parts is not None)
         o_series = str(orig.get("series") or "")
-        pending_native = bool(note and entry.get("pipeline_mode") == fmt_registry.PIPELINE_NATIVE_EPUB)
+        # Если готовый файл не откатился (нативный EPUB, сбой конвертации, блокировка/ошибка записи),
+        # сессия и индекс получают исходный паспорт с пометкой «Не сохранено», чтобы файл не расходился скрыто.
+        pending_file_write = bool(note and fix.get("file_written"))
         sess = self._sync_fix_to_session(
             entry_id, title=o_title, first_name=o_first, last_name=o_last, series=o_series,
-            mark_unsaved=pending_native,
+            mark_unsaved=pending_file_write,
             series_no=orig.get("series_no"), overwrite=True,
             patch_xml=bool(fix.get("session_patched", True)), donor_root=donor,
+            exact=use_exact, author_parts=(o_parts if use_exact else None),
         )
+        if fix.get("session_patched", True) and (is_native or not fix.get("file_written")):
+            # Аварийный снимок и рабочая копия получили паспорт вместе с сессией — и откатываются
+            # вместе с ней, иначе Retry или открытие после перезапуска вернули бы исправление.
+            work_kw = dict(
+                title=o_title, first_name=o_first, last_name=o_last, series=o_series,
+                series_no=orig.get("series_no"), overwrite=True, donor_root=donor,
+            )
+            if use_exact:
+                work_kw["exact"] = True
+                work_kw["author_parts"] = o_parts
+            self._patch_work_copies_title_info(entry_id, work_kw)
         # Исходные данные не подтверждены пользователем: окно «Данные книги» снова спросит о них.
         root = None
         for it in self._items_by_id.values():
@@ -6166,13 +6817,17 @@ class WebBridge:
             except Exception:
                 root = None
         moved, move_note = self._relocate_book_for_passport_locked(entry, root, title=o_title, author=o_author)
+        if moved:
+            sess = self._sync_session_paths(sess or self._library.load_session(entry_id), moved)
         new_fix = dict(fix)
         new_fix["state"] = mfix.STATE_REVERTED
         new_fix["file_written"] = False if not note else fix.get("file_written")
         fields = {"title": o_title, "author": o_author, "series": o_series, "series_no": orig.get("series_no"),
                   "metadata_fix": new_fix, "metadata_verified": False, "metadata_verified_at": None, **moved}
-        if pending_native:
+        if pending_file_write:
             fields["unsaved"] = True
+            if isinstance(sess, dict):
+                sess = {**sess, "unsaved": True}
         out_now = str(fields.get("output_path") or entry.get("output_path") or "")
         if fix.get("file_written") and not note and out_now:
             try:
@@ -6197,7 +6852,7 @@ class WebBridge:
         cur_author = str(entry.get("author") or "")
         vals, errors = mfix.sanitize_user_values(values, current_author=cur_author, lang=self._lang())
         if vals is None:
-            return {"ok": False, "code": "invalid_values", "errors": errors, "message": "Проверьте поля"}
+            return {"ok": False, "code": "invalid_values", "errors": errors, "message": i18n.tr("meta.err.check_fields", self._lang())}
         norm = mfix.clean_user_text
         cur_no = entry.get("series_no")
         author_changed = bool(vals["author"]) and vals["author"] != norm(cur_author)[0]
@@ -6390,7 +7045,14 @@ class WebBridge:
                 return {"ok": False, "message": i18n.tr("epub.issue.projection_stale", self._lang())}
             if sess_editor_xml and not matches_projection(sess_editor_xml):
                 sess_editor_xml = ""
-        if sess_editor_xml.strip() and not use_draft_first:
+        # Аварийный снимок .draft.fb2 новее подтверждённой копии, но сессию берём, если она
+        # записана уже после снимка (живая правка XML, решения по карточкам, откат паспорта):
+        # иначе текст черновика молча откатился бы к снимку обработки.
+        sess_over_draft = bool(
+            use_draft_first and sess_editor_xml.strip()
+            and self._library.session_supersedes_draft(entry_id, {**sess, "editor_xml": sess_editor_xml})
+        )
+        if sess_editor_xml.strip() and (not use_draft_first or sess_over_draft):
             editor_xml = sess_editor_xml
             try:
                 cur_full_xml = pv.restore_binaries_from_editor(editor_xml, bin_map)
@@ -6474,7 +7136,32 @@ class WebBridge:
         sess_stats.setdefault("ai_provider_id", str(entry.get("provider_id") or ""))
         sess_stats.setdefault("proofread_mode", str(entry.get("proofread_mode") or ""))
         sess_stats.setdefault("fast_no_think", bool(entry.get("fast_no_think", True)))
-        sess_stats.setdefault("save_mode", str(entry.get("save_mode") or ""))
+        save_target = out_s or ("" if self._is_app_service_path(str(load_p)) else str(load_p))
+        book_dir_s = str(entry.get("book_dir") or (
+            "" if self._is_app_service_path(str(load_p)) else str(load_p.parent)
+        ))
+        if save_target:
+            sess_stats["fixed_path"] = save_target
+        else:
+            sess_stats.pop("fixed_path", None)
+        if book_dir_s:
+            sess_stats["book_dir"] = book_dir_s
+        else:
+            sess_stats.pop("book_dir", None)
+        if bak_s:
+            sess_stats["backup_path"] = bak_s
+        else:
+            sess_stats.pop("backup_path", None)
+        if entry.get("save_mode"):
+            sess_stats["save_mode"] = str(entry["save_mode"])
+        else:
+            sess_stats.setdefault("save_mode", "")
+        if entry.get("out_format"):
+            sess_stats["out_format"] = str(entry["out_format"])
+        if work_s:
+            sess_stats["work_path"] = work_s
+        else:
+            sess_stats.pop("work_path", None)
         sess_stats.setdefault("elapsed_sec", float(entry.get("elapsed_sec") or 0.0))
         sess_stats.setdefault("finished_at", float(entry.get("finished_at") or entry.get("updated_at") or 0.0))
         if not sess_stats.get("ai_usage") and entry.get("ai_usage"):
@@ -6514,10 +7201,8 @@ class WebBridge:
             "editor_xml": editor_xml,
             "bin_map": bin_map,
             # Черновик открыт из служебной копии (work/): это не итоговый файл книги.
-            "save_target": out_s or ("" if self._is_app_service_path(str(load_p)) else str(load_p)),
-            "book_dir": str(entry.get("book_dir") or (
-                "" if self._is_app_service_path(str(load_p)) else str(load_p.parent)
-            )),
+            "save_target": save_target,
+            "book_dir": book_dir_s,
             "finalized": bool(entry.get("finalized")),
             "backup_path": bak_s,
             "book_title": str(entry.get("title") or ""),
@@ -6701,6 +7386,11 @@ class WebBridge:
                     it["save_target"] = str(new_out)
                     it["out_format"] = target_fmt
                     it["work_path"] = fields["work_path"]
+                    st = it.get("stats")
+                    if isinstance(st, dict):
+                        st["fixed_path"] = str(new_out)
+                        st["out_format"] = target_fmt
+                        st["work_path"] = fields["work_path"]
             return {"ok": True, "changed": True, "path": str(new_out), "format": target_fmt,
                     "library": self._list_library()}
 
@@ -6760,6 +7450,22 @@ class WebBridge:
             delete_files=bool(delete_files),
             library_dir=lib_root,
         )
+        with self._author_ai_lock:
+            self._author_ai["seq"] += 1
+            self._author_ai.update({
+                "running": False,
+                "done": 0,
+                "total": 0,
+                "groups": [],
+                "error": "",
+                "model": "",
+                "checked": False,
+                "checked_names": set(),
+            })
+        try:
+            self._library.author_ai_cache.clear()
+        except Exception:
+            pass
         for it in self._items_by_id.values():
             it.pop("library_id", None)
         return {
@@ -6818,7 +7524,13 @@ class WebBridge:
                 }
             try:
                 if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
-                    xml_text = (item.get("stats") or {}).get("result_xml") or (
+                    xml_text = ""
+                    if item.get("current_full_xml") and str(item.get("editor_xml") or "").strip():
+                        # Текст книги в памяти — самый новый: в нём живые правки XML и решения по
+                        # карточкам после снимка обработки (result_xml) и аварийного снимка.
+                        self._materialize_pending_xml_decisions(item)
+                        xml_text = pv.restore_binaries_from_editor(item["editor_xml"], item.get("bin_map") or {})
+                    xml_text = xml_text or (item.get("stats") or {}).get("result_xml") or (
                         draft_p.read_text(encoding="utf-8") if draft_p.is_file() else work_p.read_text(encoding="utf-8")
                     )
                 else:
@@ -6839,7 +7551,10 @@ class WebBridge:
                         item["save_target"] = ""
                 except OSError:
                     pass
-            target = self._resolve_save_target(item, save_mode, root)
+            try:
+                target = self._resolve_save_target(item, save_mode, root)
+            except (OSError, ValueError):
+                return {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())}
             stem = self._item_stem(item)
             fallback_title = str(item.get("book_title") or stem)
             save_result = self._write_item_book(
@@ -6860,6 +7575,7 @@ class WebBridge:
                     st["error_detail"] = diag.mask_secrets(
                         (err_label + " | ".join(err_head)) if err_head else ""
                     )
+                self._sync_session_after_native_save_failure(item)
                 return {
                     **self._save_failure_payload(save_result),
                     "queue": self._serialize_queue(),
@@ -6890,7 +7606,7 @@ class WebBridge:
             if skipped_list:
                 self._apply_native_skipped_to_item(item, skipped_list)
                 item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped_list))
-            out = self._commit_saved_item(item, save_result, target, xml_text)
+            out = self._commit_saved_item(item, save_result, target, xml_text, save_mode=save_mode)
             out["queue"] = self._serialize_queue()
             out["active_id"] = self._active_id
             out["format"] = fmt_built
@@ -6984,15 +7700,20 @@ class WebBridge:
             return "pending_review"
         return ""
 
-    def finalize_all_ready(self, save_mode: str = "") -> dict:
+    def finalize_all_ready(self, save_mode: str = "", *, confirmed_ids: set[str] | None = None) -> dict:
         """«Сохранить все готовые»: финализирует черновики очереди и библиотеки без спорных правок.
 
         Пропускаются книги со спорными правками (``pending_review``), с данными книги, которые
         по настройке нужно показать пользователю (``needs_metadata``), и книги в обработке —
         их пользователь сохраняет по одной. Книги библиотеки, которые не открыты, ненадолго
         загружаются из черновика и после сохранения закрываются.
+
+        ``confirmed_ids`` — ID книг очереди и записей библиотеки, чей паспорт пользователь только что
+        подтвердил («Паспорт пачки» → ``apply_queue_metadata_audit(finalize=True)``): для них проверка
+        данных книги в этом вызове не повторяется (в том числе в режиме «всегда»).
         """
         lang = self._lang()
+        confirmed = {str(x) for x in (confirmed_ids or ()) if str(x or "")}
         results: list[dict] = []
         needs_passport: list[dict] = []
         seen_entries: set[str] = set()
@@ -7038,7 +7759,10 @@ class WebBridge:
                    "title": str(item.get("book_title") or item.get("name") or "")}
             try:
                 reason = self._finalize_candidate_reason(item)
-                if not reason:
+                just_confirmed = bool(confirmed) and (
+                    iid in confirmed or str(item.get("library_id") or "") in confirmed
+                )
+                if not reason and not just_confirmed:
                     prop = self.get_metadata_proposal(iid)
                     if prop.get("ok") and prop.get("needs_review"):
                         reason = "needs_metadata"
@@ -7167,7 +7891,7 @@ class WebBridge:
         """Запись книги в формат книги (FB2 проверяется XSD; для EPUB/AZW3 — через рабочую копию)."""
         fmt = self._item_output_format(item)
         if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB:
-            from app.core.formats.epub_native.document import backup_original, file_sha256
+            from app.core.formats.epub_native.document import backup_original
 
             baseline = self._native_baseline_path(item)
             expected_target_sha = ""
@@ -7175,13 +7899,13 @@ class WebBridge:
             try:
                 src = Path(item["path"])
                 if baseline is not None and target.resolve() == src.resolve():
-                    expected_target_sha = file_sha256(src)
-                    if expected_target_sha == item["native_sha256"]:
-                        baseline = backup_original(src, expected_target_sha)
-                        item["backup_path"] = str(baseline)
-                    elif expected_target_sha != item.get("native_overwrite_sha256"):
+                    expected_target_sha = self._trusted_native_source_sha(item, src)
+                    if not expected_target_sha:
                         msg = i18n.tr("epub.native.changed", self._lang())
                         baseline = None
+                    elif expected_target_sha == item.get("native_sha256"):
+                        baseline = backup_original(src, expected_target_sha)
+                        item["backup_path"] = str(baseline)
             except OSError:
                 baseline = None
             if baseline is None:
@@ -7232,31 +7956,22 @@ class WebBridge:
         ext = fmt_registry.output_ext(fmt)
         if save_mode == "library":
             lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
-            pinned = None
-            if pin_in_place:
-                cur_t = Path(str(item.get("save_target") or ""))
-                try:
-                    if (str(item.get("save_target") or "") and cur_t.is_file() and cur_t.suffix.lower() == ext
-                            and cur_t.resolve().is_relative_to(lib_root.resolve())):
-                        pinned = cur_t
-                except (OSError, ValueError):
-                    pinned = None
-            if pinned is not None:
-                target = pinned
-                book_dir = pinned.parent
-                bak_p = book_dir / "backup" / src.name
-            else:
-                cur_title, cur_author = self._library_folder_names(
-                    root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
-                )
-                book_dir, target, bak_p = lib_store.resolve_library_book_paths(
-                    lib_root,
-                    author=cur_author,
-                    title=cur_title,
-                    source_path=src,
-                    ext=ext,
-                )
-            target.parent.mkdir(parents=True, exist_ok=True)
+            entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
+            entry = self._library.get_entry(entry_id)
+            owned = None
+            if (entry and entry.get("save_mode", "library") == "library"
+                    and Path(entry.get("source_path") or "") == src):
+                owned = self._library.exclusive_output(entry_id)
+                if owned and (owned == src or not owned.is_file()
+                              or not self._library._is_strictly_within(owned.parent, lib_root)):
+                    owned = None
+            cur_title, cur_author = self._library_folder_names(
+                root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
+            )
+            book_dir, target, bak_p = lib_store.resolve_library_book_paths(
+                lib_root, author=cur_author, title=cur_title, source_path=src, ext=ext,
+                owned_output=owned, pin_in_place=pin_in_place, create=True,
+            )
             if bool(self._settings.get("backup_source", True)):
                 original = self._native_baseline_path(item) if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else src
                 created_bak = lib_store.ensure_source_backup(original, bak_p) if original else None
@@ -7383,7 +8098,7 @@ class WebBridge:
         return out
 
     def _commit_saved_item(self, item: dict, save_result, target: Path, full_xml: str,
-                           *, library_extra: dict | None = None) -> dict:
+                           *, save_mode: str, library_extra: dict | None = None) -> dict:
         """Общая часть успешного сохранения: состояние книги, чекпоинт, предпросмотр, библиотека."""
         src = Path(item["path"])
         saved_target = save_result.path or target
@@ -7392,6 +8107,8 @@ class WebBridge:
             bc.clear_proofread_checkpoint(src, pipeline_mode=self._item_pipeline_mode(item))
         self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
+        item["save_mode"] = save_mode
+        item["book_dir"] = str(saved_target.parent)
         fmt_built = self._item_output_format(item)
         item["out_format"] = fmt_built
         item["work_path"] = str(self._item_work_path(item)) if fmt_built != fmt_registry.FB2 else ""
@@ -7410,6 +8127,8 @@ class WebBridge:
             item["stats"]["xsd_fixed"] = bool(save_result.fixed)
             item["stats"]["xsd_errors"] = []
             item["stats"]["fixed_path"] = str(saved_target)
+            item["stats"]["save_mode"] = save_mode
+            item["stats"]["book_dir"] = item["book_dir"]
             item["stats"]["draft"] = False
             if fmt_built == fmt_registry.FB2:
                 item["stats"]["work_path"] = ""
@@ -7438,7 +8157,7 @@ class WebBridge:
             out["library"] = lib_list
         return out
 
-    def _relocate_before_finalize_locked(self, item: dict, root) -> None:
+    def _relocate_before_finalize_locked(self, item: dict, root) -> bool:
         """Перед записью в библиотеку: папка уже сохранённой книги переезжает под актуальный паспорт.
 
         Иначе повторное «Сохранить» после смены автора/названия (новая обработка, правка XML)
@@ -7448,22 +8167,24 @@ class WebBridge:
         """
         entry_id = str(item.get("library_id") or "")
         if not entry_id:
-            return
+            return False
         try:
             entry = self._library.get_entry(entry_id)
         except Exception:
             entry = None
         if entry is None:
-            return
+            return False
         try:
             moved, _note = self._relocate_book_for_passport_locked(
                 entry, root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
             )
         except Exception as exc:
             _log.warning("Перенос папки перед сохранением не удался: %s", type(exc).__name__)
-            return
+            return False
         if moved:
-            self._library.patch_entry(entry_id, moved)
+            sess_moved = self._sync_session_paths(self._library.load_session(entry_id), moved)
+            self._library.patch_entry(entry_id, moved, session_payload=sess_moved)
+        return bool(moved)
 
     def _save_item_edits_locked(self, item: dict, item_id: str, editor_xml: str | None, save_mode: str) -> dict:
         self._cancel_lib_sync_timer(item_id)
@@ -7485,15 +8206,32 @@ class WebBridge:
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
-        if save_mode == "library":
-            self._relocate_before_finalize_locked(item, root)
-        target = self._resolve_save_target(item, save_mode, root)
+        moved = save_mode == "library" and self._relocate_before_finalize_locked(item, root)
+        try:
+            target = self._resolve_save_target(item, save_mode, root, pin_in_place=moved)
+        except (OSError, ValueError):
+            return {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())}
         save_result = self._write_item_book(
             item, full_xml, target, fallback_title=str(item.get("book_title") or stem),
         )
         if not save_result.ok:
+            self._sync_session_after_native_save_failure(item)
             return self._save_failure_payload(save_result)
-        return self._commit_saved_item(item, save_result, target, full_xml)
+        return self._commit_saved_item(item, save_result, target, full_xml, save_mode=save_mode)
+
+    def _sync_session_after_native_save_failure(self, item: dict) -> None:
+        """Неудачное «Сохранить» нативного EPUB могло обновить аварийный снимок ``.draft.fb2``.
+
+        Сессия пишется заново из того же состояния книги (XML + карточки): её метка снимка
+        совпадает с новым ``.draft.fb2``, и после перезапуска открывается согласованная пара,
+        а Retry по-прежнему находит снимок на диске.
+        """
+        if self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB or not item.get("library_id"):
+            return
+        try:
+            self._sync_library_if_tracked(item)
+        except Exception as exc:
+            _log.warning("Сессия черновика после ошибки сохранения не записана: %s", type(exc).__name__)
 
     # -- Диалог метаданных по кнопке «Сохранить» (этап F) -----------------------------
 
@@ -7880,7 +8618,7 @@ class WebBridge:
                 cur = self._passport_current(item, entry)
             vals, errors = mfix.sanitize_user_values(values, current_author=cur.get("author") or "", lang=lang)
             if errors or vals is None:
-                return {"ok": False, "code": "invalid_values", "errors": errors, "message": "Проверьте поля"}
+                return {"ok": False, "code": "invalid_values", "errors": errors, "message": i18n.tr("meta.err.check_fields", lang)}
             norm = mfix.clean_user_text
             author_changed = bool(vals["author"]) and vals["author"] != norm(cur.get("author"))[0]
             unchanged = (
@@ -7892,6 +8630,7 @@ class WebBridge:
             now_ms = int(time.time() * 1000)
             if entry is not None:
                 if unchanged:
+                    self._qaudit_invalidate_item(item, settled=True)
                     self._library.patch_entry(entry_id, {"metadata_verified": True, "metadata_verified_at": now_ms})
                     item["metadata_verified"] = True
                     item["_meta_review_resolved"] = True
@@ -7934,6 +8673,7 @@ class WebBridge:
                     "library": self._list_library(),
                 }
             # Книга в очереди без записи в библиотеке: правим XML в памяти
+            self._qaudit_invalidate_item(item, settled=True)
             if root0 is not None:
                 eff_author = vals["author"] or str(cur.get("author") or "").strip()
                 parts = mfix.split_author(eff_author) if eff_author else None
@@ -7983,7 +8723,7 @@ class WebBridge:
             cur = fb2_meta.read_title_info(root0)
             vals, errors = mfix.sanitize_user_values(values, current_author=cur["author"], lang=self._lang())
             if errors:
-                return {"ok": False, "code": "invalid_values", "errors": errors, "message": "Проверьте поля"}
+                return {"ok": False, "code": "invalid_values", "errors": errors, "message": i18n.tr("meta.err.check_fields", self._lang())}
             author_parts = None
             if vals["author"] and vals["author"] != cur["author"]:
                 author_parts = mfix.split_author(vals["author"])
@@ -8107,7 +8847,7 @@ class WebBridge:
             record["session_patched"] = True
             record["proposal_method"] = str(state.get("method") or "")
             out = self._commit_saved_item(
-                item, save_result, target, full1,
+                item, save_result, target, full1, save_mode=save_mode,
                 library_extra={"title": vals["title"], "author": new_author, "series": vals["series"],
                                "series_no": vals["series_no"], "metadata_fix": record},
             )
@@ -8526,6 +9266,7 @@ class WebBridge:
         return {"ok": True, "ready": True, "mode": "ai", "model": self._settings.get("model", "")}
 
     def _prepare_item_for_run(self, it: dict, *, checkpoint_action: str = "resume") -> None:
+        self._qaudit_invalidate_item(it)
         keep_resume_state = (
             checkpoint_action == "resume"
             and bool(it.get("edits"))
@@ -8579,54 +9320,54 @@ class WebBridge:
 
     def enqueue_items(self, item_ids: list[str] | None = None) -> dict:
         """Добавляет книги в текущий активный запуск обработки (на лету)."""
-        if not self._running:
-            return {"ok": False, "message": i18n.tr("state.processing_not_running", self._lang()), "enqueued": [], "total": 0}
-        if self._stop_event.is_set():
-            return {"ok": False, "message": "Обработка останавливается", "enqueued": [], "total": self._run_total}
-
         enqueued: list[str] = []
-        with self._queue_lock:
-            if item_ids is not None:
-                candidates = [
-                    self._items_by_id[str(iid)]
-                    for iid in item_ids
-                    if str(iid) in self._items_by_id
-                ]
-            else:
-                candidates = [
-                    it for it in self._queue
-                    if it.get("status") == "pending"
-                ]
+        with self._book_save_lock:
+            if not self._running:
+                return {"ok": False, "message": i18n.tr("state.processing_not_running", self._lang()), "enqueued": [], "total": 0}
+            if self._stop_event.is_set():
+                return {"ok": False, "message": "Обработка останавливается", "enqueued": [], "total": self._run_total}
+            with self._queue_lock:
+                if item_ids is not None:
+                    candidates = [
+                        self._items_by_id[str(iid)]
+                        for iid in item_ids
+                        if str(iid) in self._items_by_id
+                    ]
+                else:
+                    candidates = [
+                        it for it in self._queue
+                        if it.get("status") == "pending"
+                    ]
 
-            for it in candidates:
-                iid = str(it.get("id") or "")
-                if not iid:
-                    continue
-                with self._update_lock:
-                    already_in_run = iid in self._run_item_ids
-                if already_in_run or iid in self._active_run_ids or it.get("status") == "running":
-                    continue
-                if self._run_checkpoint_action == "restart":
-                    bc.clear_proofread_checkpoint(
-                        Path(it["path"]),
-                        pipeline_mode=self._item_pipeline_mode(it),
-                        source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
-                    )
-                    self._invalidate_checkpoint_cache(it)
-                self._prepare_item_for_run(it, checkpoint_action=self._run_checkpoint_action)
-                self._run_queue_ids.append(iid)
-                with self._update_lock:
-                    self._run_item_ids.add(iid)
-                with self._run_state_lock:
-                    self._run_item_fracs[iid] = 0.0
-                self._run_total += 1
-                enqueued.append(iid)
+                for it in candidates:
+                    iid = str(it.get("id") or "")
+                    if not iid:
+                        continue
+                    with self._update_lock:
+                        already_in_run = iid in self._run_item_ids
+                    if already_in_run or iid in self._active_run_ids or it.get("status") == "running":
+                        continue
+                    if self._run_checkpoint_action == "restart":
+                        bc.clear_proofread_checkpoint(
+                            Path(it["path"]),
+                            pipeline_mode=self._item_pipeline_mode(it),
+                            source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
+                        )
+                        self._invalidate_checkpoint_cache(it)
+                    self._prepare_item_for_run(it, checkpoint_action=self._run_checkpoint_action)
+                    self._run_queue_ids.append(iid)
+                    with self._update_lock:
+                        self._run_item_ids.add(iid)
+                    with self._run_state_lock:
+                        self._run_item_fracs[iid] = 0.0
+                    self._run_total += 1
+                    enqueued.append(iid)
 
-            total_now = self._run_total
-            if enqueued:
-                self._run_cond.notify_all()
-            queue_snap = self._serialize_queue()
-            active_id = self._active_id
+                total_now = self._run_total
+                if enqueued:
+                    self._run_cond.notify_all()
+                queue_snap = self._serialize_queue()
+                active_id = self._active_id
 
         if enqueued:
             self._push_event({
@@ -8700,38 +9441,43 @@ class WebBridge:
             if flags["ai_proofread"]:
                 enabled_stages.add("proofread")
 
-        pending = self._select_pending_items(opts)
-        if not pending:
-            return {"ok": False, "message": "Не выбрано ни одной книги для обработки"}
-        total = len(pending)
-        with self._queue_lock:
-            self._run_queue_ids = [str(it.get("id") or "") for it in pending if it.get("id")]
-            self._active_run_ids = set()
-            self._run_item_id = self._run_queue_ids[0] if self._run_queue_ids else None
-            self._run_total = total
-            self._run_checkpoint_action = checkpoint_action
-        with self._run_state_lock:
-            self._run_item_fracs = {iid: 0.0 for iid in self._run_queue_ids}
-        with self._update_lock:
-            self._run_item_ids = set(self._run_queue_ids)
-        if checkpoint_action == "restart":
-            for it in pending:
-                bc.clear_proofread_checkpoint(
-                    Path(it["path"]),
-                    pipeline_mode=self._item_pipeline_mode(it),
-                    source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
-                )
-                self._invalidate_checkpoint_cache(it)
-        self._running = True
-        self._stop_event.clear()
-        self._run_started_at = time.monotonic()
-        expecting_ai_batches = bool(
-            use_ai and model and (flags["ai_headings"] or flags["ai_ocr"] or flags["ai_proofread"])
-        )
-        self._eta.reset(expecting_ai_batches=expecting_ai_batches)
+        # Согласуем старт обработки с записью паспорта (_book_save_lock): ни одна правка
+        # метаданных/слияние не может пересечься с запуском обработки тех же книг.
+        with self._book_save_lock:
+            if self._running:
+                return {"ok": False, "message": i18n.tr("state.processing_already_running", self._lang())}
+            pending = self._select_pending_items(opts)
+            if not pending:
+                return {"ok": False, "message": "Не выбрано ни одной книги для обработки"}
+            total = len(pending)
+            with self._queue_lock:
+                self._run_queue_ids = [str(it.get("id") or "") for it in pending if it.get("id")]
+                self._active_run_ids = set()
+                self._run_item_id = self._run_queue_ids[0] if self._run_queue_ids else None
+                self._run_total = total
+                self._run_checkpoint_action = checkpoint_action
+            with self._run_state_lock:
+                self._run_item_fracs = {iid: 0.0 for iid in self._run_queue_ids}
+            with self._update_lock:
+                self._run_item_ids = set(self._run_queue_ids)
+            if checkpoint_action == "restart":
+                for it in pending:
+                    bc.clear_proofread_checkpoint(
+                        Path(it["path"]),
+                        pipeline_mode=self._item_pipeline_mode(it),
+                        source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
+                    )
+                    self._invalidate_checkpoint_cache(it)
+            self._running = True
+            self._stop_event.clear()
+            self._run_started_at = time.monotonic()
+            expecting_ai_batches = bool(
+                use_ai and model and (flags["ai_headings"] or flags["ai_ocr"] or flags["ai_proofread"])
+            )
+            self._eta.reset(expecting_ai_batches=expecting_ai_batches)
 
-        for it in pending:
-            self._prepare_item_for_run(it, checkpoint_action=checkpoint_action)
+            for it in pending:
+                self._prepare_item_for_run(it, checkpoint_action=checkpoint_action)
 
         self._clear_coalesced_events()
         self._push_event({
@@ -9051,7 +9797,7 @@ class WebBridge:
                     # «Библиотека»: обработка даёт черновик в служебной папке приложения, а в
                     # «Документы\FB2 Repair Library» книга попадает только по «Сохранить книгу».
                     draft_run = save_mode == "library"
-                    was_finalized = self._item_finalized(item) if draft_run else False
+                    prior_output = self._prior_final_output(item) if draft_run else ""
                     try:
                         stats = engine.process_file(
                             item["path"],
@@ -9180,12 +9926,11 @@ class WebBridge:
                         # Черновик: текст книги лежит в work/ + sessions/ (%APPDATA%), итогового
                         # файла по новой обработке ещё нет. Прежний финализированный файл (повторная
                         # обработка) остаётся на месте и в записи библиотеки, но уже не «сохранено».
-                        cur_target = str(item.get("save_target") or "")
-                        keep_old = bool(
-                            was_finalized and cur_target and Path(cur_target).is_file()
-                            and not self._is_app_service_path(cur_target)
-                        )
-                        if not keep_old:
+                        # Повторная обработка без «Сохранить» (и не одна подряд) прежний файл не
+                        # забывает: он определяется по записи библиотеки, а не по флагу finalized.
+                        if prior_output and Path(prior_output).is_file():
+                            item["save_target"] = prior_output
+                        else:
                             item["save_target"] = ""
                         item["finalized"] = False
                         item["_unsaved"] = item["status"] == "done"

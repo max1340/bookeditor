@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import fb2_preview as pv  # noqa: E402
 import fb2_repair_app as m  # noqa: E402
+from app.core import messages  # noqa: E402
 from ui_components import SettingsStore  # noqa: E402
 
 FAILURES: list[str] = []
@@ -173,9 +174,14 @@ def test_api_key_auth_and_full_ai_pipeline():
         try:
             eng.list_models(bad_client)
             check(False, "запрос с неверным ключом должен отклоняться с 401")
-        except Exception as exc:
+        except m.AuthenticationError as exc:
+            check(exc.status_code == 401 and "Bearer wrong-key" in auth_log,
+                  "сервер отклонил переданный Bearer-ключ с HTTP 401")
             kind, msg = m.classify_api_error(exc)
-            check(kind == "auth" and "401" in msg, f"401 классифицирован как ошибка авторизации: {msg}")
+            check(kind == "auth" and msg == messages.full_text("ai_auth"),
+                  f"401 классифицирован как ошибка авторизации: {msg}")
+            check("API-ключ" in msg and "wrong-key" not in msg,
+                  "сообщение указывает на API-ключ и не раскрывает его")
 
         # 2) Верный ключ → список моделей + полный пайплайн ИИ
         good_client = eng.make_client(base_url, api_key=secret, timeout=5.0)
