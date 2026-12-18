@@ -200,7 +200,7 @@ const EN = {
   "lib.authorsTitle": "Merge duplicate author names on the shelf",
   "lib.orderBtn": "Library order",
   "lib.orderTitle": "Library order: book passports and author merging",
-  "lib.formatConflictBadge": "Format mismatch",
+  "lib.formatConflictBadge": "Mismatch",
   "lib.formatConflictTitle": "Another format of this book has different metadata — open Library order",
   "lib.add": "Add",
   "lib.addTitle": "Add books to the queue (or drop files anywhere)",
