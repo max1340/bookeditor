@@ -123,6 +123,7 @@ export const state = {
   expandedTypes: new Set(),
   checkedQueueIds: new Set(),
   knownQueueIds: new Set(),
+  prevQueueStatuses: new Map(),
   queueSelectMode: false,
   logFilter: "all",
   logLines: [],

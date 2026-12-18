@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { formatLibDate, formatRateNumber, normalizeAuthorDisplay, normalizeDateMs } from "../frontend/js/utils.js";
+import { formatLibDate, formatRateNumber, normalizeAuthorDisplay, normalizeDateMs, uncheckNewlyDone } from "../frontend/js/utils.js";
 
 const localNoon = new Date(2024, 0, 1, 12, 0, 0);
 const ms = localNoon.getTime();
@@ -31,5 +31,30 @@ for (const placeholder of ["Unknown", "UNKNOWN", "неизвестен", "Неи
 }
 assert.equal(normalizeAuthorDisplay("  Иван Иванов  "), "Иван Иванов", "реальный автор обрезается по краям");
 assert.equal(normalizeAuthorDisplay("Лев Толстой"), "Лев Толстой", "реальный автор сохраняется");
+
+{
+  // Баг 2: готовая книга не должна оставаться отмеченной после завершения обработки.
+  const prev = new Map();
+  const checked = new Set(["a", "b"]);
+  uncheckNewlyDone([{ id: "a", status: "running" }, { id: "b", status: "pending" }], prev, checked);
+  assert.deepEqual([...checked].sort(), ["a", "b"], "пока идёт обработка отметки сохраняются");
+  uncheckNewlyDone([{ id: "a", status: "done" }, { id: "b", status: "running" }], prev, checked);
+  assert.deepEqual([...checked], ["b"], "завершённая книга теряет отметку");
+  checked.add("a"); // пользователь вручную отметил готовую книгу снова
+  uncheckNewlyDone([{ id: "a", status: "done" }, { id: "b", status: "running" }], prev, checked);
+  assert.ok(checked.has("a"), "ручная отметка готовой книги сохраняется");
+  uncheckNewlyDone([{ id: "c", status: "done" }], prev, checked);
+  assert.ok(!prev.has("a"), "удалённые из очереди книги забываются");
+}
+
+{
+  // Баг 1: у готовой книги без правок во время общего прогона не должно быть вечного скелетона.
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../frontend/js/review.js", import.meta.url), "utf8");
+  assert.ok(
+    /if \(!cards\.length && state\.running && !\(activeQ && activeQ\.status === "done"\)\) \{\s*groupBar\.classList\.add\("hidden"\);\s*feed\.innerHTML = `<div class="edits-feed-inner">\$\{renderEditsSkeletons\(\)\}/.test(src),
+    "скелетон не должен показываться для готовой книги",
+  );
+}
 
 console.log("ux_polish: ok");

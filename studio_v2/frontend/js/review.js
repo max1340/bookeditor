@@ -5,7 +5,7 @@ import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHEVRON, SVG_X_SM, SVG
 import { icon } from "./icons.js";
 import { withSourceChoices } from "./sourcechoices.js";
 import { queueStatusHtml } from "./status.js";
-import { classifyLogLine, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
+import { classifyLogLine, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
 import { api } from "./api.js";
 import { availableFormats, formatLabel, formatMenuItems, itemFormat, openFormatMenu } from "./formats.js";
@@ -431,6 +431,8 @@ export function renderQueue() {
       if (it.status !== "done") state.checkedQueueIds.add(it.id);
     }
   }
+
+  uncheckNewlyDone(state.queue, state.prevQueueStatuses, state.checkedQueueIds);
 
   list.innerHTML = state.queue.map((it) => renderQueueCardHtml(it)).join("");
 
@@ -1269,7 +1271,7 @@ export function renderEditsFeed() {
     return;
   }
 
-  if (!cards.length && state.running) {
+  if (!cards.length && state.running && !(activeQ && activeQ.status === "done")) {
     groupBar.classList.add("hidden");
     feed.innerHTML = `<div class="edits-feed-inner">${renderEditsSkeletons()}</div>`;
     return;

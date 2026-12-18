@@ -281,6 +281,24 @@ export function pluralRu(n, one, few, many) {
   return many;
 }
 
+/**
+ * Снимает отметку выбора с книг, которые только что стали «готово»
+ * (статус сменился на done с момента прошлого вызова), чтобы следующий запуск
+ * не обрабатывал их повторно. Книги, уже готовые при первом появлении, и ручные
+ * повторные отметки пользователя не трогаются. Мутирует checked и prevStatuses.
+ */
+export function uncheckNewlyDone(queue, prevStatuses, checked) {
+  for (const it of queue || []) {
+    if (!it || !it.id) continue;
+    const prev = prevStatuses.get(it.id);
+    if (prev !== undefined && prev !== "done" && it.status === "done") checked.delete(it.id);
+    prevStatuses.set(it.id, it.status);
+  }
+  for (const id of Array.from(prevStatuses.keys())) {
+    if (!(queue || []).some((x) => x && x.id === id)) prevStatuses.delete(id);
+  }
+}
+
 export function normalizeDateMs(value) {
   if (value == null || value === "") return null;
   const text = String(value).trim();
