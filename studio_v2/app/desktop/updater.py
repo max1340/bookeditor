@@ -1203,7 +1203,7 @@ def apply_windows_update(
     if _SETUP_ASSET_RE.fullmatch(src.name):
         return {
             "ok": False,
-            "message": "Setup.exe предназначен для установленной версии. Для портативной сборки скачайте win64.zip.",
+            "message": msg_catalog.full_text("update_wrong_mode", lang=clean_lang),
         }
 
     try:
@@ -1256,7 +1256,7 @@ def apply_windows_update(
     elif target_is_onedir:
         return {
             "ok": False,
-            "message": "Пакет обновления не содержит папку _internal и не подходит для onedir-версии. Скачайте полный архив релиза вручную.",
+            "message": tr("updater.package_not_onedir", clean_lang),
         }
     else:
         backup_exe = _unique_sibling_dir(stage_dir / f"old-{target_exe.name}.bak")

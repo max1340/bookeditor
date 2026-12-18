@@ -254,8 +254,8 @@ assert.ok(
   "primary action branches on ready_to_install"
 );
 
-// Preparing отображается как проверка SHA-256.
-assert.ok(modalBlock.includes('phase === "preparing" ? t("upd.stageVerify")') && ruLocale["upd.stageVerify"] === "Проверка SHA-256", "preparing stage label is SHA-256 check");
+// Preparing отображается как проверка файла.
+assert.ok(modalBlock.includes('phase === "preparing" ? t("upd.stageVerify")') && ruLocale["upd.stageVerify"] === "Проверка файла", "preparing stage label is file check");
 
 // Indeterminate-фазы (preparing/stopping/installing) не показывают 100%.
 assert.ok(

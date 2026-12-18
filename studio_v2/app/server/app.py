@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import routes as _routes
 from .state import StudioService, make_import_issue
+from ..core import i18n as _i18n
 
 try:  # app/server может импортировать app/core
     from ..core.library import sanitize_fs_name as _core_sanitize_fs_name
@@ -457,10 +458,10 @@ def make_handler(service: StudioService, frontend_dir: Path):
             root = Path(frontend_dir).resolve()
             target = (root / rel).resolve()
             if not str(target).startswith(str(root)):
-                self._send_json(403, {"ok": False, "message": "Запрещено"})
+                self._send_json(403, {"ok": False, "message": _i18n.tr("http.forbidden", service._lang())})
                 return
             if not target.is_file():
-                self._send_json(404, {"ok": False, "message": "Файл не найден"})
+                self._send_json(404, {"ok": False, "message": _i18n.tr("http.not_found", service._lang())})
                 return
             data = target.read_bytes()
             ctype = STATIC_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
@@ -532,7 +533,7 @@ def make_handler(service: StudioService, frontend_dir: Path):
                 ))
                 self._send_json(413, {
                     "ok": False,
-                    "message": "Размер загрузки превышает допустимый лимит",
+                    "message": _i18n.tr("http.upload_too_large", service._lang()),
                     "issues": issues,
                 })
                 return
@@ -543,7 +544,7 @@ def make_handler(service: StudioService, frontend_dir: Path):
                 ))
                 self._send_json(400, {
                     "ok": False,
-                    "message": "Не удалось прочитать тело запроса",
+                    "message": _i18n.tr("http.bad_body", service._lang()),
                     "issues": issues,
                 })
                 return
@@ -600,7 +601,7 @@ def make_handler(service: StudioService, frontend_dir: Path):
                     ))
                 self._send_json(400, {
                     "ok": False,
-                    "message": "Файлы не получены",
+                    "message": _i18n.tr("http.no_files", service._lang()),
                     "issues": issues,
                 })
                 return
