@@ -810,6 +810,7 @@ class WebBridge:
             "run_item_id": self._run_item_id if self._running else None,
             "active_run_ids": sorted(self._active_run_ids) if self._running else [],
             "supported_exts": sorted(bc.ALL_EXTS),
+            "can_pick_export_folder": self._native_bridge is not None,
             "output_formats": fmt_output.describe_available(lang),
             "library": self._list_library(),
         }
@@ -7301,6 +7302,58 @@ class WebBridge:
             "ok": True, "format": chosen, "changed": changed, "skipped": skipped,
             "queue": self._serialize_queue(), "active_id": self._active_id,
         }
+
+    def pick_export_folder(self) -> dict:
+        """Диалог без изменения папки библиотеки и без импорта книг."""
+        paths = self._native_bridge.pick_folder() if self._native_bridge else None
+        if not paths:
+            return {"ok": True, "cancelled": True}
+        return {"ok": True, "folder": str(paths[0] if isinstance(paths, (list, tuple)) else paths)}
+
+    def export_library_copy(self, entry_id: str, fmt: str, destination: str) -> dict:
+        """Только готовая книга. Не открывает сессию и не меняет запись библиотеки."""
+        lang = self._lang()
+
+        def fail(code):
+            return {"ok": False, "code": code, "message": i18n.tr("copy." + code, lang)}
+
+        if not destination.strip():
+            return {"ok": False, "cancelled": True}
+        with self._book_save_lock:
+            entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+            if not entry:
+                return {"ok": False, "code": "not_found", "message": i18n.tr("state.book_not_in_library_deleted", lang)}
+            if (entry.get("status") != "done" or not entry["finalized"] or entry.get("unsaved")
+                    or entry["has_checkpoint"] or self._entry_is_processing(entry_id, entry)):
+                return fail("not_ready")
+            if not entry["output_exists"] or self._is_app_service_path(entry["output_path"]):
+                return fail("missing")
+            source = Path(entry["output_path"])
+            src = fmt_registry.source_format_of(source)
+            if (src != entry["out_format"] or fmt not in fmt_output.copy_formats(src)
+                    or (entry["pipeline_mode"] == fmt_registry.PIPELINE_NATIVE_EPUB and src != fmt_registry.EPUB)):
+                return fail("format")
+            try:
+                target = Path(destination.strip())
+                reserved = os.path.isreserved(target) if hasattr(os.path, "isreserved") else target.is_reserved()
+                if (not target.is_absolute() or target.suffix.lower() != fmt_registry.output_ext(fmt)
+                        or not target.parent.is_dir() or reserved
+                        or (os.name == "nt" and ":" in str(target)[len(target.drive):])):
+                    return fail("destination")
+                target = target.parent.resolve(strict=True) / target.name
+                if target.is_relative_to(Path(self._library.data_dir).resolve()):
+                    return fail("destination")
+                result = fmt_output.export_final_copy(source, target, lang=lang)
+            except FileExistsError:
+                return fail("exists")
+            except PermissionError:
+                return fail("permission")
+            except Exception as exc:
+                _log.warning("Экспорт копии: %s", type(exc).__name__)
+                return fail("failed")
+            if not result.ok:
+                return {"ok": False, "code": "failed", "message": result.message}
+            return {"ok": True, "path": str(target), "format": fmt, "warnings": list(result.warnings)}
 
     def convert_library_entry(self, entry_id: str, fmt: str) -> dict:
         """Пересобирает готовую книгу библиотеки в другом формате (без ИИ и без новой обработки).

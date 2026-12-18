@@ -100,6 +100,55 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
         discard_part(staging)
 
 
+def copy_formats(source_format: str) -> tuple[str, ...]:
+    """Направления экспорта, которым достаточно одного готового файла."""
+    if source_format == fmt_registry.EPUB:
+        return (fmt_registry.FB2,)
+    if source_format == fmt_registry.FB2:
+        return tuple(_EXPORTERS)
+    return ()
+
+
+def export_final_copy(source: Path, target: Path, *, lang: str = "ru") -> ExportResult:
+    """Экспорт из итогового файла. Публикуем проверенную копию только под свободным именем."""
+    from lxml import etree
+    from .epub_native.archive import safe_xml_parser
+    from .epub_native.projection import ATTR_SIG
+    from .export.epub_to_fb2 import read_final_epub
+
+    src = fmt_registry.source_format_of(source)
+    dst = fmt_registry.source_format_of(target)
+    if dst not in copy_formats(src):
+        raise ValueError("Unsupported copy format")
+    source, target = win_long_path(source), win_long_path(target)
+    if os.path.lexists(target):
+        raise FileExistsError(target)
+    part = new_part(target)
+    try:
+        if src == fmt_registry.EPUB:
+            root, warnings = read_final_epub(source)
+            valid, xml, errors, _, _ = fbs.validate_or_fix_xml(root, fallback_title=source.stem)
+            if not valid:
+                return ExportResult(False, message=tr("copy.invalid_fb2", lang), errors=errors)
+            part.write_bytes(xml.encode("utf-8"))
+            result = ExportResult(True, size=part.stat().st_size, warnings=warnings)
+        else:
+            root = etree.fromstring(source.read_bytes(), safe_xml_parser())
+            if etree.QName(root).localname != "FictionBook" or ATTR_SIG in root.attrib:
+                raise ValueError("Expected final FB2")
+            result = _EXPORTERS[dst](root, part, fallback_title=source.stem)
+            if not result.ok:
+                return dataclasses.replace(result, message=tr("copy.failed", lang))
+        # Проверка exists до конвертации не защищает от параллельного создания файла.
+        if os.name == "nt":
+            os.rename(part, target)  # Windows: без флага REPLACE_EXISTING
+        else:
+            os.link(part, target)
+        return dataclasses.replace(result, path=target)
+    finally:
+        discard_part(part)
+
+
 def draft_projection_path(work_path: Path | str) -> Path:
     """Возвращает путь к черновику рабочей проекции рядом с подтверждённой копией."""
     p = Path(work_path)

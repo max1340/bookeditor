@@ -74,11 +74,11 @@
   height: 7px;
   flex: 0 0 7px;
   border-radius: 50%;
-  background: var(--ok-dot);
+  background: var(--ink-2);
 }
 
 .floating-update-badge[data-update-state="error"] .fub-dot {
-  background: var(--err-dot);
+  background: var(--ink-2);
 }
 
 .floating-update-badge.is-ready .fub-dot {
@@ -147,4 +147,27 @@
   .floating-update-badge {
     animation: none;
   }
+}
+
+/* Состояния в шапке ревью и журнале. */
+.alert-banner,
+.log-row:is(.is-warn, .is-err) {
+  color: var(--ink);
+  background: var(--bg-surface);
+  border-color: var(--border);
+}
+.log-row:is(.is-warn, .is-err) .log-lvl-tag {
+  padding-inline: 0;
+  color: var(--ink-2);
+  border-color: transparent;
+  background: transparent;
+}
+.passport-chip.is-verified {
+  color: var(--ink-2);
+  border-color: var(--border);
+  background: var(--bg-surface);
+}
+.passport-chip.is-verified:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--border-strong);
 }

@@ -216,6 +216,7 @@
 /* Единая навигация просмотра: Список | В тексте + меню ⋯ */
 .review-nav-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
@@ -227,6 +228,7 @@
 }
 .review-nav-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
@@ -235,13 +237,13 @@
 .passport-chip {
   display: inline-flex;
   align-items: center;
-  max-width: clamp(180px, 28vw, 360px);
+  max-width: min(100%, clamp(140px, 28vw, 360px));
   min-width: 0;
   height: 28px;
   padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background: transparent;
   color: var(--ink-2);
   font: inherit;
   font-size: var(--text-xs);
@@ -251,18 +253,14 @@
 .passport-chip.hidden {
   display: none;
 }
-.passport-chip.is-verified {
-  border-color: var(--ok-border);
-  background: var(--ok-bg);
+.passport-chip.is-verified::before {
+  content: "✓" / "";
+  margin-inline-end: var(--sp-1);
   color: var(--ok);
 }
 .passport-chip:hover:not(:disabled) {
   color: var(--ink);
-  border-color: var(--border-strong);
-}
-.passport-chip.is-verified:hover:not(:disabled) {
-  color: var(--ok);
-  border-color: var(--ok);
+  background: var(--bg-subtle);
 }
 .passport-chip:disabled {
   cursor: default;
@@ -342,21 +340,6 @@
   background: var(--bg-subtle);
 }
 
-.filter-pill.is-review-pill {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
-.filter-pill.is-review-pill .fp-cnt {
-  background: var(--warn-dot);
-  color: var(--accent-ink);
-}
-.filter-pill.is-review-pill.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-
 /* Группы однотипных правок и карточки */
 .type-group {
   background: var(--bg-surface);
@@ -421,9 +404,6 @@
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
   color: var(--ink-2);
-  background: var(--bg-subtle);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
   max-width: 240px;
   white-space: nowrap;
   overflow: hidden;
@@ -474,9 +454,13 @@
 .meta-drawer-toggle[aria-expanded="true"] .chev-icon {
   transform: rotate(180deg);
 }
-.tab-btn.is-active .tab-badge {
-  background: var(--accent);
-  color: var(--accent-ink);
+#tabbar .seg-badge {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: var(--fw-medium);
 }
 .xml-valid-dot {
   display: inline-flex;
@@ -566,17 +550,34 @@
   border-color: var(--accent);
   color: var(--accent-ink);
 }
-.fp-cnt {
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-bold);
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  color: var(--ink-2);
+#edit-filters {
+  gap: 0 var(--sp-4);
 }
-.filter-pill.is-active .fp-cnt {
-  background: var(--overlay-white-soft);
-  color: var(--accent-ink);
+#edit-filters .filter-pill {
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: var(--fw-semibold);
+}
+#edit-filters .filter-pill:hover,
+#edit-filters .filter-pill.is-active {
+  color: var(--ink);
+}
+#edit-filters .filter-pill.is-active {
+  border-bottom-color: currentColor;
+}
+.fp-cnt {
+  color: var(--ink-2);
+  font-weight: var(--fw-medium);
+}
+#edit-filters .filter-pill:focus-visible,
+.passport-chip:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .edits-right {
@@ -837,25 +838,8 @@
 }
 .edit-kind-tag {
   font-size: var(--text-2xs);
-  font-weight: var(--fw-bold);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-muted);
-  color: var(--ink);
-  flex-shrink: 0;
-}
-.edit-kind-tag.kind-proofread {
-  background: var(--info-bg);
-  color: var(--info);
-}
-.edit-kind-tag.kind-heading {
-  background: var(--ok-bg);
-  color: var(--ok);
-}
-.edit-kind-tag.kind-link,
-.edit-kind-tag.kind-ocr {
-  background: var(--warn-bg);
-  color: var(--warn);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-2);
 }
 .edit-p-num {
   font-size: var(--text-2xs);

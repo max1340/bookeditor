@@ -60,6 +60,7 @@ export const state = {
   },
   presets: [],
   // Форматы результата, которые умеет записывать эта сборка: [{id, label, ext, hint}]
+  canPickExportFolder: false,
   outputFormats: [
     { id: "fb2", label: "FB2", ext: ".fb2", hint: "родной формат приложения" },
   ],

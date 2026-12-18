@@ -88,17 +88,12 @@
   color: var(--ink);
   background: var(--bg-surface);
 }
-/* Один компонент для всех состояний пилюли ИИ: отличается только цвет точки (.pill-dot). */
-.ai-pill.is-idle { --pill-dot: var(--ink-3); }
-.ai-pill.is-ok { --pill-dot: var(--ok-dot); }
 .ai-pill.is-busy {
   --pill-dot: var(--accent);
   background: var(--bg-surface);
   border-color: var(--border-strong);
   color: var(--ink);
 }
-.ai-pill.is-warn { --pill-dot: var(--warn-dot); }
-.ai-pill.is-err { --pill-dot: var(--err-dot); }
 
 .pill-dot {
   width: 7px;
@@ -107,10 +102,8 @@
   background: currentColor;
   flex-shrink: 0;
 }
-/* В шапке точка получает мягкий ореол того же цвета */
 .ai-pill .pill-dot {
   background: var(--pill-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pill-dot) 20%, transparent);
   transition: background var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
 .ai-pill.is-busy .pill-dot {
@@ -350,10 +343,9 @@
   font-weight: var(--fw-regular);
   color: var(--ink-3);
 }
-.status-label.is-warn { color: var(--warn); }
-.status-label.is-err { color: var(--err); }
-.status-label.is-review { color: var(--review); }
-.status-label.is-ok { color: var(--ok); }
+.status-label.is-review .ic { color: var(--review); }
+.status-label.is-err .ic { color: var(--err); }
+.status-label.is-warn .ic { color: var(--warn); }
 .status-label.is-warn .status-label-pct { color: inherit; }
 /* «Исправлено»: карандаш после названия, подсказка «Было: …» */
 .fixed-mark {

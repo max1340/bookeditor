@@ -1611,6 +1611,29 @@
     </div>
   </div>
 
+  <div id="modal-export-copy" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-copy-title" aria-describedby="export-copy-hint">
+    <form class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="export-copy-title"></h2>
+      </div>
+      <div class="modal-body">
+        <p id="export-copy-hint" class="preflight-msg" data-i18n="lib.copyHint">Копия будет создана из сохранённой книги. Вёрстка и оформление могут измениться. Книга в библиотеке останется без изменений.</p>
+        <div class="field-group">
+          <label class="field-label" for="export-copy-path" data-i18n="lib.copyPath">Путь и имя файла</label>
+          <div class="key-input-row">
+            <input id="export-copy-path" class="input" type="text" required spellcheck="false" autocomplete="off">
+            <button id="export-copy-pick" class="btn btn-secondary btn-sm" type="button" data-i18n="lib.copyFolder">Папка…</button>
+          </div>
+          <span id="export-copy-error" class="field-hint" role="alert"></span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="export-copy-cancel" class="btn btn-ghost" type="button" data-i18n="set.cancel">Отмена</button>
+        <button id="export-copy-save" class="btn btn-primary" type="submit" data-i18n="lib.copySave">Сохранить копию</button>
+      </div>
+    </form>
+  </div>
+
   <!-- Модальное окно: Удаление одной книги из библиотеки -->
   <div id="modal-lib-delete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lib-delete-title">
     <div class="modal-card modal-sm">

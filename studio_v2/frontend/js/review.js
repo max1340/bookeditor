@@ -535,6 +535,7 @@ export function updateEditFilterCounts(cards) {
   }
   document.querySelectorAll("#edit-filters .filter-pill").forEach((pill) => {
     const kind = pill.dataset.kind;
+    pill.setAttribute("aria-pressed", String(kind === (state.editFilter || "all")));
     const cnt = counts[kind] || 0;
     const badge = pill.querySelector(".fp-cnt");
     if (badge) badge.textContent = String(cnt);

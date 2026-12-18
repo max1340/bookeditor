@@ -20,6 +20,7 @@ import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, o
 import { closeAuthorsModal, initAuthorsUi, loadAuthorsTab, openAuthorsModal, rerenderAuthorsIfOpen, stopAuthorsPoll, syncAuthorsButton } from "./authors.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview, rerenderMetaReviewIfOpen } from "./metareview.js";
 import { closeBookEdit, initBookEditUi, openBookEdit, rerenderBookEditIfOpen } from "./bookedit.js";
+import { copyFormats, openCopyExport } from "./exportcopy.js";
 
 function debounce(fn, wait) {
   let timer = null;
@@ -424,7 +425,7 @@ function libraryMenuEntryCost(entry) {
 
 // «Конвертировать в…» — для готовой книги, когда есть из чего выбирать
 function canConvertEntry(entry) {
-  // Книга, собранная без пересборки (EPUB → EPUB), в другой формат из библиотеки не переводится
+  // Замена результата через рабочий FB2 недоступна в нативном режиме.
   if (entry.pipeline_mode === "native_epub") return false;
   return availableFormats().length > 1 && entry.status === "done" && Boolean(entry.output_exists || entry.file_saved);
 }
@@ -444,7 +445,7 @@ async function convertLibraryEntry(entryId, anchorEl) {
     }
     if (res && Array.isArray(res.library)) state.library = res.library;
     renderLibraryShelf();
-    showToast(t("lib.convertedToast", { fmt: formatLabel(fmt) }), "ok");
+    showToast(t("lib.convertedToast", { label: formatLabel(fmt) }), "ok");
   }, t("lib.formatOutputTitle"));
 }
 
@@ -470,6 +471,8 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="open" title="${escapeHtml(t("lib.menuOpenBookTitle"))}">${escapeHtml(t("lib.menuOpenBook"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder" title="${escapeHtml(t("lib.menuShowFolderTitle"))}">${escapeHtml(t("lib.menuShowFolder"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file" title="${escapeHtml(t("lib.menuOpenExternalTitle"))}">${escapeHtml(t("lib.menuOpenExternal"))}</button>`,
+    ...copyFormats(entry).map((f) =>
+      `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="export-copy-${escapeHtml(f.id)}">${escapeHtml(t("lib.exportCopy", { fmt: f.label }))}</button>`),
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">${escapeHtml(t("lib.menuStats"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">${escapeHtml(t("lib.menuUsage"))}</button>`,
     ...(canConvertEntry(entry)
@@ -558,7 +561,11 @@ function mountLibraryMenu(items, entryId, anchorEl, point) {
 }
 
 async function runLibraryMenuAction(action, entryId, anchorEl = null) {
-  if (action === "convert") {
+  if (action.startsWith("export-copy-")) {
+    const entry = (state.library || []).find((x) => x.id === entryId);
+    const format = entry && copyFormats(entry).find((f) => action === "export-copy-" + f.id);
+    if (format) openCopyExport(entry, format, anchorEl, showToast);
+  } else if (action === "convert") {
     await convertLibraryEntry(entryId, anchorEl);
   } else if (action === "add-files") {
     triggerPickFiles();
@@ -2726,6 +2733,7 @@ export function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyF") {
       const activeVisible = !$("workspace-active").classList.contains("hidden");
       const modalOpen = !$("modal-settings").classList.contains("hidden")
+        || !$("modal-export-copy").classList.contains("hidden")
         || !$("modal-guide").classList.contains("hidden")
         || !$("modal-preflight").classList.contains("hidden")
         || !$("modal-confirm-clear").classList.contains("hidden")
@@ -3606,6 +3614,7 @@ export async function bootstrap() {
   state.openrouterAllowFallbacks = Boolean(state.settings && state.settings.openrouter_allow_fallbacks);
   state.queue = init.queue || [];
   state.library = Array.isArray(init.library) ? init.library : [];
+  state.canPickExportFolder = Boolean(init.can_pick_export_folder);
   state.libView = state.settings.library_view === "grid" ? "grid" : "list";
   state.activeId = init.active_id || null;
   if (Array.isArray(init.output_formats) && init.output_formats.length) state.outputFormats = init.output_formats;

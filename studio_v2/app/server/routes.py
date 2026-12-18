@@ -475,6 +475,17 @@ def _meta_edit(service, p, body, q):
     return service.edit_library_book_metadata(p["entry_id"], values if isinstance(values, dict) else {})
 
 
+@route("POST", r"/api/library/pick-export-folder")
+def _lib_pick_export_folder(service, p, body, q):
+    return service.pick_export_folder()
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/export-copy")
+def _lib_export_copy(service, p, body, q):
+    data = _body_dict(body)
+    return service.export_library_copy(p["entry_id"], str(data.get("format") or ""), str(data.get("path") or ""))
+
+
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/convert")
 def _lib_convert(service, p, body, q):
     return service.convert_library_entry(p["entry_id"], str(_body_dict(body).get("format") or ""))

@@ -812,6 +812,7 @@
   overflow-y: auto;
 }
 .workspace-hero.has-library {
+  scrollbar-gutter: stable;
   justify-content: flex-start;
   padding: var(--sp-6);
   gap: var(--sp-4);

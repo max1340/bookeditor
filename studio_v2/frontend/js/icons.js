@@ -3,7 +3,7 @@
 
 const ICON_PATHS = {
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
-  more: '<path d="M5 12h.01M12 12h.01M19 12h.01"/>',
+  more: '<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g>',
   back: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
   up: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
   down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',

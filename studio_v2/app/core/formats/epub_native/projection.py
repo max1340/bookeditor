@@ -187,13 +187,10 @@ def root_meta_view(root) -> dict:
 # Построение проекции
 # ---------------------------------------------------------------------------
 
-def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str = "") -> NativeProjection:
-    from ..fb2 import _detect_image_mime_and_ext, parse_author_name
+def append_title_info(fb2, opf: OpfData, fallback_title: str, cover_id: str):
+    """Паспорт из OPF, общий для проекции и самостоятельной книги FB2."""
+    from ..fb2 import parse_author_name
 
-    issues: list[ImportIssue] = list(archive.issues) + list(opf.issues)
-    toc = _toc_labels(archive, opf)
-    fb2 = etree.Element("FictionBook", nsmap={None: NS_FB2, "l": NS_XLINK, "n": NATIVE_NS})
-    fb2.set(ATTR_SIG, make_sig(archive.sha256))
     desc = etree.SubElement(fb2, f"{F}description")
     ti = etree.SubElement(desc, f"{F}title-info")
 
@@ -212,18 +209,6 @@ def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str 
         ann = etree.SubElement(ti, f"{F}annotation")
         etree.SubElement(ann, f"{F}p").text = _BAD_XML.sub("", opf.metadata.description)
 
-    cover: tuple[bytes, str] | None = None
-    cover_id = ""
-    if opf.cover_member:
-        try:
-            data = archive.read(opf.cover_member)
-            info = _detect_image_mime_and_ext(data, opf.cover_member, None)
-            if info:
-                mime, ext = info
-                cover_id = f"cover.{ext}"
-                cover = (data, mime)
-        except Exception:
-            cover = None
     if cover_id:
         cp = etree.SubElement(ti, f"{F}coverpage")
         etree.SubElement(cp, f"{F}image").set(f"{{{NS_XLINK}}}href", f"#{cover_id}")
@@ -236,6 +221,29 @@ def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str 
         num = _series_number(opf.metadata.series_index)
         if num:
             seq.set("number", num)
+    return ti
+
+
+def build_projection(archive: EpubArchive, opf: OpfData, *, fallback_title: str = "") -> NativeProjection:
+    from ..fb2 import _detect_image_mime_and_ext
+
+    issues: list[ImportIssue] = list(archive.issues) + list(opf.issues)
+    toc = _toc_labels(archive, opf)
+    fb2 = etree.Element("FictionBook", nsmap={None: NS_FB2, "l": NS_XLINK, "n": NATIVE_NS})
+    fb2.set(ATTR_SIG, make_sig(archive.sha256))
+    cover: tuple[bytes, str] | None = None
+    cover_id = ""
+    if opf.cover_member:
+        try:
+            data = archive.read(opf.cover_member)
+            info = _detect_image_mime_and_ext(data, opf.cover_member, None)
+            if info:
+                mime, ext = info
+                cover_id = f"cover.{ext}"
+                cover = (data, mime)
+        except Exception:
+            cover = None
+    append_title_info(fb2, opf, fallback_title, cover_id)
 
     body = etree.SubElement(fb2, f"{F}body")
     baseline: dict[str, str] = {}
