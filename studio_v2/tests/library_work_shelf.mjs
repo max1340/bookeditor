@@ -60,6 +60,28 @@ for (const [lang, label, compare] of [["ru", "Файл для действий",
   }
 }
 
+// Свёрнутые полки в режиме плиток: ровная сетка одинаковых ячеек, счётчик сразу за именем.
+// Ширина ячейки не зависит от числа книг (скрытая сетка обложек не растягивает группу).
+{
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../frontend/css/library-settings.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const collapsedShelf = /\.lib-grid\.is-shelf \.lib-author-group\.is-collapsed\s*\{[^}]*\}/;
+  assert.ok(collapsedShelf.test(css), "есть правило свёрнутой полки в режиме плиток");
+  assert.ok(/\.lib-grid\.is-shelf \.lib-author-group\.is-collapsed\s*\{[^}]*flex:\s*0 0 auto/.test(css), "свёрнутая полка не растягивается по числу книг");
+  assert.ok(/\.lib-grid\.is-shelf \.lib-author-group\.is-collapsed\s*\{[^}]*width:\s*180px/.test(css), "ячейки свёрнутых полок одинаковой ширины");
+  assert.ok(/\.lib-grid\.is-shelf \.lib-author-group\.is-collapsed \.lib-author-head\s*\{[^}]*justify-content:\s*flex-start/.test(css), "счётчик свёрнутой полки стоит сразу за именем, а не у правого края");
+  // Разметка свёрнутой группы несёт is-collapsed, к которому привязано правило.
+  state.libView = "grid";
+  state.libGrouping = "author";
+  state.libFilter = "all";
+  state.libQuery = "";
+  state.collapsedLibAuthors.add("Rowan");
+  renderLibraryShelf();
+  assert.match(grid.innerHTML, /lib-author-group is-collapsed/);
+  assert.match(grid.innerHTML, /class="lib-author-count">2</);
+  state.collapsedLibAuthors.delete("Rowan");
+}
+
 let dialog;
 document.body = { appendChild(el) { dialog = el; } };
 document.createElement = () => {
