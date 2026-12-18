@@ -594,7 +594,7 @@
 .lib-cards-grid.is-covers {
   display: grid;
   /* Обложки одинакового размера 2:3 вне зависимости от ширины заголовка группы */
-  grid-template-columns: repeat(auto-fill, 128px);
+  grid-template-columns: repeat(var(--cols, auto-fill), 148px);
   justify-content: start;
   align-items: start;
   gap: 14px 14px;
@@ -611,7 +611,7 @@
 .lib-grid.is-shelf .lib-author-group {
   flex: 0 1 auto;
   max-width: 100%;
-  min-width: 140px;
+  min-width: 180px;
 }
 /* Колонка автора может быть шире обложки — обложки по центру колонки */
 .lib-grid.is-shelf .lib-cards-grid.is-covers {
@@ -637,7 +637,7 @@
   font-size: var(--text-lg);
 }
 .lib-cards-grid.is-covers .lib-tile-title {
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 /* Элемент, на который перешли из отчёта импорта («Открыть в библиотеке») */
 .lib-card.is-flash {
@@ -3896,46 +3896,55 @@
 .lib-work-files:empty {
   display: none;
 }
+.lib-fmt-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
 .lib-fmt-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--bg-muted);
   color: var(--ink-2);
+  font-family: var(--font-ui);
   font-size: var(--text-2xs);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.04em;
   line-height: 1;
 }
-.lib-fmt-count {
-  color: var(--ink-3);
-  font-weight: var(--fw-medium);
-  letter-spacing: 0;
-}
-/* Выбор файла издания: компактный список вместо длинных путей */
-.lib-file-select {
-  appearance: none;
-  max-width: 100%;
-  height: 20px;
-  padding: 0 20px 0 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%236B7280' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 5px center;
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: var(--text-2xs);
-  text-overflow: ellipsis;
+/* Чип-переключатель файла издания: активный — графитовый, остальные — светлые */
+button.lib-fmt-chip {
   cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
-.lib-file-select:hover {
-  border-color: var(--border-hover);
+button.lib-fmt-chip:hover:not(.is-active) {
+  background: var(--bg-hover);
   color: var(--ink);
 }
-.lib-compare-dialog {
+button.lib-fmt-chip.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+/* Строка под названием в списке: серия слева, форматы справа от неё */
+.lib-row-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.lib-row-line .lib-row-sub {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.lib-row-line .lib-work-files {
+  flex: none;
+}.lib-compare-dialog {
   width: min(32rem, 90vw);
   color: var(--ink);
   background: var(--bg-surface);

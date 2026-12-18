@@ -923,7 +923,7 @@
   <div id="import-live-status" class="sr-only" role="status" aria-live="polite"></div>
 
   <!-- Модальное окно: Фиксированный двухколоночный макет настроек (5 разделов) -->
-  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
+  <div id="modal-settings" data-no-outside-close class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
     <div class="modal-card modal-settings-card">
       <div class="modal-head settings-head">
         <h2 id="modal-settings-title" data-i18n="set.title">Настройки</h2>
@@ -1409,7 +1409,7 @@
         </section>
       </div>
       <div class="modal-foot update-foot">
-        <button id="btn-whats-new-close" class="btn btn-primary" type="button" data-i18n="wn.ok">Понятно</button>
+        <button id="btn-whats-new-close" data-modal-dismiss class="btn btn-primary" type="button" data-i18n="wn.ok">Понятно</button>
       </div>
     </div>
   </div>
@@ -1610,7 +1610,7 @@
   </div>
 
   <!-- Модальное окно: «Нужно решение» после сбоя (файл книги изменён вне приложения) -->
-  <div id="modal-recovery" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+  <div id="modal-recovery" data-no-outside-close class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
     <div class="modal-card modal-sm">
       <div class="modal-head">
         <h2 id="recovery-title" data-i18n="recovery.title">Нужно решение</h2>
@@ -1643,7 +1643,7 @@
     </div>
   </div>
 
-  <div id="modal-export-copy" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-copy-title" aria-describedby="export-copy-hint">
+  <div id="modal-export-copy" data-no-outside-close class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-copy-title" aria-describedby="export-copy-hint">
     <form class="modal-card modal-sm">
       <div class="modal-head">
         <h2 id="export-copy-title"></h2>
@@ -1839,7 +1839,7 @@
 
 
   <!-- Модальное окно: данные книги перед сохранением (открывается только кнопкой «Сохранить») -->
-  <div id="modal-metareview" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metareview-title">
+  <div id="modal-metareview" data-no-outside-close class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metareview-title">
     <div class="modal-card modal-metareview-card">
       <div class="modal-head settings-head">
         <div>
@@ -1864,7 +1864,7 @@
   </div>
 
   <!-- Модальное окно: ручная правка данных книги из меню карточки библиотеки -->
-  <div id="modal-bookedit" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bookedit-title">
+  <div id="modal-bookedit" data-no-outside-close class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bookedit-title">
     <div class="modal-card modal-bookedit-card">
       <div class="modal-head settings-head">
         <div>

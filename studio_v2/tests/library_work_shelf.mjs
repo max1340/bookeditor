@@ -34,7 +34,7 @@ for (const [lang, label, compare] of [["ru", "Файл для действий",
     assert.equal(header.textContent, "2");
     assert.equal((grid.innerHTML.match(/<article /g) || []).length, 2);
     assert.match(grid.innerHTML, /class="lib-author-count">2</);
-    assert.match(grid.innerHTML, /lib-fmt-chip">EPUB<span class="lib-fmt-count">2<\/span><\/span><span class="lib-fmt-chip">FB2</);
+    assert.match(grid.innerHTML, />EPUB 1<\/button><button[^>]*>EPUB 2<\/button><button[^>]*>FB2<\/button>/);
     assert.ok(grid.innerHTML.includes(label) && grid.innerHTML.includes(compare));
     for (const [i, count] of [2, 2, 1, 0, 0].entries()) assert.ok(buttons[i].innerHTML.endsWith(`>${count}</span>`));
     state.libFilter = "draft";
@@ -49,7 +49,8 @@ for (const [lang, label, compare] of [["ru", "Файл для действий",
     const card = workCards(groups, () => true, new Map([["work:approved", "ep2"]]))[0];
     const html = renderLibraryCardHtml(card, { view });
     assert.match(html, /data-lib-id="ep2"/);
-    assert.match(html, /value="ep2" selected/);
+    assert.match(html, /data-lib-pick="ep2"[^>]*aria-pressed="true"/);
+    assert.match(html, /data-lib-pick="ep1"[^>]*aria-pressed="false"/);
     for (const path of ["A/Forest.epub", "B/Forest.epub", "C/input"]) assert.ok(html.includes(path));
   }
 }

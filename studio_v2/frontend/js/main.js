@@ -10,6 +10,7 @@ import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.j
 import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
+import "./modal_dismiss.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { askPendingBeforeSave, passportChipText } from "./review.js";
 import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
@@ -382,8 +383,10 @@ export function renderLibraryCardHtml(e, opts = {}) {
       ${cover}
       <div class="lib-row-main">
         <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
-        <div class="lib-work-files">${filesHtml}${compareButton}</div>
-        ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
+        <div class="lib-row-line">
+          ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
+          <div class="lib-work-files">${filesHtml}${compareButton}</div>
+        </div>
       </div>
       <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
       <div class="lib-row-edits" title="${escapeHtml(metaTitle)}">
@@ -995,7 +998,7 @@ export function renderLibraryShelf() {
           <span class="lib-author-count">${groupItems.length}</span>
         </button>
         <div class="lib-author-body">
-          <div class="${gridClass}">${groupItems.map((e) => renderLibraryCardHtml(e, cardOpts)).join("")}</div>
+          <div class="${gridClass}" style="--cols:${Math.min(groupItems.length, 5)}">${groupItems.map((e) => renderLibraryCardHtml(e, cardOpts)).join("")}</div>
         </div>
       </div>
     `;
@@ -2303,16 +2306,17 @@ export function bindEvents() {
     });
   }
   if ($("lib-grid")) {
-    $("lib-grid").addEventListener("change", (e) => {
-      const select = e.target.closest("select[data-lib-work]");
-      if (!select) return;
-      closeLibraryMenu();
-      selectedWorkFiles.set(select.dataset.libWork, select.value);
-      renderLibraryShelf();
-      const card = document.querySelector(`.lib-card[data-lib-id="${CSS.escape(select.value)}"]`);
-      card?.querySelector("select[data-lib-work]")?.focus({ preventScroll: true });
-    });
     $("lib-grid").addEventListener("click", async (e) => {
+      const pick = e.target.closest("[data-lib-pick]");
+      if (pick) {
+        closeLibraryMenu();
+        const id = pick.dataset.libPick;
+        selectedWorkFiles.set(pick.dataset.libWork, id);
+        renderLibraryShelf();
+        const card = document.querySelector(`.lib-card[data-lib-id="${CSS.escape(id)}"]`);
+        card?.querySelector("[data-lib-pick][aria-pressed=\"true\"]")?.focus({ preventScroll: true });
+        return;
+      }
       const toggleBtn = e.target.closest("[data-lib-toggle-author]");
       if (toggleBtn) {
         const author = toggleBtn.dataset.libToggleAuthor || t("lib.unknownAuthor");

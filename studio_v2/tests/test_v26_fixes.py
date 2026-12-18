@@ -490,7 +490,7 @@ class TestUiIntegrationV26(unittest.TestCase):
         self.assertIn('id="parallel-books-seg"', html_txt)
         self.assertIn('id="res-error-box"', html_txt)
         self.assertIn(".lib-tile-dock", css_txt)
-        self.assertIn("grid-template-columns: repeat(auto-fill, 128px);", css_txt)
+        self.assertIn("grid-template-columns: repeat(var(--cols, auto-fill), 148px);", css_txt)
         self.assertIn("flex-wrap: nowrap;", css_txt)
         self.assertIn("enqueue_items", js_txt)
         self.assertIn(".q-check", css_txt)

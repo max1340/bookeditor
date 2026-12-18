@@ -43,29 +43,26 @@ function fileDescription(entry) {
   return [entryFormatLabel(entry), entry.is_draft && t("lib.statusDraft"), path || entry.id].filter(Boolean).join(" · ");
 }
 
-// Короткое имя файла для выпадающего списка; полный путь остаётся в подсказке.
-function fileBaseName(entry) {
-  const path = entry.is_draft ? entry.source_path : entry.output_path || entry.source_path;
-  return String(path || entry.id || "").split(/[\\/]/).filter(Boolean).pop() || "";
-}
-
-function variantOptionLabel(entry) {
-  return [entryFormatLabel(entry), entry.is_draft && t("lib.statusDraft"), fileBaseName(entry)].filter(Boolean).join(" · ");
-}
-
+// Форматы книги — чипы. У издания из нескольких файлов чипы сами переключают файл, с которым работают
+// кнопки карточки («Открыть», меню); полный путь файла лежит в подсказке чипа.
 export function workFilesHtml(entry) {
   const variants = entry.variants || [entry];
-  const counts = new Map();
-  for (const e of variants) {
-    const label = entryFormatLabel(e);
-    if (label) counts.set(label, 1 + (counts.get(label) || 0));
+  const labels = variants.map(entryFormatLabel);
+  if (variants.length === 1) {
+    return labels[0] ? `<span class="lib-fmt-chip" title="${escapeHtml(fileDescription(entry))}">${escapeHtml(labels[0])}</span>` : "";
   }
-  const chips = Array.from(counts, ([label, n]) =>
-    `<span class="lib-fmt-chip">${escapeHtml(label)}${n > 1 ? `<span class="lib-fmt-count">${n}</span>` : ""}</span>`).join("");
-  if (variants.length === 1) return chips;
-  const options = variants.map(e => `<option value="${escapeHtml(e.id)}"${e.id === entry.id ? " selected" : ""} title="${escapeHtml(fileDescription(e))}">${escapeHtml(variantOptionLabel(e))}</option>`).join("");
-  const title = workLabels().file;
-  return `${chips}<select class="lib-file-select" data-lib-work="${escapeHtml(entry.workKey)}" aria-label="${title}" title="${escapeHtml(fileDescription(entry))}">${options}</select>`;
+  const total = new Map();
+  for (const label of labels) total.set(label, 1 + (total.get(label) || 0));
+  const seen = new Map();
+  const chips = variants.map((e, i) => {
+    const base = labels[i] || "?";
+    const n = 1 + (seen.get(base) || 0);
+    seen.set(base, n);
+    const text = total.get(base) > 1 ? `${base} ${n}` : base;
+    const active = e.id === entry.id;
+    return `<button type="button" class="lib-fmt-chip is-pick${active ? " is-active" : ""}" data-lib-pick="${escapeHtml(e.id)}" data-lib-work="${escapeHtml(entry.workKey)}" aria-pressed="${active}" title="${escapeHtml(fileDescription(e))}">${escapeHtml(text)}</button>`;
+  }).join("");
+  return `<span class="lib-fmt-group" role="group" aria-label="${escapeHtml(workLabels().file)}">${chips}</span>`;
 }
 
 function editionDetails(entry) {
