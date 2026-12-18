@@ -51,6 +51,15 @@ export function workFilesHtml(entry) {
   if (variants.length === 1) {
     return labels[0] ? `<span class="lib-fmt-chip" title="${escapeHtml(fileDescription(entry))}">${escapeHtml(labels[0])}</span>` : "";
   }
+  if (
+    variants.length > 3
+  ) {
+    const index = Math.max(0, variants.findIndex((e) => e.id === entry.id));
+    const text = `${labels[index] || "?"} ${index + 1}/${variants.length}`;
+    const next = variants[(index + 1) % variants.length];
+    const title = variants.map((e) => fileDescription(e)).join("\n");
+    return `<button type="button" class="lib-fmt-chip is-pick is-active is-cycle" data-lib-pick="${escapeHtml(next.id)}" data-lib-work="${escapeHtml(entry.workKey)}" aria-pressed="true" aria-label="${escapeHtml(workLabels().file)}: ${escapeHtml(text)}" title="${escapeHtml(title)}">${escapeHtml(text)}</button>`;
+  }
   const total = new Map();
   for (const label of labels) total.set(label, 1 + (total.get(label) || 0));
   const seen = new Map();

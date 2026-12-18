@@ -30,7 +30,8 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _MS_THRESHOLD = 100_000_000_000
 # Поля записи, которые переносятся из прежней записи при повторном сохранении книги
 PRESERVED_ENTRY_FIELDS = ("work_id", "preserve_version_outputs", "metadata_fix", "series", "series_no",
-                          "metadata_verified", "metadata_verified_at")
+                          "metadata_verified", "metadata_verified_at",
+                          "metadata_checked_at", "metadata_checked_sig")
 # Хеш и размер готового файла на момент последней подтверждённой записи (этап 18). Не входят в
 # PRESERVED_ENTRY_FIELDS: ``upsert_entry`` переносит их, только если файл с тех пор не изменился
 # (тот же путь и размер) — иначе устаревший хеш давал бы ложные тревоги проверки целостности.

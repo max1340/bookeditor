@@ -918,7 +918,7 @@ class WebBridge:
             fix = entry.get("metadata_fix") if isinstance(entry.get("metadata_fix"), dict) else None
             entry["metadata_suspect"] = bool(
                 (
-                    mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem)
+                    mfix.is_open_suspect(fix, entry.get("title"), entry.get("author"), Path(str(entry.get("source_path") or "")).stem, checked_at=entry.get("metadata_checked_at") or 0, checked_sig=str(entry.get("metadata_checked_sig") or ""))
                     or fc is not None
                 )
                 and not entry.get("is_processing")
@@ -6093,7 +6093,7 @@ class WebBridge:
             if ids is None:
                 stem = Path(str(e.get("source_path") or "")).stem
                 has_conflict = isinstance(e.get("format_conflict"), dict)
-                if not has_conflict and not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem):
+                if not has_conflict and not mfix.is_open_suspect(fix, e.get("title"), e.get("author"), stem, checked_at=e.get("metadata_checked_at") or 0, checked_sig=str(e.get("metadata_checked_sig") or "")):
                     continue
             out.append(e)
         return out
@@ -6508,6 +6508,14 @@ class WebBridge:
                                 self._library.patch_entry(
                                     eid, {"metadata_fix": {**prev_fix, "author_checked_at": int(time.time() * 1000)}}
                                 )
+                            except Exception:
+                                pass
+                        if eid not in ai_failed_ids:
+                            try:
+                                self._library.patch_entry(eid, {
+                                    "metadata_checked_sig": mfix.check_signature(title, author),
+                                    "metadata_checked_at": int(time.time() * 1000)
+                                })
                             except Exception:
                                 pass
                 with self._meta_lock:

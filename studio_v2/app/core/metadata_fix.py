@@ -1164,13 +1164,19 @@ def resolve_author_via_web(
 AUTHOR_RECHECK_MS = 3 * 24 * 3600 * 1000  # как долго не перепроверять автора, если в прошлый раз он не нашёлся
 
 
-def is_open_suspect(fix: dict | None, title: str, author: str, stem: str = "", *, now_ms: int | None = None) -> bool:
+def check_signature(title, author) -> str:
+    return "\x1f".join((str(title or "").strip(), str(author or "").strip()))
+
+
+def is_open_suspect(fix: dict | None, title: str, author: str, stem: str = "", *, now_ms: int | None = None,
+                    checked_at=0, checked_sig="") -> bool:
     """Нужна ли книге проверка с учётом прошлых исправлений.
 
     «Отменено» пользователем не трогаем. «Исправлено» перепроверяем, пока автор не указан,
     записан с инициалами или в косвенном падеже, но не чаще раза в ``AUTHOR_RECHECK_MS``: прошлое
     исправление могло лишь почистить название, а автор мог не найтись (нет сети, поиск отказал).
     Записи старого вида без отметки ``author_checked_at`` перепроверяются сразу.
+    Проверка, которая ничего не нашла, не повторяется в течение ``AUTHOR_RECHECK_MS``, пока название и автор не изменились.
     """
     state = str((fix or {}).get("state") or "")
     if state == STATE_REVERTED:
@@ -1184,6 +1190,13 @@ def is_open_suspect(fix: dict | None, title: str, author: str, stem: str = "", *
         except (TypeError, ValueError):
             checked = 0
         return now - checked >= AUTHOR_RECHECK_MS
+    if checked_at and checked_sig == check_signature(title, author):
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        try:
+            if now - int(checked_at) < AUTHOR_RECHECK_MS:
+                return False
+        except (TypeError, ValueError):
+            pass
     return is_suspect(title, author, stem)
 
 

@@ -370,7 +370,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
       </div>
       <div class="lib-tile-info">
         <div class="lib-titleline"><h3 class="lib-tile-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
-        ${showSub ? `<div class="lib-tile-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
+        <div class="lib-tile-sub${showSub ? "" : " is-empty"}"${showSub ? ` title="${escapeHtml(subText)}"` : ' aria-hidden="true"'}>${escapeHtml(subText)}</div>
         <div class="lib-work-files">${filesHtml}${compareButton}</div>
         <div class="lib-card-badges">${badges.join("")}</div>
       </div>

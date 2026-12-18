@@ -965,7 +965,7 @@
         </nav>
 
         <div class="settings-content">
-          <!-- Раздел 0: Общие (язык интерфейса) -->
+          <!-- Раздел 0: Общие (язык, обновления, диагностика) -->
           <div id="settings-panel-general" class="settings-tab-panel hidden">
             <section class="set-sec">
               <h3 class="set-sec-title" data-i18n="set.generalSection">Интерфейс</h3>
@@ -978,6 +978,56 @@
                   <div id="set-ui-lang" class="pr-seg lang-seg" role="radiogroup" aria-label="Выбор языка интерфейса" data-i18n-aria="set.uiLangAria">
                     <button class="pr-seg-btn is-active" type="button" role="radio" aria-checked="true" data-ui-lang="ru">Русский</button>
                     <button class="pr-seg-btn" type="button" role="radio" aria-checked="false" data-ui-lang="en">English</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="set-sec">
+              <h3 class="set-sec-title" data-i18n="set.advAppSection">Приложение</h3>
+              <div class="setting-rows">
+                <label class="setting-row">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title" data-i18n="set.autoconnect">Автоподключение</span>
+                    <span class="setting-row-desc" data-i18n="set.autoconnectDesc">Проверять ИИ-сервер при запуске</span>
+                  </div>
+                  <span class="task-switch">
+                    <input id="set-autoconnect" type="checkbox" checked>
+                    <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                  </span>
+                </label>
+                <div class="settings-update-card">
+                  <div class="settings-update-head">
+                    <div class="setting-row-text">
+                      <span class="setting-row-title" data-i18n="set.updates">Обновления</span>
+                      <span class="setting-row-desc"><span data-i18n="set.versionPrefix">Версия</span> <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status" data-i18n="set.updateNotChecked">не проверялось</span></span>
+                    </div>
+                    <span class="settings-update-actions">
+                      <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button" data-i18n="set.updateBtn">Обновить</button>
+                      <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button" data-i18n="set.checkBtn">Проверить</button>
+                    </span>
+                  </div>
+                  <label class="settings-update-toggle">
+                    <div class="setting-row-text">
+                      <span class="setting-row-title" data-i18n="set.checkUpdatesTitle">Проверять при запуске</span>
+                      <span class="setting-row-desc" data-i18n="set.checkUpdatesDesc">Тихо, без окон</span>
+                    </div>
+                    <span class="task-switch">
+                      <input id="set-check-updates" type="checkbox" checked>
+                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
+                    </span>
+                  </label>
+                  <div id="settings-update-message" class="update-message" role="status"></div>
+                </div>
+                <div class="setting-row diag-section">
+                  <div class="setting-row-text">
+                    <span class="setting-row-title" data-i18n="set.diagnostics">Диагностика</span>
+                    <span class="setting-row-desc" data-i18n="set.diagnosticsDesc">Журнал на этом ПК, ключи не записываются</span>
+                  </div>
+                  <div class="diag-actions">
+                    <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button" data-i18n="set.openLogs">Папка с логами</button>
+                    <button id="btn-copy-sysinfo" class="btn btn-ghost btn-xs" type="button" data-i18n="set.copySysinfo">Данные о системе</button>
+                    <button id="btn-diag-integrity" class="btn btn-ghost btn-xs" type="button" data-i18n="set.checkIntegrity">Проверить библиотеку</button>
                   </div>
                 </div>
               </div>
@@ -1229,7 +1279,7 @@
             </div>
           </div>
 
-          <!-- Раздел 5: Расширенные -->
+          <!-- Раздел 5: Расширенные (запросы к ИИ) -->
           <div id="settings-panel-advanced" class="settings-tab-panel hidden">
             <section class="set-sec">
               <h3 class="set-sec-title" data-i18n="set.advAiSection">Запросы к ИИ</h3>
@@ -1269,56 +1319,6 @@
                   </div>
                   <input id="set-url" class="input" type="text" placeholder="http://127.0.0.1:1337/v1" spellcheck="false">
                 </label>
-              </div>
-            </section>
-
-            <section class="set-sec">
-              <h3 class="set-sec-title" data-i18n="set.advAppSection">Приложение</h3>
-              <div class="setting-rows">
-                <label class="setting-row">
-                  <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.autoconnect">Автоподключение</span>
-                    <span class="setting-row-desc" data-i18n="set.autoconnectDesc">Проверять ИИ-сервер при запуске</span>
-                  </div>
-                  <span class="task-switch">
-                    <input id="set-autoconnect" type="checkbox" checked>
-                    <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                  </span>
-                </label>
-                <div class="settings-update-card">
-                  <div class="settings-update-head">
-                    <div class="setting-row-text">
-                      <span class="setting-row-title" data-i18n="set.updates">Обновления</span>
-                      <span class="setting-row-desc"><span data-i18n="set.versionPrefix">Версия</span> <span id="settings-app-version" class="tabular">—</span> · <span id="settings-update-status" data-i18n="set.updateNotChecked">не проверялось</span></span>
-                    </div>
-                    <span class="settings-update-actions">
-                      <button id="btn-settings-update-action" class="btn btn-primary btn-xs hidden" type="button" data-i18n="set.updateBtn">Обновить</button>
-                      <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button" data-i18n="set.checkBtn">Проверить</button>
-                    </span>
-                  </div>
-                  <label class="settings-update-toggle">
-                    <div class="setting-row-text">
-                      <span class="setting-row-title" data-i18n="set.checkUpdatesTitle">Проверять при запуске</span>
-                      <span class="setting-row-desc" data-i18n="set.checkUpdatesDesc">Тихо, без окон</span>
-                    </div>
-                    <span class="task-switch">
-                      <input id="set-check-updates" type="checkbox" checked>
-                      <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                    </span>
-                  </label>
-                  <div id="settings-update-message" class="update-message" role="status"></div>
-                </div>
-                <div class="setting-row diag-section">
-                  <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.diagnostics">Диагностика</span>
-                    <span class="setting-row-desc" data-i18n="set.diagnosticsDesc">Журнал на этом ПК, ключи не записываются</span>
-                  </div>
-                  <div class="diag-actions">
-                    <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button" data-i18n="set.openLogs">Папка с логами</button>
-                    <button id="btn-copy-sysinfo" class="btn btn-ghost btn-xs" type="button" data-i18n="set.copySysinfo">Данные о системе</button>
-                    <button id="btn-diag-integrity" class="btn btn-ghost btn-xs" type="button" data-i18n="set.checkIntegrity">Проверить библиотеку</button>
-                  </div>
-                </div>
               </div>
             </section>
           </div>
