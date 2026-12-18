@@ -70,7 +70,7 @@ jobs:
       # Весь набор (unittest и pytest-стиль, включая тест архитектуры) на всех ядрах раннера.
       - name: Run Studio v2 tests (parallel)
         shell: pwsh
-        run: python -m pytest -q --tb=short -n auto
+        run: python -m pytest -q --tb=short -n auto studio_v2/tests
 
       - name: Self-test from sources
         shell: pwsh

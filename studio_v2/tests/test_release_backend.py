@@ -744,7 +744,7 @@ class ReleaseBuildTests(unittest.TestCase):
             "/DAppVersion=$version",
             "sha256sums.txt",
             "softprops/action-gh-release@v2",
-            "python -m pytest -q --tb=short -n auto",
+            "python -m pytest -q --tb=short -n auto studio_v2/tests",
             "needs: [test, build]",
             "Python.Runtime.dll",
             ".exe.config",
