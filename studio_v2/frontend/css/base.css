@@ -72,26 +72,31 @@
   min-width: 0;
   max-width: 200px;
   height: 32px;
-  padding: 0 var(--sp-3) 0 10px;
+  padding: 0 var(--sp-3);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  font-weight: var(--fw-semibold);
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .ai-pill:hover {
-  border-color: var(--border-strong);
   color: var(--ink);
-  background: var(--bg-surface);
+  background: var(--bg-subtle);
 }
+.ai-pill[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--bg-muted);
+}
+/* Цвет точки — смысл состояния; сам индикатор без рамки и заливки, как остальные ghost-кнопки шапки */
+.ai-pill.is-ok { --pill-dot: var(--ok-dot); }
+.ai-pill.is-warn { --pill-dot: var(--warn-dot); }
+.ai-pill.is-err { --pill-dot: var(--err-dot); }
 .ai-pill.is-busy {
   --pill-dot: var(--accent);
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
   color: var(--ink);
 }
 

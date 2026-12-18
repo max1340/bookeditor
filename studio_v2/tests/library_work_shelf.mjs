@@ -34,7 +34,7 @@ for (const [lang, label, compare] of [["ru", "Файл для действий",
     assert.equal(header.textContent, "2");
     assert.equal((grid.innerHTML.match(/<article /g) || []).length, 2);
     assert.match(grid.innerHTML, /class="lib-author-count">2</);
-    assert.match(grid.innerHTML, /EPUB \(2\) · FB2/);
+    assert.match(grid.innerHTML, /lib-fmt-chip">EPUB<span class="lib-fmt-count">2<\/span><\/span><span class="lib-fmt-chip">FB2</);
     assert.ok(grid.innerHTML.includes(label) && grid.innerHTML.includes(compare));
     for (const [i, count] of [2, 2, 1, 0, 0].entries()) assert.ok(buttons[i].innerHTML.endsWith(`>${count}</span>`));
     state.libFilter = "draft";

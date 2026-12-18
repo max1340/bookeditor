@@ -74,6 +74,39 @@ function issueListHtml(issues) {
   }).join("")}</ul>`;
 }
 
+const GROUP_MIN = 4;
+const GROUP_OPEN_MAX = 6;
+
+// Однотипные находки (например, десятки рабочих копий без записи в индексе) сворачиваются в одну группу:
+// сообщение показывается один раз, ниже — только имена файлов, полный путь лежит в подсказке.
+function groupedIssuesHtml(issues) {
+  if (!Array.isArray(issues) || !issues.length) return "";
+  const groups = new Map();
+  for (const iss of issues) {
+    const key = `${iss.severity || "warning"}|${iss.code || ""}|${iss.message || ""}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(iss);
+  }
+  const single = [];
+  const html = [];
+  for (const list of groups.values()) {
+    if (list.length < GROUP_MIN || !list.every((iss) => iss.path)) {
+      single.push(...list);
+      continue;
+    }
+    const head = list[0];
+    const items = list.map((iss) => {
+      const name = String(iss.path).split(/[\\/]/).filter(Boolean).pop() || iss.path;
+      return `<li title="${escapeHtml(iss.path)}">${escapeHtml(name)}</li>`;
+    }).join("");
+    html.push(`<details class="integrity-group is-${escapeHtml(head.severity || "warning")}"${list.length <= GROUP_OPEN_MAX ? " open" : ""}>`
+      + `<summary><span class="integrity-group-msg">${escapeHtml(head.message || head.code || "")}</span>`
+      + `<span class="integrity-group-count">${list.length}</span></summary>`
+      + `<ul class="integrity-group-files">${items}</ul></details>`);
+  }
+  return html.join("") + issueListHtml(single);
+}
+
 function renderSummary(s) {
   const sumEl = $("integrity-summary");
   if (!sumEl) return;
@@ -231,7 +264,7 @@ function render() {
     chunks.push(
       `<section class="integrity-section">`
       + `<h3 class="integrity-sec-title">${escapeHtml(t("integrity.secExtras"))}</h3>`
-      + issueListHtml(extras)
+      + groupedIssuesHtml(extras)
       + `</section>`
     );
   }

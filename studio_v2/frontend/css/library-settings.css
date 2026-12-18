@@ -3016,12 +3016,27 @@
   flex-direction: column;
 }
 .metafix-note {
-  padding: var(--sp-3) 20px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
   font-size: var(--text-xs);
+  line-height: 1.55;
   color: var(--ink-3);
+  text-wrap: pretty;
 }
 .metafix-note p {
-  margin: 0 0 4px;
+  margin: 0;
+}
+/* Окно «Порядок в библиотеке»: заголовок и вкладки без двойной линии */
+#modal-lib-order .modal-head {
+  border-bottom: 0;
+  padding-bottom: var(--sp-2);
+}
+#modal-lib-order .lib-order-tabs {
+  border-bottom: 1px solid var(--border);
 }
 .metafix-body {
   flex: 1 1 auto;
@@ -3879,23 +3894,52 @@
 /* Бейдж формата на карточке библиотеки + подсветка конфликта форматов */
 .lib-work-files {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 2px 8px;
+  gap: 4px;
   min-width: 0;
 }
-.lib-fmt-badge,
-.lib-file-select {
-  color: var(--ink-2);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+.lib-work-files:empty {
+  display: none;
 }
+.lib-fmt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+.lib-fmt-count {
+  color: var(--ink-3);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
+}
+/* Выбор файла издания: компактный список вместо длинных путей */
 .lib-file-select {
+  appearance: none;
   max-width: 100%;
-  border: 0;
-  background: var(--bg-surface);
+  height: 20px;
+  padding: 0 20px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%236B7280' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 5px center;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
   text-overflow: ellipsis;
   cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.lib-file-select:hover {
+  border-color: var(--border-hover);
+  color: var(--ink);
 }
 .lib-compare-dialog {
   width: min(32rem, 90vw);
@@ -3946,12 +3990,45 @@
 
 /* Единое окно «Порядок в библиотеке»: вкладки и панели */
 .lib-order-tabs {
-  padding: 10px 20px;
+  padding: 0 20px;
+  background: var(--bg-surface);
+}
+.lib-order-tabs .seg-group {
+  width: auto;
+  padding: 0;
+  gap: var(--sp-6);
+  background: transparent;
+  border-radius: 0;
 }
 .lib-order-tabs .seg-btn {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 6px;
+  min-width: 0;
+  padding: 12px 0 11px;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+}
+.lib-order-tabs .seg-btn:hover {
+  color: var(--ink);
+}
+.lib-order-tabs .seg-btn.is-active {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+  border-bottom-color: var(--accent);
+}
+.lib-order-tabs .metafix-count {
+  background: var(--bg-muted);
+  border-color: transparent;
+  color: var(--ink-2);
 }
 .lib-order-tabs .seg-btn:disabled {
   opacity: 0.48;
@@ -4128,6 +4205,74 @@
 }
 .integrity-issue.is-unavailable {
   color: var(--warn);
+}
+.integrity-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+.integrity-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 8px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.integrity-group > summary::-webkit-details-marker {
+  display: none;
+}
+.integrity-group > summary::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-right: 1.5px solid var(--ink-3);
+  border-bottom: 1.5px solid var(--ink-3);
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.integrity-group[open] > summary::before {
+  transform: rotate(45deg);
+}
+.integrity-group-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.integrity-group-count {
+  flex: 0 0 auto;
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  text-align: center;
+}
+.integrity-group-files {
+  margin: 0;
+  padding: 4px 12px 10px 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+}
+.integrity-group-files li {
+  padding-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .integrity-path {
   display: block;

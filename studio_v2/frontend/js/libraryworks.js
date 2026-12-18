@@ -43,6 +43,16 @@ function fileDescription(entry) {
   return [entryFormatLabel(entry), entry.is_draft && t("lib.statusDraft"), path || entry.id].filter(Boolean).join(" · ");
 }
 
+// Короткое имя файла для выпадающего списка; полный путь остаётся в подсказке.
+function fileBaseName(entry) {
+  const path = entry.is_draft ? entry.source_path : entry.output_path || entry.source_path;
+  return String(path || entry.id || "").split(/[\\/]/).filter(Boolean).pop() || "";
+}
+
+function variantOptionLabel(entry) {
+  return [entryFormatLabel(entry), entry.is_draft && t("lib.statusDraft"), fileBaseName(entry)].filter(Boolean).join(" · ");
+}
+
 export function workFilesHtml(entry) {
   const variants = entry.variants || [entry];
   const counts = new Map();
@@ -50,12 +60,12 @@ export function workFilesHtml(entry) {
     const label = entryFormatLabel(e);
     if (label) counts.set(label, 1 + (counts.get(label) || 0));
   }
-  const formats = Array.from(counts, ([label, n]) => n > 1 ? label + " (" + n + ")" : label).join(" · ");
-  const summary = formats ? `<span class="lib-fmt-badge">${escapeHtml(formats)}</span>` : "";
-  if (variants.length === 1) return summary;
-  const options = variants.map((e, i) => `<option value="${escapeHtml(e.id)}"${e.id === entry.id ? " selected" : ""}>${i + 1}. ${escapeHtml(fileDescription(e))}</option>`).join("");
+  const chips = Array.from(counts, ([label, n]) =>
+    `<span class="lib-fmt-chip">${escapeHtml(label)}${n > 1 ? `<span class="lib-fmt-count">${n}</span>` : ""}</span>`).join("");
+  if (variants.length === 1) return chips;
+  const options = variants.map(e => `<option value="${escapeHtml(e.id)}"${e.id === entry.id ? " selected" : ""} title="${escapeHtml(fileDescription(e))}">${escapeHtml(variantOptionLabel(e))}</option>`).join("");
   const title = workLabels().file;
-  return `${summary}<select class="lib-file-select" data-lib-work="${escapeHtml(entry.workKey)}" aria-label="${title}" title="${escapeHtml(fileDescription(entry))}">${options}</select>`;
+  return `${chips}<select class="lib-file-select" data-lib-work="${escapeHtml(entry.workKey)}" aria-label="${title}" title="${escapeHtml(fileDescription(entry))}">${options}</select>`;
 }
 
 function editionDetails(entry) {
