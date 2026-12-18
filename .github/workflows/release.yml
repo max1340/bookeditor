@@ -23,9 +23,68 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish Windows release
+  # Тесты идут параллельно со сборкой; публикация ниже ждёт обе задачи.
+  test:
+    name: Run tests
     runs-on: windows-latest
+    env:
+      # Как в studio_v2/run_tests_v2.py: русский язык интерфейса, без сети и фонового аудита.
+      FB2_STUDIO_UI_LANG: "ru"
+      FB2_STUDIO_NO_WEB: "1"
+      FB2_STUDIO_NO_AUTO_AUDIT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.x"
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pytest-xdist>=3.5"
+
+      - name: Verify frontend assets
+        shell: pwsh
+        run: |
+          $required = @(
+            "studio_v2/frontend/index.html",
+            "studio_v2/frontend/js/main.js",
+            "studio_v2/frontend/js/api.js",
+            "studio_v2/frontend/css/tokens.css",
+            "studio_v2/frontend/fonts/manrope-cyrillic.woff2",
+            "studio_v2/app/core/formats/base.py",
+            "studio_v2/app/core/languages/base.py",
+            "studio_v2/app/server/app.py",
+            "studio_v2/app/desktop/launcher.py",
+            "installer/setup.iss"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) { throw "Не найден обязательный файл: $path" }
+          }
+
+      # Весь набор (unittest и pytest-стиль, включая тест архитектуры) на всех ядрах раннера.
+      - name: Run Studio v2 tests (parallel)
+        shell: pwsh
+        run: python -m pytest -q --tb=short -n auto
+
+      - name: Self-test from sources
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "fb2-src-self-test.json"
+          python studio_v2/web_ui.py --self-test $report
+          if ($LASTEXITCODE -ne 0) { throw "--self-test из исходников завершился с кодом $LASTEXITCODE" }
+
+  build:
+    name: Build Windows release
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,30 +149,6 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "exe_name=$exeName" >> $env:GITHUB_OUTPUT
           Write-Host "Release version: $version ($tag)"
-
-      - name: Run Studio v2 tests
-        shell: pwsh
-        run: python studio_v2/run_tests_v2.py
-
-      - name: Verify frontend assets and architecture
-        shell: pwsh
-        run: |
-          $required = @(
-            "studio_v2/frontend/index.html",
-            "studio_v2/frontend/js/main.js",
-            "studio_v2/frontend/js/api.js",
-            "studio_v2/frontend/css/tokens.css",
-            "studio_v2/frontend/fonts/manrope-cyrillic.woff2",
-            "studio_v2/app/core/formats/base.py",
-            "studio_v2/app/core/languages/base.py",
-            "studio_v2/app/server/app.py",
-            "studio_v2/app/desktop/launcher.py",
-            "installer/setup.iss"
-          )
-          foreach ($path in $required) {
-            if (-not (Test-Path $path)) { throw "Не найден обязательный файл: $path" }
-          }
-          python -m unittest discover -s studio_v2/tests -p "test_architecture.py" -v
 
       - name: Build onedir app
         shell: pwsh
@@ -225,32 +260,68 @@ jobs:
             ${{ steps.package.outputs.sums_path }}
           if-no-files-found: error
 
+  publish:
+    name: Publish GitHub Release
+    # Публикуем только когда и тесты, и сборка прошли.
+    needs: [test, build]
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.x"
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: FB2-Repair-Studio-v${{ needs.build.outputs.version }}-win64
+          path: release-assets
+
+      - name: Locate release files
+        id: files
+        shell: pwsh
+        run: |
+          $version = "${{ needs.build.outputs.version }}"
+          $dir = Join-Path $PWD "release-assets"
+          $setup = Join-Path $dir "FB2-Repair-Studio-Setup-v$version-win64.exe"
+          $zip = Join-Path $dir "FB2-Repair-Studio-v$version-win64.zip"
+          $sums = Join-Path $dir "sha256sums.txt"
+          foreach ($p in @($setup, $zip, $sums)) {
+            if (-not (Test-Path $p)) { throw "Не найден файл релиза: $p" }
+          }
+          "setup_path=$setup" >> $env:GITHUB_OUTPUT
+          "zip_path=$zip" >> $env:GITHUB_OUTPUT
+          "sums_path=$sums" >> $env:GITHUB_OUTPUT
+
       - name: Extract release notes from CHANGELOG.md
         id: notes
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          python studio_v2/app/core/changelog.py "${{ steps.version.outputs.version }}" $out
+          python studio_v2/app/core/changelog.py "${{ needs.build.outputs.version }}" $out
           if ($LASTEXITCODE -eq 0 -and (Test-Path $out)) {
             "path=$out" >> $env:GITHUB_OUTPUT
             Get-Content $out
           } else {
             # Нет секции версии в CHANGELOG.md — релиз выйдет только с автогенерированными заметками.
             "path=" >> $env:GITHUB_OUTPUT
-            Write-Host "::warning::В CHANGELOG.md нет секции для ${{ steps.version.outputs.version }}"
+            Write-Host "::warning::В CHANGELOG.md нет секции для ${{ needs.build.outputs.version }}"
           }
           $global:LASTEXITCODE = 0
 
       - name: Publish GitHub Release
-        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: FB2 Repair Studio v${{ steps.version.outputs.version }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: FB2 Repair Studio v${{ needs.build.outputs.version }}
           body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            ${{ steps.package.outputs.setup_path }}
-            ${{ steps.package.outputs.zip_path }}
-            ${{ steps.package.outputs.sums_path }}
+            ${{ steps.files.outputs.setup_path }}
+            ${{ steps.files.outputs.zip_path }}
+            ${{ steps.files.outputs.sums_path }}
