@@ -115,6 +115,21 @@
   animation: pulseDot 1.2s ease-in-out infinite;
 }
 
+/* Кнопки шапки («Расходы», «Справка», «Настройки») — одного тихого вида, как индикатор ИИ.
+   Плашка обновления остаётся заметной: у неё свои состояния. */
+.topbar-actions .topbar-btn:not(.update-badge-btn) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+}
+.topbar-actions .topbar-btn:not(.update-badge-btn):hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: transparent;
+  color: var(--ink);
+}
+
 /* Тумблер ИИ (общий стиль 32px с остальными контролами шапки) */
 .switch-control {
   display: inline-flex;

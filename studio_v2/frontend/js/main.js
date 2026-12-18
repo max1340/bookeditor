@@ -271,6 +271,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
   // Формат и размер — мелким шрифтом; цена и прочее — в меню «три точки»
   const fileMeta = formatFileSize(e.size_bytes);
   const dateText = formatLibDate(e.updated_at);
+  const rowMeta = [fileMeta, dateText].filter(Boolean).join(" · ");
   const metaTitle = [dateText, e.backup_exists ? t("lib.backupTooltip") : ""]
     .filter(Boolean)
     .join(" · ");
@@ -385,11 +386,10 @@ export function renderLibraryCardHtml(e, opts = {}) {
         ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
       </div>
       <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
-      <div class="lib-row-edits">
+      <div class="lib-row-edits" title="${escapeHtml(metaTitle)}">
         <span>${editsText ? escapeHtml(editsText) : "—"}</span>
-        ${fileMeta ? `<small>${escapeHtml(fileMeta)}</small>` : ""}
+        ${rowMeta ? `<small>${escapeHtml(rowMeta)}</small>` : ""}
       </div>
-      <div class="lib-row-date" title="${escapeHtml(metaTitle)}">${escapeHtml(dateText)}</div>
       <div class="lib-card-actions">
         ${mainBtnHtml}
         ${moreBtnHtml}

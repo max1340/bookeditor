@@ -707,7 +707,7 @@
 /* --- Список --- */
 .lib-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 132px 104px 84px 156px;
+  grid-template-columns: 44px minmax(0, 1fr) 124px 148px 156px;
   align-items: center;
   column-gap: 14px;
   padding: 10px 8px;
@@ -767,12 +767,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.lib-row-date {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 .lib-card-actions {
   display: flex;
   align-items: center;
@@ -813,9 +807,9 @@
 }
 @container lib (max-width: 780px) {
   .lib-row {
-    grid-template-columns: 44px minmax(0, 1fr) 124px 100px 156px;
+    grid-template-columns: 44px minmax(0, 1fr) 118px 100px 156px;
   }
-  .lib-row-date {
+  .lib-row-edits small {
     display: none;
   }
 }
