@@ -938,17 +938,17 @@
   border: 1px solid var(--border);
   min-width: 0;
 }
-.diff-col.is-before {
-  background: var(--diff-del-bg);
-  border-color: var(--border);
-  border-left: 2px solid var(--border-hover);
-  color: var(--diff-del-ink);
-}
+.diff-col.is-before,
 .diff-col.is-after {
-  background: var(--diff-add-bg);
-  border-color: var(--border);
-  border-left: 2px solid var(--border-hover);
-  color: var(--diff-add-ink);
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
+.diff-col-txt :is(.w-ins, .w-del) {
+  font-weight: var(--fw-semibold);
+}
+.diff-col-txt .w-ins {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .edit-card.is-rejected .diff-col.is-after {
   opacity: 0.52;
@@ -978,11 +978,7 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-.diff-col.is-before .diff-col-txt:not(:has(.w-del)) {
-  text-decoration: line-through;
-  text-decoration-color: var(--diff-del-ink);
-}
-.w-del:empty, .w-add:empty {
+.w-del:empty, .w-ins:empty {
   display: none;
 }
 

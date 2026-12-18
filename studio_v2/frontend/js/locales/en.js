@@ -126,8 +126,8 @@ const EN = {
   "sidebar.prSmartTitle": "Checks paragraphs with typos and missing punctuation (3–5× faster)",
   "sidebar.prFull": "Full",
   "sidebar.prFullTitle": "Checks every paragraph with a second pass on uncertain edits",
-  "sidebar.outputFormat": "Book format",
-  "sidebar.outputFormatAria": "Output book format",
+  "sidebar.outputFormat": "Queue format",
+  "sidebar.outputFormatAria": "Output format for the queue",
   "sidebar.params": "Options…",
   "sidebar.groupBase": "Basic",
   "sidebar.taskEncoding": "Fix broken characters",
@@ -165,7 +165,7 @@ const EN = {
   "sidebar.formatStaticTitle": "Output book format",
   "sidebar.formatCustomTitle": "Custom format for this book. Click to change",
   "sidebar.formatDefaultTitle": "Default format from Settings. Click to change",
-  "sidebar.formatAsSettings": "Same as Settings ({fmt})",
+  "sidebar.formatAsSettings": "Use queue format ({fmt})",
   "sidebar.formatSetToast": "Set for {count} book(s): {fmt}",
 
   // --- Plurals ---

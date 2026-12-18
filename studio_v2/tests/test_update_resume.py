@@ -59,6 +59,15 @@ class _Resp:
 
 
 class DownloadResumeTests(unittest.TestCase):
+    def test_release_size_takes_priority_over_http_length(self):
+        for delta in (-1, 1):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                updater.urllib.request, "urlopen", return_value=_Resp(PAYLOAD)
+            ):
+                with self.assertRaises(ValueError):
+                    updater.download_update_asset(dict(_asset(), size=len(PAYLOAD)+delta), Path(tmp))
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_connection_drop_resumes_with_range_and_verifies_sha(self):
         calls = []
 
@@ -163,12 +172,35 @@ class InstallOnExitAndWhatsNewTests(unittest.TestCase):
         bridge._window = None
         return bridge
 
+    def test_changed_package_blocked_on_exit_and_restart(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(updater, "apply_windows_update") as apply:
+            bridge = self._bridge(tmp)
+            pkg = Path(tmp) / "pkg.zip"
+            pkg.write_bytes(b"new")
+            bridge._verified_update_sha = hashlib.sha256(b"old").hexdigest()
+            bridge._update_state.update(ready_to_install=True, downloaded_path=str(pkg))
+            bridge.set_install_on_exit(True)
+            self.assertEqual(bridge.run_install_on_exit()["code"], "update_checksum_mismatch")
+            self.assertTrue(bridge.install_update_and_restart()["started"])
+            bridge._update_thread.join(5)
+            self.assertEqual(bridge.get_update_state()["phase"], "verification_failed")
+            apply.assert_not_called()
+
+    def test_busy_update_does_not_switch_release(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(updater, "check_for_update") as check:
+            bridge = self._bridge(tmp)
+            bridge._update_state.update(downloading=True, tag_name="v3")
+            self.assertEqual(bridge.check_for_updates()["tag_name"], "v3")
+            check.assert_not_called()
+
     def test_install_on_exit_requires_ready_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             bridge = self._bridge(tmp)
             self.assertFalse(bridge.set_install_on_exit(True)["ok"])
             pkg = Path(tmp) / "pkg.zip"
             pkg.write_bytes(b"zip")
+            bridge._verified_update_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
             bridge._update_state.update(ready_to_install=True, downloaded_path=str(pkg))
             self.assertTrue(bridge.set_install_on_exit(True)["install_on_exit"])
             with mock.patch.object(updater, "apply_windows_update", return_value={"ok": True}) as ap:
@@ -181,6 +213,7 @@ class InstallOnExitAndWhatsNewTests(unittest.TestCase):
             bridge = self._bridge(tmp)
             pkg = Path(tmp) / "pkg.zip"
             pkg.write_bytes(b"zip")
+            bridge._verified_update_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
             bridge._update_state.update(ready_to_install=True, downloaded_path=str(pkg))
             with mock.patch.object(updater, "apply_windows_update") as ap:
                 self.assertTrue(bridge.run_install_on_exit().get("skipped"))

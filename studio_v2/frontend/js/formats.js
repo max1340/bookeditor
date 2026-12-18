@@ -134,7 +134,28 @@ function onOutside(ev) {
 }
 
 function onKey(ev) {
-  if (ev.key === "Escape") closeFormatMenu();
+  if (!menuEl) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    const anchor = menuAnchor;
+    closeFormatMenu();
+    if (anchor) anchor.focus({ preventScroll: true });
+    return;
+  }
+  if (ev.key === "Tab") {
+    closeFormatMenu();
+    return;
+  }
+  if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp" && ev.key !== "Home" && ev.key !== "End") return;
+  const items = Array.from(menuEl.querySelectorAll(".lib-menu-item:not(:disabled)"));
+  if (!items.length) return;
+  ev.preventDefault();
+  const idx = items.indexOf(document.activeElement);
+  let next = 0;
+  if (ev.key === "ArrowDown") next = idx < 0 ? 0 : (idx + 1) % items.length;
+  else if (ev.key === "ArrowUp") next = idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length;
+  else if (ev.key === "End") next = items.length - 1;
+  items[next].focus({ preventScroll: true });
 }
 
 /**
@@ -163,7 +184,8 @@ export function openFormatMenu(anchorEl, items, onPick, title = "") {
   menuAnchor = anchorEl;
   anchorEl.setAttribute("aria-expanded", "true");
   requestAnimationFrame(() => menu.classList.add("is-open"));
-  const first = menu.querySelector(".lib-menu-item:not(:disabled)");
+  const first = menu.querySelector('.lib-menu-item:not(:disabled)[aria-checked="true"]')
+    || menu.querySelector(".lib-menu-item:not(:disabled)");
   if (first) first.focus({ preventScroll: true });
   document.addEventListener("mousedown", onOutside, true);
   document.addEventListener("keydown", onKey, true);

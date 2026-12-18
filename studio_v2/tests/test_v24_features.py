@@ -1195,9 +1195,12 @@ class FrontendV24ContractTests(unittest.TestCase):
         # анимация полки без выхода за transform/opacity/grid-rows и с отключением при reduced-motion
         self.assertIn("grid-template-rows var(--dur-2)", lib_css)
         self.assertIn("prefers-reduced-motion: reduce", lib_css)
-        # на плитке — монограмма, название только под обложкой
+        # На плитке без картинки виден заголовок, в компактном списке остаётся монограмма.
         tile_title = lib_css[lib_css.index(".lib-tile .lib-cover-title {"):]
-        self.assertIn("display: none", tile_title[: tile_title.index("}")])
+        self.assertIn("display: -webkit-box", tile_title[: tile_title.index("}")])
+        self.assertIn("-webkit-line-clamp: 5", tile_title[: tile_title.index("}")])
+        mono = lib_css.split(".lib-tile .lib-cover-mono {")[-1].split("}")[0]
+        self.assertIn("display: none", mono)
         # узкая колонка: метки переезжают под название
         self.assertIn("@container lib (max-width: 520px)", lib_css)
 

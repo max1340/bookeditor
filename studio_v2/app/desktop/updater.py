@@ -492,6 +492,7 @@ def download_update_asset(
     on_phase: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
     timeout: float = 45.0,
+    on_verified: Callable[[str], None] | None = None,
     max_attempts: int = DOWNLOAD_MAX_ATTEMPTS,
     backoff_sec: float = DOWNLOAD_RETRY_BACKOFF_SEC,
 ) -> Path:
@@ -540,7 +541,7 @@ def download_update_asset(
                 offset = 0
             hdr_len = int(resp.headers.get("Content-Length") or 0) if resp.headers else 0
             total = exp
-            if hdr_len > 0:
+            if hdr_len > 0 and exp <= 0:
                 total = offset + hdr_len
                 exp = total
             if offset:
@@ -552,6 +553,8 @@ def download_update_asset(
                     chunk = resp.read(DOWNLOAD_CHUNK_SIZE)
                     if not chunk:
                         break
+                    if exp > 0 and downloaded + len(chunk) > exp:
+                        raise UpdateVerificationError("update_package_corrupt", "Превышен размер пакета")
                     out_f.write(chunk)
                     hasher.update(chunk)
                     downloaded += len(chunk)
@@ -640,7 +643,9 @@ def download_update_asset(
                 )
             _log.info("OTA: SHA-256 совпадает (%s…)", actual_sha[:12])
         else:
-            _log.info("OTA: ожидаемый SHA-256 отсутствует — сравнение пропущено")
+            raise UpdateVerificationError("update_checksum_missing", "Нет SHA-256 для " + raw_name)
+        if on_verified is not None:
+            on_verified(actual_sha)
         if stop_event is not None and stop_event.is_set():
             raise InterruptedError("Проверка обновления отменена")
     except BaseException:
@@ -746,11 +751,6 @@ def _extract_update_zip(src: Path, unpack_dir: Path) -> None:
     """Проверяет ZIP (CRC, защита от zip-slip/симлинков/zip-bomb) и распаковывает его."""
     unpack_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(src, "r") as zf:
-        bad_member = zf.testzip()
-        if bad_member:
-            raise UpdateVerificationError(
-                "update_package_corrupt", f"ZIP-архив обновления повреждён (битый элемент: {bad_member})",
-            )
         total_size = 0
         for member in zf.infolist():
             raw_name = str(member.filename or "")
@@ -760,7 +760,8 @@ def _extract_update_zip(src: Path, unpack_dir: Path) -> None:
                 normalized.startswith("/")
                 or re.match(r"^[A-Za-z]:", normalized)
                 or ".." in parts
-                or ":" in parts[0] if parts else False
+                or not parts
+                or ":" in normalized
             ):
                 raise UpdateVerificationError(
                     "update_package_corrupt", f"ZIP-архив содержит недопустимый путь: {raw_name}",
@@ -774,7 +775,7 @@ def _extract_update_zip(src: Path, unpack_dir: Path) -> None:
                 raise UpdateVerificationError(
                     "update_package_corrupt", "ZIP-архив обновления слишком большой после распаковки",
                 )
-        # Повторный проход только для записи на диск уже проверенных имён.
+        # ZipExtFile проверяет CRC при чтении до конца. До этого проверяем весь каталог.
         for member in zf.infolist():
             zf.extract(member, unpack_dir)
 
@@ -1207,7 +1208,7 @@ def apply_windows_update(
 
     try:
         if src.suffix.lower() == ".zip":
-            unpack_dir = stage_dir / "unpacked"
+            unpack_dir = Path(tempfile.mkdtemp(prefix="unpacked-", dir=stage_dir))
             _extract_update_zip(src, unpack_dir)
             found_exe = _find_exe_in_extracted_dir(unpack_dir, target_exe.name)
             if found_exe is None:

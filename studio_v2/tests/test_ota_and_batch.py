@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +26,20 @@ import web_ui as wu  # noqa: E402
 
 
 class OTAUpdaterTests(unittest.TestCase):
+    def test_zip_limits_before_read_and_crc_during_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "package.zip"
+            dest = Path(tmp) / "extracted"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("book.exe", b"sample-data")
+            with mock.patch.object(updater, "_MAX_UNPACKED_BYTES", 5), \
+                    mock.patch.object(zipfile.ZipFile, "open", side_effect=AssertionError):
+                with self.assertRaises(updater.UpdateVerificationError):
+                    updater._extract_update_zip(archive, dest)
+            archive.write_bytes(archive.read_bytes().replace(b"sample-data", b"broken-data"))
+            with self.assertRaises(zipfile.BadZipFile):
+                updater._extract_update_zip(archive, dest)
+
     def test_semver_compare_handles_v_prefix(self):
         self.assertTrue(updater.is_newer_version("v2.3.0", "2.2.0"))
         self.assertTrue(updater.is_newer_version("2.2.1", "v2.2.0"))
@@ -109,6 +124,21 @@ class OTAUpdaterTests(unittest.TestCase):
             unsupported.write_bytes(self._minimal_pe_bytes(0xAA64))
             with self.assertRaises(ValueError):
                 updater.validate_windows_pe64(unsupported)
+
+    def test_retry_does_not_pick_executable_from_previous_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale = root / "unpacked"
+            stale.mkdir()
+            (stale / "FB2RepairStudio_v2.exe").write_bytes(self._minimal_pe_bytes(0x8664))
+            archive = root / "package.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("README.txt", "no executable")
+            result = updater.apply_windows_update(
+                archive, current_exe=root / "old.exe", pid=4321, dry_run=True
+            )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["failed_step"], "verify")
 
     def test_inno_setup_silent_update_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -243,7 +273,7 @@ class OTAUpdaterTests(unittest.TestCase):
                     updater.download_update_asset(asset, Path(tmp))
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
-    def test_download_without_checksum_asset_skips_network_and_is_ready(self):
+    def test_download_without_checksum_asset_skips_network_and_fails(self):
         payload = b"update-payload-123"
         asset = {
             "name": "update.zip",
@@ -257,10 +287,10 @@ class OTAUpdaterTests(unittest.TestCase):
                     updater, "_http_get_text", side_effect=AssertionError("network call")
                 ) as get_text:
                 t0 = time.perf_counter()
-                target = updater.download_update_asset(asset, Path(tmp), on_phase=phases.append)
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    updater.download_update_asset(asset, Path(tmp), on_phase=phases.append)
                 elapsed = time.perf_counter() - t0
-            self.assertTrue(target.is_file())
-            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
             get_text.assert_not_called()
             self.assertIn("preparing", phases)
             self.assertLess(elapsed, 0.5)
@@ -294,8 +324,9 @@ class OTAUpdaterTests(unittest.TestCase):
                 mock.patch.object(
                     updater, "_http_get_text", side_effect=TimeoutError("slow")
                 ) as get_text:
-                target = updater.download_update_asset(asset_no_expected, Path(tmp))
-            self.assertEqual(target.read_bytes(), payload)
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    updater.download_update_asset(asset_no_expected, Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
             self.assertEqual(get_text.call_count, 1)
 
     def test_download_manifest_hard_timeout_is_bounded(self):
@@ -319,10 +350,10 @@ class OTAUpdaterTests(unittest.TestCase):
                 mock.patch.object(updater, "CHECKSUM_FETCH_TIMEOUT_SEC", 0.2), \
                 mock.patch.object(updater, "_http_get_text", side_effect=slow_get_text):
                 t0 = time.perf_counter()
-                target = updater.download_update_asset(asset, Path(tmp))
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    updater.download_update_asset(asset, Path(tmp))
                 elapsed = time.perf_counter() - t0
-            self.assertTrue(target.is_file())
-            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
             self.assertLess(elapsed, 1.0)
 
     def test_download_without_manifest_uses_digest_and_reports_preparing_phase(self):
@@ -398,15 +429,31 @@ class OTAUpdaterTests(unittest.TestCase):
         target = root / "update.zip"
         target.write_bytes(b"zip")
         if downloaded:
+            bridge._verified_update_sha = hashlib.sha256(target.read_bytes()).hexdigest()
             bridge._update_state["downloaded_path"] = str(target)
         return bridge, target
+
+    def test_recheck_keeps_verified_file_offline_but_invalidates_replaced_asset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, _ = self._prepare_ready_update(tmp, downloaded=True)
+            bridge._update_state.update(phase="ready_to_install", install_on_exit=True)
+            with mock.patch.object(updater, "check_for_update", return_value={"ok": False, "error": "offline"}):
+                self.assertFalse(bridge.check_for_updates()["ok"])
+            self.assertTrue(bridge.get_update_state()["ready_to_install"])
+            replacement = dict(bridge._update_state["asset"], id=42)
+            with mock.patch.object(updater, "check_for_update", return_value={
+                "ok": True, "tag_name": "v9.9.9", "update_available": True, "asset": replacement
+            }):
+                state = bridge.check_for_updates()
+            self.assertFalse(state["ready_to_install"])
+            self.assertFalse(state["install_on_exit"])
 
     def test_bridge_download_stops_at_ready_without_installing(self):
         with tempfile.TemporaryDirectory() as tmp:
             bridge, downloaded = self._prepare_ready_update(tmp)
             seen = {}
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 seen["download"] = dict(asset)
                 if on_progress:
                     on_progress(3, 3, 100)
@@ -436,7 +483,7 @@ class OTAUpdaterTests(unittest.TestCase):
             bridge, downloaded = self._prepare_ready_update(tmp)
             observed = {}
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 if on_progress:
                     on_progress(2, 3, 66)
                 if on_phase:
@@ -485,7 +532,7 @@ class OTAUpdaterTests(unittest.TestCase):
             bridge, downloaded = self._prepare_ready_update(tmp)
             observed = {}
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 on_progress(1, 3, 33)
                 on_phase("retrying:2:3")
                 observed["retrying"] = bridge.get_update_state()
@@ -525,7 +572,7 @@ class OTAUpdaterTests(unittest.TestCase):
             bridge, downloaded = self._prepare_ready_update(tmp)
             seen = {}
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 seen["asset"] = dict(asset)
                 if on_phase:
                     on_phase("preparing")
@@ -553,7 +600,7 @@ class OTAUpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bridge, _downloaded = self._prepare_ready_update(tmp)
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 if on_phase:
                     on_phase("preparing")
                 raise RuntimeError("network exploded")
@@ -582,7 +629,7 @@ class OTAUpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bridge, downloaded = self._prepare_ready_update(tmp)
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 if on_phase:
                     on_phase("preparing")
                 # Мок игнорирует stop_event и возвращает файл — worker обязан сам
@@ -635,7 +682,7 @@ class OTAUpdaterTests(unittest.TestCase):
             bridge._running = True
             bridge._stop_event = threading.Event()
 
-            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None):
+            def fake_download(asset, dest_dir, on_progress=None, on_phase=None, stop_event=None, on_verified=None):
                 if on_phase:
                     on_phase("preparing")
                 return downloaded
@@ -718,7 +765,7 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertEqual(result["installer_mode"], "inno-setup")
             self.assertIn("/WAITPID=4321", result["command"])
 
-    def test_bridge_verifying_with_slow_manifest_reaches_ready_fast(self):
+    def test_bridge_verifying_with_slow_manifest_fails_fast(self):
         payload = b"setup-update-payload"
         name = "FB2-Repair-Studio-Setup-v2.4.0-win64.exe"
         digest = hashlib.sha256(payload).hexdigest()
@@ -756,12 +803,13 @@ class OTAUpdaterTests(unittest.TestCase):
                 state = bridge.get_update_state()
                 events = bridge.poll_events()
             apply_mock.assert_not_called()
-            self.assertEqual(state["phase"], "ready_to_install")
-            self.assertTrue(state["ready_to_install"])
+            self.assertEqual(state["phase"], "verification_failed")
+            self.assertFalse(state["ready_to_install"])
+            self.assertEqual(state["code"], "update_checksum_missing")
             self.assertLess(elapsed, 1.5)
             status_phases = [e.get("phase") for e in events if e.get("type") == "update_status"]
             self.assertIn("preparing", status_phases)
-            self.assertIn("ready_to_install", status_phases)
+            self.assertIn("verification_failed", status_phases)
 
     def test_bridge_download_pe32_payload_with_matching_sha256_reaches_ready(self):
         payload = self._minimal_pe_bytes(0x014C)

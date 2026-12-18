@@ -20,39 +20,10 @@
   border-bottom: 1px solid var(--border);
 }
 
-.brand {
+.workspace-nav {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-}
-
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: var(--shadow-xs);
-}
-
-.brand-title {
-  font-size: var(--text-md);
-  font-weight: var(--fw-bold);
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-
-.brand-tag {
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  color: var(--ink-3);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  padding: 2px var(--sp-2);
-  border-radius: var(--radius-pill);
 }
 
 .topbar-actions {

@@ -888,6 +888,16 @@ export async function handleAcceptAll() {
 
 // ---- OTA ----------------------------------------------------------------
 
+function matchesReviewFilter(c, fKind, q) {
+  if (fKind === "review") {
+    if (c.decision !== "pending") return false;
+  } else if (fKind !== "all" && c.kind !== fKind) {
+    return false;
+  }
+  if (!q) return true;
+  return [c.reason, c.summary, c.before, c.after, c.chapter].join(" ").toLowerCase().includes(q);
+}
+
 export async function handleGroupDecision(chapter, decision) {
   if (!api() || !state.activeId || !chapter) return;
   if (isActiveBookProcessing()) {
@@ -897,7 +907,15 @@ export async function handleGroupDecision(chapter, decision) {
   const feed = $("edits-feed");
   const prevScroll = feed ? feed.scrollTop : 0;
   const itemId = state.activeId;
-  const res = await api().set_group_decision(itemId, chapter, decision);
+  const fKind = state.editFilter || "all";
+  const q = (state.editQuery || "").trim().toLowerCase();
+  const ids = (state.activePreview?.edits || [])
+    .filter((c) => matchesReviewFilter(c, fKind, q))
+    .filter((c) => (c.chapter || (c.kind === "metadata" ? t("rev.chapterBookData") : t("rev.chapterNone"))) === chapter)
+    .filter((c) => c.id && c.revertible !== false && c.p_idx != null && !c.native_skipped)
+    .map((c) => c.id);
+  if (!ids.length) return;
+  const res = await api().set_edits_decision_bulk(itemId, ids, decision);
   if (state.activeId !== itemId) return;
   if (res && res.ok) {
     if (res.preview && res.preview.ok) {
@@ -1283,18 +1301,9 @@ export function renderEditsFeed() {
 
   const fKind = state.editFilter;
   const q = state.editQuery.trim().toLowerCase();
-  const filtered = cards.filter((c) => {
-    if (fKind === "review") {
-      if (c.decision !== "pending") return false;
-    } else if (fKind !== "all" && c.kind !== fKind) {
-      return false;
-    }
-    if (q) {
-      const hay = `${c.reason || ""} ${c.summary || ""} ${c.before || ""} ${c.after || ""} ${c.chapter || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  const filtered = cards.filter((c) => matchesReviewFilter(c, fKind, q));
+
+  updateAcceptAllButton(filtered, filtered.filter(c => c.id && !c.native_skipped && c.decision !== "accepted").length);
 
   if (!filtered.length) {
     groupBar.classList.add("hidden");
@@ -1341,10 +1350,12 @@ export function renderEditsFeed() {
       const shownCards = isExpandedAll ? grp.cards.slice(0, visibleLimit) : grp.cards.slice(0, 3);
       const hiddenCount = grp.cards.length - shownCards.length;
       const revertibleIds = [];
-      let needsAccept = false;
+      let needsAcceptCount = 0;
       for (const c of grp.cards) {
-        if (c.revertible !== false && c.p_idx != null && c.id) revertibleIds.push(c.id);
-        if (c.decision !== "accepted" && c.revertible !== false && c.id) needsAccept = true;
+        if (c.revertible !== false && c.p_idx != null && c.id && !c.native_skipped) {
+          revertibleIds.push(c.id);
+          if (c.decision !== "accepted") needsAcceptCount += 1;
+        }
       }
       editsTypeGroupRegistry.set(grp.key, { cards: grp.cards, revertibleIds });
       const cardsHtml = shownCards.map(renderEditCardHtml).join("");
@@ -1373,7 +1384,7 @@ export function renderEditsFeed() {
             </button>
             <div class="chapter-actions">
               ${revertibleIds.length
-                ? `<button class="btn btn-secondary btn-xs js-accept-type-group" data-gkey="${escapeHtml(grp.key)}" type="button" ${needsAccept ? "" : "disabled"}>${escapeHtml(needsAccept ? t("rev.acceptAll") : t("rev.allAccepted"))}</button>`
+                ? `<button class="btn btn-secondary btn-xs js-accept-type-group" data-gkey="${escapeHtml(grp.key)}" type="button" ${needsAcceptCount > 0 ? "" : "disabled"}>${escapeHtml(needsAcceptCount > 0 ? t("rev.acceptAllCount", { count: needsAcceptCount }) : t("rev.allAccepted"))}</button>`
                 : ""}
             </div>
           </div>
@@ -1383,19 +1394,22 @@ export function renderEditsFeed() {
     }).join("");
   } else {
     const visible = filtered.slice(0, visibleLimit);
+    const visibleSet = new Set(visible);
     const groupsMap = new Map();
-    for (const c of visible) {
+    for (const c of filtered) {
       const ch = c.chapter || (c.kind === "metadata" ? t("rev.chapterBookData") : t("rev.chapterNone"));
       if (!groupsMap.has(ch)) groupsMap.set(ch, []);
       groupsMap.get(ch).push(c);
     }
     const groupsHtml = Array.from(groupsMap.entries()).map(([chapter, gCards]) => {
+      const visibleCards = gCards.filter((c) => visibleSet.has(c));
+      if (!visibleCards.length) return "";
       const isCollapsed = !state.expandedChapters.has(chapter);
-      const revertibleCards = gCards.filter((c) => c.revertible !== false && c.p_idx != null);
+      const revertibleCards = gCards.filter((c) => c.revertible !== false && c.p_idx != null && c.id && !c.native_skipped);
       const hasRevertible = revertibleCards.length > 0;
       const allGroupRejected = hasRevertible && revertibleCards.every((c) => c.decision === "rejected");
       const allGroupAccepted = hasRevertible && revertibleCards.every((c) => c.decision === "accepted");
-      const cardsHtml = gCards.map(renderEditCardHtml).join("");
+      const cardsHtml = visibleCards.map(renderEditCardHtml).join("");
       const gDis = hasRevertible ? "" : `disabled title="${escapeHtml(t("rev.groupNoRevertibleTitle"))}"`;
       return `
       <section class="chapter-group ${isCollapsed ? "is-collapsed" : ""}">
@@ -1406,7 +1420,7 @@ export function renderEditsFeed() {
             <span class="chapter-cnt tabular">${gCards.length}</span>
           </button>
           <div class="chapter-actions">
-            <button class="decision-btn is-accept ${allGroupAccepted ? "is-chosen" : ""}" data-group-decision="accepted" data-chapter="${escapeHtml(chapter)}" type="button" ${allGroupAccepted ? "disabled" : gDis}>${escapeHtml(allGroupAccepted ? t("rev.allAccepted") : t("rev.acceptAll"))}</button>
+            <button class="decision-btn is-accept ${allGroupAccepted ? "is-chosen" : ""}" data-group-decision="accepted" data-chapter="${escapeHtml(chapter)}" type="button" ${allGroupAccepted ? "disabled" : gDis}>${escapeHtml(allGroupAccepted ? t("rev.allAccepted") : t("rev.acceptAllCount", { count: revertibleCards.filter(c => c.decision !== "accepted").length }))}</button>
             <button class="decision-btn is-reject ${allGroupRejected ? "is-chosen" : ""}" data-group-decision="rejected" data-chapter="${escapeHtml(chapter)}" type="button" ${gDis}>${escapeHtml(t("rev.reject"))}</button>
           </div>
         </div>

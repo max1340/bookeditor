@@ -372,6 +372,7 @@ class WebBridge:
         atexit.register(self._shutdown_bg_pool)
         self._update_lock = threading.Lock()
         self._update_stop_event = threading.Event()
+        self._verified_update_sha = ""
         self._update_state: dict = {
             "checking": False,
             "downloading": False,
@@ -1030,9 +1031,10 @@ class WebBridge:
 
     def check_for_updates(self, manual: bool = False, api_url: str | None = None) -> dict:
         with self._update_lock:
-            if self._update_state.get("checking"):
+            if any(self._update_state.get(k) for k in ("checking", "downloading", "installing")):
                 return {"ok": True, **dict(self._update_state)}
-            prev_tag = str(self._update_state.get("tag_name") or "")
+            previous = dict(self._update_state)
+            prev_tag = str(previous.get("tag_name") or "")
             self._update_state["checking"] = True
             self._update_state["phase"] = "checking"
             self._update_state["error"] = ""
@@ -1047,7 +1049,18 @@ class WebBridge:
                 api_url=api_url,
                 lang=self._lang(),
             )
+            if not res.get("ok") and previous["ready_to_install"] and Path(previous["downloaded_path"]).is_file():
+                with self._update_lock:
+                    self._update_state.update(checking=False, phase=previous["phase"], message=previous["message"])
+                    snap = dict(self._update_state)
+                self._push_event({"type": "update_status", "manual": bool(manual), **snap})
+                return {**snap, "ok": False, "message": res.get("message", ""), "error": res.get("error", "")}
             new_tag = str(res.get("tag_name") or "")
+            old_asset = previous.get("asset") or {}
+            new_asset = res.get("asset") or {}
+            changed = any(old_asset.get(k) != new_asset.get(k) for k in (
+                "id", "name", "size", "sha256_expected", "browser_download_url", "updated_at"
+            ))
             with self._update_lock:
                 self._update_state["checking"] = False
                 self._update_state["current_version"] = res.get("current_version", app_meta.APP_VERSION)
@@ -1059,14 +1072,13 @@ class WebBridge:
                 self._update_state["asset"] = res.get("asset")
                 self._update_state["install_mode"] = res.get("install_mode", self._update_state["install_mode"])
                 self._update_state["update_available"] = bool(res.get("update_available"))
-                if new_tag and prev_tag and new_tag != prev_tag:
+                if changed or new_tag != prev_tag or not res.get("update_available"):
+                    self._verified_update_sha = ""
+                    self._update_state["install_on_exit"] = False
                     self._update_state["ready_to_install"] = False
                     self._update_state["downloaded_path"] = ""
                     self._update_state["progress_pct"] = 0
                     self._update_state["downloaded_bytes"] = 0
-                if not res.get("update_available"):
-                    self._update_state["ready_to_install"] = False
-                    self._update_state["downloaded_path"] = ""
                 if not self._update_state.get("downloading") and not self._update_state.get("installing"):
                     ready_path = str(self._update_state.get("downloaded_path") or "")
                     ready_pkg = bool(
@@ -1106,13 +1118,14 @@ class WebBridge:
         lang = self._lang()
         if not self._connection_state.get("connected") and self._connection_state.get("kind") == "idle":
             self._connection_state["message"] = i18n.tr("state.conn_not_checked", lang)
-        if not self._update_state.get("downloading"):
-            return {"ok": False, "message": i18n.tr("state.update_not_downloading", lang)}
-        self._update_stop_event.set()
-        self._set_update_state(
-            phase="cancelling",
-            message=("Cancelling update download…" if lang == "en" else "Отменяем загрузку обновления…"),
-        )
+        with self._update_lock:
+            if not self._update_state.get("downloading"):
+                return {"ok": False, "message": i18n.tr("state.update_not_downloading", lang)}
+            self._update_stop_event.set()
+            self._update_state.update(
+                phase="cancelling",
+                message=("Cancelling update download…" if lang == "en" else "Отменяем загрузку обновления…"),
+            )
         self._push_update_status(manual=False)
         return {
             "ok": True,
@@ -1219,6 +1232,8 @@ class WebBridge:
                 # Запись книги идёт — установщик ждёт её конца (без таймаута флаша), иначе установка откладывается.
                 if not self._quiesce_writes():
                     raise _UpdateStepError("update_install_deferred", i18n.tr("recovery.flush_busy", self._lang()))
+                if not updater.verify_file_sha256(downloaded_path, self._verified_update_sha):
+                    raise _UpdateStepError("update_checksum_mismatch", "SHA-256 изменился", failed_step="verify")
                 self.close_recovery()
                 self._set_update_state(
                     downloading=False,
@@ -1292,6 +1307,13 @@ class WebBridge:
             }
 
         with self._update_lock:
+            if (any(self._update_state.get(k) for k in ("checking", "downloading", "installing"))
+                    or self._update_state.get("asset") != asset
+                    or self._update_state.get("downloaded_path") != snap.get("downloaded_path")):
+                return {"ok": False, "message": "Состояние обновления изменилось"}
+            self._update_stop_event.clear()
+            self._verified_update_sha = ""
+            self._update_state.update(code="", detail="", failed_step="")
             self._update_state["downloading"] = True
             self._update_state["installing"] = False
             self._update_state["phase"] = "downloading"
@@ -1305,7 +1327,6 @@ class WebBridge:
             self._update_state["message"] = "Загружаем обновление…"
             asset_copy = dict(asset)
             resume_key = str(self._update_state.get("tag_name") or "")
-        self._update_stop_event.clear()
         self._push_update_status(manual=False)
 
         def ota_worker():
@@ -1389,7 +1410,7 @@ class WebBridge:
                         ready_to_install=False,
                         phase="preparing",
                         error="",
-                        message="Проверяем размер, контрольную сумму SHA-256 и заголовок PE…",
+                        message="Проверяем размер и контрольную сумму SHA-256…",
                     )
                     snap = self._push_update_status(manual=False)
                     _log.info(
@@ -1406,9 +1427,16 @@ class WebBridge:
                         "progress_pct": int(snap.get("progress_pct") or 0),
                     })
 
+                verified_sha = ""
+
+                def remember_digest(digest: str) -> None:
+                    nonlocal verified_sha
+                    verified_sha = digest
+
                 target_path = updater.download_update_asset(
                     asset_copy,
                     tmp_dir,
+                    on_verified=remember_digest,
                     on_progress=on_prog,
                     on_phase=on_phase,
                     stop_event=self._update_stop_event,
@@ -1417,19 +1445,23 @@ class WebBridge:
                     raise InterruptedError("Проверка обновления отменена")
                 if not Path(target_path).is_file():
                     raise RuntimeError("Скачанный файл обновления не найден после проверки")
-                self._set_update_state(
-                    downloading=False,
-                    installing=False,
-                    ready_to_install=True,
-                    phase="ready_to_install",
-                    downloaded_path=str(target_path),
-                    speed_bps=0,
-                    eta_sec=0,
-                    retry_attempt=0,
-                    progress_pct=100,
-                    error="",
-                    message="Обновление скачано и проверено. Готово к установке.",
-                )
+                with self._update_lock:
+                    if self._update_stop_event.is_set():
+                        raise InterruptedError("Проверка обновления отменена")
+                    self._verified_update_sha = verified_sha
+                    self._update_state.update(
+                        downloading=False,
+                        installing=False,
+                        ready_to_install=True,
+                        phase="ready_to_install",
+                        downloaded_path=str(target_path),
+                        speed_bps=0,
+                        eta_sec=0,
+                        retry_attempt=0,
+                        progress_pct=100,
+                        error="",
+                        message="Обновление скачано и проверено. Готово к установке.",
+                    )
                 self._push_update_status(manual=False)
                 if prepare_started is not None:
                     _log.info(
@@ -1505,8 +1537,10 @@ class WebBridge:
         if not self._quiesce_writes():
             _log.info("OTA: установка при закрытии отложена (идёт запись книги)")
             return {"ok": False, "skipped": True}
-        self.close_recovery()
         try:
+            if not updater.verify_file_sha256(Path(path_s), self._verified_update_sha):
+                return {"ok": False, "code": "update_checksum_mismatch"}
+            self.close_recovery()
             res = updater.apply_windows_update(
                 Path(path_s),
                 current_exe=Path(sys.executable).resolve(),
@@ -1607,6 +1641,9 @@ class WebBridge:
         with self._update_lock:
             if self._update_state.get("downloading") or self._update_state.get("installing"):
                 return {"ok": False, "message": "Обновление уже выполняется"}
+            if (self._update_state.get("checking") or not self._update_state.get("ready_to_install")
+                    or self._update_state.get("downloaded_path") != dl_path_s):
+                return {"ok": False, "message": i18n.tr("state.update_not_ready", lang)}
             self._update_state.update({
                 "downloading": False,
                 "installing": True,

@@ -91,6 +91,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "update_check_failed": ("Не удалось проверить обновления.", "Проверьте интернет и повторите."),
     "update_no_asset": ("Для этой версии нет подходящего установщика.", "Скачайте обновление со страницы релиза."),
     "update_download_failed": ("Не удалось скачать обновление.", "Проверьте интернет и нажмите «Повторить»."),
+    "update_checksum_missing": ("Не удалось получить SHA-256 обновления.", "Повторите загрузку позже."),
     "update_checksum_mismatch": (
         "Контрольная сумма скачанного файла не совпала.",
         "Файл удалён. Нажмите «Повторить» — он скачается заново.",
@@ -208,6 +209,7 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     "update_check_failed": ("Could not check for updates.", "Check your internet connection and try again."),
     "update_no_asset": ("No compatible installer found for this version.", "Download the update from the release page."),
     "update_download_failed": ("Could not download the update.", "Check your internet connection and click Retry."),
+    "update_checksum_missing": ("Update checksum unavailable.", "Try downloading again later."),
     "update_checksum_mismatch": (
         "Downloaded file checksum did not match.",
         "The file was deleted. Click Retry to download it again.",

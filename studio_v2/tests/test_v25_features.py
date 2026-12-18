@@ -313,7 +313,7 @@ class FrontendV25ContractTests(unittest.TestCase):
             "padding: 10px 12px;",
             "gap: 6px;",
             "padding: 6px 4px;",  # сегменты сценария
-            "padding: 6px 6px 6px 10px;",  # плоская строка очереди
+            "padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);",  # строка очереди
         ):
             self.assertIn(marker, layout_css)
 

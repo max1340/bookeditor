@@ -126,8 +126,8 @@ const RU = {
   "sidebar.prSmartTitle": "Проверяет абзацы с опечатками и пропусками знаков (в 3–5× быстрее)",
   "sidebar.prFull": "Полная",
   "sidebar.prFullTitle": "Проверить все абзацы книги с повторной перепроверкой спорных правок",
-  "sidebar.outputFormat": "Формат книги",
-  "sidebar.outputFormatAria": "Формат готовых книг",
+  "sidebar.outputFormat": "Формат очереди",
+  "sidebar.outputFormatAria": "Формат результата для очереди",
   "sidebar.params": "Параметры…",
   "sidebar.groupBase": "Базовое",
   "sidebar.taskEncoding": "Починить битые символы",
@@ -165,7 +165,7 @@ const RU = {
   "sidebar.formatStaticTitle": "Формат готовой книги",
   "sidebar.formatCustomTitle": "Формат выбран для этой книги. Нажмите, чтобы изменить",
   "sidebar.formatDefaultTitle": "Формат по умолчанию из настроек. Нажмите, чтобы изменить",
-  "sidebar.formatAsSettings": "Как в настройках ({fmt})",
+  "sidebar.formatAsSettings": "Как в очереди ({fmt})",
   "sidebar.formatSetToast": "Для {count} кн.: {fmt}",
 
   // --- Plurals ---

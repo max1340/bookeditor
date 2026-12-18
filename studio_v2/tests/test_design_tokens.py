@@ -100,5 +100,19 @@ class DesignTokenContractTests(unittest.TestCase):
         self.assertIn('viewBox="0 0 24 24"', text)
 
 
+class LibraryLayoutTests(unittest.TestCase):
+    css = (FRONTEND / "css" / "library-settings.css").read_text(encoding="utf-8")
+
+    def test_integrity_filenames_scroll_without_collapsing(self):
+        self.assertRegex(self.css, r"\.integrity-group-files\s*\{[^}]*overflow-y:\s*auto")
+        self.assertRegex(self.css, r"\.integrity-group-files li\s*\{[^}]*flex-shrink:\s*0")
+
+    def test_batch_passport_adapts_to_short_lists(self):
+        rule = re.search(r"#modal-batchpass \.modal-metafix-card\s*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(rule)
+        self.assertRegex(rule[1], r"(?m)^\s*height:\s*auto")
+        self.assertRegex(rule[1], r"max-height:[^;]*vh")
+
+
 if __name__ == "__main__":
     unittest.main()
