@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from . import durable
 from .author_merge import AuthorAiCache, AuthorAliasStore, build_author_map, suggest_duplicates
 from .diagnostics import LOGGER_NAME
 from .formats import registry as fmt_registry
@@ -28,7 +29,14 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # Значения меньше этого порога считаем Unix-секундами, больше — миллисекундами.
 _MS_THRESHOLD = 100_000_000_000
 # Поля записи, которые переносятся из прежней записи при повторном сохранении книги
-PRESERVED_ENTRY_FIELDS = ("metadata_fix", "series", "series_no", "metadata_verified", "metadata_verified_at")
+PRESERVED_ENTRY_FIELDS = ("work_id", "preserve_version_outputs", "metadata_fix", "series", "series_no",
+                          "metadata_verified", "metadata_verified_at")
+# Хеш и размер готового файла на момент последней подтверждённой записи (этап 18). Не входят в
+# PRESERVED_ENTRY_FIELDS: ``upsert_entry`` переносит их, только если файл с тех пор не изменился
+# (тот же путь и размер) — иначе устаревший хеш давал бы ложные тревоги проверки целостности.
+OUTPUT_FINGERPRINT_FIELDS = ("output_sha256", "output_size")
+# Копия предыдущего исправного индекса (одно поколение) не чаще раза в это число секунд.
+INDEX_PREV_INTERVAL_SEC = 600.0
 # Необязательный ключ сессии: хэш аварийного снимка ``.draft.fb2``, который сессия уже содержит.
 SESSION_DRAFT_SHA_KEY = "draft_sha256"
 _WIN_RESERVED_NAMES = frozenset({
@@ -295,6 +303,22 @@ def resolve_library_book_paths(
     return book_dir, output_path, backup_path
 
 
+def _unlink_quiet(path: Path | str) -> None:
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def copy_file_clean(src: Path | str, dst: Path | str) -> None:
+    """``shutil.copy2``, который при обрыве или нехватке места не оставляет недописанную копию."""
+    try:
+        shutil.copy2(src, dst)
+    except BaseException:
+        _unlink_quiet(dst)
+        raise
+
+
 def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Path | None:
     """Однократно копирует исходный файл в backup/, не перезаписывая уже существующий эталон.
 
@@ -334,9 +358,9 @@ def ensure_source_backup(source_path: Path | str, backup_path: Path | str) -> Pa
                 counter += 1
         if _has_link(alt):
             raise ValueError("Небезопасный путь резервной копии")
-        shutil.copy2(src, alt)
+        durable.copy_verified(src, alt)
         return alt if alt.is_file() else None
-    shutil.copy2(src, bak)
+    durable.copy_verified(src, bak)
     return bak if bak.is_file() else None
 
 
@@ -385,8 +409,13 @@ def relocate_book_dir(
     backup_path: Path | str = "",
     out_format: str | None = None,
     protected_paths: tuple | list = (),
+    on_plan: Callable[[dict], None] | None = None,
 ) -> dict:
     """Безопасно переносит папку книги внутри библиотеки (``<автор>/<название>`` → новые имена).
+
+    ``on_plan`` (журнал намерений, этап 18) получает план ПЕРЕД первым переименованием:
+    ``{"old", "new", "case_only", "shared", "moves": [[src, dst], …], "tmp"}``. Если обработчик
+    бросает ``OSError``, ничего не переносится.
 
     Контракт:
     - обе папки строго внутри ``library_root``; ни старый, ни новый путь не проходят через
@@ -465,16 +494,26 @@ def relocate_book_dir(
     moved_files: list[tuple[Path, Path]] = []
     try:
         win_long_path(new.parent).mkdir(parents=True, exist_ok=True)
+        if on_plan is not None:
+            plan_moves = (
+                [[str(old), str(new)]] if not shared else
+                [[str(s), str(new / Path(os.path.relpath(s, old)))]
+                 for s in own if win_long_path(s).is_file() and not win_long_path(s).is_symlink() and _within(s, old)]
+            )
+            on_plan({"old": str(old), "new": str(new), "case_only": case_only, "shared": shared,
+                     "moves": plan_moves, "tmp": str(old.with_name(f".{old.name}.relocate")) if case_only else ""})
         if not shared:
             if case_only:
                 tmp = old.with_name(f".{old.name}.relocate")
                 os.rename(win_long_path(old), win_long_path(tmp))
+                durable.crash_point("relocate.mid_moves")
                 try:
                     os.rename(win_long_path(tmp), win_long_path(new))
                 except OSError:
                     os.rename(win_long_path(tmp), win_long_path(old))
                     raise
             else:
+                durable.crash_point("relocate.mid_moves")
                 os.rename(win_long_path(old), win_long_path(new))
         else:
             win_long_path(new).mkdir()
@@ -488,6 +527,8 @@ def relocate_book_dir(
                     created_parents.insert(0, dst.parent)
                 os.rename(win_long_path(src_p), win_long_path(dst))
                 moved_files.append((src_p, dst))
+                durable.crash_point("relocate.mid_moves")
+        durable.crash_point("relocate.after_move")
     except OSError as exc:
         for src_p, dst in reversed(moved_files):
             try:
@@ -529,6 +570,10 @@ def relocate_book_dir(
     return res
 
 
+class IndexDamagedError(OSError):
+    """Индекс библиотеки повреждён и ещё не восстановлен: запись отклонена, чтобы не затереть записи."""
+
+
 class LibraryStore:
     """Постоянный индекс библиотеки книг (library.json) и сжатых сессий правок (sessions/*.json.gz)."""
 
@@ -539,6 +584,10 @@ class LibraryStore:
         # Рабочие FB2-копии книг, у которых результат EPUB/AZW3 (в папку библиотеки не попадают).
         self.work_dir = self.data_dir / "work"
         self._lock = threading.RLock()
+        # Защита индекса (этап 18): флаг повреждения, кэш сборки и время последней копии .prev.
+        self._index_damaged = False
+        self._damaged_cache: tuple | None = None
+        self._prev_written_at: float | None = None
         # Слияния авторов лежат отдельным файлом: формат library.json не меняется.
         self.author_aliases = AuthorAliasStore(self.data_dir)
         self.author_ai_cache = AuthorAiCache(self.data_dir)
@@ -618,11 +667,9 @@ class LibraryStore:
         payload[SESSION_DRAFT_SHA_KEY] = self.draft_sha256(eid)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         sess_path = self.sessions_dir / f"{eid}.json.gz"
-        tmp = sess_path.with_suffix(".gz.tmp")
         raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        with gzip.open(tmp, "wb", compresslevel=5) as gz:
-            gz.write(raw_bytes)
-        os.replace(tmp, sess_path)
+        # Нет места или обрыв: прежняя сессия остаётся, недописанный .part удаляется (durable).
+        durable.write_bytes(sess_path, gzip.compress(raw_bytes, compresslevel=5))
 
     def _remove_work_copy(self, entry_id: str) -> None:
         """Удаляет рабочую FB2-копию книги и её черновик (служебные файлы приложения)."""
@@ -634,7 +681,7 @@ class LibraryStore:
             except OSError:
                 pass
 
-    def _quarantine_corrupt_index(self, exc: Exception) -> None:
+    def _quarantine_corrupt_index(self, exc: Exception) -> Path | None:
         """Сохраняет копию повреждённого library.json и пишет предупреждение в журнал."""
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         target = self.index_path.with_name(f"library.corrupt-{stamp}.json")
@@ -651,36 +698,186 @@ class LibraryStore:
             )
         except Exception:
             pass
+        return target
+
+    @staticmethod
+    def _entries_from_raw(raw) -> list[dict] | None:
+        """Записи из разобранного JSON индекса; ``None`` — структура не похожа на индекс."""
+        items = raw if isinstance(raw, list) else (raw.get("entries") if isinstance(raw, dict) else None)
+        if not isinstance(items, list):
+            return None
+        return [_normalize_entry_timestamps(x) for x in items if isinstance(x, dict) and x.get("id")]
+
+    @property
+    def index_prev_path(self) -> Path:
+        """Предыдущее поколение исправного индекса (``library.json.prev``)."""
+        return self.index_path.with_name(self.index_path.name + ".prev")
 
     def _read_index_unlocked(self) -> list[dict]:
+        """Читает индекс. Нет файла — норма (``[]``). Повреждённый индекс не затирается пустым
+        списком: из него (и из ``.prev``/сессий) собираются записи, копия остаётся в карантине."""
         if not self.index_path.is_file():
             return []
         try:
             raw = json.loads(self.index_path.read_text(encoding="utf-8"))
         except Exception as exc:
-            self._quarantine_corrupt_index(exc)
-            return []
-        if isinstance(raw, list):
-            return [
-                _normalize_entry_timestamps(x)
-                for x in raw
-                if isinstance(x, dict) and x.get("id")
-            ]
-        if isinstance(raw, dict) and isinstance(raw.get("entries"), list):
-            return [
-                _normalize_entry_timestamps(x)
-                for x in raw["entries"]
-                if isinstance(x, dict) and x.get("id")
-            ]
-        self._quarantine_corrupt_index(ValueError("неожиданная структура library.json"))
-        return []
+            return self._on_damaged_index(exc)
+        entries = self._entries_from_raw(raw)
+        if entries is None:
+            return self._on_damaged_index(ValueError("неожиданная структура library.json"))
+        return entries
 
-    def _write_index_unlocked(self, entries: list[dict]) -> None:
+    def _index_signature(self) -> tuple | None:
+        try:
+            st = self.index_path.stat()
+            return (int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            return None
+
+    def _on_damaged_index(self, exc: Exception) -> list[dict]:
+        """Повреждённый индекс: карантин, сборка записей, перезапись исправным файлом.
+
+        Пока исправный индекс не записан (``_index_damaged``), любая другая запись индекса
+        отклоняется — иначе остальные книги пропали бы из списка.
+        """
+        sig = self._index_signature()
+        cached = getattr(self, "_damaged_cache", None)
+        if cached is not None and cached[0] == sig:
+            return [dict(e) for e in cached[1]]
+        quarantined = self._quarantine_corrupt_index(exc)
+        entries, source = self._rebuild_index_entries()
+        self._index_damaged = True
+        self._damaged_cache = (sig, entries)
+        if quarantined is not None:
+            try:
+                self._write_index_unlocked(entries, _recovering=True)
+            except OSError as werr:
+                logging.getLogger(LOGGER_NAME).warning(
+                    "Индекс библиотеки не перезаписан после повреждения: %s", type(werr).__name__)
+            else:
+                self._index_damaged = False
+                self._damaged_cache = None
+        try:
+            logging.getLogger(LOGGER_NAME).warning(
+                "Индекс библиотеки собран заново: источник=%s, записей=%d", source, len(entries))
+        except Exception:
+            pass
+        return [dict(e) for e in entries]
+
+    def _rebuild_index_entries(self) -> tuple[list[dict], str]:
+        """Записи для повреждённого индекса: ``.prev``, иначе сессии и рабочие копии (по файлам книг)."""
+        prev = self.index_prev_path
+        if prev.is_file():
+            try:
+                entries = self._entries_from_raw(json.loads(prev.read_text(encoding="utf-8")))
+            except Exception:
+                entries = None
+            if entries is not None:
+                return entries, "prev"
+        return self._entries_from_disk(), "disk"
+
+    def _entries_from_disk(self) -> list[dict]:
+        """Минимальные записи по ``sessions/*.json.gz`` и ``work/*.fb2``: статус «нужно проверить»."""
+        found: dict[str, dict] = {}
+        now_ms = int(time.time() * 1000)
+        try:
+            session_files = sorted(self.sessions_dir.glob("*.json.gz"))
+        except OSError:
+            session_files = []
+        for sp in session_files:
+            eid = sp.name[:-len(".json.gz")]
+            if not eid:
+                continue
+            try:
+                with gzip.open(sp, "rb") as gz:
+                    sess = json.loads(gz.read().decode("utf-8"))
+            except Exception:
+                sess = None
+            st = sess.get("stats") if isinstance(sess, dict) and isinstance(sess.get("stats"), dict) else {}
+            out_path = str(st.get("fixed_path") or "")
+            if out_path and not Path(out_path).is_file():
+                out_path = ""
+            work_p = self.work_copy_path(eid)
+            title = str(st.get("book_title") or "").strip() or eid
+            author = str(st.get("book_author") or "").strip()
+            found[eid] = {
+                "id": eid, "title": title, "author": author, "author_display": normalize_author_display(author),
+                "source_path": str(st.get("source_path") or out_path or ""),
+                "output_path": out_path, "book_dir": str(st.get("book_dir") or (Path(out_path).parent if out_path else "")),
+                "backup_path": str(st.get("backup_path") or ""),
+                "work_path": str(work_p) if work_p.is_file() else str(st.get("work_path") or ""),
+                "status": "done", "finalized": bool(out_path), "unsaved": True,
+                "recovered_from": "session", "updated_at": now_ms, "created_at": now_ms,
+            }
+        try:
+            work_files = sorted(self.work_dir.glob("*.fb2"))
+        except OSError:
+            work_files = []
+        for wp in work_files:
+            stem = wp.name[:-len(".fb2")]
+            eid = stem[:-len(".draft")] if stem.endswith(".draft") else stem
+            if not eid or eid in found:
+                continue
+            found[eid] = {
+                "id": eid, "title": eid, "author": "", "author_display": normalize_author_display(""),
+                "source_path": "", "output_path": "", "book_dir": "", "backup_path": "",
+                "work_path": str(self.work_copy_path(eid)), "status": "done", "finalized": False,
+                "unsaved": True, "recovered_from": "work", "updated_at": now_ms, "created_at": now_ms,
+            }
+        return list(found.values())
+
+    def recover_index(self) -> dict:
+        """Явное восстановление индекса: ``{"ok", "source", "count"}``. Файлы книг не трогаются.
+
+        Исправный индекс остаётся как есть (``source="intact"``); повреждённый собирается из
+        ``library.json.prev``, иначе из сессий и рабочих копий, и перезаписывается.
+        """
+        with self._lock:
+            if self.index_path.is_file():
+                try:
+                    entries = self._entries_from_raw(json.loads(self.index_path.read_text(encoding="utf-8")))
+                except Exception:
+                    entries = None
+                if entries is not None:
+                    self._index_damaged = False
+                    return {"ok": True, "source": "intact", "count": len(entries)}
+                entries = self._on_damaged_index(ValueError("recover_index"))
+                return {"ok": not self._index_damaged, "source": "rebuilt", "count": len(entries)}
+            # Нет файла индекса — это норма (свежая установка, очищенная библиотека): ничего не собираем.
+            return {"ok": True, "source": "absent", "count": 0}
+
+    def _keep_prev_index(self) -> None:
+        """Перед записью нового индекса сохраняет прежний исправный как ``.prev`` (раз в 10 минут).
+
+        Первая запись за сессию делает копию всегда. Одно поколение, без истории; сбой копии
+        (нет места и т. п.) запись индекса не останавливает — это страховка, а не условие записи.
+        """
+        now = time.monotonic()
+        last = getattr(self, "_prev_written_at", None)
+        if last is not None and now - last < INDEX_PREV_INTERVAL_SEC:
+            return
+        try:
+            if not self.index_path.is_file():
+                return
+            raw = self.index_path.read_bytes()
+            if self._entries_from_raw(json.loads(raw.decode("utf-8"))) is None:
+                return  # текущий индекс повреждён: его .prev не заменяем
+            durable.write_bytes(self.index_prev_path, raw)
+            self._prev_written_at = now
+        except Exception as exc:
+            try:
+                logging.getLogger(LOGGER_NAME).info("Копия индекса .prev не записана: %s", type(exc).__name__)
+            except Exception:
+                pass
+
+    def _write_index_unlocked(self, entries: list[dict], *, _recovering: bool = False) -> None:
+        if getattr(self, "_index_damaged", False) and not _recovering:
+            raise IndexDamagedError("Индекс библиотеки повреждён и ещё не восстановлен: запись отклонена")
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.index_path.with_suffix(".tmp")
         payload = json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2)
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, self.index_path)
+        if not _recovering:
+            self._keep_prev_index()
+        durable.write_bytes(self.index_path, payload.encode("utf-8"))  # прежний индекс остаётся целым при сбое
 
     def _annotate_entry(
         self,
@@ -847,6 +1044,7 @@ class LibraryStore:
                 for key in PRESERVED_ENTRY_FIELDS:
                     if key not in rec and key in prev:
                         rec[key] = prev[key]
+                self._carry_output_fingerprint(rec, prev)
                 entries = [rec if e.get("id") == eid else e for e in entries]
             else:
                 entries.insert(0, rec)
@@ -856,6 +1054,35 @@ class LibraryStore:
                 self._write_session_unlocked(eid, session_payload)
 
             return self._annotate_entry(rec)
+
+    @staticmethod
+    def _carry_output_fingerprint(rec: dict, prev: dict) -> None:
+        """Хеш готового файла переносится из прежней записи, только пока файл тот же (путь и размер)."""
+        if any(k in rec for k in OUTPUT_FINGERPRINT_FIELDS) or not prev.get("output_sha256"):
+            return
+        out_s = str(rec.get("output_path") or "")
+        if not out_s or _norm_abs(out_s) != _norm_abs(str(prev.get("output_path") or "")):
+            return
+        try:
+            if int(Path(out_s).stat().st_size) != int(prev.get("output_size") or -1):
+                return
+        except (OSError, ValueError):
+            return
+        for key in OUTPUT_FINGERPRINT_FIELDS:
+            if key in prev:
+                rec[key] = prev[key]
+
+    def link_works(self, entry_ids: set[str], work_id: str) -> bool:
+        """Commit one confirmed grouping in a single index replacement."""
+        with self._lock:
+            entries = self._read_index_unlocked()
+            if not entry_ids.issubset({e["id"] for e in entries}):
+                return False
+            for e in entries:
+                if e["id"] in entry_ids:
+                    e["work_id"] = work_id
+            self._write_index_unlocked(entries)
+            return True
 
     def patch_entry(
         self, entry_id: str, fields: dict, session_payload: dict | None = None

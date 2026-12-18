@@ -271,7 +271,7 @@ class _DSU:
             self.p[rb] = ra
 
 
-def _link_reasons(a: AuditBookInput, b: AuditBookInput) -> list[str]:
+def duplicate_reasons(a: AuditBookInput, b: AuditBookInput) -> list[str]:
     reasons: list[str] = []
     ka, kb = title_key(a.title), title_key(b.title)
     same_cover = bool(a.cover_sha and a.cover_sha.strip()) and a.cover_sha == b.cover_sha
@@ -348,7 +348,7 @@ def find_duplicate_conflicts(batch: Sequence[AuditBookInput],
                 continue
             if j == i:
                 continue
-            rs = _link_reasons(books[i], books[j])
+            rs = duplicate_reasons(books[i], books[j])
             if rs:
                 dsu.union(i, j)
                 pair_reasons[(i, j)] = rs
@@ -381,7 +381,7 @@ def find_library_format_conflicts(library: Sequence[AuditBookInput]) -> list[Boo
                 if (i, j) in checked:
                     continue
                 checked.add((i, j))
-                rs = _link_reasons(books[i], books[j])
+                rs = duplicate_reasons(books[i], books[j])
                 if rs:
                     dsu.union(i, j)
                     pair_reasons[(i, j)] = rs

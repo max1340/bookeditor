@@ -298,7 +298,7 @@ class FrontendV25ContractTests(unittest.TestCase):
         main_js = self._read("frontend/js/main.js")
         # Счётчики и отбор используют одни и те же условия, проверенные в ui_feedback_cases.mjs.
         self.assertIn("Object.entries(libraryFilters)", main_js)
-        self.assertIn("Number(matches(item))", main_js)
+        self.assertIn("variants.some(matches)", main_js)
         self.assertIn("libraryFilters[state.libFilter](e)", main_js)
         self.assertIn('data-lib-filter="draft"', self._read("frontend/index.html"))
 

@@ -319,10 +319,9 @@ def transplant_title_info(dst_root, src_root) -> bool:
 
 
 def _atomic_copy_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    from .. import durable
+
+    durable.write_bytes(path, data, track=False)
 
 
 def ensure_revert_backup(backup_path: Path, pre_bytes: bytes) -> dict:
@@ -454,7 +453,8 @@ def write_metadata_only(
         res["message"] = bk["message"] or "Не удалось сохранить копию файла"
         return res
     try:
-        xsd._atomic_write_bytes(path, out_bytes)
+        xsd._atomic_write_bytes(path, out_bytes, crash_before="passport.after_backup",
+                                crash_after="passport.after_file")
     except OSError as exc:
         res["message"] = f"Не удалось записать файл: {exc}"
         return res

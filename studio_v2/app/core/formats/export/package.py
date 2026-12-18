@@ -121,6 +121,7 @@ class ExportResult:
     message: str = ""
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    error_kind: str = ""  # "no_space" | "unavailable" — см. app.core.diskspace.error_kind
 
 
 def relative_href(from_file: str, to_file: str) -> str:

@@ -2,6 +2,8 @@
 "use strict";
 
 import { $, state } from "./state.js";
+import { startRunWithSources } from "./settings.js";
+import { confirmWorkLink, groupLibraryEntries, workCards, workFilesHtml, workLabels } from "./libraryworks.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { applyDomTranslations, getLang, initLangFromStorage, setLang, t, tp } from "./i18n.js";
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
@@ -18,6 +20,8 @@ import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } fro
 import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix, startMetaFixTab, stopMetaFixPoll } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, loadAuthorsTab, openAuthorsModal, rerenderAuthorsIfOpen, stopAuthorsPoll, syncAuthorsButton } from "./authors.js";
+import { initIntegrityUi, openIntegrityTab, rerenderIntegrityIfOpen, stopIntegrityPoll } from "./integrity.js";
+import { initRecoveryUi } from "./recovery.js";
 import { closeMetaReview, initMetaReviewUi, openMetaReview, rerenderMetaReviewIfOpen } from "./metareview.js";
 import { closeBookEdit, initBookEditUi, openBookEdit, rerenderBookEditIfOpen } from "./bookedit.js";
 import { copyFormats, openCopyExport } from "./exportcopy.js";
@@ -255,6 +259,7 @@ function libPeekHtml(items) {
   return `<div class="lib-author-peek" aria-hidden="true"><div class="lib-peek-row"><div class="lib-peek-strip">${covers}</div></div></div>`;
 }
 
+const selectedWorkFiles = new Map();
 const LIB_JUST_DONE_MS = 2600;
 
 export function renderLibraryCardHtml(e, opts = {}) {
@@ -264,7 +269,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const acceptedN = Number(e.accepted_count || 0);
   const editsText = acceptedN > 0 ? tp("plural.edits", acceptedN) : "";
   // Формат и размер — мелким шрифтом; цена и прочее — в меню «три точки»
-  const fileMeta = [entryFormatLabel(e), formatFileSize(e.size_bytes)].filter(Boolean).join(" · ");
+  const fileMeta = formatFileSize(e.size_bytes);
   const dateText = formatLibDate(e.updated_at);
   const metaTitle = [dateText, e.backup_exists ? t("lib.backupTooltip") : ""]
     .filter(Boolean)
@@ -342,8 +347,9 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const subText = subParts.join(" · ");
   const showSub = Boolean(subText);
 
-  const fmtLabel = entryFormatLabel(e);
-  const fmtBadgeHtml = fmtLabel ? `<span class="lib-fmt-badge">${escapeHtml(fmtLabel)}</span>` : "";
+  const filesHtml = workFilesHtml(e);
+  const compareButton = e.work_candidate_ids?.length
+    ? `<button type="button" class="btn btn-ghost btn-xs lib-compare-link" data-lib-action="compare">${workLabels().compare}</button>` : "";
 
   if (view === "grid") {
     const tileLabel = pendingN > 0
@@ -354,7 +360,6 @@ export function renderLibraryCardHtml(e, opts = {}) {
     <article class="lib-card lib-tile${isProcessing ? " is-processing" : ""}${hasFormatConflict ? " has-format-conflict" : ""}" data-lib-id="${escapeHtml(e.id)}">
       <div class="lib-tile-cover">
         ${cover}
-        ${fmtBadgeHtml}
         <div class="lib-tile-dock">
           ${tileBtnHtml}
           ${moreBtnHtml}
@@ -364,6 +369,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
       <div class="lib-tile-info">
         <div class="lib-titleline"><h3 class="lib-tile-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
         ${showSub ? `<div class="lib-tile-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
+        <div class="lib-work-files">${filesHtml}${compareButton}</div>
         <div class="lib-card-badges">${badges.join("")}</div>
       </div>
     </article>
@@ -374,7 +380,8 @@ export function renderLibraryCardHtml(e, opts = {}) {
     <article class="lib-card lib-row${isProcessing ? " is-processing" : ""}${hasFormatConflict ? " has-format-conflict" : ""}" data-lib-id="${escapeHtml(e.id)}">
       ${cover}
       <div class="lib-row-main">
-        <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}${fmtBadgeHtml}</div>
+        <div class="lib-titleline"><h3 class="lib-row-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</h3>${fixedMark}</div>
+        <div class="lib-work-files">${filesHtml}${compareButton}</div>
         ${showSub ? `<div class="lib-row-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>` : ""}
       </div>
       <div class="lib-row-status lib-card-badges">${badges.join("")}</div>
@@ -472,6 +479,8 @@ export function openLibraryMenu(entryId, anchorEl, point = null) {
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="folder" title="${escapeHtml(t("lib.menuShowFolderTitle"))}">${escapeHtml(t("lib.menuShowFolder"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="file" title="${escapeHtml(t("lib.menuOpenExternalTitle"))}">${escapeHtml(t("lib.menuOpenExternal"))}</button>`,
     ...copyFormats(entry).map((f) =>
+      `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="add-format-${escapeHtml(f.id)}">${escapeHtml(t("lib.addFormat", { fmt: f.label }))}</button>`),
+    ...copyFormats(entry).map((f) =>
       `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="export-copy-${escapeHtml(f.id)}">${escapeHtml(t("lib.exportCopy", { fmt: f.label }))}</button>`),
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="stats">${escapeHtml(t("lib.menuStats"))}</button>`,
     `<button class="lib-menu-item" type="button" role="menuitem" data-menu-action="usage">${escapeHtml(t("lib.menuUsage"))}</button>`,
@@ -561,7 +570,11 @@ function mountLibraryMenu(items, entryId, anchorEl, point) {
 }
 
 async function runLibraryMenuAction(action, entryId, anchorEl = null) {
-  if (action.startsWith("export-copy-")) {
+  if (action.startsWith("add-format-")) {
+    const entry = (state.library || []).find((x) => x.id === entryId);
+    const format = entry && copyFormats(entry).find((f) => action === "add-format-" + f.id);
+    if (format) openCopyExport(entry, format, anchorEl, showToast, refreshLibraryQuiet);
+  } else if (action.startsWith("export-copy-")) {
     const entry = (state.library || []).find((x) => x.id === entryId);
     const format = entry && copyFormats(entry).find((f) => action === "export-copy-" + f.id);
     if (format) openCopyExport(entry, format, anchorEl, showToast);
@@ -628,7 +641,8 @@ function openLibDeleteModal(entryId) {
   const title = String(entry.title || entry.filename || t("bstat.bookFallback")).trim();
   const author = String(entry.author_group || entry.author_display || "").trim();
   if ($("lib-delete-book-info")) {
-    $("lib-delete-book-info").textContent = author && !isPlaceholderAuthor(author) ? `${title} — ${author}` : title;
+    const book = author && !isPlaceholderAuthor(author) ? `${title} — ${author}` : title;
+    $("lib-delete-book-info").textContent = [book, entryFormatLabel(entry), entry.output_path || entry.source_path].filter(Boolean).join(" · ");
   }
   const listRadio = modal.querySelector('input[name="lib-delete-mode"][value="list"]');
   if (listRadio) listRadio.checked = true;
@@ -688,7 +702,7 @@ function openLibClearModal() {
     showToast(t("lib.clrProcessingToast"), "warn");
     return;
   }
-  const count = Array.isArray(state.library) ? state.library.length : 0;
+  const count = groupLibraryEntries(state.library || []).size;
   if (!count) return;
   const modal = $("modal-lib-clear");
   if (!modal) return;
@@ -796,6 +810,7 @@ export function renderLibraryShelf() {
   // Книги, ожидающие окончания тоста «Отменить», на полке не показываем
   const all = Array.isArray(state.library) ? state.library : [];
   const items = all.filter((x) => !state.pendingLibRemove.has(x.id));
+  const works = groupLibraryEntries(items);
   // Завершение обработки: запоминаем момент, чтобы один раз пульсировала точка статуса
   for (const entry of all) {
     if (entry.is_processing) {
@@ -806,7 +821,7 @@ export function renderLibraryShelf() {
     }
   }
   if ($("header-lib-count")) {
-    $("header-lib-count").textContent = String(items.length);
+    $("header-lib-count").textContent = String(works.size);
   }
   if ($("btn-lib-clear")) {
     $("btn-lib-clear").classList.toggle("hidden", items.length === 0);
@@ -863,9 +878,9 @@ export function renderLibraryShelf() {
     });
   }
 
-  const filterCounts = { all: items.length };
+  const filterCounts = { all: works.size };
   for (const [key, matches] of Object.entries(libraryFilters)) {
-    filterCounts[key] = items.reduce((count, item) => count + Number(matches(item)), 0);
+    filterCounts[key] = Array.from(works.values()).filter(variants => variants.some(matches)).length;
   }
   const filterNames = { all: t("lib.filterAll"), done: t("lib.filterDone"), draft: t("lib.filterDraft"), stopped: t("lib.filterStopped"), review: t("lib.filterReview") };
   // Вкладка с нулевым счётчиком скрыта (кроме «Все» и выбранной в данный момент)
@@ -887,14 +902,14 @@ export function renderLibraryShelf() {
   }
 
   const q = String(state.libQuery || "").trim().toLowerCase();
-  const filtered = items.filter((e) => {
+  const filtered = workCards(works, (e) => {
     if (state.libFilter !== "all" && !libraryFilters[state.libFilter](e)) return false;
     if (q) {
-      const hay = `${e.title || ""} ${e.author || ""} ${e.author_display || ""} ${e.author_group || ""} ${e.source_path || ""}`.toLowerCase();
+      const hay = `${e.title || ""} ${e.author || ""} ${e.author_display || ""} ${e.author_group || ""} ${e.source_path || ""} ${e.output_path || ""} ${entryFormatLabel(e)}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
-  });
+  }, selectedWorkFiles);
 
   // Анимация нужна при смене раскладки (вид, группировка, фильтр, поиск) и при первом показе полки,
   // но не при каждой перерисовке из-за прогресса обработки.
@@ -2214,7 +2229,7 @@ export function bindEvents() {
       const modal = $("modal-lib-clear");
       const checked = modal ? modal.querySelector('input[name="lib-clear-mode"]:checked') : null;
       const deleteFiles = Boolean(checked && checked.value === "files");
-      const count = Array.isArray(state.library) ? state.library.length : 0;
+      const count = groupLibraryEntries(state.library || []).size;
       const libDir = String((state.settings && state.settings.library_dir) || "").trim();
       const box = $("lib-clear-confirm-box");
       if (box) box.classList.toggle("is-danger", deleteFiles);
@@ -2288,6 +2303,15 @@ export function bindEvents() {
     });
   }
   if ($("lib-grid")) {
+    $("lib-grid").addEventListener("change", (e) => {
+      const select = e.target.closest("select[data-lib-work]");
+      if (!select) return;
+      closeLibraryMenu();
+      selectedWorkFiles.set(select.dataset.libWork, select.value);
+      renderLibraryShelf();
+      const card = document.querySelector(`.lib-card[data-lib-id="${CSS.escape(select.value)}"]`);
+      card?.querySelector("select[data-lib-work]")?.focus({ preventScroll: true });
+    });
     $("lib-grid").addEventListener("click", async (e) => {
       const toggleBtn = e.target.closest("[data-lib-toggle-author]");
       if (toggleBtn) {
@@ -2323,6 +2347,20 @@ export function bindEvents() {
         }
       } else if (action === "return") {
         await returnToProcessing();
+      } else if (action === "compare") {
+        const entry = state.library.find(x => x.id === entryId);
+        const peers = state.library.filter(x => entry?.work_candidate_ids?.includes(x.id));
+        if (!entry || !peers.length) return;
+        const peerId = await confirmWorkLink(entry, peers, state.library);
+        if (!peerId) return;
+        try {
+          const result = await api().link_library_works(entryId, peerId);
+          if (!result?.ok) throw new Error(result?.message || workLabels().failed);
+          state.library = result.library;
+          renderLibraryShelf();
+        } catch (err) {
+          showToast(err.message || workLabels().failed, "warn");
+        }
       } else if (action === "fix-conflict") {
         openLibOrderModal("passports");
       }
@@ -2555,6 +2593,12 @@ export function bindEvents() {
     const res = await api().get_system_info();
     if (res && res.ok) copyPlainText(res.text);
   });
+  if ($("btn-diag-integrity")) {
+    $("btn-diag-integrity").addEventListener("click", () => {
+      closeSettingsModal();
+      openLibOrderModal("integrity");
+    });
+  }
 
   $("btn-add-files").addEventListener("click", triggerPickFiles);
   $("btn-add-folder").addEventListener("click", triggerPickFolder);
@@ -2723,9 +2767,7 @@ export function bindEvents() {
   $("btn-pf-lxml").addEventListener("click", async () => {
     closePf();
     if (api()) {
-      state.libraryOpen = false;
-      await api().start_processing(currentRunOptions(), true);
-      state.checkpointAction = "resume";
+      await startRunWithSources(currentRunOptions(), true);
     }
   });
 
@@ -2797,11 +2839,12 @@ export function bindEvents() {
     },
   });
   const switchLibOrderTab = (tab, opts = {}) => {
-    const active = tab === "authors" ? "authors" : "passports";
+    const active = tab === "authors" ? "authors" : (tab === "integrity" ? "integrity" : "passports");
     const modal = $("modal-lib-order");
     if (!modal) return;
-    if (active === "authors") stopMetaFixPoll();
-    else stopAuthorsPoll();
+    if (active !== "passports") stopMetaFixPoll();
+    if (active !== "authors") stopAuthorsPoll();
+    if (active !== "integrity") stopIntegrityPoll();
     modal.querySelectorAll("[data-order-tab]").forEach((btn) => {
       const on = btn.dataset.orderTab === active;
       btn.classList.toggle("is-active", on);
@@ -2809,7 +2852,9 @@ export function bindEvents() {
     });
     if ($("panel-order-passports")) $("panel-order-passports").classList.toggle("hidden", active !== "passports");
     if ($("panel-order-authors")) $("panel-order-authors").classList.toggle("hidden", active !== "authors");
+    if ($("panel-order-integrity")) $("panel-order-integrity").classList.toggle("hidden", active !== "integrity");
     if (active === "authors") loadAuthorsTab(opts);
+    else if (active === "integrity") openIntegrityTab();
     else startMetaFixTab(opts);
   };
   const openLibOrderModal = (tab = "passports", opts = {}) => {
@@ -2823,6 +2868,7 @@ export function bindEvents() {
     if (modal) modal.classList.add("hidden");
     stopMetaFixPoll();
     stopAuthorsPoll();
+    stopIntegrityPoll();
   };
   window.__openLibOrderModal = openLibOrderModal;
   if ($("btn-close-lib-order")) $("btn-close-lib-order").addEventListener("click", closeLibOrderModal);
@@ -2877,6 +2923,16 @@ export function bindEvents() {
     },
     onOpenAuthors: (opts) => openLibOrderModal("authors", opts),
     onOpenTab: (tab, opts) => openLibOrderModal(tab, opts),
+  });
+  initIntegrityUi({
+    toast: (text, kind) => showToast(text, kind),
+  });
+  initRecoveryUi({
+    toast: (text, kind) => showToast(text, kind),
+    onLibrary: (lib) => {
+      state.library = Array.isArray(lib) ? lib : state.library;
+      renderLibraryShelf();
+    },
   });
   if ($("btn-lib-tidy")) {
     $("btn-lib-tidy").addEventListener("click", () => {
@@ -3562,6 +3618,7 @@ export function rerenderForLanguage() {
   rerenderUsageIfOpen();
   rerenderAuthorsIfOpen();
   rerenderMetaFixIfOpen();
+  rerenderIntegrityIfOpen();
   rerenderMetaReviewIfOpen();
   rerenderBookEditIfOpen();
 }

@@ -25,7 +25,12 @@ studio_v2/
 │   │   ├── config.py          # APP_VERSION, SettingsStoreV2, пути %APPDATA%
 │   │   ├── diagnostics.py     # Лог с ротацией, маскирование секретов
 │   │   ├── library.py         # LibraryStore, папки библиотеки, relocate_book_dir, baselines/<id>.epub, бэкапы, patch_entry
+│   │   ├── library_works.py   # work_id: одна карточка на произведение, версии-файлы, кандидаты на подтверждение (server/source_choices.py — выбор исходника при импорте)
 │   │   ├── author_merge.py    # Один автор под разными именами: ключи, нечёткие подсказки, AuthorAiCache, author_aliases.json (правило импорта + батч-история)
+│   │   ├── diskspace.py       # Свободное место: оценка по томам, резервирование, ENOSPC/недоступный том, сообщения RU/EN (этап 16 плана 2.16)
+│   │   ├── integrity.py       # Read-only проверка целостности библиотеки: индекс, хеши, форматы, сироты, недоступные тома (этап 17 плана 2.16)
+│   │   ├── durable.py         # write_bytes (.part+fsync+замена), copy_verified, crash_point (только FB2RS_TEST_PROFILE+FB2RS_CRASH_POINT) (этап 18 плана 2.16)
+│   │   ├── recovery.py        # Журнал намерений recovery/op-*.json, classify(intent, probe) → done|roll_forward|roll_back|defer|conflict (этап 18)
 │   │   ├── usage_ledger.py    # Журнал расходов на ИИ (usage_ledger.jsonl), агрегация для «Расходов»
 │   │   ├── metadata_audit.py  # Пакетный аудит паспортов («Приёмка»), детектор дублей и конфликтов форматов
 │   │   ├── metadata_fix.py    # Очистка названий, проверка ответов ИИ, предложения, запись об исправлении
@@ -54,6 +59,7 @@ studio_v2/
 │   ├── server/          # Локальный HTTP/SSE поверх core (без pywebview)
 │   │   ├── app.py             # ThreadingHTTPServer: статика frontend/, SSE
 │   │   ├── routes.py          # REST-маршруты /api/* (контракты прежнего RPC)
+│   │   ├── recovery_runner.py # Исполнение вердиктов восстановления при старте, конфликты и явный выбор (/api/recovery/*)
 │   │   └── state.py           # StudioService (прежний WebBridge): состояние, события
 │   └── desktop/         # Обвязка Windows
 │       ├── launcher.py        # Zone.Identifier (ДО webview/clr), сервер+окно, --browser
@@ -68,7 +74,8 @@ studio_v2/
 │   │                    # usage.js (окно «Расходы»), batchpassport.js («Паспорт пачки»),
 │   │                    # metafix.js + authors.js (единое окно «Порядок в библиотеке» + реальное слияние),
 │   │                    # metareview.js (окно «Данные книги»: unverified|always|off + режим правки и автодополнение авторов),
-│   │                    # formats.js (переключатели и меню формата книги)
+│   │                    # formats.js (переключатели и меню формата книги),
+│   │                    # recovery.js (окно «Нужно решение» после сбоя: файл изменён вне приложения)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
 ├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)
@@ -86,6 +93,7 @@ studio_v2/
                          # test_native_*_safety, test_metadata_ssot, test_native_epub_meta_only,
                          # test_book_relocation, test_draft_and_finalize_lifecycle,
                          # test_metadata_batch_audit, test_author_real_merge, test_stage04_draft_recovery,
+                         # test_diskspace_2_16, test_integrity_2_16, test_recovery_2_16,
                          # регрессия корректора
 ```
 

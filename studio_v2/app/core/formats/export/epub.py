@@ -12,6 +12,8 @@ from xml.sax.saxutils import escape, quoteattr
 
 from lxml import etree
 
+from ... import diskspace
+from .._staging import discard_part, new_part, replace_with_retry
 from ..base import ValidationResult
 from .fb2_to_xhtml import fb2_to_package
 from .package import (
@@ -229,7 +231,7 @@ def build_epub(pkg: EbookPackage, target: Path | str) -> ExportResult:
     """Записывает EPUB в ``target`` (через временный файл) и возвращает итог без проверки."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
+    tmp = new_part(target)
     try:
         with zipfile.ZipFile(tmp, "w") as zf:
             _zip_write(zf, "mimetype", b"application/epub+zip", stored=True)
@@ -242,13 +244,11 @@ def build_epub(pkg: EbookPackage, target: Path | str) -> ExportResult:
                 _zip_write(zf, f"{PACKAGE_DIR}/{ch.href}", chapter_document(pkg, ch, CSS_HREF).encode("utf-8"))
             for res in pkg.resources:
                 _zip_write(zf, f"{PACKAGE_DIR}/{res.href}", res.data)
-        os.replace(tmp, target)
+        replace_with_retry(tmp, target, track=False)  # target здесь — .part конвертера, не итоговый файл
     except Exception as exc:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        return ExportResult(False, None, 0, f"Не удалось записать EPUB: {exc}", warnings=tuple(pkg.warnings))
+        discard_part(tmp)
+        return ExportResult(False, None, 0, f"Не удалось записать EPUB: {exc}", warnings=tuple(pkg.warnings),
+                            error_kind=diskspace.error_kind(exc))
     size = target.stat().st_size
     return ExportResult(True, target, size, "EPUB собран", warnings=tuple(pkg.warnings))
 

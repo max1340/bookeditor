@@ -15,6 +15,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from ...durable import crash_point
 from ...i18n import tr
 from .._staging import discard_part, new_part, replace_with_retry
 from .archive import EpubArchive, file_sha256, is_unsafe_name, safe_xml_parser
@@ -327,11 +328,13 @@ def write_metadata_only_epub(
                     discard_part(tmp)
                 backup_created = bk
                 res["backup_created"] = True
+        crash_point("passport.after_backup")
         if not replace_epub(part, target, res["sha256_before"]):
             res["message"] = tr("epub.native.changed", lang)
             return res
         part = None
         backup_created = None
+        crash_point("passport.after_file")
         res.update(ok=True, changed=True, written=list(written),
                    message=tr("epub.native.saved", lang, name=Path(epub_path).name))
         return res

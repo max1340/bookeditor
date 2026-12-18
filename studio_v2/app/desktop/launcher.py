@@ -452,6 +452,11 @@ def _attach_update_shutdown(service, server) -> None:
         service._update_stop_event.set()
         service._cancel_all_lib_sync_timers(flush=True)
         try:
+            service._quiesce_writes(timeout=30.0)
+            service.close_recovery()
+        except Exception:
+            pass
+        try:
             server.shutdown()
         finally:
             server.server_close()
@@ -488,15 +493,30 @@ def run_desktop() -> int:
     service.attach_native_bridge(NativeBridge(window))
     _register_loaded_drop_handler(window, service, logger=logging.getLogger(diag.LOGGER_NAME))
 
+    writes_flushed = threading.Event()
+
     def on_closing():
-        service._stop_event.set()
-        service._update_stop_event.set()
-        service._cancel_all_lib_sync_timers(flush=True)
-        service.save_settings({})
         try:
-            service.run_install_on_exit()
-        except Exception:
-            pass
+            service._stop_event.set()
+            service._update_stop_event.set()
+            service._cancel_all_lib_sync_timers(flush=True)
+            try:
+                # Отложенные записи сброшены, активная запись книги завершена, журнал намерений закрыт —
+                # только после этого окно уходит и процесс завершается (этап 18 плана 2.16).
+                service._quiesce_writes(timeout=30.0)
+            except Exception:
+                pass
+            service.save_settings({})
+            try:
+                service.run_install_on_exit()
+            except Exception:
+                pass
+            try:
+                service.close_recovery()
+            except Exception:
+                pass
+        finally:
+            writes_flushed.set()
         try:
             for handler in logging.getLogger(diag.LOGGER_NAME).handlers:
                 try:
@@ -507,7 +527,11 @@ def run_desktop() -> int:
             pass
 
     def on_closed():
-        t = threading.Timer(1.2, lambda: os._exit(0))
+        def _exit_after_flush():
+            writes_flushed.wait(30.0)  # не убиваем потоки записи на полпути
+            os._exit(0)
+
+        t = threading.Timer(1.2, _exit_after_flush)
         t.daemon = True
         t.start()
 
@@ -538,6 +562,7 @@ def run_desktop() -> int:
     if ico is not None:
         start_kw["icon"] = str(ico)
     webview.start(on_loaded, window, **start_kw)
+    writes_flushed.wait(30.0)
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
             try:

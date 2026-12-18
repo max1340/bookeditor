@@ -21,6 +21,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from .. import diskspace
+
 NS_FB2 = "http://www.gribuser.ru/xml/fictionbook/2.0"
 NS_XLINK = "http://www.w3.org/1999/xlink"
 NS_XML = "http://www.w3.org/XML/1998/namespace"
@@ -153,6 +155,7 @@ class Fb2SaveResult:
     message: str = ""
     actions: list[str] = field(default_factory=list)
     empty_content: bool = False
+    error_kind: str = ""  # "no_space" | "unavailable": запись не удалась из-за места или пропавшего тома
 
 
 def get_schema_dir() -> Path:
@@ -1289,21 +1292,12 @@ def validate_or_fix_xml(xml_data, *, fallback_title: str = "") -> tuple[bool, st
     return valid, fixed_text, tuple(combined_errors), True, actions
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+def _atomic_write_bytes(path: Path, data: bytes, *, track: bool = True,
+                        crash_before: str = "", crash_after: str = "") -> None:
+    """Запись готового файла через ``.part`` + fsync + замену (см. ``app.core.durable``)."""
+    from .. import durable
+
+    durable.write_bytes(path, data, track=track, crash_before=crash_before, crash_after=crash_after)
 
 
 def _unique_invalid_path(target: Path) -> Path:
@@ -1335,13 +1329,15 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
     empty_content = "empty_content" in errors
     if valid:
         try:
-            _atomic_write_bytes(target, xml_text.encode("utf-8"))
+            _atomic_write_bytes(target, xml_text.encode("utf-8"),
+                                crash_before="finalize.before_replace", crash_after="finalize.after_replace")
         except OSError as exc:
             return Fb2SaveResult(
                 ok=False, valid=True, path=None, target_path=target, errors=(str(exc),),
                 fixed=fixed, xml_text=xml_text, actions=actions,
                 empty_content=empty_content,
                 message="Не удалось записать файл книги.",
+                error_kind=diskspace.error_kind(exc),
             )
         return Fb2SaveResult(
             ok=True, valid=True, path=target, target_path=target, fixed=fixed,
@@ -1363,13 +1359,14 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
         report_lines.extend(["", "Выполненные автоматические исправления:"])
         report_lines.extend(f"- {action}" for action in actions)
     try:
-        _atomic_write_bytes(invalid_path, xml_text.encode("utf-8"))
-        _atomic_write_bytes(report_path, ("\n".join(report_lines) + "\n").encode("utf-8"))
+        _atomic_write_bytes(invalid_path, xml_text.encode("utf-8"), track=False)
+        _atomic_write_bytes(report_path, ("\n".join(report_lines) + "\n").encode("utf-8"), track=False)
     except OSError as exc:
         return Fb2SaveResult(
             ok=False, valid=False, path=None, target_path=target, errors=errors + (str(exc),),
             fixed=fixed, xml_text=xml_text, actions=actions, empty_content=empty_content,
             message="Документ не прошёл проверку структуры, а черновик не удалось сохранить.",
+            error_kind=diskspace.error_kind(exc),
         )
     return Fb2SaveResult(
         ok=False, valid=False, path=invalid_path, target_path=target, report_path=report_path,

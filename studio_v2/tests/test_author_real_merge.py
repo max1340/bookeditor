@@ -370,7 +370,8 @@ class Stage4FrontendContractTests(unittest.TestCase):
         api_js = (STUDIO_DIR / "frontend" / "js" / "api.js").read_text(encoding="utf-8")
         self.assertIn("update_item_passport", api_js)
         main_js = (STUDIO_DIR / "frontend" / "js" / "main.js").read_text(encoding="utf-8")
-        self.assertIn("lib-fmt-badge", main_js)
+        works_js = (STUDIO_DIR / "frontend" / "js" / "libraryworks.js").read_text(encoding="utf-8")
+        self.assertIn("lib-fmt-badge", works_js)
         self.assertIn("lib-conflict-badge", main_js)
         self.assertIn("editActiveBookPassport", main_js)
 

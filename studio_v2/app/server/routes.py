@@ -12,6 +12,7 @@ import re
 from typing import Any, Callable
 
 from app.core import diagnostics as diag
+from app.core import diskspace
 from app.core import i18n
 from app.core import messages as msg_catalog
 from app.core.providers import openrouter_endpoints
@@ -453,6 +454,39 @@ def _meta_scan_status(service, p, body, q):
     return service.get_metadata_scan()
 
 
+@route("POST", r"/api/library/integrity/start")
+def _integrity_start(service, p, body, q):
+    b = _body_dict(body)
+    ids = b.get("ids")
+    return service.start_integrity_check(ids if isinstance(ids, list) else None)
+
+
+@route("GET", r"/api/library/integrity/status")
+def _integrity_status(service, p, body, q):
+    return service.get_integrity_check()
+
+
+@route("POST", r"/api/library/integrity/cancel")
+def _integrity_cancel(service, p, body, q):
+    return service.cancel_integrity_check()
+
+
+@route("GET", r"/api/recovery/status")
+def _recovery_status(service, p, body, q):
+    return service.recovery_status()
+
+
+@route("GET", r"/api/recovery/conflicts")
+def _recovery_conflicts(service, p, body, q):
+    return service.recovery_conflicts()
+
+
+@route("POST", r"/api/recovery/resolve")
+def _recovery_resolve(service, p, body, q):
+    b = _body_dict(body)
+    return service.recovery_resolve(str(b.get("op_id") or ""), str(b.get("choice") or ""))
+
+
 @route("POST", r"/api/library/metadata-fix/apply")
 def _meta_fix_apply(service, p, body, q):
     b = _body_dict(body)
@@ -486,9 +520,19 @@ def _lib_export_copy(service, p, body, q):
     return service.export_library_copy(p["entry_id"], str(data.get("format") or ""), str(data.get("path") or ""))
 
 
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/add-format")
+def _lib_add_format(service, p, body, q):
+    return service.export_library_copy(p["entry_id"], str(_body_dict(body).get("format") or ""), "", managed=True)
+
+
 @route("POST", r"/api/library/(?P<entry_id>[^/]+)/convert")
 def _lib_convert(service, p, body, q):
     return service.convert_library_entry(p["entry_id"], str(_body_dict(body).get("format") or ""))
+
+
+@route("POST", r"/api/library/(?P<entry_id>[^/]+)/link-work")
+def _lib_link_work(service, p, body, q):
+    return service.link_library_works(p["entry_id"], str(_body_dict(body).get("peer_id") or ""))
 
 
 @route("POST", r"/api/library/pick-dir")
@@ -583,7 +627,7 @@ def _enqueue_items(service, p, body, q):
     b = _body_dict(body)
     raw_ids = b.get("item_ids")
     item_ids = list(raw_ids) if isinstance(raw_ids, list) else None
-    return service.enqueue_items(item_ids)
+    return service.enqueue_items(item_ids, b.get("source_choices"))
 
 
 @route("POST", r"/api/processing/stop")
@@ -667,6 +711,9 @@ def dispatch(service, method: str, path: str, body: Any = None, query: dict | No
             try:
                 result = fn(service, match.groupdict(), body, query or {})
             except Exception as exc:  # прежний RPC отдавал dict с ok=False
+                space = diskspace.exception_payload(exc, None, lang)
+                if space is not None:  # реальный ENOSPC / пропавший том: понятное сообщение вместо «внутренней ошибки»
+                    return 507 if space["code"] == "no_space" else 503, space
                 return 500, msg_catalog.user_error("internal", lang=lang, detail=diag.mask_secrets(f"{type(exc).__name__}: {exc}"))
             if (
                 isinstance(result, tuple)

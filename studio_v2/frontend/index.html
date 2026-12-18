@@ -1323,6 +1323,7 @@
                   <div class="diag-actions">
                     <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button" data-i18n="set.openLogs">Папка с логами</button>
                     <button id="btn-copy-sysinfo" class="btn btn-ghost btn-xs" type="button" data-i18n="set.copySysinfo">Данные о системе</button>
+                    <button id="btn-diag-integrity" class="btn btn-ghost btn-xs" type="button" data-i18n="set.checkIntegrity">Проверить библиотеку</button>
                   </div>
                 </div>
               </div>
@@ -1577,6 +1578,20 @@
   </div>
 
 <!-- Модальное окно: Pre-flight предупреждение, если ИИ не настроен -->
+  <dialog id="source-versions" aria-labelledby="source-choice-title">
+    <form method="dialog" class="modal-card modal-sm">
+      <div class="modal-head"><h2 id="source-choice-title"></h2></div>
+      <div class="modal-body">
+        <p></p><ul></ul>
+        <p data-i18n="source.sidecar">В режимах сохранения рядом с исходником и замены каждая выбранная версия получит новый файл рядом с исходником.</p>
+        <label><span data-i18n="source.action">Исходные версии</span><select></select></label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" value="cancel" data-i18n="pf.cancel">Отмена</button>
+        <button class="btn btn-primary" value="continue" data-i18n="source.continue">Продолжить</button>
+      </div>
+    </form>
+  </dialog>
   <div id="modal-preflight" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preflight-title">
     <div class="modal-card modal-sm">
       <div class="modal-head">
@@ -1590,6 +1605,23 @@
         <button id="btn-pf-cancel" class="btn btn-ghost" type="button" data-i18n="pf.cancel">Отмена</button>
         <button id="btn-pf-lxml" class="btn btn-secondary" type="button" data-i18n="pf.typoOnly">Только типографика (без ИИ)</button>
         <button id="btn-pf-settings" class="btn btn-primary" type="button" data-i18n="pf.setupAi">Настроить ИИ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: «Нужно решение» после сбоя (файл книги изменён вне приложения) -->
+  <div id="modal-recovery" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="recovery-title" data-i18n="recovery.title">Нужно решение</h2>
+        <button id="btn-close-recovery" class="btn-icon" type="button" aria-label="Закрыть окно выбора" data-i18n-aria="recovery.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="preflight-msg" data-i18n="recovery.lead">Файл книги изменился вне приложения, пока шло сохранение. Ничего не удалено — выберите, что оставить.</p>
+        <ul id="recovery-list" class="recovery-list"></ul>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-recovery-ok" class="btn btn-ghost" type="button" data-i18n="recovery.close">Закрыть</button>
       </div>
     </div>
   </div>
@@ -1618,14 +1650,14 @@
       </div>
       <div class="modal-body">
         <p id="export-copy-hint" class="preflight-msg" data-i18n="lib.copyHint">Копия будет создана из сохранённой книги. Вёрстка и оформление могут измениться. Книга в библиотеке останется без изменений.</p>
-        <div class="field-group">
+        <div id="export-copy-destination" class="field-group">
           <label class="field-label" for="export-copy-path" data-i18n="lib.copyPath">Путь и имя файла</label>
           <div class="key-input-row">
             <input id="export-copy-path" class="input" type="text" required spellcheck="false" autocomplete="off">
             <button id="export-copy-pick" class="btn btn-secondary btn-sm" type="button" data-i18n="lib.copyFolder">Папка…</button>
           </div>
-          <span id="export-copy-error" class="field-hint" role="alert"></span>
         </div>
+        <span id="export-copy-error" class="field-hint" role="alert"></span>
       </div>
       <div class="modal-foot">
         <button id="export-copy-cancel" class="btn btn-ghost" type="button" data-i18n="set.cancel">Отмена</button>
@@ -1739,6 +1771,10 @@
             <span data-i18n="order.tabAuthors">Авторы</span>
             <span id="tab-order-authors-count" class="metafix-count hidden">0</span>
           </button>
+          <button id="tab-order-integrity" class="seg-btn" type="button" role="tab" aria-selected="false" data-order-tab="integrity">
+            <span data-i18n="order.tabIntegrity">Целостность</span>
+            <span id="tab-order-integrity-count" class="metafix-count hidden">0</span>
+          </button>
         </div>
       </div>
       <div id="panel-order-passports" class="lib-order-panel" role="tabpanel" aria-labelledby="tab-order-passports">
@@ -1754,6 +1790,25 @@
       <div id="panel-order-authors" class="lib-order-panel hidden" role="tabpanel" aria-labelledby="tab-order-authors">
         <div id="authors-body" class="authors-body"></div>
         <p class="authors-foot" data-i18n="auth.footReal">Обновляются паспорта, файлы и папки книг, а правило запоминается для будущих добавлений. Объединение можно отменить.</p>
+      </div>
+      <div id="panel-order-integrity" class="lib-order-panel hidden" role="tabpanel" aria-labelledby="tab-order-integrity">
+        <div id="integrity-bar" class="integrity-bar hidden">
+          <progress id="integrity-progress" class="integrity-progress" value="0" max="1"></progress>
+          <span id="integrity-progress-text" class="integrity-progress-text tabular"></span>
+        </div>
+        <div id="integrity-toolbar" class="integrity-toolbar">
+          <div id="integrity-summary" class="integrity-summary"></div>
+          <div class="seg-group" id="integrity-filter-seg" role="group" aria-label="Фильтр отчёта" data-i18n-aria="integrity.filterAria">
+            <button class="seg-btn is-active" type="button" data-integrity-filter="issues" data-i18n="integrity.filterIssues">Проблемы</button>
+            <button class="seg-btn" type="button" data-integrity-filter="all" data-i18n="integrity.filterAll">Все</button>
+          </div>
+        </div>
+        <div id="integrity-body" class="metafix-body integrity-body"></div>
+        <div class="metafix-foot">
+          <span id="integrity-foot-info" class="metafix-foot-info"></span>
+          <button id="btn-integrity-cancel" class="btn btn-ghost btn-sm hidden" type="button" data-i18n="integrity.cancel">Отменить</button>
+          <button id="btn-integrity-start" class="btn btn-primary btn-sm" type="button" data-i18n="integrity.start">Проверить</button>
+        </div>
       </div>
     </div>
   </div>

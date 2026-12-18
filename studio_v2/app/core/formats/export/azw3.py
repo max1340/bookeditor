@@ -38,6 +38,8 @@ from xml.sax.saxutils import escape, quoteattr
 
 from lxml import etree
 
+from ... import diskspace
+from .._staging import discard_part, new_part, replace_with_retry
 from ..base import ValidationResult
 from . import palmdoc
 from .fb2_to_xhtml import fb2_to_package
@@ -861,16 +863,14 @@ def build_azw3(pkg: EbookPackage, target: Path | str) -> ExportResult:
     except Exception as exc:
         return ExportResult(False, None, 0, f"Не удалось собрать AZW3: {exc}", warnings=tuple(pkg.warnings))
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
+    tmp = new_part(target)
     try:
         tmp.write_bytes(book.data)
-        tmp.replace(target)
+        replace_with_retry(tmp, target, track=False)  # target здесь — .part конвертера, не итоговый файл
     except Exception as exc:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        return ExportResult(False, None, 0, f"Не удалось записать AZW3: {exc}", warnings=tuple(book.warnings))
+        discard_part(tmp)
+        return ExportResult(False, None, 0, f"Не удалось записать AZW3: {exc}", warnings=tuple(book.warnings),
+                            error_kind=diskspace.error_kind(exc))
     return ExportResult(True, target, len(book.data), "AZW3 собран", warnings=tuple(book.warnings))
 
 

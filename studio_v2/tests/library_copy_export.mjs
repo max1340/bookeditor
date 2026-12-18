@@ -28,6 +28,7 @@ globalThis.requestAnimationFrame = (fn) => fn();
 const { openLibraryMenu, renderLibraryCardHtml } = await import("../frontend/js/main.js");
 const { state } = await import("../frontend/js/state.js");
 const { copyFormats } = await import("../frontend/js/exportcopy.js");
+const { openCopyExport } = await import("../frontend/js/exportcopy.js");
 const { setLang } = await import("../frontend/js/i18n.js");
 const calls = [];
 window.pywebview = { api: {
@@ -65,3 +66,27 @@ for (const [view, lang, text] of [["grid", "ru", "Экспортировать �
   assert.equal(calls.length, view === "grid" ? 0 : 1);
 }
 assert.deepEqual(calls, [["test", "fb2", "D:\\Copies\\Test.fb2"]]);
+
+const additions = [];
+window.pywebview.api.add_library_format = async (...args) => {
+  additions.push(args);
+  return { ok: true, path: "copy.fb2" };
+};
+let refreshes = 0;
+for (const lang of ["ru", "en"]) {
+  setLang(lang);
+  openLibraryMenu(entry.id, element("anchor"));
+  assert.match(menu.innerHTML, /data-menu-action="add-format-fb2"/);
+  const choose = () => openCopyExport(entry, state.outputFormats[0], element("anchor"),
+    () => {}, async () => { refreshes++; });
+  choose();
+  assert.equal(element("export-copy-title").textContent,
+    lang === "ru" ? "Добавить FB2 в библиотеку" : "Add FB2 to library");
+  assert.ok(element("export-copy-destination").classList.contains("hidden"));
+  element("export-copy-cancel").onclick();
+  assert.equal(additions.length, refreshes);
+  choose();
+  await element("form").onsubmit({ preventDefault() {} });
+}
+assert.deepEqual(additions, [["test", "fb2"], ["test", "fb2"]]);
+assert.equal(refreshes, 2);

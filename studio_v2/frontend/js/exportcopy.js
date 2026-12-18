@@ -13,7 +13,7 @@ export function copyFormats(entry) {
     (src === "epub" && id === "fb2") || (src === "fb2" && id !== "fb2"));
 }
 
-export function openCopyExport(entry, format, anchor, toast) {
+export function openCopyExport(entry, format, anchor, toast, refreshAfterAdd = null) {
   const modal = $("modal-export-copy");
   const form = modal.querySelector("form");
   const path = $("export-copy-path");
@@ -23,13 +23,20 @@ export function openCopyExport(entry, format, anchor, toast) {
   const error = $("export-copy-error");
   let busy = false;
   const suggested = entry.output_path.replace(/\.[^./\\]+$/, format.ext);
-  $("export-copy-title").textContent = t("lib.copyTitle", { fmt: format.label });
+  const managed = Boolean(refreshAfterAdd);
+  const firstControl = managed ? cancel : path;
+  const saveLabel = t(managed ? "lib.addFormatSave" : "lib.copySave");
+  $("export-copy-title").textContent = t(managed ? "lib.addFormatTitle" : "lib.copyTitle", { fmt: format.label });
+  $("export-copy-hint").textContent = t(managed ? "lib.addFormatHint" : "lib.copyHint");
+  $("export-copy-destination").classList.toggle("hidden", managed);
+  save.textContent = saveLabel;
   path.value = suggested;
   pick.classList.toggle("hidden", !state.canPickExportFolder);
   error.textContent = "";
   modal.classList.remove("hidden");
 
   function focusName() {
+    if (managed) { cancel.focus(); return; }
     path.focus();
     const start = Math.max(path.value.lastIndexOf("/"), path.value.lastIndexOf("\\")) + 1;
     const dot = path.value.lastIndexOf(".");
@@ -54,8 +61,8 @@ export function openCopyExport(entry, format, anchor, toast) {
       e.preventDefault();
       close();
     } else if (e.key === "Tab" && !busy) {
-      if (e.shiftKey && e.target === path) { e.preventDefault(); save.focus(); }
-      if (!e.shiftKey && e.target === save) { e.preventDefault(); path.focus(); }
+      if (e.shiftKey && e.target === firstControl) { e.preventDefault(); save.focus(); }
+      if (!e.shiftKey && e.target === save) { e.preventDefault(); firstControl.focus(); }
     }
   };
   pick.onclick = async () => {
@@ -80,12 +87,13 @@ export function openCopyExport(entry, format, anchor, toast) {
     error.textContent = "";
     let res;
     try {
-      res = await api().export_library_copy(entry.id, format.id, path.value.trim());
+      res = managed ? await api().add_library_format(entry.id, format.id)
+        : await api().export_library_copy(entry.id, format.id, path.value.trim());
     } catch {
       res = { ok: false };
     } finally {
       setBusy(false);
-      save.textContent = t("lib.copySave");
+      save.textContent = saveLabel;
     }
     if (!res?.ok) {
       error.textContent = res?.message || t("lib.convertFailed");
@@ -93,6 +101,7 @@ export function openCopyExport(entry, format, anchor, toast) {
       return;
     }
     close();
+    if (managed) await refreshAfterAdd();
     const warning = Boolean(res.warnings?.length);
     toast(t(warning ? "lib.copyWarning" : "lib.copyDone", { path: res.path }), warning ? "warn" : "ok");
   };

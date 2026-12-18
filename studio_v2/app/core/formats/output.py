@@ -17,8 +17,10 @@ import os
 from pathlib import Path
 from typing import Callable
 
+from .. import diskspace
 from ..i18n import tr
-from ._staging import discard_part, new_part, replace_with_retry, win_long_path
+from ..durable import crash_point
+from ._staging import discard_part, new_part, notify_replace, replace_with_retry, win_long_path
 from . import registry as fmt_registry
 from . import xsd as fbs
 from .export.azw3 import export_azw3
@@ -95,6 +97,7 @@ def convert_file(source: Path | str, target: Path | str, fmt, *, fallback_title:
             ok=False,
             message=f"Не удалось собрать {fmt_registry.output_label(fid)}.",
             errors=(f"{type(exc).__name__}: {exc}",),
+            error_kind=diskspace.error_kind(exc),
         )
     finally:
         discard_part(staging)
@@ -140,6 +143,7 @@ def export_final_copy(source: Path, target: Path, *, lang: str = "ru") -> Export
             if not result.ok:
                 return dataclasses.replace(result, message=tr("copy.failed", lang))
         # Проверка exists до конвертации не защищает от параллельного создания файла.
+        notify_replace(part, target)
         if os.name == "nt":
             os.rename(part, target)  # Windows: без флага REPLACE_EXISTING
         else:
@@ -166,17 +170,23 @@ def save_projection(path: Path | str, text: str) -> bool:
     try:
         encoded = text.encode("utf-8")
         part = new_part(target)
-        part.write_bytes(encoded)
+        with open(part, "wb") as fh:
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
         raw = part.read_bytes()
         if raw != encoded:
             return False
         root = etree.fromstring(raw, safe_xml_parser())
         if ATTR_SIG in text and not root.get(ATTR_SIG):
             return False
+        notify_replace(part, target)
         os.replace(part, target)
         part = None
         return True
     except (OSError, etree.XMLSyntaxError, ValueError) as exc:
+        if diskspace.error_kind(exc):
+            raise  # нет места / том пропал: вызывающий покажет причину, а не «рабочая копия не записана»
         _log.warning("Не удалось записать рабочую копию нативного EPUB: %s", type(exc).__name__)
         return False
     finally:
@@ -213,10 +223,10 @@ def write_native_book(
     staged = None
     xml_text = projection_xml
 
-    def failure(res):
+    def failure(res, kind=""):
         return fbs.Fb2SaveResult(
             ok=False, valid=True, path=None, target_path=target_p,
-            errors=tuple(res.errors) or (res.message,), message=res.message,
+            errors=tuple(res.errors) or (res.message,), message=res.message, error_kind=kind,
         ), res
 
     try:
@@ -233,13 +243,17 @@ def write_native_book(
             xml_text = projection_to_xml(root.getroottree())
         if not save_projection(draft, xml_text):
             return failure(NativeExportResult(False, message=tr("epub.native.work_failed", lang)))
+        crash_point("native.after_draft")
         if not replace_epub(staged, win_long_path(target_p), expected_target_sha):
             return failure(NativeExportResult(False, message=tr("epub.native.changed", lang)))
         staged = None
+        crash_point("native.after_replace_epub")
         try:
+            notify_replace(win_long_path(draft), win_long_path(work))
             os.replace(win_long_path(draft), win_long_path(work))
         except OSError as exc:
             _log.warning("Не удалось перенести черновик %s в %s: %s", draft.name, work.name, type(exc).__name__)
+        crash_point("native.after_draft_move")
         res.path = target_p
         res.message = tr("epub.native.saved", lang, name=target_p.name)
         return fbs.Fb2SaveResult(
@@ -248,7 +262,8 @@ def write_native_book(
         ), res
     except (OSError, ValueError) as exc:
         return failure(NativeExportResult(False, message=tr("epub.native.verify_failed", lang),
-                                          errors=(f"{type(exc).__name__}: {exc}",)))
+                                          errors=(f"{type(exc).__name__}: {exc}",)),
+                       diskspace.error_kind(exc))
     finally:
         discard_part(staged)
 
@@ -283,6 +298,8 @@ def ensure_native_baseline(source: Path | str, expected_sha: str, dest: Path | s
         part = None
         return dest_p
     except OSError as exc:
+        if diskspace.error_kind(exc):
+            raise  # причина нужна пользователю: «нет места», а не «исходный EPUB не найден»
         _log.warning("Не удалось сохранить эталон EPUB для черновика: %s", type(exc).__name__)
         return None
     finally:
@@ -314,10 +331,10 @@ def draft_native_book(
     staged = None
     xml_text = projection_xml
 
-    def failure(res):
+    def failure(res, kind=""):
         return fbs.Fb2SaveResult(
             ok=False, valid=True, path=None, target_path=None,
-            errors=tuple(res.errors) or (res.message,), message=res.message,
+            errors=tuple(res.errors) or (res.message,), message=res.message, error_kind=kind,
         ), res
 
     try:
@@ -340,7 +357,8 @@ def draft_native_book(
         ), res
     except (OSError, ValueError) as exc:
         return failure(NativeExportResult(False, message=tr("epub.native.verify_failed", lang),
-                                          errors=(f"{type(exc).__name__}: {exc}",)))
+                                          errors=(f"{type(exc).__name__}: {exc}",)),
+                       diskspace.error_kind(exc))
     finally:
         discard_part(staged)
 
@@ -384,6 +402,7 @@ def write_book(
             errors=tuple(exp.errors) or (exp.message,),
             message=(exp.message or f"Не удалось собрать {fmt_registry.output_label(fid)}.")
             + (f" ({detail})" if detail else ""),
+            error_kind=exp.error_kind,
         )
     actions = list(res.actions) + [w for w in exp.warnings]
     return dataclasses.replace(

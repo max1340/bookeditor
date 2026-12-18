@@ -3,6 +3,7 @@
 
 import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHEVRON, SVG_X_SM, SVG_X_XS, state } from "./state.js";
 import { icon } from "./icons.js";
+import { withSourceChoices } from "./sourcechoices.js";
 import { queueStatusHtml } from "./status.js";
 import { classifyLogLine, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
@@ -1235,15 +1236,15 @@ export function renderEditsFeed() {
       enqBtn.addEventListener("click", async () => {
         if (!api() || !api().enqueue_items) return;
         enqBtn.disabled = true;
-        const res = await api().enqueue_items([enqBtn.dataset.enqueueId]);
-        if (res && res.ok) {
+        const res = await withSourceChoices(choices => api().enqueue_items([enqBtn.dataset.enqueueId], choices));
+        if (res && res.ok && res.enqueued?.includes(enqBtn.dataset.enqueueId)) {
           activeQ.in_current_run = true;
           showToast(t("rev.addedToRunToast"), "ok");
           renderQueue();
           renderEditsFeed();
         } else {
           enqBtn.disabled = false;
-          showToast((res && res.message) || t("rev.addToRunFail"), "warn");
+          if (!res?.ok && !res?.cancelled) showToast((res && res.message) || t("rev.addToRunFail"), "warn");
         }
       });
     }

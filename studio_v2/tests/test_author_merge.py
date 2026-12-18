@@ -222,7 +222,8 @@ class ContractTests(unittest.TestCase):
     def test_real_merge_uses_ssot_passport_writer(self):
         state_py = self._read("app/server/state.py")
         start = state_py.index("def merge_authors(")
-        body = state_py[start:start + 3000]
+        end = state_py.find("\n    def ", start + 1)
+        body = state_py[start:end if end != -1 else len(state_py)]
         self.assertIn("_apply_book_metadata_locked", body)
         self.assertIn("record_batch", body)
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import atexit
 import base64
 import concurrent.futures
+import contextlib
 import copy
 import html as _html
 import hashlib
@@ -42,11 +43,16 @@ from app.core import author_merge
 from app.core import changelog
 from app.core import config as app_meta
 from app.core import diagnostics as diag
+from app.core import diskspace
+from app.core import durable
 from app.core import i18n
+from app.core import integrity as lib_integrity
 from app.core import messages as msg_catalog
 from app.core import library as lib_store
 from app.core import metadata_audit as maudit
 from app.core import metadata_fix as mfix
+from app.core import library_works
+from app.core import recovery as rec
 from app.core import usage_ledger
 from app.core.formats import fb2 as core
 from app.core.formats import fb2_meta
@@ -58,7 +64,10 @@ from app.core.formats.fb2 import FB2Document
 from app.core.languages import ru as pg
 from app.core.pipeline import engine as bc
 from app.core.providers import catalog as aip
+from app.core.formats._staging import watch_replacements
 from app.desktop import updater
+from app.server.recovery_runner import RecoveryRunner
+from app.server.source_choices import choose_sources
 
 APP_VERSION = app_meta.APP_VERSION
 GITHUB_REPO = app_meta.GITHUB_REPO
@@ -274,6 +283,14 @@ class WebBridge:
             else (Path(config_path).parent / "library" if config_path is not None else lib_store.get_library_data_dir())
         )
         self._library = lib_store.LibraryStore(lib_dir)
+        # Восстановление после сбоя (этап 18): журнал намерений рядом с индексом; операции записи
+        # ждут ``_recovery_ready`` (исполнитель стартует в конце __init__ только если есть что разбирать).
+        self._recovery = rec.RecoveryJournal(lib_dir)
+        self._recovery_runner = RecoveryRunner(self)
+        self._recovery_ready = threading.Event()
+        self._recovery_thread_ident: int | None = None
+        self._live_intents: dict[str, rec.Intent] = {}
+        self._reloc_intent: rec.Intent | None = None
         # Журнал расходов лежит рядом с каталогом библиотеки (%APPDATA%\FB2RepairStudio\usage_ledger.jsonl).
         self._ledger = usage_ledger.UsageLedger(Path(lib_dir).parent / usage_ledger.LEDGER_FILENAME)
         try:
@@ -288,6 +305,12 @@ class WebBridge:
         self._meta_seq = 0
         self._meta_scan: dict = {"running": False, "done": 0, "total": 0, "results": [], "conflicts": [],
                                  "ai_used": False, "model": "", "error": "", "seq": 0}
+        # Проверка целостности библиотеки (этап 17): только чтение, состояние под _integrity_lock.
+        self._integrity_lock = threading.Lock()
+        self._integrity_seq = 0
+        self._integrity_cancel: threading.Event | None = None
+        self._integrity_thread: threading.Thread | None = None
+        self._integrity_state: dict = lib_integrity.empty_state(self._lang())
         self._lib_head_lock = threading.Lock()
         self._lib_head_cache: dict[str, tuple[int, dict]] = {}
         # Проверка авторов через ИИ: найденные группы кэшируются в %APPDATA% по хэшу набора имён
@@ -386,6 +409,134 @@ class WebBridge:
         self._window = None
         self._native_bridge = native_bridge
         self._update_shutdown_callback = None
+        self._start_recovery()
+
+    # -- Восстановление после сбоя (этап 18 плана 2.16) --------------------------------------
+
+    RECOVERY_GATE_TIMEOUT_SEC = 30.0
+
+    def _start_recovery(self) -> None:
+        """Разбор журнала намерений в фоне; интерфейс открывается сразу, чтение полки не блокируется."""
+        if not self._recovery_runner.has_pending():
+            self._recovery_ready.set()
+            return
+
+        def _run() -> None:
+            self._recovery_thread_ident = threading.get_ident()
+            try:
+                self._recovery_runner.run()
+            finally:
+                self._recovery_ready.set()
+
+        threading.Thread(target=_run, name="recovery", daemon=True).start()
+
+    def wait_recovery(self, timeout: float | None = None) -> bool:
+        return self._recovery_ready.wait(timeout)
+
+    def _recovery_gate(self) -> dict | None:
+        """None — записывать можно. Иначе понятная ошибка «идёт проверка после сбоя» (таймаут 30 с)."""
+        if self._recovery_ready.is_set() or threading.get_ident() == self._recovery_thread_ident:
+            return None
+        if self._recovery_ready.wait(self.RECOVERY_GATE_TIMEOUT_SEC):
+            return None
+        return {"ok": False, "code": "recovery_busy", "message": i18n.tr("recovery.busy", self._lang())}
+
+    def _begin_relocate_intent(self, entry_id: str, plan: dict) -> None:
+        """План переноса папки записывается до первого переименования (``relocate_book_dir(on_plan=…)``)."""
+        self._close_reloc_intent()
+        # Файлы, которые другое намерение этой книги уже записало в переносимой папке, после переноса
+        # лежат по новому пути: запоминаем соответствие, чтобы восстановление нашло их и там, и там.
+        for other in list(self._live_intents.values()):
+            if other.entry_id == str(entry_id or "") and other.op != "relocate":
+                other.append_arg("relocated", {"old": plan.get("old"), "new": plan.get("new")})
+        self._reloc_intent = self._begin_intent(
+            "relocate", entry_id, moves=plan.get("moves") or (),
+            args={k: plan.get(k) for k in ("old", "new", "case_only", "shared", "tmp")},
+        )
+
+    def _begin_intent(self, op: str, entry_id: str, *, targets=(), args: dict | None = None,
+                      moves=()) -> rec.Intent:
+        """Записывает намерение ДО первого необратимого шага. ``OSError`` — шаг начинать нельзя.
+
+        Прежние живые намерения той же операции над той же книгой завершены в этом процессе
+        (повтор после сбоя) и заменяются новым, иначе позднее восстановление принимало бы
+        новый файл за чужое изменение."""
+        eid = str(entry_id or "")
+        for oid, old in list(self._live_intents.items()):
+            if old.op == op and old.entry_id == eid:
+                self._finish_intent(old)
+        intent = self._recovery.begin(
+            op, eid, args={**(args or {}), "targets": [[str(p), r] for p, r in targets]}, moves=moves,
+        )
+        self._live_intents[intent.op_id] = intent
+        return intent
+
+    @contextlib.contextmanager
+    def _watch_intent(self, intent: rec.Intent, targets=()):
+        """Пока открыт блок, каждая замена файла в этом потоке записывается в намерение до замены."""
+        roles = {rec.norm_path(p): r for p, r in targets}
+
+        def observer(dst, before, after, size):
+            intent.record_file(dst, before, after, size, roles.get(rec.norm_path(dst), "aux"))
+
+        with watch_replacements(observer):
+            yield intent
+
+    def _finish_intent(self, intent: rec.Intent | None) -> None:
+        if intent is None:
+            return
+        intent.done()
+        self._live_intents.pop(intent.op_id, None)
+
+    def _abandon_intent_if_untouched(self, intent: rec.Intent) -> None:
+        """После исключения: если ни один файл ещё не заменён, намерению нечего восстанавливать."""
+        if not any(str(f.get("role")) in rec.CRITICAL_ROLES for f in intent.files):
+            self._finish_intent(intent)
+
+    @contextlib.contextmanager
+    def _intent(self, op: str, entry_id: str, *, targets=(), args: dict | None = None):
+        """Намерение на весь блок: закрывается при нормальном выходе, остаётся при исключении (если
+        что-то уже заменено)."""
+        intent = self._begin_intent(op, entry_id, targets=targets, args=args)
+        try:
+            with self._watch_intent(intent, targets):
+                yield intent
+        except BaseException:
+            self._abandon_intent_if_untouched(intent)
+            raise
+        self._finish_intent(intent)
+
+    def _close_reloc_intent(self) -> None:
+        intent, self._reloc_intent = self._reloc_intent, None
+        self._finish_intent(intent)
+
+    def _quiesce_writes(self, timeout: float | None = 30.0) -> bool:
+        """Перед закрытием и установкой обновления: отложенные записи сброшены, активная запись завершена."""
+        if not self.flush_background_writes(timeout=None):
+            return False
+        if not self._book_save_lock.acquire(timeout=-1 if timeout is None else max(0.0, float(timeout))):
+            return False
+        self._book_save_lock.release()
+        return True
+
+    def close_recovery(self) -> None:
+        self._recovery.release()
+
+    def recovery_status(self) -> dict:
+        conflicts = self._recovery_runner.conflicts() if self._recovery_ready.is_set() else []
+        return {"ok": True, "ready": self._recovery_ready.is_set(), "running": self._recovery_runner.running,
+                "report": dict(self._recovery_runner.report), "conflicts": len(conflicts)}
+
+    def recovery_conflicts(self) -> dict:
+        return {"ok": True, "conflicts": self._recovery_runner.conflicts()}
+
+    def recovery_resolve(self, op_id: str, choice: str) -> dict:
+        with self._book_save_lock:
+            res = self._recovery_runner.resolve(str(op_id or ""), str(choice or ""), self._lang())
+        if res.get("ok"):
+            res["library"] = self._list_library()
+            res["conflicts"] = self._recovery_runner.conflicts()
+        return res
 
     def _register_known_secrets(self) -> None:
         for slot in (self._settings.get("providers") or {}).values():
@@ -637,7 +788,7 @@ class WebBridge:
                     or (it_path and os.path.normcase(os.path.abspath(it_path)) == norm_src)
                 )
             )
-            if (entry_id and it.get("library_id") == entry_id) or path_match:
+            if (entry_id and it.get("library_id") == entry_id) or (path_match and not it.get("library_id")):
                 return it
         return None
 
@@ -742,6 +893,7 @@ class WebBridge:
                     "fields": fields,
                     "peer_ids": [x for x in c.book_ids if x != bid],
                 }
+        library_works.annotate_works(entries, self._lib_entry_head)
         for entry in entries:
             eid = str(entry.get("id") or "")
             lc = ledger_costs.get(eid)
@@ -1064,6 +1216,10 @@ class WebBridge:
                         "update_install_deferred",
                         "Есть несохранённые правки книги — сохраните их и повторите установку",
                     )
+                # Запись книги идёт — установщик ждёт её конца (без таймаута флаша), иначе установка откладывается.
+                if not self._quiesce_writes():
+                    raise _UpdateStepError("update_install_deferred", i18n.tr("recovery.flush_busy", self._lang()))
+                self.close_recovery()
                 self._set_update_state(
                     downloading=False,
                     installing=True,
@@ -1345,6 +1501,11 @@ class WebBridge:
         if self._running or self._has_unsaved_changes():
             _log.info("OTA: установка при закрытии пропущена (идёт обработка или есть несохранённые правки)")
             return {"ok": False, "skipped": True}
+        # Установщик запускается только после того, как активные записи завершены и журнал закрыт.
+        if not self._quiesce_writes():
+            _log.info("OTA: установка при закрытии отложена (идёт запись книги)")
+            return {"ok": False, "skipped": True}
+        self.close_recovery()
         try:
             res = updater.apply_windows_update(
                 Path(path_s),
@@ -1433,6 +1594,8 @@ class WebBridge:
         self._cancel_all_lib_sync_timers(flush=True)  # черновики — в sessions/ до проверки
         if self._has_unsaved_changes():
             return {"ok": False, "message": "Сначала сохраните правки книги — иначе они будут потеряны при перезапуске"}
+        if not self._running and not self._quiesce_writes():
+            return {"ok": False, "code": "flush_busy", "message": i18n.tr("recovery.flush_busy", lang)}
 
         was_running = bool(self._running)
         phase = "stopping_processing" if was_running else "installing"
@@ -3768,21 +3931,22 @@ class WebBridge:
         self._lib_sync_timers[item_id] = timer
         timer.start()
 
-    def flush_background_writes(self, timeout: float = 10.0) -> bool:
+    def flush_background_writes(self, timeout: float | None = 10.0) -> bool:
         """Сбрасывает отложенные записи библиотеки и дожидается уже идущих фоновых записей.
 
         Отложенные таймеры отменяются, их данные пишутся сразу (как при закрытии окна), а таймер,
         который уже выполняется, дожидается завершения. После возврата ни одна отложенная запись
-        ``library.json``/сессии этого сервиса больше не придёт. ``False`` — не дождались за ``timeout``.
+        ``library.json``/сессии этого сервиса больше не придёт. ``False`` — не дождались за ``timeout``;
+        ``timeout=None`` — без ограничения (закрытие окна и установка обновления).
         """
-        deadline = time.monotonic() + max(0.0, float(timeout))
+        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
         self._cancel_all_lib_sync_timers(flush=True)
         with self._lib_sync_active_lock:
             active = list(self._lib_sync_active)
         for t in active:
             if t is threading.current_thread():
                 continue
-            t.join(max(0.0, deadline - time.monotonic()))
+            t.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
         with self._lib_sync_active_lock:
             self._lib_sync_active = {t for t in self._lib_sync_active if t.is_alive()}
             return not self._lib_sync_active
@@ -4430,6 +4594,10 @@ class WebBridge:
             "totals": totals_clean,
             "updated_at": time.time(),
         }
+        if item.get("work_id") and not (prev_entry or {}).get("work_id"):
+            entry["work_id"] = item["work_id"]
+        if item.get("_preserve_version_outputs"):
+            entry["preserve_version_outputs"] = True
         # При первом сохранении берём серию из текущего XML, а не из имени файла или
         # исходного EPUB. При повторном upsert сохраняет уже отредактированные поля.
         if not prev_entry or ("series" not in prev_entry and "series_no" not in prev_entry):
@@ -4545,6 +4713,19 @@ class WebBridge:
             if res.get("ok"):
                 merged += int(res.get("merged") or 0)
         return merged
+
+    def link_library_works(self, entry_id: str, peer_id: str) -> dict:
+        with self._book_save_lock:
+            entries = self._list_library()
+            by_id = {e["id"]: e for e in entries}
+            source = by_id.get(entry_id, {})
+            if peer_id not in source.get("work_candidate_ids", ()):
+                return {"ok": False, "code": "invalid_candidate"}
+            groups = {source["work_id"], by_id[peer_id]["work_id"]}
+            members = {e["id"] for e in entries if e["work_id"] in groups}
+            if not self._library.link_works(members, source["work_id"]):
+                return {"ok": False, "code": "not_found"}
+            return self.get_library()
 
     def get_library(self) -> dict:
         entries = self._list_library()
@@ -5089,6 +5270,17 @@ class WebBridge:
         затем «Сохранить все готовые» (сценарий «Паспорт пачки» из «Сохранить все готовые»).
         """
         results = []
+        row_entries = []
+        for row in (rows if isinstance(rows, list) else []):
+            if not isinstance(row, dict):
+                continue
+            eid = str(row.get("entry_id") or (self._items_by_id.get(str(row.get("item_id") or "")) or {}).get("library_id") or "")
+            entry = self._library.get_entry(eid) if eid else None
+            if entry is not None:
+                row_entries.append(entry)
+        no_room = self._passports_space_precheck(row_entries)
+        if no_room is not None:
+            return no_room  # ничего не записано
         for row in (rows if isinstance(rows, list) else []):
             if isinstance(row, dict):
                 try:
@@ -5362,8 +5554,18 @@ class WebBridge:
         }
         return "ready", entry, prev_author, bool(entry.get("metadata_verified")), prop
 
-    def merge_authors(self, sources: list | None, into: str, *, mark_verified: bool = True) -> dict:
-        """Реальное слияние авторов: обновляет паспорта книг через SSOT, хранит батч-историю и правило на будущее."""
+    def merge_authors(self, sources: list | None, into: str, *, mark_verified: bool = True,
+                      _resume: rec.Intent | None = None) -> dict:
+        """Реальное слияние авторов: обновляет паспорта книг через SSOT, хранит батч-историю и правило на будущее.
+
+        Журнал намерений (этап 18): пакет записывается до первой книги, каждая применённая книга
+        добавляется в ``done_books``; повтор после обрыва (``_resume``) довершает остальные книги,
+        алиасы и историю (батч с тем же id не дублируется). Книги, автора которых пользователь
+        успел изменить, в источники не попадают и не перезаписываются.
+        """
+        gate = self._recovery_gate()
+        if gate is not None:
+            return gate
         names = [str(s or "").strip() for s in (sources or []) if str(s or "").strip()]
         target = str(into or "").strip()
         if not names or not target:
@@ -5377,12 +5579,30 @@ class WebBridge:
         parts = mfix.split_author(target)
         fn, mn, ln = parts
         first = f"{fn} {mn}".strip() if mn else fn
-        candidate_ids = [
-            str(e["id"]) for e in self._list_library()
+        candidate_entries = [
+            e for e in self._list_library()
             if e.get("id") and self._entry_matches_author_source(e, source_keys, source_safe_keys)
         ]
+        candidate_ids = [str(e["id"]) for e in candidate_entries]
+        no_room = self._passports_space_precheck(candidate_entries)
+        if no_room is not None:
+            return no_room  # ничего не записано: паспорта и файлы прежние
         live_aliases = self._library.author_aliases.aliases()
         batch_books, skipped_processing, failed = [], [], []
+        intent = _resume
+        if intent is None:
+            merge_key = hashlib.sha1(json.dumps([sorted(names), target], ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+            try:
+                intent = self._begin_intent(
+                    "author_merge", f"merge:{merge_key}",
+                    args={"sources": names, "into": target, "mark_verified": bool(mark_verified),
+                          "plan": [{"id": str(e["id"]), "author": str(e.get("author") or "")} for e in candidate_entries],
+                          "done_books": []},
+                )
+            except OSError as exc:
+                return self._space_error_payload(exc)  # журнал не записан: паспорта и файлы прежние
+        prior_books = [dict(b) for b in (intent.args.get("done_books") or [])]
+        applied_n = 0
 
         for eid in candidate_ids:
             with self._book_save_lock:
@@ -5400,13 +5620,21 @@ class WebBridge:
             if res.get("code") == "processing":
                 skipped_processing.append({"id": eid, "title": str(entry.get("title") or "")})
             elif res.get("ok"):
-                batch_books.append({"entry_id": eid, "prev_author": prev_author, "new_author": target, "prev_verified": prev_verified})
+                done_book = {"entry_id": eid, "prev_author": prev_author, "new_author": target, "prev_verified": prev_verified}
+                batch_books.append(done_book)
+                intent.append_arg("done_books", done_book)
+                durable.crash_point(f"merge.after_book_{applied_n}")
+                applied_n += 1
             else:
                 failed.append({"id": eid, "title": str(entry.get("title") or ""), "message": str(res.get("message") or "")})
 
+        durable.crash_point("merge.before_alias")
         alias_changed = self._library.author_aliases.merge(names, target)
-        if batch_books:
-            self._library.author_aliases.record_batch(names, target, batch_books)
+        all_books = prior_books + [b for b in batch_books if b["entry_id"] not in {p["entry_id"] for p in prior_books}]
+        if all_books:
+            self._library.author_aliases.record_batch(names, target, all_books, batch_id=intent.op_id)
+        self._finish_intent(intent)  # книги, алиасы и история согласованы (о сбоях отдельных книг сообщает ответ)
+        batch_books = all_books
         if not alias_changed and not batch_books and not skipped_processing:
             if failed:
                 return {
@@ -5719,6 +5947,58 @@ class WebBridge:
 
     # -- Исправление названий, авторов и серий (этап 3) -----------------------------
 
+    def _passport_space_block(self, entry_id: str, edit_p: Path, export_to: Path | None, out_fmt: str,
+                              is_native: bool) -> str:
+        """Причина («» — места хватает), по которой паспорт нельзя записать в файл: нужное место на томе.
+
+        Паспорт при этом не теряется: XML и сессия уже обновлены, книга помечается «Не сохранено».
+        """
+        plan = diskspace.SpacePlan()
+        if not self._passport_space_book(plan, entry_id, edit_p, export_to, out_fmt, is_native):
+            return ""
+        verdict = diskspace.check(plan)
+        if verdict.ok:
+            return ""
+        text = diskspace.verdict_message(verdict, self._lang())
+        return text[:1].lower() + text[1:]
+
+    def _passport_space_book(self, plan: diskspace.SpacePlan, entry_id: str, edit_p: Path,
+                             export_to: Path | None, out_fmt: str, is_native: bool) -> bool:
+        """Добавляет в план запись паспорта одной книги; False — размер файла не прочитать."""
+        try:
+            size = int(edit_p.stat().st_size)
+        except OSError:
+            return False
+        need = plan.book(entry_id)
+        need.add_file(edit_p, size)  # .tmp рядом + замена
+        if not is_native:
+            need.add_new_file(self._meta_backup_path(entry_id), size)  # копия для отката паспорта
+        if export_to is not None:
+            need.add_file(export_to, diskspace.result_bytes(size, out_fmt))
+        return True
+
+    def _passports_space_precheck(self, entries: list[dict]) -> dict | None:
+        """До пакетной записи паспортов (слияние авторов, «Паспорт пачки»): хватит ли места на томах.
+
+        ``None`` — можно начинать (недоступные тома проверит запись каждой книги отдельно).
+        """
+        plan = diskspace.SpacePlan()
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            if entry.get("status") == "done" and not entry.get("finalized"):
+                continue  # черновик: паспорт уходит в сессию и рабочие копии, не в готовый файл
+            edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
+            if blocked or edit_p is None:
+                continue
+            is_native = (fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode"))
+                         == fmt_registry.PIPELINE_NATIVE_EPUB)
+            self._passport_space_book(plan, str(entry["id"]), edit_p, export_to, out_fmt, is_native)
+        verdict = diskspace.check(plan, workers=1)
+        if verdict.status == "not_enough":
+            return diskspace.verdict_payload(verdict, self._lang())
+        return None
+
     def _meta_backup_path(self, entry_id: str) -> Path:
         return Path(self._library.data_dir) / "meta_backups" / f"{lib_store.sanitize_fs_name(entry_id, 'book')}.fb2"
 
@@ -5832,6 +6112,124 @@ class WebBridge:
 
     def get_metadata_scan(self) -> dict:
         return {"ok": True, **self._meta_scan_snapshot()}
+
+    # ------------------------------------------------------------------ проверка целостности (этап 17)
+
+    def start_integrity_check(self, ids: list | None = None) -> dict:
+        """Запускает фоновую read-only проверку библиотеки (повторный вызов во время работы возвращает текущее состояние)."""
+        lang = self._lang()
+        wanted = [str(x).strip() for x in ids if str(x).strip()] if isinstance(ids, list) and ids else None
+        with self._integrity_lock:
+            if self._integrity_state.get("running"):
+                return {"ok": True, **lib_integrity.localize_report(self._integrity_state, lang)}
+            self._integrity_seq += 1
+            seq = self._integrity_seq
+            cancel_ev = threading.Event()
+            self._integrity_cancel = cancel_ev
+            snap = lib_integrity.empty_state(lang)
+            snap["running"] = True
+            snap["phase"] = "books"
+            snap["started_at"] = time.time()
+            self._integrity_state = snap
+            th = threading.Thread(
+                target=self._integrity_worker,
+                args=(seq, cancel_ev, wanted),
+                daemon=True,
+                name=f"integrity-check-{seq}",
+            )
+            self._integrity_thread = th
+        th.start()
+        return {"ok": True, **lib_integrity.localize_report(snap, lang)}
+
+    def get_integrity_check(self) -> dict:
+        """Возвращает текущий снимок проверки целостности без дискового IO."""
+        lang = self._lang()
+        with self._integrity_lock:
+            snap = dict(self._integrity_state)
+        return {"ok": True, **lib_integrity.localize_report(snap, lang)}
+
+    def cancel_integrity_check(self) -> dict:
+        """Запрашивает отмену активной проверки целостности."""
+        lang = self._lang()
+        with self._integrity_lock:
+            if self._integrity_cancel is not None and self._integrity_state.get("running"):
+                self._integrity_cancel.set()
+                self._integrity_state = {**self._integrity_state, "cancelling": True}
+            snap = dict(self._integrity_state)
+        return {"ok": True, **lib_integrity.localize_report(snap, lang)}
+
+    def _integrity_worker(self, seq: int, cancel_event: threading.Event, ids: list[str] | None) -> None:
+        started_at = time.time()
+        last_emit = 0.0
+        library_dir = self._settings.get("library_dir") or lib_store.get_default_library_output_dir()
+        data_dir = self._library.data_dir
+
+        def on_progress(snap: dict) -> None:
+            nonlocal last_emit
+            with self._integrity_lock:
+                if self._integrity_seq != seq:
+                    return
+                updated = dict(snap)
+                updated["started_at"] = started_at
+                if not updated.get("running"):
+                    updated["finished_at"] = time.time()
+                self._integrity_state = updated
+            now = time.monotonic()
+            if updated.get("running") and (now - last_emit >= 0.15 or updated.get("done") == updated.get("total")):
+                last_emit = now
+                self._push_event({
+                    "type": "integrity_progress",
+                    "done": int(updated.get("done") or 0),
+                    "total": int(updated.get("total") or 0),
+                    "phase": str(updated.get("phase") or "books"),
+                    "cancelling": bool(updated.get("cancelling")),
+                })
+
+        try:
+            final = lib_integrity.run_integrity_check(
+                data_dir,
+                library_dir,
+                entry_ids=ids,
+                cancel_event=cancel_event,
+                on_progress=on_progress,
+                lang=self._lang(),
+            )
+            with self._integrity_lock:
+                if self._integrity_seq != seq:
+                    return
+                final["started_at"] = started_at
+                final["finished_at"] = time.time()
+                self._integrity_state = final
+            summ = final.get("summary") or {}
+            _log.info(
+                "Проверка целостности завершена (cancelled=%s, total=%s, ok=%s, warn=%s, err=%s, unavail=%s, extras=%s, intents=%s)",
+                bool(final.get("cancelled")),
+                summ.get("total", 0),
+                summ.get("ok", 0),
+                summ.get("warning", 0),
+                summ.get("error", 0),
+                summ.get("unavailable", 0),
+                summ.get("extras", 0),
+                summ.get("intents", 0),
+            )
+            self._push_event({
+                "type": "integrity_done",
+                "cancelled": bool(final.get("cancelled")),
+                "summary": dict(summ),
+            })
+        except Exception as exc:
+            _log.warning("Ошибка проверки целостности: %s", exc)
+            with self._integrity_lock:
+                if self._integrity_seq != seq:
+                    return
+                cur = dict(self._integrity_state)
+                cur["running"] = False
+                cur["cancelling"] = False
+                cur["phase"] = "error"
+                cur["error"] = diag.mask_secrets(f"{type(exc).__name__}: {exc}")
+                cur["finished_at"] = time.time()
+                self._integrity_state = cur
+            self._push_event({"type": "integrity_done", "cancelled": False, "error": cur["error"]})
 
     @staticmethod
     def _audit_sug_to_meta_result(entry: dict, sug: maudit.AuditSuggestion, *, ai_failed: bool = False) -> dict:
@@ -6292,7 +6690,10 @@ class WebBridge:
         rel = lib_store.relocate_book_dir(
             lib_root, book_dir, new_dir, output_path=old_out, backup_path=old_bak,
             out_format=fmt, protected_paths=protected,
+            on_plan=lambda plan: self._begin_relocate_intent(entry_id, plan),
         )
+        if not rel["ok"] or not rel["moved"]:
+            self._close_reloc_intent()  # ничего не перенесено (или всё возвращено назад): восстанавливать нечего
         if not rel["ok"]:
             _log.warning("Папка книги не перенесена (%s): %s", rel.get("code"), diag.mask_secrets(str(rel.get("message")))[:200])
             return {}, i18n.tr("meta.relocate_failed", self._lang())
@@ -6468,8 +6869,59 @@ class WebBridge:
         work = Path(entry["work_path"]) if entry.get("work_path") else self._library.work_copy_path(eid)
         return file_series(work) or (str(entry.get("series") or ""), entry.get("series_no"))
 
+    @staticmethod
+    def _json_safe_prop(prop: dict) -> dict:
+        out = {}
+        for k, v in dict(prop or {}).items():
+            out[str(k)] = list(v) if isinstance(v, (tuple, set)) else v
+        return out
+
     def _apply_book_metadata_locked(self, entry_id: str, prop: dict, *, verified: bool = True,
                                     book_saved: bool = False) -> dict:
+        """Паспорт книги под журналом намерений (этап 18): намерение пишется до первой записи файла,
+        закрывается после записи индекса; повтор после обрыва безопасен (метаданные в файле уже совпадают).
+
+        Саму запись выполняет ``_apply_book_metadata_core`` (описание цепочки — там).
+        """
+        gate = self._recovery_gate()
+        if gate is not None:
+            return {"id": entry_id, **gate}
+        entry = self._library.get_entry(entry_id)
+        if entry is None:
+            return self._apply_book_metadata_core(entry_id, prop, verified=verified, book_saved=book_saved)
+        out_s = str(entry.get("output_path") or "")
+        fmt = fmt_registry.normalize_output_format(entry.get("out_format"),
+                                                   default=fmt_registry.format_from_output_path(out_s))
+        native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
+        work = self._library.work_copy_path(entry_id)
+        targets = [(out_s, "output")] if out_s else []
+        if native or fmt != fmt_registry.FB2:
+            targets.append((work, "work"))
+        args = {"prop": self._json_safe_prop(prop), "verified": bool(verified), "book_saved": bool(book_saved),
+                "output_path": out_s, "out_format": fmt, "work_path": str(work) if (native or fmt != fmt_registry.FB2) else "",
+                "native": native, "derive_output": bool(not native and fmt != fmt_registry.FB2)}
+        try:
+            intent = self._begin_intent("passport", entry_id, targets=targets, args=args)
+        except OSError as exc:
+            # Журнал не записан — файл книги не тронут.
+            return {"id": entry_id, **(diskspace.exception_payload(exc, out_s or None, self._lang())
+                                       or {"ok": False, "message": i18n.tr("state.save_failed", self._lang())})}
+        keep_open = False
+        try:
+            with self._watch_intent(intent, targets):
+                res = self._apply_book_metadata_core(entry_id, prop, verified=verified, book_saved=book_saved)
+                intent.applied()
+                return res
+        except BaseException:
+            keep_open = True
+            self._abandon_intent_if_untouched(intent)
+            raise
+        finally:
+            if not keep_open:
+                self._finish_intent(intent)
+
+    def _apply_book_metadata_core(self, entry_id: str, prop: dict, *, verified: bool = True,
+                                  book_saved: bool = False) -> dict:
         """Единственный путь записи паспорта книги (название, автор, серия, номер). Под ``_book_save_lock``.
 
         ``prop``: ``title``, ``first_name``, ``last_name``, ``series``, ``series_no``, ``method``,
@@ -6530,6 +6982,7 @@ class WebBridge:
             moved, note = self._relocate_book_for_passport_locked(entry, root, title=title, author=new_author)
             sess_moved = self._sync_session_paths(self._library.load_session(entry_id), moved) if moved else None
             self._library.patch_entry(entry_id, {**verify_fields, **moved}, session_payload=sess_moved)
+            self._close_reloc_intent()
             return {"id": entry_id, "ok": True, "file_written": True, "message": note, "relocated": bool(moved)}
 
         edit_p, export_to, out_fmt, blocked = self._meta_edit_target(entry)
@@ -6560,6 +7013,8 @@ class WebBridge:
         sha_before = sha_after = ""
         extra_fields: dict = {}
         is_native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
+        if not blocked and not draft_entry and edit_p is not None:
+            blocked = self._passport_space_block(entry_id, edit_p, export_to, out_fmt, is_native)
         # Черновик (этап 2): итогового файла по последней обработке ещё нет — паспорт уходит в
         # XML, сессию и рабочие копии, а в файл попадёт при «Сохранить книгу». Это не ошибка.
         if draft_entry:
@@ -6664,9 +7119,13 @@ class WebBridge:
         if file_written and out_now:
             try:
                 fields["size_bytes"] = int(Path(out_now).stat().st_size)
+                # Файл переписан: отпечаток (хеш, размер) обновляется вместе с записью индекса.
+                fields["output_sha256"] = durable.sha256_file(out_now)
+                fields["output_size"] = fields["size_bytes"]
             except OSError:
-                pass
+                fields["output_sha256"] = ""
         self._library.patch_entry(entry_id, fields, session_payload=sess)
+        self._close_reloc_intent()
         return {"id": entry_id, "ok": True, "file_written": file_written, "message": note,
                 "relocated": bool(moved)}
 
@@ -6833,9 +7292,12 @@ class WebBridge:
         if fix.get("file_written") and not note and out_now:
             try:
                 fields["size_bytes"] = int(Path(out_now).stat().st_size)
+                fields["output_sha256"] = durable.sha256_file(out_now)  # файл переписан откатом
+                fields["output_size"] = fields["size_bytes"]
             except OSError:
-                pass
+                fields["output_sha256"] = ""
         self._library.patch_entry(entry_id, fields, session_payload=sess)
+        self._close_reloc_intent()
         if move_note:
             note = f"{note} · {move_note}" if note else move_note
         return {"ok": True, "message": note, "library": self._list_library()}
@@ -6957,7 +7419,7 @@ class WebBridge:
         existing = next(
             (
                 it for it in self._items_by_id.values()
-                if it.get("library_id") == entry_id or (src_s and it.get("path") == src_s)
+                if it.get("library_id") == entry_id or (not it.get("library_id") and src_s and it.get("path") == src_s)
             ),
             None,
         )
@@ -7174,6 +7636,8 @@ class WebBridge:
         item = {
             "id": item_id,
             "library_id": entry_id,
+            "work_id": entry.get("work_id"),
+            "_preserve_version_outputs": bool(entry.get("preserve_version_outputs")),
             "path": src_s or str(load_p),
             "name": src_path_obj.name,
             "ext": str(entry.get("ext") or (src_path_obj.suffix.lstrip(".") or "FB2").upper()[:5]),
@@ -7310,14 +7774,14 @@ class WebBridge:
             return {"ok": True, "cancelled": True}
         return {"ok": True, "folder": str(paths[0] if isinstance(paths, (list, tuple)) else paths)}
 
-    def export_library_copy(self, entry_id: str, fmt: str, destination: str) -> dict:
-        """Только готовая книга. Не открывает сессию и не меняет запись библиотеки."""
+    def export_library_copy(self, entry_id: str, fmt: str, destination: str, *, managed: bool = False) -> dict:
+        """Экспорт из готового файла в библиотеку или по указанному пользователем пути."""
         lang = self._lang()
 
         def fail(code):
             return {"ok": False, "code": code, "message": i18n.tr("copy." + code, lang)}
 
-        if not destination.strip():
+        if not managed and not destination.strip():
             return {"ok": False, "cancelled": True}
         with self._book_save_lock:
             entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
@@ -7334,6 +7798,8 @@ class WebBridge:
                     or (entry["pipeline_mode"] == fmt_registry.PIPELINE_NATIVE_EPUB and src != fmt_registry.EPUB)):
                 return fail("format")
             try:
+                if managed:
+                    return self._add_library_format_locked(entry, source, fmt)
                 target = Path(destination.strip())
                 reserved = os.path.isreserved(target) if hasattr(os.path, "isreserved") else target.is_reserved()
                 if (not target.is_absolute() or target.suffix.lower() != fmt_registry.output_ext(fmt)
@@ -7343,17 +7809,121 @@ class WebBridge:
                 target = target.parent.resolve(strict=True) / target.name
                 if target.is_relative_to(Path(self._library.data_dir).resolve()):
                     return fail("destination")
-                result = fmt_output.export_final_copy(source, target, lang=lang)
+                try:
+                    size = int(source.stat().st_size)
+                except OSError:
+                    size = 0
+                plan = diskspace.SpacePlan()
+                diskspace.plan_book_write(plan, target=target, size=size, fmt=fmt,
+                                          target_size=size * 3 if src == fmt_registry.EPUB else None)
+                with diskspace.reserve(plan) as hold:
+                    if not hold.ok:
+                        return diskspace.verdict_payload(hold.verdict, lang)
+                    result = fmt_output.export_final_copy(source, target, lang=lang)
             except FileExistsError:
                 return fail("exists")
             except PermissionError:
                 return fail("permission")
             except Exception as exc:
+                if diskspace.error_kind(exc):
+                    return self._space_error_payload(exc, destination)
                 _log.warning("Экспорт копии: %s", type(exc).__name__)
                 return fail("failed")
             if not result.ok:
+                if result.error_kind:
+                    return diskspace.kind_payload(result.error_kind, target, lang)
                 return {"ok": False, "code": "failed", "message": result.message}
             return {"ok": True, "path": str(target), "format": fmt, "warnings": list(result.warnings)}
+
+    def _add_library_format_locked(self, entry: dict, source: Path, fmt: str) -> dict:
+        """Копия получает собственные файл, рабочий FB2 и историю редактора."""
+        import shutil
+
+        root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        book_dir, target, _ = lib_store.resolve_library_book_paths(
+            root, author=entry.get("author") or "", title=entry.get("title") or source.stem,
+            source_path=source, ext=fmt_registry.output_ext(fmt), create=True,
+        )
+        new_id = "lib_" + uuid.uuid4().hex
+        work = self._library.work_copy_path(new_id)
+        created = []
+        try:
+            # Рабочая копия на томе данных и новый файл с .part на томе библиотеки — до первой записи.
+            try:
+                src_size = int(source.stat().st_size)
+            except OSError:
+                src_size = 0
+            plan = diskspace.SpacePlan()
+            diskspace.plan_book_write(
+                plan, target=target, size=src_size, fmt=fmt,
+                target_size=src_size * 3 if source.suffix.lower() == ".epub" else None,  # EPUB → FB2 распаковывается
+                work=work if fmt != fmt_registry.FB2 else None, label=str(entry.get("title") or ""),
+            )
+            with diskspace.reserve(plan) as hold:
+                if not hold.ok:
+                    return diskspace.verdict_payload(hold.verdict, self._lang())
+                return self._add_library_format_write_locked(entry, source, fmt, new_id, work, target, book_dir, created)
+        except OSError as exc:
+            if diskspace.error_kind(exc):
+                return self._space_error_payload(exc, str(target))
+            raise
+        finally:
+            for path in reversed(created):
+                path.unlink(missing_ok=True)
+            try:
+                book_dir.rmdir()  # только пустая папка после неудавшегося экспорта
+            except OSError:
+                pass
+
+    def _add_library_format_write_locked(self, entry: dict, source: Path, fmt: str, new_id: str, work: Path,
+                                         target: Path, book_dir: Path, created: list) -> dict:
+        gate = self._recovery_gate()
+        if gate is not None:
+            return gate
+        passport = {k: entry[k] for k in ("title", "author", "series", "series_no", "cover_url",
+                    "metadata_verified", "metadata_verified_at") if k in entry}
+        record = {
+            **passport, "id": new_id, "work_id": entry.get("work_id") or entry["id"],
+            "source_path": str(target), "output_path": str(target), "book_dir": str(book_dir),
+            "status": "done", "finalized": True, "save_mode": "library", "out_format": fmt,
+            "work_path": str(work) if fmt != fmt_registry.FB2 else "",
+        }
+        targets = [(work, "work"), (target, "output")]
+        try:
+            # Намерение — до первой записи: рабочая копия и файл в библиотеке без записи индекса
+            # после обрыва либо доводятся до записи (файл готов), либо убираются (не готов).
+            intent = self._begin_intent("add_format", new_id, targets=targets,
+                                        args={"new_id": new_id, "book_dir": str(book_dir), "entry": record})
+        except OSError as exc:
+            return self._space_error_payload(exc, str(target))
+        keep_open = False
+        try:
+            with self._watch_intent(intent, targets):
+                if fmt != fmt_registry.FB2:
+                    # В этом направлении источником экспорта всегда служит готовый FB2.
+                    work.parent.mkdir(parents=True, exist_ok=True)
+                    created.append(work)
+                    durable.copy_verified(source, work, track=True)
+                    durable.crash_point("addformat.after_work")
+                result = fmt_output.export_final_copy(work if created else source, target, lang=self._lang())
+                if not result.ok:
+                    if result.error_kind:
+                        return diskspace.kind_payload(result.error_kind, target, self._lang())
+                    return {"ok": False, "code": "failed", "message": result.message}
+                created.append(target)
+                durable.crash_point("addformat.after_target")
+                intent.applied()
+                self._library.upsert_entry({**record, "size_bytes": target.stat().st_size})
+                created.clear()
+            return {"ok": True, "entry_id": new_id, "path": str(target), "format": fmt,
+                    "warnings": list(result.warnings)}
+        except BaseException:
+            keep_open = True
+            self._abandon_intent_if_untouched(intent)
+            raise
+        finally:
+            if not keep_open:
+                self._finish_intent(intent)
 
     def convert_library_entry(self, entry_id: str, fmt: str) -> dict:
         """Пересобирает готовую книгу библиотеки в другом формате (без ИИ и без новой обработки).
@@ -7389,51 +7959,98 @@ class WebBridge:
             )
             if cur_fmt == target_fmt:
                 return {"ok": True, "changed": False, "library": self._list_library()}
-            work_p = self._library.work_copy_path(entry_id)
-            if not work_p.is_file():
-                if cur_fmt == fmt_registry.FB2 and out_p.suffix.lower() == ".fb2":
-                    fbs._atomic_write_bytes(work_p, out_p.read_bytes())
-                else:
-                    return {"ok": False, "code": "no_work_copy",
-                            "message": "Рабочая копия книги не найдена. Откройте книгу из исходника и сохраните её заново."}
             new_out = out_p.with_suffix(fmt_registry.output_ext(target_fmt))
-            title = str(entry.get("title") or "")
-            if target_fmt == fmt_registry.FB2:
-                try:
-                    xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
-                except Exception:
-                    return {"ok": False, "code": "read_failed", "message": "Не удалось прочитать рабочую копию книги"}
-                res = fbs.write_fb2_file(xml_text, new_out, fallback_title=title)
-                if not res.ok:
-                    return {"ok": False, "code": "write_failed", "message": res.message or "Не удалось записать FB2"}
-            else:
-                exp = fmt_output.convert_file(work_p, new_out, target_fmt, fallback_title=title)
-                if not exp.ok:
-                    return {"ok": False, "code": "export_failed",
-                            "message": exp.message or "Не удалось собрать книгу в новом формате"}
-            # прежний результат убираем, но исходник пользователя не трогаем
+            if os.path.lexists(new_out):
+                return {"ok": False, "code": "exists", "message": i18n.tr("copy.exists", self._lang())}
+            work_p = self._library.work_copy_path(entry_id)
             try:
-                src_s = str(entry.get("source_path") or "")
-                same_as_source = bool(src_s) and Path(src_s).resolve() == out_p.resolve()
-                if out_p.resolve() != new_out.resolve() and not same_as_source:
-                    out_p.unlink(missing_ok=True)
+                size = int((work_p if work_p.is_file() else out_p).stat().st_size)
             except OSError:
-                pass
-            if target_fmt == fmt_registry.FB2:
-                self._library._remove_work_copy(entry_id)
+                size = 0
+            plan = diskspace.SpacePlan()
+            need = plan.book(entry_id)
+            need.add_file(new_out, diskspace.result_bytes(size, target_fmt))  # старый файл освободится только после
+            if not work_p.is_file():
+                need.add_file(work_p, size)
+            verdict = diskspace.check(plan)
+            if not verdict.ok:
+                return diskspace.verdict_payload(verdict, self._lang())
+            gate = self._recovery_gate()
+            if gate is not None:
+                return gate
+            work_final = "" if target_fmt == fmt_registry.FB2 else str(work_p)
+            targets = [(new_out, "output"), (work_p, "work")]
             try:
-                size = int(new_out.stat().st_size)
-            except OSError:
-                size = int(entry.get("size_bytes") or 0)
-            fields = {
-                "output_path": str(new_out),
-                "out_format": target_fmt,
-                "work_path": "" if target_fmt == fmt_registry.FB2 else str(work_p),
-                "size_bytes": size,
-                "file_saved": True,
-                "saved_current": True,
-            }
-            self._library.patch_entry(entry_id, fields)
+                intent = self._begin_intent("convert", entry_id, targets=targets, args={
+                    "output_path": str(new_out), "out_format": target_fmt, "work_path": work_final,
+                    "old_output": str(out_p), "derive_output": False,
+                    "patch": {"output_path": str(new_out), "out_format": target_fmt, "work_path": work_final,
+                              "file_saved": True, "saved_current": True},
+                })
+            except OSError as exc:
+                return self._space_error_payload(exc, str(new_out))  # журнал не записан: файлы не тронуты
+            keep_open = False
+            try:
+                with self._watch_intent(intent, targets):
+                    if not work_p.is_file():
+                        if cur_fmt == fmt_registry.FB2 and out_p.suffix.lower() == ".fb2":
+                            fbs._atomic_write_bytes(work_p, out_p.read_bytes())
+                        else:
+                            return {"ok": False, "code": "no_work_copy",
+                                    "message": "Рабочая копия книги не найдена. Откройте книгу из исходника и сохраните её заново."}
+                    title = str(entry.get("title") or "")
+                    if target_fmt == fmt_registry.FB2:
+                        try:
+                            xml_text, _enc = FB2Document.load(work_p).xml_with_encoding()
+                        except Exception:
+                            return {"ok": False, "code": "read_failed", "message": "Не удалось прочитать рабочую копию книги"}
+                        res = fbs.write_fb2_file(xml_text, new_out, fallback_title=title)
+                        if not res.ok:
+                            if res.error_kind:
+                                return diskspace.kind_payload(res.error_kind, new_out, self._lang())
+                            return {"ok": False, "code": "write_failed", "message": res.message or "Не удалось записать FB2"}
+                    else:
+                        exp = fmt_output.convert_file(work_p, new_out, target_fmt, fallback_title=title)
+                        if not exp.ok:
+                            if exp.error_kind:
+                                return diskspace.kind_payload(exp.error_kind, new_out, self._lang())
+                            return {"ok": False, "code": "export_failed",
+                                    "message": exp.message or "Не удалось собрать книгу в новом формате"}
+                    intent.applied()
+                    # прежний результат убираем, но исходник пользователя не трогаем
+                    try:
+                        src_s = str(entry.get("source_path") or "")
+                        same_as_source = bool(src_s) and Path(src_s).resolve() == out_p.resolve()
+                        if (out_p.resolve() != new_out.resolve() and not same_as_source
+                                and self._library.exclusive_output(entry_id) == out_p):
+                            out_p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    durable.crash_point("convert.after_unlink")
+                    if target_fmt == fmt_registry.FB2:
+                        self._library._remove_work_copy(entry_id)
+                    try:
+                        size = int(new_out.stat().st_size)
+                    except OSError:
+                        size = int(entry.get("size_bytes") or 0)
+                    fields = {
+                        "output_path": str(new_out),
+                        "out_format": target_fmt,
+                        "work_path": work_final,
+                        "size_bytes": size,
+                        "file_saved": True,
+                        "saved_current": True,
+                    }
+                    out_f = next((f for f in intent.files if f.get("role") == "output" and f.get("after_sha")), None)
+                    fields.update(output_sha256=str(out_f["after_sha"]) if out_f else "", output_size=size)
+                    self._library.patch_entry(entry_id, fields)
+            except BaseException:
+                keep_open = True
+                self._abandon_intent_if_untouched(intent)
+                raise
+            finally:
+                if not keep_open:
+                    self._finish_intent(intent)
             for it in self._items_by_id.values():
                 if it.get("library_id") == entry_id:
                     it["save_target"] = str(new_out)
@@ -7605,14 +8222,29 @@ class WebBridge:
                 except OSError:
                     pass
             try:
-                target = self._resolve_save_target(item, save_mode, root)
-            except (OSError, ValueError):
+                target = self._resolve_save_target(item, save_mode, root, defer_backup=True)
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, OSError) and diskspace.error_kind(exc):
+                    return self._space_error_payload(exc, str(item.get("path") or ""))
                 return {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())}
             stem = self._item_stem(item)
             fallback_title = str(item.get("book_title") or stem)
-            save_result = self._write_item_book(
-                item, xml_text, target, fallback_title=fallback_title,
-            )
+            hold = diskspace.reserve(self._save_space_plan(item, target, xml_text))
+            try:
+                if not hold.ok:
+                    item.pop("_deferred_backup", None)
+                    return diskspace.verdict_payload(hold.verdict, self._lang())
+                try:
+                    self._flush_deferred_backup(item)
+                except (OSError, ValueError) as exc:
+                    if isinstance(exc, OSError) and diskspace.error_kind(exc):
+                        return self._space_error_payload(exc, str(item.get("path") or ""))
+                    return {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())}
+                save_result = self._write_item_book(
+                    item, xml_text, target, fallback_title=fallback_title,
+                )
+            finally:
+                hold.release()
             if not save_result.ok:
                 err_msg = save_result.message or item.get("stage_detail") or i18n.tr("state.save_failed", self._lang())
                 item["stage_detail"] = err_msg
@@ -7743,6 +8375,69 @@ class WebBridge:
         out["finalized"] = bool(out.get("ok"))
         return out
 
+    @staticmethod
+    def _size_hint(*paths) -> int:
+        """Наибольший размер из существующих файлов (оценка объёма книги без её загрузки)."""
+        best = 0
+        for p in paths:
+            try:
+                if p and Path(str(p)).is_file():
+                    best = max(best, int(Path(str(p)).stat().st_size))
+            except OSError:
+                continue
+        return best
+
+    def _finalize_space_precheck(self, items: list[dict], entries: list[dict], seen_entries: set[str],
+                                 save_mode: str) -> dict | None:
+        """Оценка места для «Сохранить все готовые» до записи: ``None`` — хватает (или оценить нечего).
+
+        Пакет идёт по одной книге, поэтому временные файлы считаются по самой тяжёлой, а готовые
+        файлы, рабочие копии и сессии всех книг накапливаются. Недоступные тома здесь не
+        останавливают пакет: книга на таком томе получит отказ при собственной записи.
+        """
+        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        plan = diskspace.SpacePlan()
+
+        def add(entry_id: str, label: str, src_dir: Path, mode: str, fmt: str, native: bool, size: int,
+                src_size: int, work: Path) -> None:
+            if size <= 0:
+                return
+            fmt = fmt_registry.normalize_output_format(fmt, default=fmt_registry.FB2)
+            folder = lib_root if mode == "library" else src_dir
+            diskspace.plan_book_write(
+                plan, target=folder / (lib_store.sanitize_fs_name(entry_id, "book") + fmt_registry.output_ext(fmt)),
+                size=size, fmt=fmt, native_epub=native and fmt == fmt_registry.EPUB,
+                target_size=max(size, src_size) if native else None,
+                work=work if (native or fmt != fmt_registry.FB2) else None,
+                session_path=self._library.sessions_dir / f"{entry_id}.json.gz", session_size=size // 2, label=label,
+            )
+
+        for it in items:
+            src = Path(str(it.get("path") or ""))
+            eid = self._item_entry_id(it)
+            work = self._item_work_path(it)
+            size = self._size_hint(work, src, work.with_name(work.stem + ".draft.fb2")) or int(it.get("size_bytes") or 0)
+            add(eid, str(it.get("name") or ""), src.parent, self._finalize_save_mode(it, save_mode),
+                self._item_output_format(it), self._item_pipeline_mode(it) == fmt_registry.PIPELINE_NATIVE_EPUB,
+                size, self._size_hint(src), work)
+        for e in entries:
+            eid = str(e.get("id") or "")
+            if (not eid or eid in seen_entries or e.get("status") != "done" or e.get("has_checkpoint")
+                    or (e.get("finalized") and not e.get("unsaved")) or int(e.get("pending_review_count") or 0) > 0):
+                continue
+            work = self._library.work_copy_path(eid)
+            draft = self._library.draft_copy_path(eid)
+            size = self._size_hint(work, draft, e.get("output_path"), e.get("source_path")) or int(e.get("size_bytes") or 0)
+            src_dir = Path(str(e.get("source_path") or e.get("output_path") or lib_root)).parent
+            add(eid, str(e.get("title") or ""), src_dir, str(e.get("save_mode") or save_mode or "library"),
+                str(e.get("out_format") or ""),
+                fmt_registry.normalize_pipeline_mode(e.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB,
+                size, self._size_hint(e.get("source_path")), work)
+        verdict = diskspace.check(plan, workers=1)
+        if verdict.status == "not_enough":
+            return diskspace.verdict_payload(verdict, self._lang())
+        return None
+
     def _finalize_candidate_reason(self, item: dict) -> str:
         """Почему книгу нельзя сохранить пакетом («» — можно)."""
         if item.get("status") != "done":
@@ -7780,6 +8475,11 @@ class WebBridge:
             entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         except Exception:
             entries = []
+        # До первой записи и до открытия черновиков: хватит ли места на каждом томе для всей пачки.
+        no_room = self._finalize_space_precheck([c for c, _ in candidates], entries, seen_entries, save_mode)
+        if no_room is not None:
+            return {**no_room, "saved": 0, "skipped": 0, "failed": 0, "needs_review": 0, "needs_passport": [],
+                    "results": [], "queue": self._serialize_queue(), "active_id": self._active_id}
         for e in entries:
             eid = str(e.get("id") or "")
             if not eid or eid in seen_entries:
@@ -7830,9 +8530,15 @@ class WebBridge:
                     results.append({**row, "ok": True, "path": str(out.get("path") or "")})
                 else:
                     results.append({**row, "ok": False, "code": "save_failed",
-                                    "message": str(out.get("message") or "")})
+                                    "message": str(out.get("message") or ""),
+                                    **({"reason": out["code"]} if out.get("code") in ("no_space", "volume_unavailable") else {})})
             except Exception as exc:
                 _log.warning("Пакетное сохранение книги не удалось: %s", type(exc).__name__)
+                if diskspace.error_kind(exc):
+                    pay = self._space_error_payload(exc)
+                    results.append({**row, "ok": False, "code": "save_failed", "reason": pay["code"],
+                                    "message": pay["message"]})
+                    continue
                 results.append({**row, "ok": False, "code": "save_failed",
                                 "message": i18n.tr("state.save_failed", lang)})
             finally:
@@ -7997,12 +8703,25 @@ class WebBridge:
             fallback_title=fallback_title,
         )
 
-    def _resolve_save_target(self, item: dict, save_mode: str, root, *, pin_in_place: bool = False) -> Path:
+    def _flush_deferred_backup(self, item: dict) -> None:
+        """Копия исходника, отложенная до проверки места (``_resolve_save_target(defer_backup=True)``)."""
+        pending = item.pop("_deferred_backup", None)
+        if not pending:
+            return
+        created_bak = lib_store.ensure_source_backup(Path(pending[0]), Path(pending[1]))
+        if created_bak is not None:
+            item["backup_path"] = str(created_bak)
+
+    def _resolve_save_target(self, item: dict, save_mode: str, root, *, pin_in_place: bool = False,
+                             defer_backup: bool = False) -> Path:
         """Куда писать книгу; в режиме библиотеки создаёт папку и копию исходника (как раньше).
 
         ``pin_in_place`` (диалог метаданных): если книга уже лежит в библиотеке, путь не
         пересчитывается по новому названию/автору — файл переписывается на месте.
+        ``defer_backup``: копию исходника не делать сейчас, а запомнить в ``item["_deferred_backup"]``,
+        чтобы сначала проверить свободное место (``_flush_deferred_backup`` выполнит копирование).
         """
+        item.pop("_deferred_backup", None)
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
         fmt = self._item_output_format(item)
@@ -8027,10 +8746,27 @@ class WebBridge:
             )
             if bool(self._settings.get("backup_source", True)):
                 original = self._native_baseline_path(item) if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else src
-                created_bak = lib_store.ensure_source_backup(original, bak_p) if original else None
-                if created_bak is not None:
-                    item["backup_path"] = str(created_bak)
+                if original and defer_backup:
+                    item["_deferred_backup"] = (str(original), str(bak_p))
+                elif original:
+                    created_bak = lib_store.ensure_source_backup(original, bak_p)
+                    if created_bak is not None:
+                        item["backup_path"] = str(created_bak)
             item["book_dir"] = str(book_dir)
+        elif item.get("_preserve_version_outputs"):
+            owned = self._library.exclusive_output(str(item.get("library_id") or ""))
+            if owned and owned != src and owned.suffix.lower() == ext and owned.is_file():
+                return owned
+            # A first save outside the library must also avoid an occupied sidecar name.
+            target = src.with_name(fmt_registry.result_name(stem, fmt))
+            for number in range(2, 10002):
+                if not os.path.lexists(target):
+                    break
+                target = src.with_name(fmt_registry.result_name(stem, fmt)).with_stem(
+                    f"{Path(fmt_registry.result_name(stem, fmt)).stem} ({number})"
+                )
+            else:
+                raise FileExistsError(target)
         elif save_mode == "overwrite" and (
             (fmt == fmt_registry.FB2 and src.suffix.lower() in bc.FB2_EXTS)
             or (fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(src, fmt))
@@ -8134,8 +8870,7 @@ class WebBridge:
             "preview": self._build_preview_payload(item),
         }
 
-    @staticmethod
-    def _save_failure_payload(save_result) -> dict:
+    def _save_failure_payload(self, save_result) -> dict:
         out = {
             "ok": False,
             "message": save_result.message,
@@ -8145,6 +8880,10 @@ class WebBridge:
             "xsd_errors": list(save_result.errors),
             "xsd_valid": bool(save_result.valid),
         }
+        kind = str(getattr(save_result, "error_kind", "") or "")
+        if kind:
+            # Нет места или том пропал: временные файлы убраны, прежние файлы и исходник целы.
+            out.update(diskspace.kind_payload(kind, save_result.target_path, self._lang()))
         ns = getattr(save_result, "_native_skipped", None)
         if ns:
             out["native_skipped"] = list(ns)
@@ -8237,9 +8976,45 @@ class WebBridge:
         if moved:
             sess_moved = self._sync_session_paths(self._library.load_session(entry_id), moved)
             self._library.patch_entry(entry_id, moved, session_payload=sess_moved)
+            self._close_reloc_intent()
         return bool(moved)
 
+    def _index_matches_saved(self, entry_id: str, target: Path) -> bool:
+        """Запись библиотеки уже указывает на только что записанный готовый файл."""
+        try:
+            entry = self._library.get_entry(entry_id)
+        except Exception:
+            return False
+        return bool(entry and entry.get("output_path")
+                    and rec.norm_path(entry["output_path"]) == rec.norm_path(target) and entry.get("finalized"))
+
+    def _finalize_targets(self, item: dict, target: Path) -> list[tuple[Path, str]]:
+        """Файлы, которые заменит «Сохранить»: результат, рабочая копия и (нативный EPUB) черновик."""
+        fmt = self._item_output_format(item)
+        native = self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB
+        targets: list[tuple[Path, str]] = [(target, "output")]
+        if native or fmt != fmt_registry.FB2:
+            work = self._item_work_path(item)
+            targets.append((work, "work"))
+            if native:
+                targets.append((fmt_output.draft_projection_path(work), "draft"))
+        return targets
+
+    def _finalize_intent_args(self, item: dict, target: Path) -> dict:
+        fmt = self._item_output_format(item)
+        native = self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB
+        work = self._item_work_path(item) if (native or fmt != fmt_registry.FB2) else None
+        patch = {"output_path": str(target), "book_dir": str(target.parent), "out_format": fmt, "finalized": True,
+                 "unsaved": False, "file_saved": True, "saved_current": True}
+        if work is not None:
+            patch["work_path"] = str(work)
+        return {"output_path": str(target), "out_format": fmt, "work_path": str(work) if work else "",
+                "native": native, "derive_output": bool(work is not None and not native), "patch": patch}
+
     def _save_item_edits_locked(self, item: dict, item_id: str, editor_xml: str | None, save_mode: str) -> dict:
+        gate = self._recovery_gate()
+        if gate is not None:
+            return gate
         self._cancel_lib_sync_timer(item_id)
         explicit_xml = editor_xml is not None and bool(str(editor_xml).strip())
         if not explicit_xml:
@@ -8261,16 +9036,99 @@ class WebBridge:
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
         moved = save_mode == "library" and self._relocate_before_finalize_locked(item, root)
         try:
-            target = self._resolve_save_target(item, save_mode, root, pin_in_place=moved)
-        except (OSError, ValueError):
+            target = self._resolve_save_target(item, save_mode, root, pin_in_place=moved, defer_backup=True)
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and diskspace.error_kind(exc):
+                return self._space_error_payload(exc, str(item.get("path") or ""))
             return {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())}
-        save_result = self._write_item_book(
-            item, full_xml, target, fallback_title=str(item.get("book_title") or stem),
+        # Повторная проверка места прямо перед записью (после пакетной оценки прошло время).
+        with diskspace.reserve(self._save_space_plan(item, target, full_xml)) as hold:
+            if not hold.ok:
+                item.pop("_deferred_backup", None)
+                self._sync_session_after_native_save_failure(item)
+                return diskspace.verdict_payload(hold.verdict, self._lang())
+            try:
+                self._flush_deferred_backup(item)
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, OSError) and diskspace.error_kind(exc):
+                    return self._space_error_payload(exc, str(item.get("path") or ""))
+                return {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())}
+            targets = self._finalize_targets(item, target)
+            try:
+                intent = self._begin_intent("finalize", self._item_entry_id(item), targets=targets,
+                                            args=self._finalize_intent_args(item, target))
+            except OSError as exc:
+                # Намерение не записано — ни один файл книги не тронут.
+                item.pop("_deferred_backup", None)
+                return self._space_error_payload(exc, str(target))
+            keep_open = False
+            try:
+                with self._watch_intent(intent, targets):
+                    save_result = self._write_item_book(
+                        item, full_xml, target, fallback_title=str(item.get("book_title") or stem),
+                    )
+                    if not save_result.ok:
+                        self._sync_session_after_native_save_failure(item)
+                        return self._save_failure_payload(save_result)
+                    intent.applied()
+                    out_f = next((f for f in intent.files if f.get("role") == "output" and f.get("after_sha")), None)
+                    fingerprint = ({"output_sha256": out_f["after_sha"], "output_size": int(out_f.get("size") or 0)}
+                                   if out_f else None)
+                    try:
+                        result = self._commit_saved_item(item, save_result, target, full_xml, save_mode=save_mode,
+                                                         library_extra=fingerprint)
+                    except OSError as exc:
+                        if not diskspace.error_kind(exc):
+                            raise
+                        # Файл книги уже записан целиком; не вышло обновить запись библиотеки.
+                        # Книга остаётся «Не сохранено»: повторное сохранение безопасно и завершит запись;
+                        # намерение остаётся и согласует индекс при следующем запуске.
+                        keep_open = True
+                        item["_unsaved"] = True
+                        return {**self._space_error_payload(exc, str(target)), "file_saved": True, "path": str(target)}
+                    durable.crash_point("finalize.after_index")
+                    if (item.get("library_id") or item.get("status") in ("done", "stopped")) \
+                            and not self._index_matches_saved(self._item_entry_id(item), target):
+                        keep_open = True  # запись библиотеки не обновилась: согласует восстановление
+                    return result
+            except BaseException:
+                keep_open = True
+                self._abandon_intent_if_untouched(intent)
+                raise
+            finally:
+                if not keep_open:
+                    self._finish_intent(intent)
+
+    def _space_error_payload(self, exc: BaseException, path: str = "") -> dict:
+        """Ответ API по реальной ошибке записи (нет места / том недоступен)."""
+        return (diskspace.exception_payload(exc, path or None, self._lang())
+                or {"ok": False, "code": "write_failed", "message": i18n.tr("state.save_failed", self._lang())})
+
+    def _save_space_plan(self, item: dict, target: Path, full_xml: str) -> diskspace.SpacePlan:
+        """Что запишет «Сохранить»: результат, рабочая копия, сессия — по томам, каждый путь один раз."""
+        fmt = self._item_output_format(item)
+        native = self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB
+        size = len(full_xml.encode("utf-8"))
+        target_size = None
+        if native:
+            try:
+                target_size = max(int(Path(item["path"]).stat().st_size), int(target.stat().st_size), size)
+            except (OSError, KeyError):
+                target_size = size
+        plan = diskspace.SpacePlan()
+        backup = item.get("_deferred_backup")  # (исходник, куда копировать) — копия ещё не сделана
+        diskspace.plan_book_write(
+            plan, target=target, size=size, fmt=fmt, native_epub=native, target_size=target_size,
+            backup=backup[1] if backup else None, backup_size=self._size_hint(backup[0]) if backup else 0,
+            work=self._item_work_path(item) if (native or fmt != fmt_registry.FB2) else None,
+            session_path=self._library.sessions_dir / f"{self._item_entry_id(item)}.json.gz",
+            session_size=size // 2, label=str(item.get("name") or ""),
         )
-        if not save_result.ok:
-            self._sync_session_after_native_save_failure(item)
-            return self._save_failure_payload(save_result)
-        return self._commit_saved_item(item, save_result, target, full_xml, save_mode=save_mode)
+        return plan
+
+    @staticmethod
+    def _item_entry_id(item: dict) -> str:
+        return str(item.get("library_id") or lib_store.make_entry_id(Path(str(item.get("path") or ""))))
 
     def _sync_session_after_native_save_failure(self, item: dict) -> None:
         """Неудачное «Сохранить» нативного EPUB могло обновить аварийный снимок ``.draft.fb2``.
@@ -8847,15 +9705,24 @@ class WebBridge:
                     pass
 
             try:
-                target = self._resolve_save_target(item, save_mode, root1, pin_in_place=True)
-                save_result = self._write_item_book(item, full1, target, fallback_title=vals["title"])
+                target = self._resolve_save_target(item, save_mode, root1, pin_in_place=True, defer_backup=True)
+                with diskspace.reserve(self._save_space_plan(item, target, full1)) as hold:
+                    if hold.ok:
+                        self._flush_deferred_backup(item)
+                        save_result = self._write_item_book(item, full1, target, fallback_title=vals["title"])
             except Exception as exc:
                 _rollback_backup()
                 _log.warning("Сохранение с метаданными не удалось: %s", type(exc).__name__)
+                if diskspace.error_kind(exc):
+                    return self._space_error_payload(exc)
                 return {"ok": False, "code": "write_failed", "message": "Не удалось записать файл книги"}
+            if not hold.ok:
+                _rollback_backup()
+                return diskspace.verdict_payload(hold.verdict, self._lang())
             if not save_result.ok:
                 _rollback_backup()
-                return {**self._save_failure_payload(save_result), "code": "write_failed"}
+                failure = self._save_failure_payload(save_result)
+                return failure if failure.get("code") in ("no_space", "volume_unavailable") else {**failure, "code": "write_failed"}
 
             is_native = self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB
             saved_path = Path(save_result.path or target)
@@ -9371,7 +10238,7 @@ class WebBridge:
         it.pop("_meta_proposal", None)
         it.pop("_meta_review_resolved", None)
 
-    def enqueue_items(self, item_ids: list[str] | None = None) -> dict:
+    def enqueue_items(self, item_ids: list[str] | None = None, source_choices: dict | None = None) -> dict:
         """Добавляет книги в текущий активный запуск обработки (на лету)."""
         enqueued: list[str] = []
         with self._book_save_lock:
@@ -9391,6 +10258,15 @@ class WebBridge:
                         it for it in self._queue
                         if it.get("status") == "pending"
                     ]
+
+                with self._update_lock:
+                    running_ids = set(self._run_item_ids)
+                candidates = [it for it in candidates if it.get("id") not in running_ids]
+                running = [it for it in self._queue if it.get("id") in running_ids]
+                candidates, prompt = choose_sources(candidates, lambda it: self._item_output_format(it, for_run=True),
+                                                    source_choices, running=running)
+                if prompt:
+                    return prompt
 
                 for it in candidates:
                     iid = str(it.get("id") or "")
@@ -9431,6 +10307,49 @@ class WebBridge:
                 "enqueued": enqueued,
             })
         return {"ok": True, "enqueued": enqueued, "total": total_now, "queue": queue_snap}
+
+    def _run_space_precheck(self, pending: list[dict], save_mode: str, workers: int) -> dict | None:
+        """Место на томах до запуска обработки: результат, рабочие копии, резервы и временные файлы.
+
+        Временные файлы считаются по ``workers`` самым тяжёлым книгам одновременно, готовые и
+        рабочие — по всем. Недоступный том не останавливает пакет (книга на нём получит отказ при записи).
+        """
+        plan = diskspace.SpacePlan()
+        for it in pending:
+            src = Path(str(it.get("path") or ""))
+            src_size = self._size_hint(src) or int(it.get("size_bytes") or 0)
+            if src_size <= 0:
+                continue
+            native = self._item_pipeline_mode(it, for_run=True) == fmt_registry.PIPELINE_NATIVE_EPUB
+            fmt = fmt_output.effective_format(
+                fmt_registry.EPUB if native else self._item_output_format(it, for_run=True))
+            # EPUB/DOCX/ZIP распаковываются в FB2 заметно больше исходника.
+            expand = 3 if src.suffix.lower() in (".epub", ".docx", ".zip") else 1
+            size = src_size * expand
+            eid = self._item_entry_id(it)
+            work = self._library.work_copy_path(eid)
+            draft_run = save_mode == "library"
+            if draft_run:
+                need = diskspace.plan_book_write(
+                    plan, target=None, size=size, fmt=fmt, native_epub=native, force_work=True, work=work,
+                    baseline=self._library.baseline_path(eid) if native else None, baseline_size=src_size,
+                    label=src.name,
+                )
+                if native:
+                    need.add(work, src_size, temp=True)  # пробная сборка EPUB при черновике
+                continue
+            target = src.parent / (lib_store.sanitize_fs_name(eid, "book") + fmt_registry.output_ext(fmt))
+            bak = src.with_name(src.name + ".bak") if save_mode == "overwrite" else None
+            diskspace.plan_book_write(
+                plan, target=target, size=size, fmt=fmt, native_epub=native,
+                target_size=max(src_size, size) if native else None,
+                work=work if (native or fmt != fmt_registry.FB2) else None,
+                backup=bak, backup_size=src_size if bak else 0, label=src.name,
+            )
+        verdict = diskspace.check(plan, workers=workers)
+        if verdict.status == "not_enough":
+            return diskspace.verdict_payload(verdict, self._lang())
+        return None
 
     def start_processing(self, options: dict | None = None, force_lxml: bool = False) -> dict:
         if self._running:
@@ -9502,6 +10421,13 @@ class WebBridge:
             pending = self._select_pending_items(opts)
             if not pending:
                 return {"ok": False, "message": "Не выбрано ни одной книги для обработки"}
+            pending, prompt = choose_sources(pending, lambda it: self._item_output_format(it, for_run=True),
+                                             opts.get("source_choices"))
+            if prompt:
+                return prompt
+            no_room = self._run_space_precheck(pending, save_mode, max_parallel_books)
+            if no_room is not None:
+                return no_room  # обработка не запускалась: очередь, чекпоинты и файлы не тронуты
             total = len(pending)
             with self._queue_lock:
                 self._run_queue_ids = [str(it.get("id") or "") for it in pending if it.get("id")]
@@ -9880,13 +10806,15 @@ class WebBridge:
                             work_dir=str(self._library.work_dir),
                             pipeline_mode=self._item_pipeline_mode(item, for_run=True),
                             write_output=not draft_run,
+                            preserve_version_outputs=bool(item.get("_preserve_version_outputs")),
                             **flags,
                         )
                     except Exception as exc:
                         _log.warning("Ошибка обработки книги: %s", diag.mask_secrets(str(exc)))
+                        space_pay = self._space_error_payload(exc) if diskspace.error_kind(exc) else None
                         stats = {
                             "status": "error",
-                            "error": msg_catalog.full_text("internal", lang=self._lang()),
+                            "error": space_pay["message"] if space_pay else msg_catalog.full_text("internal", lang=self._lang()),
                             "error_detail": diag.mask_secrets(f"{type(exc).__name__}: {exc}"),
                             "paragraphs_fixed": 0,
                             "headings_found": 0,

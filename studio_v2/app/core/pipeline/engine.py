@@ -24,6 +24,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from ..formats._staging import new_part, discard_part, publish_adjacent_version
 from urllib.parse import unquote
 
 from lxml import etree
@@ -31,6 +32,7 @@ from lxml import html as lxml_html
 from PIL import Image
 
 from .. import diagnostics
+from .. import diskspace
 from .. import library as lib_store
 from .. import messages as msg_catalog
 from ..i18n import tr
@@ -4880,11 +4882,15 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         pipeline_mode: str = fmt_registry.PIPELINE_FB2,
         native_info: dict | None = None,
         write_output: bool = True,
+        preserve_version_outputs: bool = False,
     ) -> dict:
         native = fmt_registry.normalize_pipeline_mode(pipeline_mode) == fmt_registry.PIPELINE_NATIVE_EPUB
         # Черновик (``write_output=False``): книга проверяется и сохраняется только в служебной
         # папке приложения (work/, baselines/), итоговый файл пишет финализация («Сохранить»).
         draft = not bool(write_output)
+        staged_version = None
+        space_holds: list = []  # закреплённое за книгой место (diskspace.reserve), снимается в finally
+        space_fail = None
         native_info = native_info if (native and isinstance(native_info, dict)) else {}
         self._native_mode = native
         eff_pid = str(provider_id or "").strip().lower() or aip.infer_provider_from_url(base_url)
@@ -5450,10 +5456,18 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             wdir = Path(work_dir) if work_dir else lib_store.get_library_data_dir() / "work"
             if out_fmt != fmt_registry.FB2 or draft:
                 work_path = wdir / f"{lib_store.sanitize_fs_name(lib_store.make_entry_id(path), 'book')}.fb2"
+            def gate(target, backup=None):
+                """Место на каждом томе до первой записи (этап 16); отказ — как неудачное сохранение."""
+                return self._space_gate(
+                    space_holds, path=path, xml_text=xml_text, out_fmt=out_fmt, native=native, draft=draft,
+                    out_path=target, work_path=work_path, backup=backup, data_dir=wdir.parent,
+                )
+
             if draft:
                 # Черновик: в папку библиотеки / рядом с исходником ничего не пишем.
                 out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
                 stats["book_dir"] = ""
+                space_fail = gate(None)
             elif save_mode == "library":
                 lib_root = Path(library_dir) if library_dir else lib_store.get_default_library_output_dir()
                 book_dir, out_path, bak_path = lib_store.resolve_library_book_paths(
@@ -5464,23 +5478,34 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     ext=fmt_registry.output_ext(out_fmt),
                     create=True,
                 )
-                if backup_source:
+                space_fail = gate(out_path, bak_path if backup_source else None)
+                if backup_source and space_fail is None:
                     created_bak = lib_store.ensure_source_backup(path, bak_path)
                     if created_bak is not None:
                         stats["backup_path"] = str(created_bak)
                 stats["book_dir"] = str(book_dir)
+            elif preserve_version_outputs:
+                version_target = path.with_name(fmt_registry.result_name(stem, out_fmt))
+                space_fail = gate(version_target)
+                staged_version = new_part(version_target)
+                out_path = staged_version
+                stats["book_dir"] = str(path.parent)
             elif save_mode == "overwrite":
                 if (suffix in FB2_EXTS and out_fmt == fmt_registry.FB2) or (
                     out_fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(path, out_fmt)
                 ):
                     bak = path.with_name(path.name + ".bak")
-                    if native:
+                    space_fail = gate(path, bak)
+                    if space_fail is not None:
+                        pass
+                    elif native:
                         from ..formats.epub_native.document import backup_original
 
                         bak = backup_original(path, stats["native_sha256"])
+                        stats["backup_path"] = str(bak)
                     else:
-                        shutil.copy2(path, bak)
-                    stats["backup_path"] = str(bak)
+                        lib_store.copy_file_clean(path, bak)
+                        stats["backup_path"] = str(bak)
                     out_path = path
                 else:
                     label = fmt_registry.output_label(out_fmt)
@@ -5489,15 +5514,19 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         f"сохраняю рядом как .{fmt_registry.output_ext(out_fmt).lstrip('.')}"
                     )
                     out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
+                    space_fail = gate(out_path)
                 stats["book_dir"] = str(out_path.parent)
             else:
                 out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
                 stats["book_dir"] = str(out_path.parent)
+                space_fail = gate(out_path)
 
             stats["out_format"] = out_fmt
             stats["work_path"] = str(work_path) if work_path is not None else ""
             stats["draft"] = bool(draft)
-            if draft and native:
+            if space_fail is not None:
+                save_result = space_fail  # ничего не записано: исходник, чекпоинт и прежние файлы целы
+            elif draft and native:
                 save_result, native_res = self._save_native_draft(
                     path, xml_text, root, stats, native_info,
                     work_path=work_path, data_dir=wdir.parent, fallback_title=final_title or stem,
@@ -5568,6 +5597,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     work_path=work_path,
                     fallback_title=final_title or stem,
                 )
+            if staged_version is not None and save_result.ok:
+                actual_staged = Path(save_result.path or staged_version)
+                if actual_staged != staged_version:
+                    discard_part(staged_version)
+                    staged_version = actual_staged
+                out_path = publish_adjacent_version(staged_version, version_target)
+                staged_version = None
+                save_result.path = save_result.target_path = out_path
             xml_text = save_result.xml_text or xml_text
             try:
                 final_root = fbs.parse_xml_text(xml_text)
@@ -5612,6 +5649,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 else:
                     self.info(f"Файл обработан → {(save_result.path or out_path).name}")
             else:
+                if save_result.error_kind and save_result is not space_fail:
+                    # Реальная нехватка места посреди записи (гонка): временные файлы убраны, прежние целы.
+                    save_result.message = diskspace.kind_payload(
+                        save_result.error_kind, save_result.target_path or out_path, self._ui_lang,
+                    )["message"]
+                if save_result.error_kind:
+                    stats["error_code"] = "no_space" if save_result.error_kind == "no_space" else "volume_unavailable"
                 stats["fixed_path"] = None
                 stats["invalid_path"] = str(save_result.path) if save_result.path else None
                 stats["xsd_report_path"] = str(save_result.report_path) if save_result.report_path else None
@@ -5650,10 +5694,20 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self.warn("Обработка остановлена по запросу пользователя")
         except Exception as e:
             stats["status"] = "error"
-            stats["error"] = msg_catalog.full_text("internal")
+            kind = diskspace.error_kind(e)
+            if kind:
+                # Нет места / пропал том: книга не потеряна, исходник и чекпоинт целы — можно повторить.
+                pay = diskspace.kind_payload(kind, stats.get("book_dir") or path, self._ui_lang)
+                stats["error"] = pay["message"]
+                stats["error_code"] = pay["code"]
+            else:
+                stats["error"] = msg_catalog.full_text("internal")
             stats["error_detail"] = diagnostics.mask_secrets(f"{type(e).__name__}: {e}")
             self.error(f"Ошибка при обработке {path.name}: {stats['error_detail']}")
         finally:
+            for _hold in space_holds:
+                _hold.release()
+            discard_part(staged_version)
             self._collect_offline_edits = False
             self._checkpoint_runtime_active = False
             self.close()
@@ -5670,6 +5724,42 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 except Exception:
                     pass
         return stats
+
+    def _space_gate(self, holds: list, *, path: Path, xml_text: str, out_fmt: str, native: bool, draft: bool,
+                    out_path: Path | None, work_path: Path | None, backup: Path | None, data_dir: Path | None):
+        """Место перед записью книги (этап 16): том результата, рабочей копии и резерва — каждый один раз.
+
+        Возвращает ``None`` (место закреплено в ``holds``) или готовый отказ ``Fb2SaveResult``:
+        ничего не записано, исходник и прежние файлы целы.
+        """
+        data = len(xml_text.encode("utf-8"))
+        try:
+            src_size = int(path.stat().st_size)
+        except OSError:
+            src_size = 0
+        plan = diskspace.SpacePlan()
+        baseline = None
+        if draft and native and data_dir is not None:
+            baseline = lib_store.native_baseline_path(data_dir, lib_store.make_entry_id(path))
+        need = diskspace.plan_book_write(
+            plan, target=out_path, size=data, fmt=out_fmt, native_epub=native,
+            target_size=max(src_size, data) if native else None, force_work=draft,
+            work=work_path, backup=backup, backup_size=src_size if backup else 0,
+            baseline=baseline, baseline_size=src_size, label=path.name,
+        )
+        if draft and native and work_path is not None:
+            need.add(work_path, src_size, temp=True)  # пробная сборка EPUB рядом с черновиком
+        hold = diskspace.reserve(plan, workers=1)
+        if hold.ok:
+            holds.append(hold)
+            return None
+        verdict = hold.verdict
+        message = diskspace.verdict_message(verdict, self._ui_lang)
+        kind = "unavailable" if verdict.status == "unavailable" else "no_space"
+        return fbs.Fb2SaveResult(
+            ok=False, valid=True, path=None, target_path=out_path or work_path or path,
+            errors=(message,), message=message, error_kind=kind,
+        )
 
     def _save_native_draft(self, path: Path, xml_text: str, root, stats: dict, native_info: dict, *,
                            work_path: Path, data_dir: Path, fallback_title: str):
@@ -5798,6 +5888,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         work_dir: Path | str | None = None,
         pipeline_mode: str = fmt_registry.PIPELINE_FB2,
         write_output: bool = True,
+        preserve_version_outputs: bool = False,
     ) -> dict:
         """Обрабатывает книгу.
 
@@ -6107,6 +6198,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             pipeline_mode=pipeline_mode,
             native_info=native_info,
             write_output=write_output,
+            preserve_version_outputs=preserve_version_outputs,
         )
         if native:
             stats["converted_from"] = None

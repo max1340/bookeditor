@@ -1,4 +1,15 @@
 /* Модальные окна */
+#source-versions {
+  border: 0;
+  padding: 0;
+  margin: auto;
+  background: transparent;
+  color: inherit;
+  max-width: calc(100vw - 32px);
+}
+#source-versions::backdrop { background: var(--overlay-scrim); }
+#source-versions ul { padding-inline-start: 1.25em; overflow-wrap: anywhere; }
+#source-versions select { display: block; width: 100%; margin-top: 4px; }
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -272,6 +283,43 @@
   line-height: 1.6;
   text-wrap: pretty;
   color: var(--ink-2);
+}
+
+/* Окно «Нужно решение» после сбоя: список конфликтов с двумя явными выборами */
+.recovery-list {
+  list-style: none;
+  margin: var(--sp-3) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.recovery-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.recovery-item-title {
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.recovery-item-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.recovery-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
 }
 
 /* Плашка «Нет связи»: правый нижний угол — не перекрывает шапку, тосты (они сверху)

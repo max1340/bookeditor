@@ -5,6 +5,7 @@ import { $, state } from "./state.js";
 import { t, getLang } from "./i18n.js";
 import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
+import { withSourceChoices } from "./sourcechoices.js";
 import { defaultFormat, formatLabel, sidecarSuffix } from "./formats.js";
 import { TERMS } from "./messages.js";
 import { icon } from "./icons.js";
@@ -2051,7 +2052,7 @@ export async function handleRunClick() {
       .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "running" && !x.in_current_run)
       .map((x) => x.id);
     if (!toEnqueue.length || !api().enqueue_items) return;
-    const res = await api().enqueue_items(toEnqueue);
+    const res = await withSourceChoices(choices => api().enqueue_items(toEnqueue, choices));
     if (res && res.ok) {
       const enqSet = new Set(Array.isArray(res.enqueued) ? res.enqueued : toEnqueue);
       for (const q of state.queue || []) {
@@ -2089,7 +2090,15 @@ export async function handleRunClick() {
     $("modal-preflight").classList.remove("hidden");
     return;
   }
-  state.libraryOpen = false;
-  await api().start_processing(opts, false);
-  state.checkpointAction = "resume";
+  await startRunWithSources(opts, false);
+}
+
+export async function startRunWithSources(opts, forceLxml) {
+  const res = await withSourceChoices(choices => api().start_processing({ ...opts, source_choices: choices }, forceLxml));
+  if (res?.ok) {
+    state.libraryOpen = false;
+    state.checkpointAction = "resume";
+  } else if (res?.message) {
+    showToast(res.message, "warn");
+  }
 }

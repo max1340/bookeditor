@@ -527,8 +527,8 @@ class AuthorAiCache:
         if not names_hash:
             return
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
+            from . import durable
+
             payload = {
                 "version": AI_CACHE_VERSION,
                 "names_hash": names_hash,
@@ -536,8 +536,7 @@ class AuthorAiCache:
                 "checked_at": int(time.time() * 1000),
                 "groups": list(groups or []),
             }
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path)
+            durable.write_bytes(self.path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
 
     def clear(self) -> None:
         with self._lock:
@@ -603,11 +602,10 @@ class AuthorAliasStore:
         return {"aliases": clean_aliases, "dismissed": clean_dismissed, "history": clean_history}
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        from . import durable
+
         payload = {"version": ALIASES_VERSION, **data}
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        durable.write_bytes(self.path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
 
     def aliases(self) -> dict[str, str]:
         """``{ключ источника: целевое имя}`` для :func:`build_author_map`."""
@@ -712,8 +710,13 @@ class AuthorAliasStore:
             data["dismissed"].append([a, b])
             self._write(data)
 
-    def record_batch(self, sources: Iterable[str], target: str, books: list[dict]) -> dict:
-        """Сохраняет батч реального слияния книг для отката в ``unmerge``."""
+    def record_batch(self, sources: Iterable[str], target: str, books: list[dict],
+                     *, batch_id: str = "") -> dict:
+        """Сохраняет батч реального слияния книг для отката в ``unmerge``.
+
+        ``batch_id`` — устойчивый идентификатор (журнал восстановления): батч с тем же id не
+        дублируется, а дополняется недостающими книгами (повтор после обрыва).
+        """
         target = str(target or "").strip()
         src_list = [str(s or "").strip() for s in sources if str(s or "").strip()]
         clean_books = [
@@ -727,7 +730,7 @@ class AuthorAliasStore:
             if isinstance(b, dict) and b.get("entry_id")
         ]
         batch = {
-            "id": uuid.uuid4().hex[:12],
+            "id": str(batch_id or "").strip() or uuid.uuid4().hex[:12],
             "sources": src_list,
             "into": target,
             "created_at": int(time.time() * 1000),
@@ -735,6 +738,13 @@ class AuthorAliasStore:
         }
         with self._lock:
             data = self._read()
+            if batch_id:
+                same = next((b for b in data["history"] if b.get("id") == batch["id"]), None)
+                if same is not None:
+                    known = {bk["entry_id"] for bk in same["books"]}
+                    same["books"].extend(bk for bk in clean_books if bk["entry_id"] not in known)
+                    self._write(data)
+                    return same
             data["history"].append(batch)
             if len(data["history"]) > self.MAX_HISTORY:
                 data["history"] = data["history"][-self.MAX_HISTORY:]
