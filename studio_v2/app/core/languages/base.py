@@ -10,11 +10,31 @@
 
 from __future__ import annotations
 
+from typing import Callable
+from . import common
 from abc import ABC, abstractmethod
 
 
 class LanguageProfile(ABC):
     """Правила одного языка: типографика, словарь, предфильтр, промпты."""
+
+    PROOFREAD_ARBITER_JSON_SCHEMA: dict
+    PROOFREAD_CATEGORIES: tuple[str, ...]
+    PROOFREAD_JSON_SCHEMA: dict
+    PROOFREAD_VERIFY_BATCH_JSON_SCHEMA: dict
+    PROOFREAD_VERIFY_JSON_SCHEMA: dict
+    apply_excluded_auto_terms: Callable
+    classify_edit_confidence: Callable
+    classify_typography_change: Callable
+    filter_paragraph_edits: Callable
+    find_offline_confident_edits: Callable
+    group_for_edit: Callable
+    normalize_excluded_terms = staticmethod(common.normalize_excluded_terms)
+    normalize_term_key = staticmethod(common.normalize_term_key)
+    verify_system_prompt: Callable[[], str]
+    verify_batch_system_prompt: Callable[[], str]
+    arbiter_system_prompt: Callable[[], str]
+    filter_auto_names = staticmethod(common.filter_auto_names)
 
     code: str = ""
     name: str = ""

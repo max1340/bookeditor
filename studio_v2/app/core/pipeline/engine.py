@@ -80,13 +80,8 @@ from ..formats.fb2 import (
     render_fb2_html,
     render_inline_word_diff,
 )
-from ..languages import ru as pg
-from ..languages.ru import (
-    RussianLanguageProfile,
-    apply_compact_replacements,
-    fix_typography_text,
-    is_suspicious_paragraph_for_proofread,
-)
+from ..languages.base import get_language_profile
+from ..languages import common
 from ..providers import catalog as aip
 from ..providers.http_runtime import (
     AdaptiveRequestGate,
@@ -593,7 +588,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
     def __init__(self, *args, language_profile=None, usage_sink=None, ui_lang: str = "ru", **kwargs):
         super().__init__(*args, **kwargs)
-        self._language_profile = language_profile or RussianLanguageProfile()
+        self._language_profile = language_profile or get_language_profile("ru")
         self._ui_lang: str = "en" if str(ui_lang or "").strip().lower().startswith("en") else "ru"
         # Необязательный приёмник приростов расходов (журнал расходов); вызывается на каждый запрос к модели.
         self._usage_sink = usage_sink
@@ -1237,7 +1232,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             )
 
     def _log(self, level: str, msg: str, detail: str = ""):
-        human_msg, tech_detail = pg.humanize_log_message(level, msg, detail)
+        human_msg, tech_detail = common.humanize_log_message(level, msg, detail)
         human_msg = diagnostics.mask_secrets(human_msg)
         tech_detail = diagnostics.mask_secrets(tech_detail)
         try:
@@ -1869,7 +1864,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                         raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
                     try:
-                        return pg.repair_and_parse_json(content)
+                        return common.repair_and_parse_json(content)
                     except (json.JSONDecodeError, ValueError) as exc_p:
                         if finish_reason == "length":
                             raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины") from exc_p
@@ -2041,7 +2036,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                     raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
                 try:
-                    return pg.repair_and_parse_json(full_content)
+                    return common.repair_and_parse_json(full_content)
                 except (json.JSONDecodeError, ValueError) as exc_p:
                     if finish_reason == "length":
                         raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины") from exc_p
@@ -3079,7 +3074,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 }
             )
         try:
-            data = pg.repair_and_parse_json(content)
+            data = common.repair_and_parse_json(content)
         except (json.JSONDecodeError, ValueError):
             data = None
         return (data if isinstance(data, dict) else None), sources
@@ -3321,14 +3316,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 p.text = new_txt
                 fixed += 1
                 if len(sample_cards) < 250:
-                    g_key, g_lbl, t_reason = pg.classify_typography_change(old_txt, new_txt)
+                    g_key, g_lbl, t_reason = self._language_profile.classify_typography_change(old_txt, new_txt)
                     b_html, a_html = render_inline_word_diff(old_txt, new_txt)
-                    sent_b, sent_a = pg.extract_changed_sentence(old_txt, new_txt)
+                    sent_b, sent_a = common.extract_changed_sentence(old_txt, new_txt)
                     sb_html, sa_html = render_inline_word_diff(sent_b, sent_a)
                     sample_cards.append({
                         "type": "edit",
                         "kind": "typography",
-                        "category": "типографика",
+                        "category": self._language_profile.PROOFREAD_CATEGORIES[3],
                         "reason": t_reason,
                         "group_key": g_key,
                         "group_label": g_lbl,
@@ -3432,7 +3427,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stage_label=stage_label,
             no_think=no_think,
             stage_effort=_STAGE_REASONING_EFFORT["proofread"],
-            json_schema=pg.PROOFREAD_JSON_SCHEMA,
+            json_schema=self._language_profile.PROOFREAD_JSON_SCHEMA,
             temperature=0.0,
             max_attempts=2,
             max_tokens=pr_max_tokens,
@@ -3494,12 +3489,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         no_think: bool = True,
     ) -> bool:
         """Вторая проверка сомнительной правки в режиме «Полная»: допустима ли правка (да/нет)."""
-        system = (
-            "Ты — строгий главный редактор. Проверь ОДНУ предложенную правку. "
-            "Отвечай «allow: false», если меняется падеж, число, род, время, имя собственное, "
-            "авторский стиль или смысл. Отвечай «allow: true», только если исправлена бесспорная "
-            'опечатка или ошибка пунктуации. Ответь СТРОГО JSON {"allow": true/false, "reason": "..."}.'
-        )
+        system = self._language_profile.verify_system_prompt()
         user = (
             f"Абзац: {paragraph}\n"
             f"Правка ({edit.get('category', '')}): «{edit.get('before', '')}» → «{edit.get('after', '')}»\n"
@@ -3519,7 +3509,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stage_label=self._ui_t("Проверка правки", "Verify edit"),
             no_think=no_think,
             stage_effort=_STAGE_REASONING_EFFORT["verify"],
-            json_schema=pg.PROOFREAD_VERIFY_JSON_SCHEMA,
+            json_schema=self._language_profile.PROOFREAD_VERIFY_JSON_SCHEMA,
             temperature=0.0,
             max_attempts=2,
             max_tokens=256 if no_think else 1024,
@@ -3548,13 +3538,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             return [self._verify_review_edit_with_llm(client, model, para, ed, no_think=no_think)]
 
         chunk_sz = max(1, int(batch_size or VERIFY_EDIT_BATCH_SIZE))
-        system = (
-            "Ты — строгий главный редактор. Проверь предложенные правки (id 0..N).\n"
-            "Отвечай allow: false, если меняется падеж, число, род, время, имя собственное, "
-            "авторский стиль или смысл. Отвечай allow: true, только если исправлена бесспорная "
-            "опечатка или ошибка пунктуации.\n"
-            'Ответь СТРОГО JSON {"results": [{"id": int, "allow": bool, "reason": str}]}.'
-        )
+        system = self._language_profile.verify_batch_system_prompt()
 
         def _verify_chunk(chunk_items: list[tuple[str, dict]]) -> list[bool]:
             rows: list[str] = []
@@ -3562,7 +3546,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 sp_b = str(ed.get("before") or "")
                 sp_a = str(ed.get("after") or "")
                 prop = para.replace(sp_b, sp_a, 1) if sp_b and para.count(sp_b) == 1 else para
-                sent_b = pg.extract_changed_sentence(para, prop, sp_b, sp_a)[0][:240]
+                sent_b = common.extract_changed_sentence(para, prop, sp_b, sp_a)[0][:240]
                 rows.append(
                     f"{idx}|({ed.get('category', '')}) «{sp_b}» → «{sp_a}» | Контекст: {sent_b}"
                 )
@@ -3580,7 +3564,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stage_label=self._ui_t(f"Проверка правок ({len(chunk_items)})", f"Verify edits ({len(chunk_items)})"),
                 no_think=no_think,
                 stage_effort=_STAGE_REASONING_EFFORT["verify"],
-                json_schema=pg.PROOFREAD_VERIFY_BATCH_JSON_SCHEMA,
+                json_schema=self._language_profile.PROOFREAD_VERIFY_BATCH_JSON_SCHEMA,
                 temperature=0.0,
                 max_attempts=2,
                 max_tokens=(
@@ -3666,14 +3650,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             return [("review", str(it.get("reason") or "")) for it in (items or [])]
 
         chunk_sz = max(10, min(50, int(batch_size or ARBITER_BATCH_SIZE)))
-        system = (
-            "Ты — главный редактор (ИИ-арбитр) художественных книг на русском языке.\n"
-            "Для каждой предложенной правки id вынеси точное решение:\n"
-            "- \"accept\" — правка бесспорно верна (явная опечатка, обязательная запятая, типографика), не меняет смысл, падеж и диалог.\n"
-            "- \"reject\" — гиперкоррекция, вмешательство в авторский стиль/прямую речь/архаизмы или спорная/лишняя замена.\n"
-            "- \"review\" — действительно неоднозначный случай, который должен проверить человек.\n"
-            "Ответь СТРОГО JSON {\"results\": [{\"id\": int, \"decision\": \"accept\"|\"reject\"|\"review\", \"reason\": str}]}."
-        )
+        system = self._language_profile.arbiter_system_prompt()
         out: list[tuple[str, str]] = [("review", str(it.get("reason") or "")) for it in items]
         total = len(items)
         chunk_descs = [
@@ -3708,12 +3685,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stage_label=self._ui_t(f"ИИ-арбитр ({start + 1}–{end}/{total})", f"AI arbiter ({start + 1}–{end}/{total})"),
                 no_think=bool(no_think),
                 stage_effort=_STAGE_REASONING_EFFORT["arbiter"],
-                json_schema=pg.PROOFREAD_ARBITER_JSON_SCHEMA,
+                json_schema=self._language_profile.PROOFREAD_ARBITER_JSON_SCHEMA,
                 temperature=0.0,
                 max_attempts=2,
                 max_tokens=max(512, min(2400, len(chunk) * 32 + 160)),
             )
-            return start, pg.parse_arbiter_response(res, len(chunk))
+            return start, common.parse_arbiter_response(res, len(chunk))
 
         worker_count = max(1, int(getattr(self, "_effective_concurrency", 1) or 1))
         parsed_chunks: list[tuple[int, dict]] = []
@@ -3821,17 +3798,17 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self._collect_offline_edits = False
             return 0
 
-        _base_excluded = pg.normalize_excluded_terms(excluded_auto_terms)
+        _base_excluded = self._language_profile.normalize_excluded_terms(excluded_auto_terms)
 
         def _current_excluded_terms() -> list[str]:
             if callable(excluded_auto_terms_provider):
                 try:
-                    return pg.normalize_excluded_terms(excluded_auto_terms_provider())
+                    return self._language_profile.normalize_excluded_terms(excluded_auto_terms_provider())
                 except Exception:
                     pass
             return list(_base_excluded)
 
-        raw_protected_forms, raw_book_proper_nouns = pg.extract_book_proper_nouns(
+        raw_protected_forms, raw_book_proper_nouns = self._language_profile.vocab_terms(
             [t for _, t, _ in all_cands],
             user_terms=user_dictionary,
         )
@@ -3859,9 +3836,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self._resume_usage_merged = True
             self._merge_offline_records_from_checkpoint(ckpt)
         applied_excluded_keys = {
-            pg.normalize_term_key(x) for x in _current_excluded_terms()
+            self._language_profile.normalize_term_key(x) for x in _current_excluded_terms()
         }
-        protected_forms, book_proper_nouns = pg.apply_excluded_auto_terms(
+        protected_forms, book_proper_nouns = self._language_profile.apply_excluded_auto_terms(
             raw_protected_forms,
             raw_book_proper_nouns,
             _current_excluded_terms(),
@@ -3874,10 +3851,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         def _refresh_auto_dictionary_filter() -> None:
             nonlocal protected_forms, book_proper_nouns, applied_excluded_keys
             cur = _current_excluded_terms()
-            cur_keys = {pg.normalize_term_key(x) for x in cur}
+            cur_keys = {self._language_profile.normalize_term_key(x) for x in cur}
             if cur_keys == applied_excluded_keys:
                 return
-            protected_forms, book_proper_nouns = pg.apply_excluded_auto_terms(
+            protected_forms, book_proper_nouns = self._language_profile.apply_excluded_auto_terms(
                 raw_protected_forms,
                 raw_book_proper_nouns,
                 cur,
@@ -3914,9 +3891,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             decision: str,
         ) -> None:
             b_html, a_html = render_inline_word_diff(b_para, a_para)
-            sb, sa = pg.extract_changed_sentence(b_para, a_para, span_b, span_a)
+            sb, sa = common.extract_changed_sentence(b_para, a_para, span_b, span_a)
             sb_h, sa_h = render_inline_word_diff(sb, sa)
-            g_key, g_lbl = pg.group_for_edit(category, reason, span_b, span_a)
+            g_key, g_lbl = self._language_profile.group_for_edit(category, reason, span_b, span_a)
             self._emit_event({
                 "type": "edit",
                 "kind": "proofread",
@@ -3951,7 +3928,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             offline_fixed = 0
             last_off_txt = ""
             for idx, (el, txt, info) in enumerate(all_cands):
-                off_edits = pg.find_offline_confident_edits(txt, protected_forms)
+                off_edits = self._language_profile.find_offline_confident_edits(txt, protected_forms)
                 if not off_edits:
                     continue
                 cur_txt = txt
@@ -3971,7 +3948,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         a_para=next_txt,
                         span_b=sp_b,
                         span_a=sp_a,
-                        category=str(ed.get("category") or "слитно-раздельно"),
+                        category=str(ed.get("category") or self._language_profile.PROOFREAD_CATEGORIES[1]),
                         reason=reason_s,
                         confidence="confident",
                         decision="accepted",
@@ -3997,7 +3974,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 self.info(f"Быстрый офлайн-проход: исправлено абзацев ({offline_fixed})")
 
         if mode == "smart":
-            rare_oov = pg.build_rare_oov_set([t for _, t, _ in all_cands], protected_forms)
+            rare_oov = self._language_profile.rare_oov_words([t for _, t, _ in all_cands], protected_forms)
             cands = [
                 item
                 for item in all_cands
@@ -4025,34 +4002,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             max_paragraphs=int(policy_now.max_paragraphs or 0),
         )
 
-        system = (
-            "Ты — очень осторожный корректор художественных книг на русском языке.\n"
-            "Главный принцип: сомневаешься — НЕ правь! Пустой список {\"edits\": []} абсолютно допустим.\n"
-            "СТРОГО ЗАПРЕЩЕНО:\n"
-            "- менять падеж, число, род, время, лицо и любые грамматические формы слов;\n"
-            "- менять имена собственные и термины книги;\n"
-            "- менять числа, цифры, прямую речь, диалоги, авторский стиль, лексику и порядок слов;\n"
-            "- в полях before и after указывай ТОЛЬКО короткий фрагмент (1–5 слов вокруг ошибки), НИКОГДА не копируй весь абзац и не повторяй одинаковые правки.\n"
-            "Исправляй ТОЛЬКО очевидную орфографию, слитно-раздельное написание, явные опечатки и бесспорную пунктуацию.\n"
-            "Категории: \"пунктуация\" | \"слитно-раздельно\" | \"опечатка\" | \"типографика\".\n"
-            "Уровень уверенности confidence: \"high\" | \"medium\" | \"low\".\n"
-            "- Ставь \"high\" для бесспорных опечаток, типографики, слитно-раздельного написания и однозначной пунктуации;\n"
-            "- Ставь \"medium\" или \"low\" ТОЛЬКО при сомнении в авторском стиле, диалоге или смысле.\n"
-            "Поле before должно встречаться в абзаце ровно 1 раз. Поле reason — коротко по-русски (2–4 слова).\n\n"
-            "Примеры:\n"
-            "1) Абзац: «На замечание Велеса о неизбежности смерти старик промолчал.»\n"
-            "   Ответ: {\"edits\": []} (форма «Велеса» верна — не менять!)\n"
-            "2) Абзац: «— Ну ты даёшь, браток… — хмыкнул он.»\n"
-            "   Ответ: {\"edits\": []} (диалог и авторская пунктуация — не трогать!)\n"
-            "3) Абзац: «Он пришёл что бы помочь, и в последствии вспомнил и лес и поле и реку.»\n"
-            "   Ответ: {\"edits\": [\n"
-            "     {\"paragraph_id\": 0, \"before\": \"что бы\", \"after\": \"чтобы\", \"category\": \"слитно-раздельно\", \"reason\": \"Слитно\", \"confidence\": \"high\"},\n"
-            "     {\"paragraph_id\": 0, \"before\": \"в последствии\", \"after\": \"впоследствии\", \"category\": \"слитно-раздельно\", \"reason\": \"Слитно\", \"confidence\": \"high\"},\n"
-            "     {\"paragraph_id\": 0, \"before\": \"поле и реку\", \"after\": \"поле, и реку\", \"category\": \"пунктуация\", \"reason\": \"Запятая при повторе «и»\", \"confidence\": \"high\"}\n"
-            "   ]}\n\n"
-            "Ответь СТРОГО JSON {\"edits\": [{\"paragraph_id\": int, \"before\": str, \"after\": str, "
-            "\"category\": str, \"reason\": str, \"confidence\": str}]} без дополнительного текста."
-        )
+        system = self._language_profile.proofread_system_prompt()
         # Автословарь фиксируется снимком на этап и попадает в единый system-префикс
         # (побайтово одинаковый для всех батчей); live-фильтры/guard работают отдельно.
         auto_dict_block = build_auto_dictionary_system_block(book_proper_nouns)
@@ -4286,7 +4236,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             nxt_step,
                             sp_b,
                             sp_a,
-                            str(sp.get("category") or rec.get("category") or "пунктуация"),
+                            str(sp.get("category") or rec.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0]),
                             str(sp.get("reason") or rec.get("reason") or "Корректура"),
                         ))
                         step_txt = nxt_step
@@ -4311,7 +4261,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         a_para=a_txt,
                         span_b=str(rec.get("span_before") or b_txt),
                         span_a=str(rec.get("span_after") or a_txt),
-                        category=str(rec.get("category") or "пунктуация"),
+                        category=str(rec.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0]),
                         reason=str(rec.get("reason") or "Корректура"),
                         confidence="confident",
                         decision="accepted",
@@ -4362,7 +4312,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         a_para=prop_para,
                         span_b=sp_b,
                         span_a=sp_a,
-                        category=str(rec.get("category") or "пунктуация"),
+                        category=str(rec.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0]),
                         reason=str(rec.get("reason") or "Проверьте правку"),
                         confidence="review",
                         decision="pending",
@@ -4496,7 +4446,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 for grp in parsed_groups:
                     el, orig_txt, info = grp["item"]
                     base_para = " ".join((el.text or orig_txt).split()).strip()
-                    guarded_edits, rejected_guard = pg.filter_paragraph_edits(
+                    guarded_edits, rejected_guard = self._language_profile.filter_paragraph_edits(
                         base_para, grp["edits"], protected_forms
                     )
                     if rejected_guard and stats is not None:
@@ -4506,7 +4456,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     confident_list: list[dict] = []
                     raw_review_list: list[dict] = []
                     for ed in guarded_edits:
-                        if pg.classify_edit_confidence(base_para, ed, protected_forms=protected_forms) == "confident":
+                        if self._language_profile.classify_edit_confidence(base_para, ed, protected_forms=protected_forms) == "confident":
                             confident_list.append(ed)
                         else:
                             r_idx = len(raw_review_list)
@@ -4546,7 +4496,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     last_reason_conf = ""
                     last_span_b_conf = ""
                     last_span_a_conf = ""
-                    last_cat_conf = "пунктуация"
+                    last_cat_conf = self._language_profile.PROOFREAD_CATEGORIES[0]
                     para_spans_conf: list[dict] = []
                     for ed in pg_item["confident"]:
                         sp_b = str(ed.get("before") or "")
@@ -4554,7 +4504,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         if not sp_b or cur_txt.count(sp_b) != 1 or sp_b == sp_a:
                             continue
                         next_txt = cur_txt.replace(sp_b, sp_a, 1)
-                        cat_c = str(ed.get("category") or "пунктуация")
+                        cat_c = str(ed.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0])
                         reason_s = str(ed.get("reason") or "").strip() or str(ed.get("category") or "Корректура").capitalize()
                         el.text = next_txt
                         para_changed_confident = True
@@ -4617,7 +4567,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             continue
                         prop_txt = cur_txt.replace(sp_b, sp_a, 1)
                         reason_s = str(ed.get("reason") or "").strip() or "Проверьте правку"
-                        cat_s = str(ed.get("category") or "опечатка")
+                        cat_s = str(ed.get("category") or self._language_profile.PROOFREAD_CATEGORIES[2])
                         pending_records.append({
                             "p_idx": info["p_idx"],
                             "before": cur_txt,

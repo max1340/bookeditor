@@ -256,7 +256,7 @@ class TestCheckpointAndResumeV26(unittest.TestCase):
 
             with (
                 mock.patch.object(engine, "_ask_proofread_batch_with_split", side_effect=fake_batch),
-                mock.patch.object(eng_mod.pg, "classify_edit_confidence", side_effect=fake_classify),
+                mock.patch.object(engine._language_profile, "classify_edit_confidence", side_effect=fake_classify),
                 mock.patch.object(
                     engine,
                     "_arbitrate_pending_edits_with_llm",

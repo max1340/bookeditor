@@ -451,9 +451,9 @@ def can_merge_pair(left: Any, right: Any) -> bool:
 def default_morph() -> Any:
     """RussianMorph по умолчанию или ``None``, если он недоступен."""
     try:
-        from ..languages.ru import RussianMorph  # локальный импорт ради изоляции
+        from ..languages.base import get_language_profile  # локальный импорт ради изоляции
 
-        morph = RussianMorph()
+        morph = get_language_profile("ru").morph_factory()
         if getattr(morph, "has_dictionary", False):
             return morph
     except Exception:

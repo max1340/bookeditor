@@ -62,7 +62,7 @@ from app.core.formats import preview as pv
 from app.core.formats import registry as fmt_registry
 from app.core.formats import xsd as fbs
 from app.core.formats.fb2 import FB2Document
-from app.core.languages import ru as pg
+from app.core.languages.base import get_language_profile
 from app.core.pipeline import engine as bc
 from app.core.providers import catalog as aip
 from app.core.formats._staging import watch_replacements
@@ -1897,7 +1897,7 @@ class WebBridge:
         excluded_terms: list[str] = []
         item = self._items_by_id.get(item_id) if item_id else (self._items_by_id.get(self._active_id) if self._active_id else None)
         if item is not None:
-            excluded_terms = pg.normalize_excluded_terms(item.get("excluded_auto_terms"))
+            excluded_terms = get_language_profile("ru").normalize_excluded_terms(item.get("excluded_auto_terms"))
             item["excluded_auto_terms"] = excluded_terms
             if item.get("book_proper_nouns"):
                 auto_names = list(item["book_proper_nouns"])
@@ -1908,10 +1908,10 @@ class WebBridge:
                     _, _, root = pv.validate_fb2_xml(full_xml)
                     if root is not None:
                         texts = [" ".join("".join(p.itertext()).split()) for p in bc.iter_editable_paragraphs(root)]
-                        _, auto_names = pg.extract_book_proper_nouns(texts, user_terms=custom_terms)
+                        _, auto_names = get_language_profile("ru").vocab_terms(texts, user_terms=custom_terms)
                 except Exception:
                     auto_names = []
-            auto_names = pg.filter_auto_names(auto_names, excluded_terms, user_terms=custom_terms)
+            auto_names = get_language_profile("ru").filter_auto_names(auto_names, excluded_terms, user_terms=custom_terms)
             item["book_proper_nouns"] = auto_names
         return {
             "ok": True,
@@ -1935,18 +1935,18 @@ class WebBridge:
         custom_terms = list(self._settings.get("custom_dictionary") or [])
         current = self.get_book_dictionary(item["id"])
         auto_names = list(current.get("auto_names") or [])
-        key = pg.normalize_term_key(clean)
+        key = get_language_profile("ru").normalize_term_key(clean)
         existing_excluded = list(item.get("excluded_auto_terms") or [])
         canonical = next(
-            (t for t in existing_excluded if pg.normalize_term_key(t) == key),
+            (t for t in existing_excluded if get_language_profile("ru").normalize_term_key(t) == key),
             None,
         ) or next(
-            (n for n in auto_names if pg.normalize_term_key(n) == key),
+            (n for n in auto_names if get_language_profile("ru").normalize_term_key(n) == key),
             clean,
         )
-        excluded = pg.normalize_excluded_terms(existing_excluded + [canonical])
+        excluded = get_language_profile("ru").normalize_excluded_terms(existing_excluded + [canonical])
         item["excluded_auto_terms"] = excluded
-        filtered = pg.filter_auto_names(
+        filtered = get_language_profile("ru").filter_auto_names(
             list(item.get("book_proper_nouns") or auto_names),
             excluded,
             user_terms=custom_terms,
@@ -7789,11 +7789,11 @@ class WebBridge:
             "_unsaved": bool(entry.get("unsaved") or sess.get("unsaved")),
             "logs": [],
             "log_entries": list(sess.get("log_entries") or []),
-            "book_proper_nouns": pg.filter_auto_names(
+            "book_proper_nouns": get_language_profile("ru").filter_auto_names(
                 list(sess.get("book_proper_nouns") or []),
                 sess.get("excluded_auto_terms") or entry.get("excluded_auto_terms") or [],
             ),
-            "excluded_auto_terms": pg.normalize_excluded_terms(
+            "excluded_auto_terms": get_language_profile("ru").normalize_excluded_terms(
                 list(sess.get("excluded_auto_terms") or entry.get("excluded_auto_terms") or [])
             ),
             "stats": sess_stats,
