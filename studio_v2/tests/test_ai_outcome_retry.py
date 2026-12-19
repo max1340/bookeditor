@@ -315,3 +315,100 @@ def test_retry_rejected_while_running(tmp_path):
     svc._running = True
     assert svc.retry_ai({})["ok"] is False
     svc._running = False
+
+
+# ---------------------------------------------------------------- очередь повторов во время работы
+
+
+def _svc_with(tmp_path, *states):
+    svc = _service(tmp_path)
+    items = []
+    for i, st in enumerate(states):
+        it = _item(f"b{i}", st, edits=[{"id": f"e{i}", "kind": "text", "p_idx": 1,
+                                         "span_before": "a", "span_after": "b", "decision": "rejected"}])
+        svc._queue.append(it)
+        svc._items_by_id[it["id"]] = it
+        items.append(it)
+    return svc, items
+
+
+def test_retry_clicks_while_running_are_queued_without_second_runner(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL, oc.PARTIAL, oc.DONE_NO_AI)
+    svc._running = True
+    with mock.patch.object(StudioService, "start_processing") as sp:
+        r1 = svc.retry_ai({"item_ids": ["b0"]})
+        r2 = svc.retry_ai({"item_ids": ["b1"]})
+        r3 = svc.retry_ai({"item_ids": ["b0", "b2"]})  # b0 уже в очереди — дубль
+    sp.assert_not_called()
+    assert r1["ok"] and r1["queued"] == ["b0"] and r2["queued"] == ["b1"]
+    assert r3["queued"] == ["b2"] and r3["already_queued"] == ["b0"]
+    assert svc._retry_queue == ["b0", "b1", "b2"]
+    assert svc._serialize_queue_item(items[0])["retry_queued"] is True
+    assert items[0]["_retry_decisions"]  # решения сохранены до автозапуска
+
+
+def test_book_currently_in_run_is_not_queued(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL)
+    svc._running = True
+    svc._run_item_ids.add("b0")
+    assert svc.retry_ai({"item_ids": ["b0"]})["ok"] is False
+    assert svc._retry_queue == []
+
+
+def test_cancel_removes_from_queue(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL, oc.PARTIAL)
+    svc._running = True
+    svc.retry_ai({})
+    res = svc.cancel_retry_ai({"item_ids": ["b0"]})
+    assert res["removed"] == ["b0"] and svc._retry_queue == ["b1"]
+    assert "_retry_decisions" not in items[0] and items[0]["_retry_queued"] is False
+    assert svc.cancel_retry_ai({})["removed"] == ["b1"] and svc._retry_queue == []
+
+
+def test_stop_clears_retry_queue_with_notification(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL, oc.PARTIAL)
+    svc._running = True
+    svc.retry_ai({})
+    with mock.patch.object(StudioService, "_push_event") as push:
+        assert svc.stop_processing()["ok"]
+    assert svc._retry_queue == []
+    ev = [c.args[0] for c in push.call_args_list if c.args and c.args[0].get("type") == "retry_queue"]
+    assert ev and ev[-1]["cancelled"] == "stopped" and ev[-1]["ids"] == []
+    assert all("_retry_decisions" not in it for it in items)
+
+
+def test_next_batch_autostarts_after_run_with_same_resume_options(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL, oc.PARTIAL)
+    svc._running = True
+    svc.retry_ai({"item_ids": ["b0"]})
+    svc.retry_ai({"item_ids": ["b1"]})
+    svc._running = False  # текущий запуск завершился
+    with mock.patch.object(StudioService, "start_processing", return_value={"ok": True}) as sp:
+        svc._drain_retry_queue()
+    opts = sp.call_args[0][0]
+    assert opts["item_ids"] == ["b0", "b1"]
+    assert opts["checkpoint_action"] == "resume" and opts["ai_proofread"] and opts["use_ai"]
+    assert svc._retry_queue == []
+    assert all(it["_retry_decisions"] for it in items)
+
+
+def test_drain_skips_books_no_longer_retryable_and_never_runs_twice(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL, oc.PARTIAL)
+    svc._running = True
+    svc.retry_ai({})
+    items[0]["ai_outcome"] = {"state": oc.DONE, "can_retry_ai": False}  # успели вычитать иначе
+    svc._running = False
+    with mock.patch.object(StudioService, "start_processing", return_value={"ok": True}) as sp:
+        svc._drain_retry_queue()
+        svc._drain_retry_queue()  # второй вызов — очередь уже пуста
+    assert sp.call_count == 1 and sp.call_args[0][0]["item_ids"] == ["b1"]
+
+
+def test_drain_does_nothing_while_runner_is_busy(tmp_path):
+    svc, _ = _svc_with(tmp_path, oc.PARTIAL)
+    svc._running = True
+    svc.retry_ai({})
+    with mock.patch.object(StudioService, "start_processing") as sp:
+        svc._drain_retry_queue()
+    sp.assert_not_called()
+    assert svc._retry_queue == ["b0"]

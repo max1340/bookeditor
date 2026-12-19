@@ -361,6 +361,9 @@ class WebBridge:
         self._run_total: int = 0
         self._run_item_fracs: dict[str, float] = {}
         self._run_checkpoint_action: str = "resume"
+        # Очередь повторов «Повторить с ИИ», нажатых во время работы: id книг, без дублей.
+        self._retry_queue: list[str] = []
+        self._retry_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._eta = bc.ETATracker()
         self._run_started_at: float = 0.0
@@ -2435,6 +2438,7 @@ class WebBridge:
             "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
             "used_ai": used_ai_val,
             "ai_outcome": ai_outcome,
+            "retry_queued": bool(it.get("_retry_queued")),
             "can_retry_ai": bool(ai_outcome and ai_outcome.get("can_retry_ai") and it.get("status") == "done"),
             "run_stats": WebBridge._build_book_stats_summary(it),
             "stats": st if st else None,
@@ -10555,39 +10559,102 @@ class WebBridge:
         Без ``item_ids`` берутся все недообработанные книги очереди.
         """
         opts = dict(options or {})
-        if self._running:
-            return {"ok": False, "message": i18n.tr("state.processing_already_running", self._lang())}
         raw_ids = opts.get("item_ids")
         if isinstance(raw_ids, list):
             candidates = [self._items_by_id[str(i)] for i in raw_ids if str(i) in self._items_by_id]
         else:
             candidates = list(self._queue)
-        eligible: list[dict] = []
-        for it in candidates:
-            oc = self._item_ai_outcome(it)
-            if it.get("status") == "done" and oc and oc.get("can_retry_ai"):
-                eligible.append(it)
+        with self._retry_lock:
+            queued_ids = set(self._retry_queue)
+            with self._update_lock:
+                in_run = set(self._run_item_ids)
+            eligible: list[dict] = []
+            already: list[str] = []
+            for it in candidates:
+                iid = str(it.get("id") or "")
+                oc = self._item_ai_outcome(it)
+                if it.get("status") != "done" or not (oc and oc.get("can_retry_ai")):
+                    continue
+                if iid in queued_ids:
+                    already.append(iid)
+                elif iid not in in_run and iid not in self._active_run_ids:
+                    eligible.append(it)
+            if not eligible and not already:
+                return {"ok": False, "message": i18n.tr("state.retry_ai_none", self._lang())}
+            for it in eligible:
+                it["_retry_decisions"] = {
+                    self._edit_stable_key(c): str(c.get("decision") or "accepted")
+                    for c in (it.get("edits") or [])
+                    if isinstance(c, dict)
+                }
+            ids = [str(it["id"]) for it in eligible]
+            if self._running:
+                # Один раннер: новые повторы ждут своей очереди и стартуют после текущего запуска.
+                self._retry_queue.extend(ids)
+                self._push_retry_queue_event()
+                return {"ok": True, "queued": ids, "already_queued": already, "retried": []}
         if not eligible:
-            return {"ok": False, "message": i18n.tr("state.retry_ai_none", self._lang())}
-        for it in eligible:
-            it["_retry_decisions"] = {
-                self._edit_stable_key(c): str(c.get("decision") or "accepted")
-                for c in (it.get("edits") or [])
-                if isinstance(c, dict)
-            }
-        start_opts = {
-            "item_ids": [str(it["id"]) for it in eligible],
+            return {"ok": True, "queued": [], "already_queued": already, "retried": []}
+        res = self._start_retry_batch(eligible)
+        if res.get("ok"):
+            res = {**res, "retried": ids, "queued": [], "already_queued": already}
+        return res
+
+    def _start_retry_batch(self, items: list[dict]) -> dict:
+        res = self.start_processing({
+            "item_ids": [str(it["id"]) for it in items],
             "checkpoint_action": "resume",
             "use_ai": True,
             "ai_proofread": True,
-        }
-        res = self.start_processing(start_opts)
+        })
         if not res.get("ok"):
-            for it in eligible:
+            for it in items:
                 it.pop("_retry_decisions", None)
-        else:
-            res = {**res, "retried": [str(it["id"]) for it in eligible]}
         return res
+
+    def _push_retry_queue_event(self, *, cancelled: str = "") -> None:
+        with self._retry_lock:
+            ids = list(self._retry_queue)
+        for it in self._items_by_id.values():
+            it["_retry_queued"] = str(it.get("id") or "") in ids
+        self._push_event({"type": "retry_queue", "ids": ids, "cancelled": cancelled})
+
+    def cancel_retry_ai(self, options: dict | None = None) -> dict:
+        """Убирает книги из очереди повторов (без ``item_ids`` — все)."""
+        raw = (options or {}).get("item_ids")
+        with self._retry_lock:
+            drop = set(self._retry_queue) if not isinstance(raw, list) else {str(i) for i in raw}
+            removed = [i for i in self._retry_queue if i in drop]
+            self._retry_queue = [i for i in self._retry_queue if i not in drop]
+        for iid in removed:
+            it = self._items_by_id.get(iid)
+            if it:
+                it.pop("_retry_decisions", None)
+        if removed:
+            self._push_retry_queue_event(cancelled="user")
+        return {"ok": True, "removed": removed}
+
+    def _drain_retry_queue(self) -> None:
+        """После завершения запуска стартует следующий пакет повторов (если очередь не пуста)."""
+        with self._retry_lock:
+            if self._running:
+                return
+            ids = list(dict.fromkeys(self._retry_queue))
+            self._retry_queue = []
+        items = []
+        for iid in ids:
+            it = self._items_by_id.get(iid)
+            oc = self._item_ai_outcome(it) if it else None
+            if it and it.get("status") == "done" and oc and oc.get("can_retry_ai"):
+                items.append(it)
+            elif it:
+                it.pop("_retry_decisions", None)
+        self._push_retry_queue_event()
+        if not items:
+            return
+        res = self._start_retry_batch(items)
+        if not res.get("ok"):
+            self._push_event({"type": "retry_queue", "ids": [], "failed": str(res.get("message") or "")})
 
     def _prepare_item_for_run(self, it: dict, *, checkpoint_action: str = "resume") -> None:
         self._qaudit_invalidate_item(it)
@@ -11580,12 +11647,27 @@ class WebBridge:
                 "failed_items": [o for o in run_outcomes if o["status"] == "error"][:20],
                 "library": self._list_library(),
             })
+            if stopped:
+                self._clear_retry_queue("stopped")
+            else:
+                threading.Thread(target=self._drain_retry_queue, daemon=True).start()
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
+    def _clear_retry_queue(self, reason: str) -> None:
+        with self._retry_lock:
+            ids, self._retry_queue = list(self._retry_queue), []
+        for iid in ids:
+            it = self._items_by_id.get(iid)
+            if it:
+                it.pop("_retry_decisions", None)
+        if ids:
+            self._push_retry_queue_event(cancelled=reason)
+
     def stop_processing(self) -> dict:
         if self._running:
+            self._clear_retry_queue("stopped")
             self._stop_event.set()
             with self._queue_lock:
                 self._run_cond.notify_all()

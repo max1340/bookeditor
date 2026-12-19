@@ -22,7 +22,16 @@ export function isAiRetryable(it) {
 
 /** Книги очереди, у которых ИИ-вычитка неполная. */
 export function retryableAiItems() {
-  return (state.queue || []).filter((x) => x && x.status !== "running" && isAiRetryable(x));
+  return (state.queue || []).filter((x) => x && x.status !== "running" && !x.retry_queued && isAiRetryable(x));
+}
+
+/** Убирает книги из очереди повторов. */
+export async function cancelRetryAi(ids) {
+  if (!api() || !api().cancel_retry_ai) return null;
+  const res = await api().cancel_retry_ai(ids);
+  const gone = new Set((res && res.removed) || []);
+  for (const x of state.queue || []) if (gone.has(x.id)) x.retry_queued = false;
+  return res;
 }
 
 /** Заголовок итога («Готово», «Готово без ИИ (ИИ недоступен)», «Частично вычитано (N…)», «Ошибка»). */
@@ -67,30 +76,40 @@ export function aiRateLimitHint(o) {
   return o && o.reason === "rate_limit" ? t("ai.hint.freeLimits") : "";
 }
 
-let _retryBusy = false;
+// Книги, чей запрос на повтор сейчас в полёте (защита от двойного клика; другие книги не блокируются).
+const _retryPending = new Set();
 
-/** Запускает «Повторить с ИИ» для книг (без ids — для всех недообработанных). */
+/** Запускает «Повторить с ИИ» для книг (без ids — для всех недообработанных). Во время работы ставит в очередь повторов. */
 export async function retryAi(ids, { showToast } = {}) {
-  if (_retryBusy || state.running || !api() || !api().retry_ai) return null;
-  _retryBusy = true;
+  if (!api() || !api().retry_ai) return null;
+  const all = Array.isArray(ids) && ids.length ? ids : retryableAiItems().map((x) => x.id);
+  const list = all.filter((id) => !_retryPending.has(id));
+  if (!list.length) return null;
+  list.forEach((id) => _retryPending.add(id));
   try {
-    const list = Array.isArray(ids) && ids.length ? ids : retryableAiItems().map((x) => x.id);
-    if (!list.length) return null;
-    const pf = api().preflight_check ? await api().preflight_check({ item_ids: list }) : { ready: true };
-    if (pf && pf.ready === false) {
-      if (showToast) showToast(pf.message || t("ai.retry.notReady"), "warn");
-      return pf;
+    if (!state.running) {
+      const pf = api().preflight_check ? await api().preflight_check({ item_ids: list }) : { ready: true };
+      if (pf && pf.ready === false) {
+        if (showToast) showToast(pf.message || t("ai.retry.notReady"), "warn");
+        return pf;
+      }
     }
     const res = await api().retry_ai(list);
     if (res && res.ok) {
-      state.libraryOpen = false;
-      state.checkpointAction = "resume";
-      if (showToast) showToast(t("ai.retry.started", { books: tp("plural.books", list.length) }), "ok");
+      const queued = Array.isArray(res.queued) ? res.queued : [];
+      for (const x of state.queue || []) if (queued.includes(x.id)) x.retry_queued = true;
+      if (queued.length) {
+        if (showToast) showToast(t("ai.retry.queuedToast", { books: tp("plural.books", queued.length) }), "ok");
+      } else {
+        state.libraryOpen = false;
+        state.checkpointAction = "resume";
+        if (showToast) showToast(t("ai.retry.started", { books: tp("plural.books", list.length) }), "ok");
+      }
     } else if (res && res.message && showToast) {
       showToast(res.message, "warn");
     }
     return res;
   } finally {
-    _retryBusy = false;
+    list.forEach((id) => _retryPending.delete(id));
   }
 }
