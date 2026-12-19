@@ -121,15 +121,38 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 40px 40px 24px;
+  overflow: hidden;
+  padding: 40px 40px 20px;
 }
+/* Сцена фиксированной высоты: текст правки прокручивается внутри, кнопки всегда на одном месте */
 .rm-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 680px;
+  min-height: 0;
   margin: 0 auto;
   outline: none;
 }
+.rm-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rm-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.rm-foot {
+  flex: none;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.rm-done, .rm-wait { overflow-y: auto; }
 .rm-flash {
   position: absolute;
   top: 14px;
@@ -209,7 +232,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 28px;
+  margin-top: 16px;
 }
 .rm-actions.is-secondary { margin-top: 8px; gap: 4px; }
 .rm-actions .rm-sp { flex: 1; }
@@ -225,7 +248,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  margin-top: 28px;
+  margin-top: 12px;
   font-size: var(--text-xs);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;

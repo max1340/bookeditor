@@ -153,6 +153,7 @@ function cardHtml(book, c, dir) {
   const reason = (c.native_skipped && c.native_skipped.reason_text) || c.reason || c.summary || "";
   const st = flowLabel(c.flow);
   return `<article class="rm-card is-in-${dir}" data-edit-id="${escapeHtml(c.id)}">
+    <div class="rm-content">
     <header class="rm-meta">
       <span class="rm-where">${escapeHtml(book.title || "")}${c.chapter ? `<span> · ${escapeHtml(c.chapter)}</span>` : ""}</span>
       ${st ? `<span class="rm-state">${escapeHtml(st)}</span>` : ""}
@@ -164,6 +165,8 @@ function cardHtml(book, c, dir) {
     </div>
     ${ctxA}
     <p class="rm-reason"><span>${escapeHtml(kindLabel(c.kind))}</span>${reason ? ` · ${escapeHtml(reason)}` : ""}</p>
+    </div>
+    <footer class="rm-foot">
     <div class="rm-actions">
       <button type="button" class="btn btn-primary" data-rm-act="accept" aria-keyshortcuts="A">${escapeHtml(t("rev.accept"))}<kbd>A</kbd></button>
       <button type="button" class="btn btn-secondary" data-rm-act="reject" aria-keyshortcuts="R">${escapeHtml(t("rev.reject"))}<kbd>R</kbd></button>
@@ -180,6 +183,7 @@ function cardHtml(book, c, dir) {
       <span data-rm-pos>${escapeHtml(t("rvm.pos", { i: pos.index, n: pos.total }))}</span>
       <button type="button" class="btn btn-ghost btn-sm is-fwd" data-rm-act="next" aria-label="${escapeHtml(t("rvm.next"))}">${icon("back", "xs")}</button>
     </div>
+    </footer>
   </article>`;
 }
 function doneHtml() {
