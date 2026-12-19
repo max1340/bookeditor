@@ -125,6 +125,13 @@ export const state = {
   knownQueueIds: new Set(),
   prevQueueStatuses: new Map(),
   queueSelectMode: false,
+  queueCollapsed: new Set(["done"]), // свёрнутые группы очереди (настройка queue_collapsed_groups)
+  queueSort: "auto", // "auto" — по статусу, "added" — как добавлено (настройка queue_sort)
+  runPctServer: null, // общий процент запуска по данным бэкенда (run_pct), null — считаем по книгам
+  itemStageById: Object.create(null), // подпись текущего этапа по id книги (для поповера)
+  runPct: 0, // общий процент запуска (все книги); процент одной книги — state.lastPct / item_pct
+  rateLimitIds: new Set(), // книги, которые сейчас ждут снятия лимита провайдера (HTTP 429)
+  runPopoverOpen: false,
   logFilter: "all",
   logLines: [],
   logEntries: [],

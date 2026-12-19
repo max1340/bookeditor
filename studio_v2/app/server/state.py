@@ -2654,8 +2654,13 @@ class WebBridge:
         eta_text: str,
         *,
         active_run_ids: list[str] | None = None,
+        run_frac: float | None = None,
     ) -> dict:
-        """Собирает событие progress; в первое после Resume добавляет resume-поля."""
+        """Собирает событие progress; в первое после Resume добавляет resume-поля.
+
+        ``frac``/``pct``/``pct_exact`` — прогресс ИМЕННО этой книги; общий прогресс
+        запуска (все книги очереди) идёт отдельно в ``run_frac``/``run_pct``.
+        """
         ai_usage = it.get("ai_usage")
         if not isinstance(ai_usage, dict):
             st = it.get("stats")
@@ -2673,6 +2678,10 @@ class WebBridge:
             "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
             "active_run_ids": list(active_run_ids or []),
         }
+        if run_frac is not None:
+            ev["run_frac"] = run_frac
+            ev["run_pct"] = int(round(run_frac * 100))
+            ev["run_pct_exact"] = round(run_frac * 100.0, 1)
         batch_progress = it.get("_batch_progress")
         if isinstance(batch_progress, dict):
             ev.update(batch_progress)
@@ -11046,7 +11055,8 @@ class WebBridge:
                             active_ids = sorted(self._active_run_ids)
                         self._push_event(
                             self._make_progress_event(
-                                it, overall, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                                it, book_frac, elapsed, eta_sec, eta_text,
+                                active_run_ids=active_ids, run_frac=overall,
                             )
                         )
 
@@ -11173,7 +11183,8 @@ class WebBridge:
                                 active_ids = sorted(self._active_run_ids)
                             self._push_event(
                                 self._make_progress_event(
-                                    it, frac_snap, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                                    it, min(1.0, max(0.0, float(it.get("overall_pct") or 0.0) / 100.0)), elapsed,
+                                    eta_sec, eta_text, active_run_ids=active_ids, run_frac=frac_snap
                                 )
                             )
                             return
@@ -11222,7 +11233,8 @@ class WebBridge:
                                 active_ids = sorted(self._active_run_ids)
                             self._push_event(
                                 self._make_progress_event(
-                                    it, frac_snap, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                                    it, min(1.0, max(0.0, float(it.get("overall_pct") or 0.0) / 100.0)), elapsed,
+                                    eta_sec, eta_text, active_run_ids=active_ids, run_frac=frac_snap
                                 )
                             )
                             return

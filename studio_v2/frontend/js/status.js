@@ -34,6 +34,10 @@ export function queueStatusHtml(it, pendingOverride = null) {
     : 0;
   if (it.status === "running") {
     const live = Math.max(0, Math.min(100, Math.round(Number(it.item_pct ?? it.progress_pct ?? 0))));
+    if (state.rateLimitIds && state.rateLimitIds.has(it.id)) {
+      // Лимит провайдера (HTTP 429): процент «застыл» — показываем понятный статус вместо бегущего кольца.
+      return statusLabelHtml({ tone: "warn", cls: "is-paused", lead: progressRing(live, { size: "sm", paused: true }), text: t("status.paused"), pct: live > 0 ? live : null, title: t("status.pausedTitle") });
+    }
     return live > 0
       ? statusLabelHtml({ cls: "is-running", lead: progressRing(live, { size: "sm" }), text: t("status.running"), pct: live })
       : statusLabelHtml({ cls: "is-running", lead: progressRing(0, { size: "sm" }), text: t("status.working") });
@@ -62,12 +66,15 @@ export function queueStatusHtml(it, pendingOverride = null) {
 export function updateQueueRunningPct(pct, itemId = "") {
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
   if (p <= 0) return;
+  const qi = itemId ? (state.queue || []).find((x) => x && x.id === itemId) : null;
+  if (qi) qi.item_pct = Math.max(Math.round(Number(qi.item_pct || 0)), p);
   let el = null;
   if (itemId) {
     const cards = document.querySelectorAll("#queue-list .q-card");
     for (const c of cards) {
       if (c.dataset.id === itemId) {
         el = c.querySelector(".status-label.is-running");
+        if (!el) return; // карточка есть, но книга на паузе по лимиту/уже не идёт — чужую метку не трогаем
         break;
       }
     }

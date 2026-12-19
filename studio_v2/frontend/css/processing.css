@@ -198,7 +198,11 @@
 .proc-sub-detail {
   font-size: var(--text-xs);
   color: var(--ink-2);
-  white-space: nowrap;
+  /* Длинная причина паузы (HTTP 429 и т.п.) читается целиком: до двух строк, полный текст — в подсказке. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
   overflow: hidden;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;

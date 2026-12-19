@@ -8,6 +8,7 @@ import { queueStatusHtml } from "./status.js";
 import { cancelRetryAi, isAiRetryable, retryAi, retryableAiItems } from "./aioutcome.js";
 import { classifyLogLine, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
+import { groupQueueItems, sortQueueItems } from "./queueprogress.js";
 import { api } from "./api.js";
 import { availableFormats, formatLabel, formatMenuItems, itemFormat, openFormatMenu } from "./formats.js";
 import { cancelScheduledRenders, switchProcessingViewToItem, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
@@ -421,6 +422,14 @@ function syncQueueHeaderControls(list, count) {
     const allChecked = selectable.length > 0 && selectable.every((x) => state.checkedQueueIds.has(x.id));
     selAllBtn.textContent = allChecked ? t("sidebar.deselectAll") : t("sidebar.selectAll");
   }
+  const sortBtn = $("btn-queue-sort");
+  if (sortBtn) {
+    const auto = state.queueSort !== "added";
+    sortBtn.classList.toggle("hidden", count <= 1);
+    sortBtn.textContent = auto ? t("queue.sortAuto") : t("queue.sortAdded");
+    sortBtn.title = auto ? t("queue.sortAutoTitle") : t("queue.sortAddedTitle");
+    sortBtn.setAttribute("aria-pressed", String(auto));
+  }
   const fmtBtn = $("btn-queue-format");
   if (fmtBtn) {
     fmtBtn.classList.toggle("hidden", !state.queueSelectMode || count === 0 || availableFormats().length < 2);
@@ -447,6 +456,15 @@ export function appendQueueItems(newItems) {
     toInsert.push(it);
   }
   if (!toInsert.length) return;
+  if (state.queueSort !== "added") {
+    // Автопорядок: новая книга «в очереди» должна встать выше готовых — проще перерисовать весь список.
+    const tail = Array.from(list.querySelectorAll(".q-card")).pop();
+    const tailItem = tail ? state.queue.find((x) => x && x.id === tail.dataset.id) : null;
+    if (tailItem && tailItem.status === "done") {
+      renderQueue();
+      return;
+    }
+  }
 
   const tpl = document.createElement("template");
   tpl.innerHTML = toInsert
@@ -496,6 +514,47 @@ export function patchQueueItemMeta(ev) {
   }
 }
 
+/** Положения карточек до перерисовки — для плавного перемещения при пересортировке (FLIP). */
+function captureQueueRects(list) {
+  const rects = new Map();
+  list.querySelectorAll(".q-card").forEach((card) => {
+    rects.set(card.dataset.id, card.getBoundingClientRect().top);
+  });
+  return rects;
+}
+
+function flipQueueCards(list, before) {
+  if (!before || !before.size) return;
+  if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const moved = [];
+  list.querySelectorAll(".q-card").forEach((card) => {
+    const prev = before.get(card.dataset.id);
+    if (prev == null) return;
+    const delta = prev - card.getBoundingClientRect().top;
+    if (Math.abs(delta) > 1) moved.push([card, delta]);
+  });
+  if (!moved.length || moved.length > 60) return;
+  moved.forEach(([card, delta]) => {
+    card.style.transition = "none";
+    card.style.transform = `translateY(${delta}px)`;
+  });
+  requestAnimationFrame(() => {
+    moved.forEach(([card]) => {
+      card.style.transition = "transform var(--dur-2) var(--ease-out)";
+      card.style.transform = "";
+      card.addEventListener("transitionend", () => { card.style.transition = ""; }, { once: true });
+    });
+  });
+}
+
+/** Переключатель порядка очереди «Авто / Как добавлено»; выбор хранится в настройках интерфейса. */
+export function toggleQueueSort() {
+  state.queueSort = state.queueSort === "added" ? "auto" : "added";
+  if (state.settings) state.settings.queue_sort = state.queueSort;
+  if (api() && api().save_settings) api().save_settings({ queue_sort: state.queueSort });
+  renderQueue();
+}
+
 export function renderQueue() {
   updateWorkspaceVisibility();
   updateRunButtonLabel();
@@ -508,6 +567,7 @@ export function renderQueue() {
   syncRunControls();
 
   const prevScrollTop = list.scrollTop;
+  const prevRects = captureQueueRects(list);
   syncQueueHeaderControls(list, count);
 
   if (!count) {
@@ -542,11 +602,51 @@ export function renderQueue() {
   const retryAllHtml = retryable.length > 1
     ? `<div class="q-retry-all"><button class="q-ckpt-btn is-secondary" type="button" data-retry-ai-all>${escapeHtml(t("ai.retry.all", { n: retryable.length }))}</button></div>`
     : "";
-  list.innerHTML = retryAllHtml + state.queue.map((it) => renderQueueCardHtml(it)).join("");
+  const ordered = sortQueueItems(state.queue, state.queueSort);
+  let cardsHtml;
+  if (state.queueSort === "added") {
+    cardsHtml = ordered.map((it) => renderQueueCardHtml(it)).join("");
+  } else {
+    // Группы с компактными заголовками; пустые не показываем, свёрнутые не рисуют карточки.
+    cardsHtml = groupQueueItems(ordered).map((g) => {
+      const open = !state.queueCollapsed.has(g.key);
+      const label = t(`queue.group.${g.key}`);
+      return `<button class="q-group-head" type="button" data-q-group="${g.key}" aria-expanded="${open}" title="${escapeHtml(t("queue.groupToggle"))}">${SVG_CHEVRON}<span class="q-group-name">${escapeHtml(label)}</span><span class="q-group-count tabular">${g.items.length}</span></button>`
+        + (open ? g.items.map((it) => renderQueueCardHtml(it)).join("") : "");
+    }).join("");
+  }
+  list.innerHTML = retryAllHtml + cardsHtml;
 
   list.scrollTop = prevScrollTop;
+  flipQueueCards(list, prevRects);
   scrollActiveQueueCardIntoView(list);
   bindQueueCardEvents(list, list);
+  list.querySelectorAll("[data-q-group]").forEach((head) => {
+    head.addEventListener("click", () => toggleQueueGroup(head.dataset.qGroup));
+  });
+}
+
+function saveQueueCollapsed() {
+  const arr = Array.from(state.queueCollapsed);
+  if (state.settings) state.settings.queue_collapsed_groups = arr;
+  if (api() && api().save_settings) api().save_settings({ queue_collapsed_groups: arr });
+}
+
+export function toggleQueueGroup(key) {
+  if (state.queueCollapsed.has(key)) state.queueCollapsed.delete(key);
+  else state.queueCollapsed.add(key);
+  saveQueueCollapsed();
+  renderQueue();
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  // Поповер хода запуска просит показать книгу, спрятанную в свёрнутой группе.
+  document.addEventListener("queue-reveal", () => {
+    if (!state.queueCollapsed.size) return;
+    state.queueCollapsed.clear();
+    saveQueueCollapsed();
+    renderQueue();
+  });
 }
 
 export function clearPreview(isLoading = false) {

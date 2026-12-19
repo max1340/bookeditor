@@ -73,6 +73,8 @@ DEFAULT_SETTINGS_V2 = {
     "backup_source": True,
     "check_updates_on_start": True,
     "ai_arbiter_enabled": True,
+    "queue_collapsed_groups": ["done"],  # свёрнутые группы очереди (по умолчанию «Готово»)
+    "queue_sort": "auto",     # порядок очереди: "auto" (по статусу) | "added" (как добавлено)
     "library_view": "list",   # вид библиотеки: "list" (плотный список) | "grid" (сетка обложек)
     # Паспорт книги один (v3): правка названия/автора/серии всегда пишется в файл книги.
     # Ключ оставлен ради совместимости со старыми клиентами и всегда равен True.
@@ -275,6 +277,13 @@ class SettingsStoreV2:
         if "library_view" in raw:
             lv = str(raw.get("library_view") or "list").strip().lower()
             out["library_view"] = lv if lv in ("list", "grid") else "list"
+        if "queue_collapsed_groups" in raw:
+            cg = raw.get("queue_collapsed_groups")
+            known = ("review", "active", "attention", "queued", "done")
+            out["queue_collapsed_groups"] = [g for g in known if isinstance(cg, (list, tuple)) and g in cg]
+        if "queue_sort" in raw:
+            qs = str(raw.get("queue_sort") or "auto").strip().lower()
+            out["queue_sort"] = qs if qs in ("auto", "added") else "auto"
         # v3: запись паспорта в файл больше не выключается (старое False мигрирует к True).
         out["metadata_write_to_file"] = True
         if "auto_normalize_authors" in raw:
