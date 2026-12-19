@@ -689,7 +689,10 @@ class RetryTests(unittest.TestCase):
     def setUp(self):
         self._old_delays = bc._NETWORK_RETRY_DELAYS
         bc._NETWORK_RETRY_DELAYS = (0.01, 0.02, 0.03)
+        self._old_rate_delays = bc._RATE_LIMIT_RETRY_DELAYS
+        bc._RATE_LIMIT_RETRY_DELAYS = (0.01, 0.02, 0.03, 0.04, 0.05)
         self.addCleanup(lambda: setattr(bc, "_NETWORK_RETRY_DELAYS", self._old_delays))
+        self.addCleanup(lambda: setattr(bc, "_RATE_LIMIT_RETRY_DELAYS", self._old_rate_delays))
 
     def test_retry_after_seconds_and_http_date(self):
         self.assertEqual(bc.retry_after_seconds(_TransientApiError(429, {"Retry-After": "7"})), 7.0)

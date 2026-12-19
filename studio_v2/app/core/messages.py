@@ -87,6 +87,10 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Связь с ИИ прервалась — книга обработана без ИИ.",
         "Увеличьте время ожидания в Настройках → Расширенные.",
     ),
+    "ai_degraded_rate_limit": (
+        "Провайдер ограничил запросы — книга обработана без ИИ или вычитана не полностью.",
+        "Повторите позже или выберите другую модель. У бесплатных моделей жёсткие лимиты: снизьте параллельность до 1.",
+    ),
     # --- обновление ---
     "update_check_failed": ("Не удалось проверить обновления.", "Проверьте интернет и повторите."),
     "update_no_asset": ("Для этой версии нет подходящего установщика.", "Скачайте обновление со страницы релиза."),
@@ -204,6 +208,10 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     "ai_degraded_timeout": (
         "AI connection timed out — the book was processed without AI.",
         "Increase the timeout in Settings → Advanced.",
+    ),
+    "ai_degraded_rate_limit": (
+        "The provider rate-limited requests — the book was processed without AI or only partly proofread.",
+        "Try again later or pick another model. Free models have strict limits: set concurrency to 1.",
     ),
     # --- updates ---
     "update_check_failed": ("Could not check for updates.", "Check your internet connection and try again."),

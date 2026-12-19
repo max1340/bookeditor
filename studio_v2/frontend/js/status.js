@@ -6,6 +6,7 @@ import { icon, progressRing, setRingProgress } from "./icons.js";
 import { escapeHtml } from "./utils.js";
 import { state } from "./state.js";
 import { t } from "./i18n.js";
+import { aiOutcomeShort, aiOutcomeTitle, isAiRetryable, itemAiOutcome } from "./aioutcome.js";
 
 /**
  * Разметка метки состояния.
@@ -41,9 +42,12 @@ export function queueStatusHtml(it, pendingOverride = null) {
     return statusLabelHtml({ tone: "warn", lead: progressRing(pct, { size: "sm", paused: true }), text: t("status.stopped"), pct: pct > 0 ? pct : null });
   }
   if (it.status === "done") {
-    return rev > 0
-      ? statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: t("status.reviewCount", { count: rev }) })
-      : statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: t("status.done") });
+    if (rev > 0) return statusLabelHtml({ tone: "review", lead: icon("eye", "sm"), text: t("status.reviewCount", { count: rev }) });
+    const aiShort = isAiRetryable(it) ? aiOutcomeShort(itemAiOutcome(it)) : "";
+    if (aiShort) {
+      return statusLabelHtml({ tone: "warn", lead: icon("alert", "sm"), text: aiShort, title: aiOutcomeTitle(itemAiOutcome(it), Boolean(it.used_ai)) });
+    }
+    return statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: t("status.done") });
   }
   if (it.status === "error") {
     return statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("status.error") });
