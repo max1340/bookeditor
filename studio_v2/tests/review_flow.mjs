@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  fillBook, dropBook, loadedCount,
   isReviewableBook, reviewableTotal, isStreamEdit, buildStream, createSession, current, move,
   gotoNextPending, gotoBook, sameCategory, pendingIds, applyFlow, popUndo, totals, isFinished,
   position, requeueSkipped, railItems, bookCounts,
@@ -81,4 +82,26 @@ assert.deepEqual(rail.map((r) => [r.id, r.left, r.done, r.active]), [["A", 1, fa
 // Пустой поток
 assert.equal(isFinished(createSession([])), true);
 assert.equal(current(createSession([])).edit, null);
+// Прогрессивная загрузка: книги без правок ждут, затем подставляются
+const lazy = createSession([
+  { item: { id: "L1", title: "Л1", pending_review_count: 2 }, edits: null },
+  { item: { id: "L2", title: "Л2", pending_review_count: 1 }, edits: null },
+  { item: { id: "L3", title: "Л3", pending_review_count: 1 }, edits: null },
+]);
+assert.equal(current(lazy).edit, null);
+assert.equal(isFinished(lazy), false);
+assert.deepEqual(totals(lazy), { accepted: 0, rejected: 0, skipped: 0, pending: 4, total: 4 });
+assert.equal(gotoNextPending(lazy), false);
+assert.equal(gotoBook(lazy, 0), false);
+assert.deepEqual(railItems(lazy).map((r) => [r.left, r.loading, r.done]), [[2, true, false], [1, true, false], [1, true, false]]);
+fillBook(lazy, "L1", [e("l1a"), e("l1b")]);
+assert.equal(loadedCount(lazy), 1);
+assert.equal(current(lazy).edit.id, "l1a");
+assert.deepEqual(position(lazy), { index: 1, total: 4 });
+dropBook(lazy, "L2");
+assert.equal(lazy.books.length, 2);
+fillBook(lazy, "L3", [e("l3a", { decision: "accepted" })]); // пусто после фильтра: книга убирается
+assert.equal(lazy.books.length, 1);
+applyFlow(lazy, "L1", ["l1a", "l1b"], "accepted", {});
+assert.equal(isFinished(lazy), true);
 console.log("review_flow ok");

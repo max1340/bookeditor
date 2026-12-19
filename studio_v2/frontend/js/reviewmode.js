@@ -46,7 +46,7 @@ function syncCounts() {
   if (!sess) return;
   for (const b of sess.books) {
     const it = queueItem(b.id);
-    if (!it) continue;
+    if (!it || !b.loaded) continue;
     const c = flow.bookCounts(b);
     it.pending_review_count = (baseCounts.get(b.id) || 0) + c.pending + c.skipped;
   }
@@ -103,6 +103,7 @@ function renderRail() {
     if (!btn) return;
     btn.classList.toggle("is-active", it.active);
     btn.classList.toggle("is-done", it.done);
+    btn.classList.toggle("is-loading", Boolean(it.loading));
     if (it.active) btn.setAttribute("aria-current", "true"); else btn.removeAttribute("aria-current");
     const cnt = btn.querySelector("[data-rm-count]");
     cnt.innerHTML = it.done ? icon("check", "xs") : String(it.left);
@@ -170,7 +171,7 @@ function cardHtml(book, c, dir) {
     </div>
     <div class="rm-nav">
       <button type="button" class="btn btn-ghost btn-sm" data-rm-act="prev" aria-label="${escapeHtml(t("rvm.prev"))}">${icon("back", "xs")}</button>
-      <span>${escapeHtml(t("rvm.pos", { i: pos.index, n: pos.total }))}</span>
+      <span data-rm-pos>${escapeHtml(t("rvm.pos", { i: pos.index, n: pos.total }))}</span>
       <button type="button" class="btn btn-ghost btn-sm is-fwd" data-rm-act="next" aria-label="${escapeHtml(t("rvm.next"))}">${icon("back", "xs")}</button>
     </div>
   </article>`;
@@ -195,13 +196,36 @@ function doneHtml() {
   </section>`;
 }
 
+function waitHtml() {
+  return `<section class="rm-wait" role="status">
+    <span class="rm-spin" aria-hidden="true"></span>
+    <p data-rm-wait-text></p>
+    <div class="rm-wbar"><i data-rm-wait-bar></i></div>
+    <div class="rm-skel" aria-hidden="true"><i></i><i></i><i></i></div>
+  </section>`;
+}
+
+function renderWaitProgress() {
+  const text = root && root.querySelector("[data-rm-wait-text]");
+  if (!text) return;
+  const total = totalBooks;
+  const done = settled;
+  text.textContent = t("rvm.loading", { done, total });
+  root.querySelector("[data-rm-wait-bar]").style.transform = `scaleX(${total ? done / total : 1})`;
+}
+
 function renderStage(dir = "next") {
   const stage = root.querySelector("[data-rm-stage]");
   if (flow.isFinished(sess)) {
     stage.innerHTML = doneHtml();
   } else {
     const { book, edit } = flow.current(sess);
-    stage.innerHTML = edit ? cardHtml(book, edit, dir) : `<p class="rm-loading">${escapeHtml(t("rvm.empty"))}</p>`;
+    if (sess.waiting || !edit) {
+      stage.innerHTML = waitHtml();
+      renderWaitProgress();
+    } else {
+      stage.innerHTML = cardHtml(book, edit, dir);
+    }
   }
   renderRail();
   renderProgress();
@@ -236,7 +260,7 @@ function decide(kind, ids) {
 }
 
 async function decideNow(kind, ids) {
-  if (loading || !sess || flow.isFinished(sess)) return;
+  if (loading || !sess || sess.waiting || flow.isFinished(sess)) return;
   const { book, edit } = flow.current(sess);
   if (!book || !edit) return;
   const target = ids || [edit.id];
@@ -260,8 +284,10 @@ async function decideNow(kind, ids) {
   if (!sess) return;
   syncCounts();
   const closed = flow.remaining(book) === 0;
-  const finished = !flow.gotoNextPending(sess);
-  if (closed && (finished || sess.b !== prevBook)) showFlash(bookSummary(book));
+  const moved = flow.gotoNextPending(sess);
+  const finished = !moved && flow.isFinished(sess);
+  sess.waiting = !moved && !finished;
+  if (closed && (!moved || sess.b !== prevBook)) showFlash(bookSummary(book));
   renderStage(sess.b !== prevBook ? "book" : "next");
 }
 
@@ -291,34 +317,78 @@ async function undoNow() {
 }
 
 function step(delta) {
-  if (!sess || !sess.books.length) return;
+  if (!sess || sess.waiting || !sess.books.length) return;
   const b = sess.b;
   if (flow.move(sess, delta)) renderStage(sess.b !== b ? "book" : delta > 0 ? "next" : "prev");
 }
 
-async function loadBooks(ids) {
-  const out = new Array(ids.length);
+let settled = 0;
+let totalBooks = 0;
+
+/** Книга пришла с сервера: подставляем правки; если экран ждал её, сразу показываем. */
+function onBookLoaded(item, edits) {
+  if (!sess) return;
+  settled += 1;
+  const ok = Array.isArray(edits);
+  if (!ok) failed += 1;
+  const before = sess.books.length;
+  if (ok) flow.fillBook(sess, item.id, edits); else flow.dropBook(sess, item.id);
+  const book = sess.books.find((b) => b.id === item.id);
+  if (book) baseCounts.set(item.id, Math.max(0, Number(item.pending_review_count || 0) - book.edits.length));
+  if (sess.books.length !== before) railBuild();
+  if (!sess.waiting && flow.current(sess).edit) {
+    renderRail();
+    renderProgress();
+    updateNavLabel();
+    return;
+  }
+  const cur = flow.current(sess);
+  // Порядок очереди важен: пока не пришла книга под указателем, ждём её, а не прыгаем вперёд.
+  if (cur.book && !cur.book.loaded) {
+    renderWaitProgress();
+    renderRail();
+    renderProgress();
+    return;
+  }
+  const ready = Boolean(cur.edit && cur.edit.flow === "pending") || flow.gotoNextPending(sess);
+  if (ready || flow.isFinished(sess) || !sess.books.length) {
+    sess.waiting = false;
+    renderStage("book");
+  } else {
+    renderWaitProgress();
+    renderRail();
+    renderProgress();
+  }
+}
+let failed = 0;
+
+function updateNavLabel() {
+  const el = root && root.querySelector("[data-rm-pos]");
+  if (el) el.textContent = t("rvm.pos", flow.position(sess) && { i: flow.position(sess).index, n: flow.position(sess).total });
+}
+
+/** Грузим по порядку очереди в 2 потока: первая книга открывает экран, остальные догружаются. */
+async function loadBooks(items) {
   let next = 0;
-  let failed = 0;
   const worker = async () => {
     while (!cancelled) {
       const k = next++;
-      if (k >= ids.length) return;
+      if (k >= items.length) return;
+      let edits = null;
       try {
-        const pv = await api().select_item(ids[k]);
-        out[k] = pv && pv.ok !== false && Array.isArray(pv.edits) ? pv.edits : null;
-      } catch (_e) { out[k] = null; }
-      if (!out[k]) failed += 1;
-      const label = root && root.querySelector("[data-rm-loading]");
-      if (label) label.textContent = t("rvm.loading", { done: Math.min(ids.length, next), total: ids.length });
+        const res = await api().review_stream_edits(items[k].id);
+        edits = res && res.ok && Array.isArray(res.edits) ? res.edits : null;
+      } catch (_e) { edits = null; }
+      if (cancelled || !root) return;
+      onBookLoaded(items[k], edits);
     }
   };
-  await Promise.all([worker(), worker(), worker()]);
-  return { out, failed };
+  await Promise.all([worker(), worker()]);
+  if (!cancelled && failed) hooks.toast(t("rvm.loadFailed", { n: failed }), "warn");
 }
 
 export async function openReviewMode() {
-  if (root || closing || !api() || !api().select_item) return;
+  if (root || closing || !api() || !api().review_stream_edits) return;
   const items = (state.queue || []).filter(flow.isReviewableBook);
   if (!items.length) { hooks.toast(t("rvm.nothing"), "info"); return; }
   const feed = $("edits-feed");
@@ -330,27 +400,20 @@ export async function openReviewMode() {
     trigger: document.activeElement,
   };
   cancelled = false;
+  failed = 0;
+  settled = 0;
+  totalBooks = items.length;
+  baseCounts = new Map();
   root = buildShell();
   root.querySelector("[data-rm-hints]").innerHTML = hintsHtml();
-  root.querySelector("[data-rm-stage]").innerHTML = `<p class="rm-loading" data-rm-loading>${escapeHtml(t("rvm.loading", { done: 0, total: items.length }))}</p>`;
   root.addEventListener("click", onClick);
   document.addEventListener("keydown", onKey, true);
   requestAnimationFrame(() => root && root.classList.add("is-open"));
-  loading = true;
-  const { out, failed } = await loadBooks(items.map((i) => i.id));
-  loading = false;
-  if (cancelled || !root) return;
-  baseCounts = new Map();
-  const books = [];
-  items.forEach((it, k) => {
-    if (!out[k]) return;
-    books.push({ item: it, edits: out[k] });
-    baseCounts.set(it.id, Math.max(0, Number(it.pending_review_count || 0) - out[k].filter(flow.isStreamEdit).length));
-  });
-  sess = flow.createSession(books);
-  if (failed) hooks.toast(t("rvm.loadFailed", { n: failed }), "warn");
+  sess = flow.createSession(items.map((item) => ({ item, edits: null })));
+  sess.waiting = true;
   railBuild();
   renderStage("book");
+  await loadBooks(items);
 }
 
 export async function closeReviewMode() {

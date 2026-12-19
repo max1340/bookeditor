@@ -399,6 +399,7 @@ const httpFacade = {
   accept_edits_batch: (item_id, edit_ids, decision) => post(`/api/items/${encodeURIComponent(item_id)}/edits/batch`, { edit_ids: edit_ids || [], decision: decision || "accepted" }),
   accept_category: (item_id, category_key, decision, pending_only) => post(`/api/items/${encodeURIComponent(item_id)}/edits/category`, { category_key, decision: decision || "accepted", pending_only: Boolean(pending_only) }),
   accept_all_pending: (item_id, filter_kind, query) => post(`/api/items/${encodeURIComponent(item_id)}/edits/accept-all`, { filter_kind: filter_kind || "all", query: query || "" }),
+  review_stream_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/edits/review-stream`, {}),
   accept_confident_edits: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/edits/accept-confident`, {}),
   restore_decisions_batch: (item_id, prev_decisions) => post(`/api/items/${encodeURIComponent(item_id)}/edits/restore`, { prev_decisions: prev_decisions || null }),
   set_group_decision: (item_id, chapter, decision) => post(`/api/items/${encodeURIComponent(item_id)}/edits/group`, { chapter, decision }),

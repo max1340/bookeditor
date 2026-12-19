@@ -28,18 +28,22 @@ export function editGroupKey(c) {
 
 /**
  * Собирает поток: книги в порядке очереди, внутри — правки в порядке книги.
- * books: [{item, edits}] (edits — полный список правок книги с сервера).
+ * books: [{item, edits}]. edits === null/undefined — книга ещё грузится (ожидается
+ * item.pending_review_count правок); так режим открывается, не дожидаясь всех книг.
  */
 export function buildStream(books) {
   const out = [];
   for (const b of books || []) {
     if (!b || !b.item) continue;
-    const edits = (b.edits || []).filter(isStreamEdit).map((c) => ({ ...c, flow: "pending" }));
-    if (!edits.length) continue;
+    const loaded = Array.isArray(b.edits);
+    const edits = loaded ? b.edits.filter(isStreamEdit).map((c) => ({ ...c, flow: "pending" })) : [];
+    if (loaded && !edits.length) continue;
     out.push({
       id: b.item.id,
       title: b.item.title || b.item.name || "",
       author: b.item.author || "",
+      loaded,
+      expected: loaded ? edits.length : Math.max(1, Number(b.item.pending_review_count || 0)),
       edits,
     });
   }
@@ -47,7 +51,35 @@ export function buildStream(books) {
 }
 
 export function createSession(books) {
-  return { books: buildStream(books), b: 0, i: 0, undo: [], flash: null };
+  return { books: buildStream(books), b: 0, i: 0, undo: [], flash: null, waiting: false };
+}
+
+/** Книга догружена: подставляет правки. Пустая книга убирается из потока. */
+export function fillBook(s, id, edits) {
+  const idx = s.books.findIndex((b) => b.id === id);
+  if (idx < 0) return false;
+  const list = (edits || []).filter(isStreamEdit).map((c) => ({ ...c, flow: "pending" }));
+  if (!list.length) return dropBook(s, id);
+  const book = s.books[idx];
+  book.edits = list;
+  book.loaded = true;
+  book.expected = list.length;
+  return true;
+}
+
+/** Убирает книгу из потока (ошибка загрузки или нет правок), сохраняя положение указателя. */
+export function dropBook(s, id) {
+  const idx = s.books.findIndex((b) => b.id === id);
+  if (idx < 0) return false;
+  s.books.splice(idx, 1);
+  if (idx < s.b) s.b -= 1;
+  else if (idx === s.b) s.i = 0;
+  if (s.b >= s.books.length) s.b = Math.max(0, s.books.length - 1);
+  return true;
+}
+
+export function loadedCount(s) {
+  return s.books.reduce((n, b) => n + (b.loaded ? 1 : 0), 0);
 }
 
 export function current(s) {
@@ -56,6 +88,7 @@ export function current(s) {
 }
 
 export function remaining(book) {
+  if (!book.loaded) return book.expected;
   return book.edits.reduce((n, c) => n + (c.flow === "pending" ? 1 : 0), 0);
 }
 
@@ -68,6 +101,11 @@ export function bookCounts(book) {
 export function totals(s) {
   const r = { accepted: 0, rejected: 0, skipped: 0, pending: 0, total: 0 };
   for (const b of s.books) {
+    if (!b.loaded) {
+      r.pending += b.expected;
+      r.total += b.expected;
+      continue;
+    }
     const c = bookCounts(b);
     for (const k of Object.keys(r)) r[k] += c[k];
   }
@@ -81,8 +119,9 @@ export function isFinished(s) {
 /** Номер правки во всём потоке (для «3 из 120»). */
 export function position(s) {
   let before = 0;
-  for (let k = 0; k < s.b; k++) before += s.books[k].edits.length;
-  return { index: before + s.i + 1, total: s.books.reduce((n, b) => n + b.edits.length, 0) };
+  const size = (b) => (b.loaded ? b.edits.length : b.expected);
+  for (let k = 0; k < s.b; k++) before += size(s.books[k]);
+  return { index: before + s.i + 1, total: s.books.reduce((n, b) => n + size(b), 0) };
 }
 
 function flat(s) {
@@ -104,9 +143,9 @@ export function move(s, delta) {
 /** Переход к следующей нерешённой правке: вперёд от текущей, затем с начала. false — не осталось. */
 export function gotoNextPending(s) {
   const list = flat(s);
-  const at = Math.max(0, list.findIndex(([bi, ei]) => bi === s.b && ei === s.i));
+  const at = list.findIndex(([bi, ei]) => bi === s.b && ei === s.i); // -1: указатель на ещё не загруженной книге
   for (let step = 1; step <= list.length; step++) {
-    const [bi, ei] = list[(at + step) % list.length];
+    const [bi, ei] = list[(at + step + list.length) % list.length];
     if (s.books[bi].edits[ei].flow === "pending") {
       s.b = bi;
       s.i = ei;
@@ -119,7 +158,7 @@ export function gotoNextPending(s) {
 /** Переход к книге из ленты: на первую нерешённую правку или на первую вообще. */
 export function gotoBook(s, bookIdx) {
   const book = s.books[bookIdx];
-  if (!book) return false;
+  if (!book || !book.loaded) return false;
   s.b = bookIdx;
   const first = book.edits.findIndex((c) => c.flow === "pending");
   s.i = first >= 0 ? first : 0;
@@ -181,7 +220,7 @@ export function requeueSkipped(s) {
 /** Для ленты книг: счётчик «осталось» и признак «книга закончена». */
 export function railItems(s) {
   return s.books.map((b, idx) => ({
-    id: b.id, title: b.title, author: b.author, left: remaining(b), total: b.edits.length,
-    done: remaining(b) === 0, active: idx === s.b,
+    id: b.id, title: b.title, author: b.author, left: remaining(b), total: b.loaded ? b.edits.length : b.expected,
+    loading: !b.loaded, done: b.loaded && remaining(b) === 0, active: idx === s.b,
   }));
 }

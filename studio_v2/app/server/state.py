@@ -3830,6 +3830,29 @@ class WebBridge:
         self._push_event({"type": "queue_updated", "queue": [], "active_id": None})
         return {"ok": True, "queue": [], "active_id": None, "preview": None}
 
+    _REVIEW_STREAM_FIELDS = (
+        "id", "kind", "group_key", "group_label", "chapter", "reason", "summary", "before", "after",
+        "before_html", "after_html", "sentence_before", "sentence_after", "sentence_before_html",
+        "sentence_after_html", "context_before", "context_after", "decision", "confidence",
+        "revertible", "p_idx", "native_skipped",
+    )
+
+    def review_stream_edits(self, item_id: str) -> dict:
+        """Лёгкий список правок на проверку для «Режима проверки»: без сборки preview книги
+        и без смены активной книги."""
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
+        fields = self._REVIEW_STREAM_FIELDS
+        with self._edits_lock:
+            edits = [
+                {k: c.get(k) for k in fields}
+                for c in item.get("edits") or []
+                if c.get("decision") == "pending" and c.get("revertible") and c.get("p_idx") is not None
+                and not c.get("native_skipped")
+            ]
+        return {"ok": True, "id": item_id, "edits": edits, "pending_review_count": len(edits)}
+
     def select_item(self, item_id: str) -> dict:
         item = self._items_by_id.get(item_id)
         if item is None:

@@ -445,6 +445,11 @@ def _edit_accept_all(service, p, body, q):
     return service.accept_all_pending(p["item_id"], str(b.get("filter_kind") or "all"), str(b.get("query") or ""))
 
 
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/review-stream")
+def _edit_review_stream(service, p, body, q):
+    return service.review_stream_edits(p["item_id"])
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/accept-confident")
 def _edit_accept_confident(service, p, body, q):
     return service.accept_confident_edits(p["item_id"])
