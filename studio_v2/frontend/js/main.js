@@ -1352,7 +1352,7 @@ function syncPassportChip(activeQ, pv) {
   const show = Boolean(activeQ && pv && passport && activeQ.status === "done");
   chip.classList.toggle("hidden", !show);
   if (!show) return;
-  const text = passportChipText(passport);
+  const text = passportChipText(passport, activeQ);
   const label = $("passport-chip-text");
   if (label) label.textContent = text;
   chip.title = `${text}\n${t("rev.passportTitle")}`;

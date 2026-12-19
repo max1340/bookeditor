@@ -1,7 +1,6 @@
 """Shared parsing, distance, dictionary and review helpers."""
 from __future__ import annotations
 import ast
-import difflib
 import json
 import re
 from typing import Any
@@ -388,3 +387,89 @@ def extract_changed_sentence(
 
     return _slice_sentence(b_p, span_before), _slice_sentence(a_p, span_after)
 
+
+def proofread_schema(categories):
+    return {
+        "type": "object",
+        "properties": {
+            "edits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "paragraph_id": {"type": "integer"},
+                        "before": {"type": "string"},
+                        "after": {"type": "string"},
+                        "category": {
+                            "type": "string",
+                            "enum": list(categories),
+                        },
+                        "reason": {"type": "string"},
+                        "confidence": {
+                            "type": "string",
+                            "enum": list(PROOFREAD_CONFIDENCE_LEVELS),
+                        },
+                    },
+                    "required": ["paragraph_id", "before", "after", "category", "reason", "confidence"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["edits"],
+        "additionalProperties": False,
+    }
+
+PROOFREAD_ARBITER_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "decision": {
+                        "type": "string",
+                        "enum": list(ARBITER_DECISIONS),
+                    },
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "decision", "reason"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["results"],
+    "additionalProperties": False,
+}
+
+PROOFREAD_VERIFY_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "allow": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["allow", "reason"],
+    "additionalProperties": False,
+}
+
+PROOFREAD_VERIFY_BATCH_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "allow": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "allow", "reason"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["results"],
+    "additionalProperties": False,
+}

@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import ast
 import difflib
-import json
 import re
 import threading
 from collections import Counter
@@ -18,6 +16,8 @@ except ImportError:
     pymorphy3 = None
 
 from .common import (
+    proofread_schema, PROOFREAD_ARBITER_JSON_SCHEMA, PROOFREAD_VERIFY_JSON_SCHEMA,
+    PROOFREAD_VERIFY_BATCH_JSON_SCHEMA,
     ARBITER_DECISIONS, PROOFREAD_CONFIDENCE_LEVELS, _norm_yo,
     repair_and_parse_json, humanize_log_message, levenshtein, damerau_levenshtein,
     normalize_term_key, normalize_excluded_terms, filter_auto_names,
@@ -32,90 +32,7 @@ PROOFREAD_CATEGORIES = (
 )
 
 
-PROOFREAD_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "edits": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "paragraph_id": {"type": "integer"},
-                    "before": {"type": "string"},
-                    "after": {"type": "string"},
-                    "category": {
-                        "type": "string",
-                        "enum": list(PROOFREAD_CATEGORIES),
-                    },
-                    "reason": {"type": "string"},
-                    "confidence": {
-                        "type": "string",
-                        "enum": list(PROOFREAD_CONFIDENCE_LEVELS),
-                    },
-                },
-                "required": ["paragraph_id", "before", "after", "category", "reason", "confidence"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["edits"],
-    "additionalProperties": False,
-}
-
-PROOFREAD_ARBITER_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "results": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "integer"},
-                    "decision": {
-                        "type": "string",
-                        "enum": list(ARBITER_DECISIONS),
-                    },
-                    "reason": {"type": "string"},
-                },
-                "required": ["id", "decision", "reason"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["results"],
-    "additionalProperties": False,
-}
-
-PROOFREAD_VERIFY_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "allow": {"type": "boolean"},
-        "reason": {"type": "string"},
-    },
-    "required": ["allow", "reason"],
-    "additionalProperties": False,
-}
-
-PROOFREAD_VERIFY_BATCH_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "results": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "integer"},
-                    "allow": {"type": "boolean"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["id", "allow", "reason"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["results"],
-    "additionalProperties": False,
-}
+PROOFREAD_JSON_SCHEMA = proofread_schema(PROOFREAD_CATEGORIES)
 
 # ---------------------------------------------------------------------------
 # Морфология, словарь имён книги и программный guard-фильтр (Этап 2)
@@ -1464,9 +1381,8 @@ class RussianLanguageProfile(LanguageProfile):
         return "ru"
 
     def detect(self, text: str) -> str:
-        sample = str(text or "")
-        cyr = sum(1 for ch in sample if "Ѐ" <= ch <= "ӿ")
-        return "ru" if cyr >= 4 else "en"
+        from .base import detect_language
+        return detect_language(text)
 
     def typography_rules(self, text: str) -> str:
         return fix_typography_text(text)
@@ -1486,6 +1402,7 @@ class RussianLanguageProfile(LanguageProfile):
 
     PROOFREAD_ARBITER_JSON_SCHEMA = PROOFREAD_ARBITER_JSON_SCHEMA
     PROOFREAD_CATEGORIES = PROOFREAD_CATEGORIES
+    punctuation_category, spacing_category, typo_category, typography_category = PROOFREAD_CATEGORIES[:4]
     PROOFREAD_JSON_SCHEMA = PROOFREAD_JSON_SCHEMA
     PROOFREAD_VERIFY_BATCH_JSON_SCHEMA = PROOFREAD_VERIFY_BATCH_JSON_SCHEMA
     PROOFREAD_VERIFY_JSON_SCHEMA = PROOFREAD_VERIFY_JSON_SCHEMA
@@ -1551,4 +1468,30 @@ class RussianLanguageProfile(LanguageProfile):
             "   ]}\n\n"
             "Ответь СТРОГО JSON {\"edits\": [{\"paragraph_id\": int, \"before\": str, \"after\": str, "
             "\"category\": str, \"reason\": str, \"confidence\": str}]} без дополнительного текста."
+        )
+
+    def wrap_system_prompt(self):
+        return (
+            "Часть абзацев была разорвана при OCR или жёстком переносе строк. "
+            "Стыки заданы компактно как [id, tail, head]: id — номер стыка, "
+            "tail — конец левого абзаца, head — начало правого абзаца. "
+            'Верни ТОЛЬКО JSON вида {"merge": [id, ...]} — идентификаторы стыков, '
+            "которые являются одним непрерывным предложением и их нужно склеить. "
+            "Если сомневаешься — не включай id. "
+            "Не повторяй тексты и не добавляй пояснений."
+        )
+
+
+    batch_header = "Абзацы для проверки ([контекст...] только для смысла, НЕ правь их):"
+    context_label = "Контекст"
+    dictionary_header = "Автословарь книги (имена и термины, НЕ МЕНЯТЬ): "
+
+    def context_part(self, text, *, before):
+        return f"до=«{text}»" if before else f"после=«{text}»"
+
+    def verify_user_prompt(self, paragraph, edit):
+        return (
+            f"Абзац: {paragraph}\n"
+            f"Правка ({edit.get('category', '')}): «{edit.get('before', '')}» → «{edit.get('after', '')}»\n"
+            f"Причина: {edit.get('reason', '')}"
         )

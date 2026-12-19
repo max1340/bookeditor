@@ -49,7 +49,10 @@ studio_v2/
 │   │   │                      # epub.py, azw3.py, palmdoc.py, kf8_index.py
 │   │   ├── languages/
 │   │   │   ├── base.py        # LanguageProfile (ABC) + фабрика/реестр
-│   │   │   └── ru.py          # RussianLanguageProfile, guard, pymorphy3
+│   │   │   ├── common.py      # JSON, расстояния, термины, контекст правки
+│   │   │   ├── ru.py          # RussianLanguageProfile, guard, pymorphy3
+│   │   │   ├── en.py          # EnglishLanguageProfile, guard, pyspellchecker
+│   │   │   └── generic.py     # Базовая типографика без ИИ-корректуры
 │   │   ├── pipeline/
 │   │   │   ├── engine.py      # FB2RepairEngineV2 (этапы, proofread, arbiter)
 │   │   │   ├── checkpoints.py # Resume v3: SHA источника + preset sig, TTL 7 дн.
@@ -108,7 +111,14 @@ studio_v2/
 - `app/server/` не зависит от pywebview: нативные ОС-операции приходят
   через `app/desktop/bridge.py` (dependency injection в StudioService).
 - Будущие форматы добавляются реализацией `BookDocument`; языки —
-  регистрацией `LanguageProfile` в `languages/base.py`. EN/generic сейчас намеренно не реализован.
+  регистрацией `LanguageProfile` в `languages/base.py`. Для книги приоритет имеет ручной выбор
+  в очереди, затем `title-info/lang` (в EPUB — язык OPF), затем эвристика по тексту.
+  Профили `ru` и `en` предоставляют типографику, словарь, предфильтр, guard, схемы и промпты.
+  Для остальных языков, включая uk/be, применяется `generic` без ИИ-правок слов.
+  В библиотеке поля `language`, `language_profile`, `language_override` необязательны.
+  Чекпоинт хранит язык и профиль. Для RU сохранён прежний ключ, для остальных профилей
+  код входит в подпись. Регрессии — `test_language_profiles.py`, `test_english_profile.py`,
+  `test_english_pipeline.py` и `test_book_language_ui.py`.
 - Нативный EPUB → EPUB (`pipeline_mode = native_epub`, настройка `epub_native`, по умолчанию вкл.):
   пайплайн видит FB2-подобную *проекцию* EPUB (каждый листовой текстовый блок → `<p n:ref="doc.ord">`),
   а при сохранении правки текста переносятся в текстовые узлы исходного XHTML побайтово

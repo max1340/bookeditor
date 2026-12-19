@@ -929,6 +929,8 @@ def get_proofread_checkpoint_info(
             "pct_source": pct_source,
             "updated_at": updated_at,
             "proofread_mode": str(data.get("proofread_mode") or ""),
+            "language": str(data.get("language") or ""),
+            "language_profile": str(data.get("language_profile") or "ru"),
             "preset_sig": str(data.get("preset_sig") or ""),
             "version": int(data.get("version") or 0),
             "completed_stages": completed_stages,

@@ -1,18 +1,11 @@
-# -*- coding: utf-8 -*-
-"""Абстрактный языковой профиль (LanguageProfile) и фабрика выбора.
-
-Текущая реализация одна — RussianLanguageProfile (ru.py): русская
-типографика, pymorphy3-словарь и русские промпты. Реестр фабрики готов
-к добавлению en.py / generic.py без изменения пайплайна: неизвестный
-код языка сейчас откатывается к русскому профилю (прежнее поведение),
-поскольку весь текущий пайплайн рассчитан на русскую корректуру.
-"""
-
+"""Book language detection and proofreading profile registry."""
 from __future__ import annotations
 
-from typing import Callable
-from . import common
 from abc import ABC, abstractmethod
+import re
+from typing import Callable
+
+from . import common
 
 
 class LanguageProfile(ABC):
@@ -20,6 +13,10 @@ class LanguageProfile(ABC):
 
     PROOFREAD_ARBITER_JSON_SCHEMA: dict
     PROOFREAD_CATEGORIES: tuple[str, ...]
+    punctuation_category: str
+    spacing_category: str
+    typo_category: str
+    typography_category: str
     PROOFREAD_JSON_SCHEMA: dict
     PROOFREAD_VERIFY_BATCH_JSON_SCHEMA: dict
     PROOFREAD_VERIFY_JSON_SCHEMA: dict
@@ -36,6 +33,9 @@ class LanguageProfile(ABC):
     arbiter_system_prompt: Callable[[], str]
     filter_auto_names = staticmethod(common.filter_auto_names)
 
+    allow_proofread = True
+    morph_factory = None
+    join_hyphen = None
     code: str = ""
     name: str = ""
 
@@ -69,6 +69,27 @@ class LanguageProfile(ABC):
         """Редкие слова вне словаря — кандидаты в ИИ-корректуру."""
         return set()
 
+    def protected_text(self, text: str) -> bool:
+        return False
+
+    def edit_reason(self, reason: str, category: str) -> str:
+        return reason
+
+    batch_header = "Check numbered paragraphs only. Context is read-only:"
+    context_label = "Context"
+    dictionary_header = "Protected terms: "
+
+    def context_part(self, text, *, before):
+        return f"before={text}" if before else f"after={text}"
+
+    def verify_user_prompt(self, paragraph, edit):
+        import json
+        return json.dumps({"paragraph": paragraph, "edit": edit}, ensure_ascii=False)
+
+    def wrap_system_prompt(self) -> str:
+        return ('Identify OCR line breaks within one sentence. Input: [id, tail, head]. '
+                'Return only JSON {"merge":[ids]} for certain continuations. Never join dialogue.')
+
     def proofread_system_prompt(self) -> str:
         """Системный промпт корректуры на языке профиля."""
         return "You are a careful fiction proofreader. Answer with strict JSON only."
@@ -82,24 +103,54 @@ def register_language_profile(code: str, cls: type[LanguageProfile]) -> None:
     _LANGUAGE_REGISTRY[str(code).strip().lower()] = cls
 
 
-def _register_ru() -> None:
-    if "ru" not in _LANGUAGE_REGISTRY:
-        from .ru import RussianLanguageProfile
-
-        register_language_profile("ru", RussianLanguageProfile)
-
-
 def get_language_profile(code: str | None = None, *, text: str | None = None) -> LanguageProfile:
-    """Выбрать профиль по коду языка книги или по фрагменту текста."""
-    _register_ru()
-    key = str(code or "").strip().lower()
-    if not key and text:
-        # Детект по русскому профилю; прочие языки пока не поддержаны.
-        key = _LANGUAGE_REGISTRY["ru"]().detect(text)
-    cls = _LANGUAGE_REGISTRY.get(key) or _LANGUAGE_REGISTRY["ru"]
-    return cls()
+    key = str(code or "").strip().lower().replace("_", "-").split("-")[0]
+    if key in ("", "und", "auto"):
+        key = detect_language(text or "")
+    if key not in _LANGUAGE_REGISTRY:
+        if key == "ru":
+            from .ru import RussianLanguageProfile
+            register_language_profile(key, RussianLanguageProfile)
+        elif key == "en":
+            from .en import EnglishLanguageProfile
+            register_language_profile(key, EnglishLanguageProfile)
+        else:
+            from .generic import GenericLanguageProfile
+            return GenericLanguageProfile()
+    return _LANGUAGE_REGISTRY[key]()
 
 
 def detect_language(text: str) -> str:
-    """Код языка текста текущими средствами (русский профиль)."""
-    return get_language_profile(text=text).detect(text)
+    """Use script dominance and frequent function words for unlabelled text."""
+    sample = str(text or "")[:50000].casefold()
+    cyr = sum("а" <= c <= "я" or c in "ёіїєґў" for c in sample)
+    lat = sum("a" <= c <= "z" for c in sample)
+    total = sum(c.isalpha() for c in sample)
+    if not total:
+        return "und"
+    if cyr > total * .55:
+        if "ў" in sample:
+            return "be"
+        if any(c in sample for c in "іїєґ"):
+            return "uk"
+        return "ru"
+    if lat > total * .55:
+        words = set(re.findall(r"[a-z]+", sample))
+        if words.intersection("the this that these those and with was are is it he she my you his her they of from have had for not but book english hello world".split()):
+            return "en"
+    return "und"
+
+
+def detect_body_language(root) -> str:
+    """Sample body text only, excluding metadata and base64 images."""
+    sample = []
+    remaining = 50000
+    for body in root.findall("./{*}body"):
+        for text in body.itertext():
+            sample.append(text[:remaining])
+            remaining -= len(text)
+            if remaining <= 0:
+                break
+        if remaining <= 0:
+            break
+    return detect_language(" ".join(sample))

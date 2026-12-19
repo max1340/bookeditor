@@ -62,7 +62,7 @@ from app.core.formats import preview as pv
 from app.core.formats import registry as fmt_registry
 from app.core.formats import xsd as fbs
 from app.core.formats.fb2 import FB2Document
-from app.core.languages.base import get_language_profile
+from app.core.languages.base import detect_language, get_language_profile
 from app.core.pipeline import engine as bc
 from app.core.providers import catalog as aip
 from app.core.formats._staging import watch_replacements
@@ -251,6 +251,20 @@ def _update_error_fields(exc: BaseException, *, default_code: str, default_step:
         "failed_step": step,
         "message": f"{described['message']} {described['hint']}".strip(),
     }
+
+
+def _language_fields(source: dict) -> dict:
+    """Keep the source language distinct from the user-selected processing profile."""
+    language = str(source.get("language") or "").strip().lower()
+    override = str(source.get("language_override") or "")
+    code = override or source.get("language_profile")
+    if not code and language:
+        code = get_language_profile(language).code
+    return {"language": language, "language_override": override, "language_profile": code or ""}
+
+
+def _item_profile(item: dict):
+    return get_language_profile(_language_fields(item)["language_profile"] or "generic")
 
 
 class WebBridge:
@@ -1897,7 +1911,8 @@ class WebBridge:
         excluded_terms: list[str] = []
         item = self._items_by_id.get(item_id) if item_id else (self._items_by_id.get(self._active_id) if self._active_id else None)
         if item is not None:
-            excluded_terms = get_language_profile("ru").normalize_excluded_terms(item.get("excluded_auto_terms"))
+            profile = _item_profile(item)
+            excluded_terms = profile.normalize_excluded_terms(item.get("excluded_auto_terms"))
             item["excluded_auto_terms"] = excluded_terms
             if item.get("book_proper_nouns"):
                 auto_names = list(item["book_proper_nouns"])
@@ -1908,10 +1923,11 @@ class WebBridge:
                     _, _, root = pv.validate_fb2_xml(full_xml)
                     if root is not None:
                         texts = [" ".join("".join(p.itertext()).split()) for p in bc.iter_editable_paragraphs(root)]
-                        _, auto_names = get_language_profile("ru").vocab_terms(texts, user_terms=custom_terms)
+                        profile = _item_profile(item)
+                        _, auto_names = profile.vocab_terms(texts, user_terms=custom_terms)
                 except Exception:
                     auto_names = []
-            auto_names = get_language_profile("ru").filter_auto_names(auto_names, excluded_terms, user_terms=custom_terms)
+            auto_names = profile.filter_auto_names(auto_names, excluded_terms, user_terms=custom_terms)
             item["book_proper_nouns"] = auto_names
         return {
             "ok": True,
@@ -1935,18 +1951,19 @@ class WebBridge:
         custom_terms = list(self._settings.get("custom_dictionary") or [])
         current = self.get_book_dictionary(item["id"])
         auto_names = list(current.get("auto_names") or [])
-        key = get_language_profile("ru").normalize_term_key(clean)
+        profile = _item_profile(item)
+        key = profile.normalize_term_key(clean)
         existing_excluded = list(item.get("excluded_auto_terms") or [])
         canonical = next(
-            (t for t in existing_excluded if get_language_profile("ru").normalize_term_key(t) == key),
+            (t for t in existing_excluded if profile.normalize_term_key(t) == key),
             None,
         ) or next(
-            (n for n in auto_names if get_language_profile("ru").normalize_term_key(n) == key),
+            (n for n in auto_names if profile.normalize_term_key(n) == key),
             clean,
         )
-        excluded = get_language_profile("ru").normalize_excluded_terms(existing_excluded + [canonical])
+        excluded = profile.normalize_excluded_terms(existing_excluded + [canonical])
         item["excluded_auto_terms"] = excluded
-        filtered = get_language_profile("ru").filter_auto_names(
+        filtered = profile.filter_auto_names(
             list(item.get("book_proper_nouns") or auto_names),
             excluded,
             user_terms=custom_terms,
@@ -2250,6 +2267,7 @@ class WebBridge:
             file_sig,
             str(it.get("status") or ""),
             str(it.get("pipeline_mode") or ""),
+            it.get("language_profile"),
             it.get("overall_pct"),
             it.get("last_pct"),
             it.get("resume_pct"),
@@ -2265,6 +2283,8 @@ class WebBridge:
                 Path(raw_path), source_sha256=known_sha, pipeline_mode=pm
             )
         except Exception:
+            info = None
+        if info and it.get("language_profile") and info.get("language_profile", "ru") != it["language_profile"]:
             info = None
         it["_ckpt_cache"] = (sig, info)
         return info
@@ -2366,6 +2386,7 @@ class WebBridge:
             "path": it["path"],
             "ext": it["ext"],
             # Выбор формата для этой книги ("" — как в настройках) и формат уже готового файла.
+            **_language_fields(it),
             "output_format": str(it.get("output_format") or ""),
             "out_format": str(it.get("out_format") or ""),
             # Режим обработки: native_epub — EPUB → EPUB без пересборки, fb2_pipeline — через FB2.
@@ -2625,6 +2646,13 @@ class WebBridge:
             item["book_author"] = str(item.get("_alias_author_target") or author)
             item["book_series"] = passport["series"]
             item["book_series_no"] = passport["series_no"]
+            if item.get("language") in (None, "", "und", "auto"):
+                language = root.findtext("./{*}description/{*}title-info/{*}lang", "").strip()
+                if language.lower() in ("", "und", "auto"):
+                    from itertools import islice
+                    sample = " ".join("".join(p.itertext()) for p in islice(bc.iter_editable_paragraphs(root), 40))
+                    language = detect_language(sample) if sample.strip() else ""
+                item.update(_language_fields({"language": language, "language_override": item.get("language_override")}))
             if not item.get("cover_url"):
                 raw_url = bc.extract_cover_data_url(root)
                 if raw_url and "," in raw_url:
@@ -2699,9 +2727,15 @@ class WebBridge:
             ln_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", ln.group(1)).split())) if ln else ""
             nn_t = _html.unescape(" ".join(re.sub(r"<[^>]+>", "", nn.group(1)).split())) if nn else ""
             author = " ".join(p for p in (fn_t, ln_t) if p).strip() or nn_t
+        tag = re.search(r"<lang\b[^>]*>([^<]+)</lang>", ti_src, re.I)
+        language = tag[1].strip() if tag else ""
+        if language.lower() in ("", "und", "auto"):
+            sample = " ".join(re.findall(r"<p\b[^>]*>([^<]+)", text[:16384], re.I))
+            language = detect_language(sample) if sample.strip() else ""
         seq = re.search(r"<sequence\b([^>]*)>", ti_src, re.I)
         attrs = dict(re.findall(r"""\b(name|number)\s*=\s*["']([^"']*)["']""", seq[1])) if seq else {}
         return {
+            "language": language,
             "book_title": title or stem,
             "book_author": author,
             "book_series": _html.unescape(attrs.get("name", "")).strip(),
@@ -2766,6 +2800,7 @@ class WebBridge:
                 return {
                     "book_title": title,
                     "book_author": author,
+                    "language": opf.metadata.language,
                     "book_series": opf.metadata.series,
                     "book_series_no": maudit.series_number(opf.metadata.series_index),
                     "encoding": enc_label,
@@ -2982,6 +3017,7 @@ class WebBridge:
             "series": str(info.get("series") or "").strip(),
             "series_no": info.get("series_no"),
             "format": fmt,
+            **_language_fields(item),
             "format_label": fmt_registry.output_label(fmt),
             "verified": bool(item.get("metadata_verified")),
         }
@@ -3295,6 +3331,7 @@ class WebBridge:
                         "book_title": str(probe_info.get("book_title") or ""),
                         "book_author": alias_target or raw_author,
                         "book_series": str(probe_info.get("book_series") or ""),
+                        **_language_fields(probe_info),
                         "book_series_no": probe_info.get("book_series_no"),
                         "original_full_xml": "",
                         "current_full_xml": "",
@@ -4580,6 +4617,7 @@ class WebBridge:
         eff_save_mode = save_mode or str(summary.get("save_mode") or st.get("save_mode") or item.get("save_mode") or self._settings.get("save_mode", "library"))
         eff_model = model or str(summary.get("model") or st.get("ai_model_used") or item.get("model") or "")
         entry = {
+            **_language_fields(item),
             "id": entry_id,
             "source_path": src_s,
             "output_path": out_path,
@@ -4657,6 +4695,7 @@ class WebBridge:
                     k: v for k, v in st.items()
                     if k not in ("original_xml", "result_xml", "preview_lines")
                 },
+                "language_profile": item.get("language_profile"),
                 "book_proper_nouns": list(item.get("book_proper_nouns") or []),
                 "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
                 "completed_stages": list(item.get("completed_stages") or []),
@@ -7720,10 +7759,12 @@ class WebBridge:
 
         item_id = f"item_{self._next_id}"
         self._next_id += 1
+        profile = _item_profile(entry)
         item_pct = WebBridge._normalize_pct_value(entry.get("checkpoint_pct")) or 0
         item = {
             "id": item_id,
             "library_id": entry_id,
+            **_language_fields(entry),
             "work_id": entry.get("work_id"),
             "_preserve_version_outputs": bool(entry.get("preserve_version_outputs")),
             "path": src_s or str(load_p),
@@ -7789,11 +7830,11 @@ class WebBridge:
             "_unsaved": bool(entry.get("unsaved") or sess.get("unsaved")),
             "logs": [],
             "log_entries": list(sess.get("log_entries") or []),
-            "book_proper_nouns": get_language_profile("ru").filter_auto_names(
-                list(sess.get("book_proper_nouns") or []),
+            "book_proper_nouns": profile.filter_auto_names(
+                list(sess.get("book_proper_nouns") or []) if sess.get("language_profile") == entry.get("language_profile") else [],
                 sess.get("excluded_auto_terms") or entry.get("excluded_auto_terms") or [],
             ),
-            "excluded_auto_terms": get_language_profile("ru").normalize_excluded_terms(
+            "excluded_auto_terms": profile.normalize_excluded_terms(
                 list(sess.get("excluded_auto_terms") or entry.get("excluded_auto_terms") or [])
             ),
             "stats": sess_stats,
@@ -7825,6 +7866,25 @@ class WebBridge:
         if raw in fmt_registry.OUTPUT_FORMATS:
             return True, raw
         return False, ""
+
+    def set_item_language(self, item_id: str, choice: str) -> dict:
+        lang = self._lang()
+        if choice not in ("", "ru", "en", "generic"):
+            return {"ok": False, "message": i18n.tr("state.invalid_action", lang)}
+        with self._book_save_lock, self._queue_lock:
+            item = self._items_by_id.get(item_id)
+            if not item:
+                return {"ok": False, "message": i18n.tr("state.file_not_found", lang)}
+            if self._is_item_in_current_run(item_id) or item.get("status") == "running":
+                return {"ok": False, "message": i18n.tr("state.cannot_change_edits_running", lang)}
+            fields = _language_fields({"language": item.get("language"), "language_override": choice})
+            if item.get("library_id"):
+                self._library.patch_entry(item["library_id"], fields)
+            if item.get("language_profile") != fields["language_profile"]:
+                item["book_proper_nouns"] = []
+                self._invalidate_checkpoint_cache(item)
+            item.update(fields)
+        return {"ok": True, "queue": self._serialize_queue(), "active_id": self._active_id}
 
     def set_item_output_format(self, item_id: str, fmt) -> dict:
         """Формат результата одной книги очереди (пусто — как в настройках)."""
@@ -10278,6 +10338,8 @@ class WebBridge:
         keep_resume_state = (
             checkpoint_action == "resume"
             and bool(it.get("edits"))
+            # Cards from a previous language must not survive a profile switch.
+            and ((it.get("stats") or {}).get("language_profile") or "ru") == (it.get("language_profile") or "ru")
             and (
                 it.get("status") == "stopped"
                 or bc.has_proofread_checkpoint(
@@ -10642,6 +10704,8 @@ class WebBridge:
                     def on_event(ev: dict, it=item):
                         nonlocal degraded_reason, item_degraded
                         etype = ev.get("type")
+                        if etype == "book_language":
+                            it.update(language=ev["language"], language_profile=ev["language_profile"])
                         if etype == "resume_info":
                             info = self._normalize_resume_event(ev)
                             completed_ordered = canonical_stage_order(info.get("completed_stages") or [])
@@ -10859,6 +10923,7 @@ class WebBridge:
                         on_preview=on_preview,
                         on_event=on_event,
                         usage_sink=self._make_ledger_sink(item),
+                        **({"language_profile": _item_profile(item)} if item.get("language_override") else {}),
                     )
                     engine.ui_lang = self._lang()
                     # «Библиотека»: обработка даёт черновик в служебной папке приложения, а в
@@ -10921,6 +10986,8 @@ class WebBridge:
                         stats.setdefault("ai_provider_id", provider_id)
                         stats.setdefault("ai_model_used", model)
                     item["stats"] = stats
+                    if stats.get("language_profile"):
+                        item.update(language=stats.get("language", item.get("language")), language_profile=stats["language_profile"])
                     stats_resume = stats.get("resume")
                     if isinstance(stats_resume, dict) and stats_resume:
                         info = self._normalize_resume_event(

@@ -362,6 +362,7 @@ const httpFacade = {
   clear_queue: () => post("/api/queue/clear", {}),
   remove_item: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/remove`, {}),
   select_item: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/select`, {}),
+  set_item_language: (item_id, language) => post(`/api/items/${encodeURIComponent(item_id)}/language`, { language }),
   set_item_output_format: (item_id, format) => post(`/api/items/${encodeURIComponent(item_id)}/output-format`, { format: format || "" }),
   set_queue_output_format: (ids, format) => post("/api/queue/output-format", { ids: Array.isArray(ids) ? ids : [], format: format || "" }),
   convert_library_entry: (entry_id, format) => post(`/api/library/${encodeURIComponent(entry_id)}/convert`, { format: format || "" }),

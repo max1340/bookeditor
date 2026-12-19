@@ -162,8 +162,8 @@ class ContractTests(unittest.TestCase):
         self.assertIsInstance(forms, set)
         self.assertIsInstance(names, list)
         self.assertIn("сноркер", forms)
-        # Фабрика: неизвестный код откатывается к русской реализации (legacy-поведение).
-        self.assertEqual(get_language_profile("en").code, "ru")
+        self.assertEqual(get_language_profile("en").code, "en")
+        self.assertEqual(get_language_profile("fr").code, "generic")
         self.assertEqual(get_language_profile(text="Русский текст книги о Велесе.").code, "ru")
 
     def test_web_ui_is_thin_launcher_entry(self):

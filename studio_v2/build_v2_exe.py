@@ -51,6 +51,8 @@ def _build_mode(argv: list[str]) -> str:
 
 
 def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
+    import spellchecker
+    en_dictionary = Path(spellchecker.__file__).parent / "resources" / "en.json.gz"
     assets_dir = STUDIO_DIR / "frontend"
     schemas_dir = STUDIO_DIR / "schemas"
     build_dir = STUDIO_DIR / "build" / exe_name
@@ -92,6 +94,10 @@ def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
         "certifi",
         "--collect-data",
         "pymorphy3_dicts_ru",
+        "--hidden-import",
+        "spellchecker",
+        "--add-data",
+        f"{en_dictionary};spellchecker/resources",
         "--collect-submodules",
         "charset_normalizer",
         "--hidden-import",
@@ -146,6 +152,10 @@ def _build_command(exe_name: str, mode: str = "--onefile") -> list[str]:
         "app.core.languages.base",
         "--hidden-import",
         "app.core.languages.ru",
+        "--hidden-import",
+        "app.core.languages.en",
+        "--hidden-import",
+        "app.core.languages.generic",
         "--hidden-import",
         "app.core.pipeline.engine",
         "--hidden-import",

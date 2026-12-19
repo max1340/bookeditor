@@ -48,7 +48,7 @@ JOIN_WINDOW_CHARS = 100
 AI_BATCH_SIZE = 80
 AI_BATCH_SIZE_MIN = 60
 AI_BATCH_SIZE_MAX = 100
-SUPPORTED_JOINS = ("space", "dehyphen")
+SUPPORTED_JOINS = ("space", "dehyphen", "keep_hyphen")
 
 # Собственные защитные множества (без прямой зависимости от fb2.py).
 PROTECTED_ANCESTORS = frozenset(
@@ -448,12 +448,13 @@ def can_merge_pair(left: Any, right: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def default_morph() -> Any:
+def default_morph(profile=None) -> Any:
     """RussianMorph по умолчанию или ``None``, если он недоступен."""
     try:
         from ..languages.base import get_language_profile  # локальный импорт ради изоляции
 
-        morph = get_language_profile("ru").morph_factory()
+        factory = (profile or get_language_profile("ru")).morph_factory
+        morph = factory() if factory else None
         if getattr(morph, "has_dictionary", False):
             return morph
     except Exception:
@@ -696,6 +697,8 @@ def merge_texts(left_text: str, right_text: str, join: str) -> str:
     """Склеить два текста способом ``space`` или ``dehyphen``."""
     left = str(left_text or "")
     right = str(right_text or "")
+    if join == "keep_hyphen":
+        return left.rstrip() + right.lstrip()
     if join == "dehyphen":
         left_stripped = left.rstrip()
         if left_stripped.endswith("-"):
@@ -725,12 +728,13 @@ def plan_hard_wrap(
     paragraphs: Sequence[Any],
     *,
     morph: Any = _UNSET,
+    profile=None,
     stats: HardWrapStats | None = None,
 ) -> HardWrapPlan:
     """Построить план склейки: детерминированные решения и спорные пары."""
     paras = _as_paras(paragraphs)
     if morph is _UNSET:
-        morph = default_morph()
+        morph = default_morph(profile)
     if stats is None:
         stats = _analyze_paras(paras)
 
@@ -740,6 +744,9 @@ def plan_hard_wrap(
     for i in range(len(paras) - 1):
         left = paras[i]
         right = paras[i + 1]
+        if profile and (profile.protected_text(left.text) or profile.protected_text(right.text)):
+            plan.skipped_protected += 1
+            continue
         protection = pair_protection_reason(left, right)
         if protection is not None:
             if protection == "empty":
@@ -752,6 +759,15 @@ def plan_hard_wrap(
         parts = hyphen_word_parts(left.text, right.text)
         if parts is not None:
             left_word, right_word = parts
+            if profile is not None and profile.join_hyphen:
+                word = profile.join_hyphen(left_word, right_word)
+                join = "dehyphen" if word == left_word + right_word else "keep_hyphen"
+                pair = _make_pair(left, right, "hyphen")
+                plan.deterministic_pairs.append(pair)
+                plan.deterministic_decisions.append(
+                    _deterministic_merge(pair, join, "Rejoin line break")
+                )
+                continue
             # Mandatory-защита приоритетнее словаря: даже если склеенная форма
             # есть в OpenCorpora (например, «яркокрасный»), дефис сохраняем.
             if is_mandatory_hyphen(left_word, right_word):
@@ -906,6 +922,7 @@ def parse_ai_response(
     pairs: Sequence[WrapPair],
     *,
     morph: Any = _UNSET,
+    profile=None,
 ) -> list[MergeDecision]:
     """Разобрать компактный ответ ИИ ``{"merge": [ids]}`` (алиас ``{"m": [...]}``).
 
@@ -925,7 +942,7 @@ def parse_ai_response(
     В ответе модели не должно быть ``results``/``join``/``pair_id``.
     """
     if morph is _UNSET:
-        morph = default_morph()
+        morph = default_morph(profile)
     payload = _load_ai_payload(response)
     raw_merge = _extract_merge_ids(payload)
 
@@ -1057,6 +1074,7 @@ def build_merge_card(
     decision: MergeDecision,
     *,
     hard_wrap: bool = False,
+    profile=None,
 ) -> Any:
     """Сформировать EditItem-совместимую карточку склейки переносов.
 
@@ -1066,7 +1084,7 @@ def build_merge_card(
     after = merge_texts(pair.left_text, pair.right_text, decision.join)
     dehyphen = decision.join == "dehyphen"
     span_before = "-\n" if dehyphen else "\n"
-    span_after = "" if dehyphen else " "
+    span_after = " " if decision.join == "space" else ""
     extra = {
         "pair_id": pair.pair_id,
         "merge_source": decision.source,
@@ -1091,6 +1109,9 @@ def build_merge_card(
         "revertible": False,
         "extra": extra,
     }
+    if profile and profile.prompt_language == "en":
+        fields.update(category="spacing", reason="Rejoin line break",
+                      summary="Rejoin line break", group_label="Line breaks")
     if EditItem is not None:
         try:
             return EditItem(**fields)
@@ -1125,7 +1146,9 @@ def build_centered_snippet(
     right_ellipsis = "…" if len(right) > ctx else ""
 
     before = f"{left_ellipsis}{left_tail}↵{right_head}{right_ellipsis}"
-    if join == "dehyphen":
+    if join == "keep_hyphen":
+        after = f"{left_ellipsis}{left_tail}{right_head}{right_ellipsis}"
+    elif join == "dehyphen":
         merged_left = left_tail[:-1] if left_tail.endswith("-") else left_tail
         after = f"{left_ellipsis}{merged_left}{right_head}{right_ellipsis}"
     else:

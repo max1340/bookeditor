@@ -99,6 +99,34 @@ function queueThumbHtml(it) {
 }
 
 // Метка «→ EPUB» у книги очереди: формат результата. Пока книга не обработана — кнопка, открывающая меню выбора.
+function languageOptions() {
+  return [
+    { id: "", label: t("sidebar.languageAuto") },
+    { id: "ru", label: t("sidebar.languageRu") },
+    { id: "en", label: t("sidebar.languageEn") },
+    { id: "generic", label: t("sidebar.languageGeneric") },
+  ];
+}
+
+function profileLabel(it) {
+  const lang = (it.language || "").toUpperCase();
+  const profile = (it.language_profile || "").toUpperCase();
+  if (!profile) return t("sidebar.languageAuto");
+  if (profile === "GENERIC") return (lang && lang !== "UND" ? lang + " · " : "") + t("sidebar.languageBasic");
+  return lang && lang.split(/[-_]/)[0] !== profile ? lang + " → " + profile : profile;
+}
+
+function queueLanguageChipHtml(it) {
+  const option = languageOptions().find(opt => opt.id === (it.language_profile || ""));
+  const title = escapeHtml(t("sidebar.language", {
+    language: (it.language || "—").toUpperCase(),
+    profile: option ? option.label : profileLabel(it),
+  }));
+  const label = escapeHtml(profileLabel(it));
+  if (it.status === "running" || it.in_current_run) return `<span class="q-fmt-chip is-static" title="${title}">${label}</span>`;
+  return `<button class="q-fmt-chip${it.language_override ? " is-custom" : ""}" type="button" data-q-language="${escapeHtml(it.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="${title}" title="${title}">${label}</button>`;
+}
+
 function queueFormatChipHtml(it) {
   if (availableFormats().length < 2) return "";
   const fmt = itemFormat(it);
@@ -187,6 +215,7 @@ function renderQueueCardHtml(it, { animate = false, enterDelayMs = 0 } = {}) {
         <div class="q-sub-line">
           <span class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</span>
           ${queueFormatChipHtml(it)}
+          ${queueLanguageChipHtml(it)}
           <span class="q-meta-row">${queueStatusHtml(it)}</span>
         </div>
       </div>
@@ -215,6 +244,21 @@ function bindQueueCardEvents(scopeEl, list) {
       syncRunControls();
       updateRunButtonLabel();
       refreshCostEstimate();
+    });
+  });
+
+  scopeEl.querySelectorAll("[data-q-language]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const it = state.queue.find(q => q.id === btn.dataset.qLanguage);
+      if (!it) return;
+      const options = languageOptions().map(opt => ({ ...opt, current: opt.id === (it.language_override || "") }));
+      openFormatMenu(btn, options, async (choice) => {
+        const res = await api().set_item_language(it.id, choice);
+        if (res && !res.ok && res.message) showToast(res.message, "warn");
+        if (res && Array.isArray(res.queue)) state.queue = res.queue;
+        renderQueue();
+      }, t("sidebar.languageMenu"));
     });
   });
 
@@ -830,7 +874,7 @@ export function askPendingBeforeSave(anchorEl, n) {
 }
 
 /** Текст плашки паспорта: «Автор · Название · Серия №N · Формат». */
-export function passportChipText(passport) {
+export function passportChipText(passport, book = passport) {
   if (!passport) return "";
   const parts = [];
   parts.push(passport.author || t("rev.passportNoAuthor"));
@@ -840,6 +884,7 @@ export function passportChipText(passport) {
     parts.push(`${passport.series}${no}`);
   }
   if (passport.format_label) parts.push(passport.format_label);
+  if (book.language_profile) parts.push(profileLabel(book));
   return parts.join(" · ");
 }
 

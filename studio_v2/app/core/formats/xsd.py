@@ -310,21 +310,8 @@ def _genre_values() -> set[str]:
 
 
 def _detect_lang(root) -> str:
-    try:
-        sample = "".join(root.itertext())[:50000]
-    except Exception:
-        sample = ""
-    cyr = sum(1 for ch in sample if "\u0400" <= ch <= "\u04ff")
-    lat = sum(1 for ch in sample if ch.isascii() and ch.isalpha())
-    if cyr < lat:
-        return "en"
-    # Белорусский маркер «ў» однозначен; украинские «ї», «є», «ґ» и «і»
-    # отличают украинский от русского. Чистый русский остаётся «ru».
-    if "ў" in sample or "Ў" in sample:
-        return "be"
-    if any(ch in sample for ch in "іїєґІЇЄҐ"):
-        return "uk"
-    return "ru"
+    from ..languages.base import detect_body_language
+    return detect_body_language(root)
 
 
 def _make_author(first: str = "Unknown", last: str = "Unknown"):

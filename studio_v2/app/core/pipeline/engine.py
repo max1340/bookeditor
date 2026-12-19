@@ -80,7 +80,7 @@ from ..formats.fb2 import (
     render_fb2_html,
     render_inline_word_diff,
 )
-from ..languages.base import get_language_profile
+from ..languages.base import detect_body_language, get_language_profile
 from ..languages import common
 from ..providers import catalog as aip
 from ..providers.http_runtime import (
@@ -416,12 +416,12 @@ def canonical_auto_dictionary_terms(names) -> list[str]:
     return terms
 
 
-def build_auto_dictionary_system_block(names) -> str:
+def build_auto_dictionary_system_block(names, profile=None) -> str:
     """Стабильный system-блок автословаря книги (побайтово одинаковый на этап)."""
     terms = canonical_auto_dictionary_terms(names)
     if not terms:
         return ""
-    return "Автословарь книги (имена и термины, НЕ МЕНЯТЬ): " + ", ".join(terms)
+    return (profile or get_language_profile("ru")).dictionary_header + ", ".join(terms)
 
 
 def _reasoning_profile_effort(prof: dict | None) -> str:
@@ -588,6 +588,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
     def __init__(self, *args, language_profile=None, usage_sink=None, ui_lang: str = "ru", **kwargs):
         super().__init__(*args, **kwargs)
+        self._profile_override = language_profile
+        self._book_language = ""
         self._language_profile = language_profile or get_language_profile("ru")
         self._ui_lang: str = "en" if str(ui_lang or "").strip().lower().startswith("en") else "ru"
         # Необязательный приёмник приростов расходов (журнал расходов); вызывается на каждый запрос к модели.
@@ -2676,6 +2678,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         fast_no_think: bool = True,
     ) -> int:
         """Гибридная склейка переносов: детерминированная ступень A + ИИ по спорным стыкам."""
+        if not self._language_profile.allow_proofread:
+            return 0
         paras, elements = self._collect_wrap_paragraphs(root)
         if not paras:
             if progress_range is not None:
@@ -2683,7 +2687,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             return 0
 
         hw_stats = hw.analyze_hard_wrap(paras)
-        plan = hw.plan_hard_wrap(paras, stats=hw_stats)
+        plan = hw.plan_hard_wrap(paras, stats=hw_stats, profile=self._language_profile)
         skipped_total = (
             plan.skipped_protected
             + plan.skipped_empty
@@ -2738,7 +2742,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             return merged_text
 
         def _emit_merge_card(pair, decision) -> None:
-            card = hw.build_merge_card(pair, decision, hard_wrap=hw_stats.is_hard_wrap)
+            card = hw.build_merge_card(pair, decision, hard_wrap=hw_stats.is_hard_wrap, profile=self._language_profile)
             if isinstance(card, dict):
                 payload = dict(card)
                 extra = dict(payload.get("extra") or {})
@@ -2768,9 +2772,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             payload.update({
                 "type": "edit",
                 "kind": "ocr",
-                "category": "переносы",
                 "group_key": "ocr_wrap",
-                "group_label": "Склейка переносов",
                 "decision": "accepted",
                 "confidence": "confident",
                 "before": before,
@@ -2781,7 +2783,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "native_ref": l_ref,
                 "native_merged_refs": m_refs,
                 "revertible": False,
-                "reason": decision.reason,
                 "chapter": pair.chapter,
                 "summary": payload.get("summary") or "Склейка переносов",
                 "search_text": after[:55],
@@ -2825,15 +2826,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         if plan.ambiguous_pairs and client is not None and str(model or "").strip():
             batches = hw.build_ai_batches(plan.ambiguous_pairs, batch_size=hw.AI_BATCH_SIZE)
             total_batches = len(batches)
-            system = (
-                "Часть абзацев была разорвана при OCR или жёстком переносе строк. "
-                "Стыки заданы компактно как [id, tail, head]: id — номер стыка, "
-                "tail — конец левого абзаца, head — начало правого абзаца. "
-                'Верни ТОЛЬКО JSON вида {"merge": [id, ...]} — идентификаторы стыков, '
-                "которые являются одним непрерывным предложением и их нужно склеить. "
-                "Если сомневаешься — не включай id. "
-                "Не повторяй тексты и не добавляй пояснений."
-            )
+            system = self._language_profile.wrap_system_prompt()
             id_map = hw.build_ai_id_map(plan.ambiguous_pairs)
             for b_idx, batch in enumerate(batches, start=1):
                 self._check_stop()
@@ -2875,7 +2868,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "duration": b_dur,
                 })
                 if data is not None:
-                    ai_decisions.extend(hw.parse_ai_response(data, batch_pairs))
+                    ai_decisions.extend(hw.parse_ai_response(data, batch_pairs, profile=self._language_profile))
                 if p0 is not None and p1 is not None:
                     self._progress(p0 + (p1 - p0) * (b_idx / max(total_batches, 1)))
 
@@ -3323,7 +3316,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     sample_cards.append({
                         "type": "edit",
                         "kind": "typography",
-                        "category": self._language_profile.PROOFREAD_CATEGORIES[3],
+                        "category": self._language_profile.typography_category,
                         "reason": t_reason,
                         "group_key": g_key,
                         "group_label": g_lbl,
@@ -3384,7 +3377,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     ) -> list[dict]:
         """Запрашивает правки для батча с дедуплицированным контекстом и json_schema."""
         parts: list[str] = []
-        parts.append("Абзацы для проверки ([контекст...] только для смысла, НЕ правь их):")
+        profile = self._language_profile
+        parts.append(profile.batch_header)
         batch_p_indices = [info.get("p_idx") for _, _, info in sub_batch]
         for i, (_, txt, info) in enumerate(sub_batch):
             cur_p_idx = info.get("p_idx")
@@ -3404,13 +3398,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if not prev_in_batch:
                 ctx_b = str(info.get("context_before") or "").strip()[:90]
                 if ctx_b:
-                    ctx_bits.append(f"до=«{ctx_b}»")
+                    ctx_bits.append(profile.context_part(ctx_b, before=True))
             if not next_in_batch:
                 ctx_a = str(info.get("context_after") or "").strip()[:90]
                 if ctx_a:
-                    ctx_bits.append(f"после=«{ctx_a}»")
+                    ctx_bits.append(profile.context_part(ctx_a, before=False))
             if ctx_bits:
-                parts.append(f"[контекст #{i}: {'; '.join(ctx_bits)}]")
+                parts.append(f"[{profile.context_label.lower()} #{i}: {'; '.join(ctx_bits)}]")
             parts.append(f"{i}|{txt}")
         user_prompt = "\n".join(parts)
 
@@ -3490,11 +3484,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     ) -> bool:
         """Вторая проверка сомнительной правки в режиме «Полная»: допустима ли правка (да/нет)."""
         system = self._language_profile.verify_system_prompt()
-        user = (
-            f"Абзац: {paragraph}\n"
-            f"Правка ({edit.get('category', '')}): «{edit.get('before', '')}» → «{edit.get('after', '')}»\n"
-            f"Причина: {edit.get('reason', '')}"
-        )
+        user = self._language_profile.verify_user_prompt(paragraph, edit)
         self._emit_event({
             "type": "ai_phase",
             "phase": "verify",
@@ -3548,7 +3538,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 prop = para.replace(sp_b, sp_a, 1) if sp_b and para.count(sp_b) == 1 else para
                 sent_b = common.extract_changed_sentence(para, prop, sp_b, sp_a)[0][:240]
                 rows.append(
-                    f"{idx}|({ed.get('category', '')}) «{sp_b}» → «{sp_a}» | Контекст: {sent_b}"
+                    f"{idx}|({ed.get('category', '')}) «{sp_b}» → «{sp_a}» | {self._language_profile.context_label}: {sent_b}"
                 )
             self._emit_event({
                 "type": "ai_phase",
@@ -3669,7 +3659,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     radius=75,
                 )
                 rows.append(
-                    f"{local_id}|[{it.get('category', '')}] «{it.get('span_b', '')}» → «{it.get('span_a', '')}» | Контекст: {ctx}"
+                    f"{local_id}|[{it.get('category', '')}] «{it.get('span_b', '')}» → «{it.get('span_a', '')}» | {self._language_profile.context_label}: {ctx}"
                 )
             self._emit_event({
                 "type": "ai_phase",
@@ -3751,6 +3741,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         clear_checkpoint_on_done: bool = True,
     ) -> int:
         """Побатчевая ИИ-корректура: офлайн-проход, редкие OOV, пакетная 2-я проверка и чекпоинты."""
+        if not self._language_profile.allow_proofread:
+            return 0
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
         self._proofread_checkpoint_payload = None
         client_base_url = str(getattr(client, "base_url", "") or "").strip() if client is not None else ""
@@ -3774,6 +3766,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             arbiter_threshold=arbiter_threshold,
             concurrency=workers,
         )
+        if not preset_sig_override:
+            preset_sig = self._profile_signature(preset_sig)
         if not getattr(self, "_checkpoint_runtime_active", False):
             self._init_checkpoint_runtime()
             self._checkpoint_runtime_active = True
@@ -3792,6 +3786,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if any(_local_name(a.tag) in _PROOFREAD_SKIP_ANCESTORS for a in p.iterancestors()):
                 continue
             txt = (p.text or "").strip()
+            if self._language_profile.protected_text(txt):
+                continue
             if len(txt) >= 8:
                 all_cands.append((p, txt, info))
         if not all_cands:
@@ -3823,6 +3819,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if source_path is not None
             else None
         )
+        if ckpt and ckpt.get("language_profile", "ru") != self._language_profile.code:
+            ckpt = None
         if isinstance(ckpt, dict):
             saved_auto_names = [
                 str(x).strip()
@@ -3893,6 +3891,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             b_html, a_html = render_inline_word_diff(b_para, a_para)
             sb, sa = common.extract_changed_sentence(b_para, a_para, span_b, span_a)
             sb_h, sa_h = render_inline_word_diff(sb, sa)
+            reason = self._language_profile.edit_reason(reason, category)
             g_key, g_lbl = self._language_profile.group_for_edit(category, reason, span_b, span_a)
             self._emit_event({
                 "type": "edit",
@@ -3948,7 +3947,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         a_para=next_txt,
                         span_b=sp_b,
                         span_a=sp_a,
-                        category=str(ed.get("category") or self._language_profile.PROOFREAD_CATEGORIES[1]),
+                        category=str(ed.get("category") or self._language_profile.spacing_category),
                         reason=reason_s,
                         confidence="confident",
                         decision="accepted",
@@ -4005,7 +4004,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         system = self._language_profile.proofread_system_prompt()
         # Автословарь фиксируется снимком на этап и попадает в единый system-префикс
         # (побайтово одинаковый для всех батчей); live-фильтры/guard работают отдельно.
-        auto_dict_block = build_auto_dictionary_system_block(book_proper_nouns)
+        auto_dict_block = build_auto_dictionary_system_block(book_proper_nouns, self._language_profile)
         if auto_dict_block:
             system = f"{system.rstrip()}\n\n{auto_dict_block}"
 
@@ -4061,6 +4060,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self._sync_progress_floor(overall_pct / 100.0)
             usage_snap = self.get_usage_snapshot()
             extra = {
+                **self._language_fields(),
                 "offline_prepass_done": True,
                 "applied": copy.deepcopy(applied_map),
                 "pending": copy.deepcopy(pending_records),
@@ -4109,6 +4109,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             overall_pct = _overall_progress_for(resumed_done)
             self._sync_progress_floor(overall_pct / 100.0)
             extra = {
+                **self._language_fields(),
                 "offline_prepass_done": True,
                 "source_path": str(source_path),
             }
@@ -4236,7 +4237,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             nxt_step,
                             sp_b,
                             sp_a,
-                            str(sp.get("category") or rec.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0]),
+                            str(sp.get("category") or rec.get("category") or self._language_profile.punctuation_category),
                             str(sp.get("reason") or rec.get("reason") or "Корректура"),
                         ))
                         step_txt = nxt_step
@@ -4261,7 +4262,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         a_para=a_txt,
                         span_b=str(rec.get("span_before") or b_txt),
                         span_a=str(rec.get("span_after") or a_txt),
-                        category=str(rec.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0]),
+                        category=str(rec.get("category") or self._language_profile.punctuation_category),
                         reason=str(rec.get("reason") or "Корректура"),
                         confidence="confident",
                         decision="accepted",
@@ -4312,7 +4313,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         a_para=prop_para,
                         span_b=sp_b,
                         span_a=sp_a,
-                        category=str(rec.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0]),
+                        category=str(rec.get("category") or self._language_profile.punctuation_category),
                         reason=str(rec.get("reason") or "Проверьте правку"),
                         confidence="review",
                         decision="pending",
@@ -4496,7 +4497,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     last_reason_conf = ""
                     last_span_b_conf = ""
                     last_span_a_conf = ""
-                    last_cat_conf = self._language_profile.PROOFREAD_CATEGORIES[0]
+                    last_cat_conf = self._language_profile.punctuation_category
                     para_spans_conf: list[dict] = []
                     for ed in pg_item["confident"]:
                         sp_b = str(ed.get("before") or "")
@@ -4504,7 +4505,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         if not sp_b or cur_txt.count(sp_b) != 1 or sp_b == sp_a:
                             continue
                         next_txt = cur_txt.replace(sp_b, sp_a, 1)
-                        cat_c = str(ed.get("category") or self._language_profile.PROOFREAD_CATEGORIES[0])
+                        cat_c = str(ed.get("category") or self._language_profile.punctuation_category)
                         reason_s = str(ed.get("reason") or "").strip() or str(ed.get("category") or "Корректура").capitalize()
                         el.text = next_txt
                         para_changed_confident = True
@@ -4567,7 +4568,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             continue
                         prop_txt = cur_txt.replace(sp_b, sp_a, 1)
                         reason_s = str(ed.get("reason") or "").strip() or "Проверьте правку"
-                        cat_s = str(ed.get("category") or self._language_profile.PROOFREAD_CATEGORIES[2])
+                        cat_s = str(ed.get("category") or self._language_profile.typo_category)
                         pending_records.append({
                             "p_idx": info["p_idx"],
                             "before": cur_txt,
@@ -4913,6 +4914,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             )
 
         stats = {
+            **self._language_fields(),
             "path": str(path),
             "name": path.name,
             "status": "running",
@@ -5031,6 +5033,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             prelim_stats = {k: int(stats.get(k, 0) or 0) for k in _PRELIM_STATS_KEYS}
             self._prelim_stats_snapshot = copy.deepcopy(prelim_stats)
             extra = {
+                **self._language_fields(),
                 "offline_prepass_done": False,
                 "source_path": str(path),
                 "encoding_in": str(stats.get("encoding_in") or source_enc or ""),
@@ -5797,6 +5800,26 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "xsd_actions": [],
         }
 
+    def _select_book_language(self, root):
+        lang = root.findtext("./{*}description/{*}title-info/{*}lang") or ""
+        lang = lang.strip().lower().replace("_", "-").split("-")[0]
+        if lang in ("", "und", "auto"):
+            lang = detect_body_language(root)
+        self._book_language = lang
+        self._language_profile = self._profile_override or get_language_profile(lang)
+        self._emit_event({"type": "book_language", **self._language_fields()})
+
+    def _language_fields(self):
+        return {"language": self._book_language or self._language_profile.code,
+                "language_profile": self._language_profile.code}
+
+    def _profile_signature(self, signature):
+        # Legacy checkpoints were exclusively Russian.
+        code = self._language_profile.code
+        if code == "ru":
+            return signature
+        return hashlib.sha256(f"{code}:{signature}".encode()).hexdigest()
+
     def process_file(
         self,
         path,
@@ -5878,129 +5901,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         pipeline_mode = fmt_registry.PIPELINE_NATIVE_EPUB if native else fmt_registry.PIPELINE_FB2
         self._ckpt_pipeline_mode = pipeline_mode
 
-        mode_norm = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
-        workers = max(1, min(4, int(concurrency or 1)))
-        preprocess_fingerprint = make_preprocess_fingerprint(
-            fix_encoding=bool(fix_encoding),
-            fix_structure=bool(fix_structure),
-            fix_typography=bool(fix_typography),
-            ai_metadata=bool(ai_metadata),
-            ai_headings=bool(ai_headings),
-            ai_ocr=bool(ai_ocr),
-            proofread_mode=mode_norm,
-            batch_size=batch_size,
-            fast_no_think=bool(fast_no_think),
-            use_ai=bool(use_ai),
-            model=model,
-            pipeline_mode=pipeline_mode,
-        )
-        preset_sig = make_checkpoint_preset_sig(
-            mode_norm,
-            batch_size,
-            custom_dictionary=custom_dictionary,
-            verify_review_edits=verify_review_edits,
-            ai_arbiter_enabled=ai_arbiter_enabled,
-            concurrency=workers,
-        )
-        legacy_preset_sig = preset_sig
-        if suffix == ".epub":
-            # Два режима EPUB используют независимые ключи чекпоинтов.
-            preset_sig = hashlib.sha256(f"{pipeline_mode}:{preset_sig}".encode()).hexdigest()
-        self._init_checkpoint_runtime()
-
-        resume_ckpt = None
-        restored_tree = None
-        restored_enc = ""
-        if str(checkpoint_action or "resume").strip().lower() == "restart":
-            try:
-                clear_proofread_checkpoint(path, checkpoint_dir, pipeline_mode=pipeline_mode)
-            except Exception:
-                pass
-            self._purge_source_checkpoints(path, checkpoint_dir, pipeline_mode=pipeline_mode)
-            resume_ckpt = None
-        else:
-            try:
-                resume_ckpt = load_resume_checkpoint(
-                    path,
-                    checkpoint_dir,
-                    mode=mode_norm,
-                    preset_sig=preset_sig,
-                    preprocess_fingerprint=preprocess_fingerprint,
-                    pipeline_mode=pipeline_mode,
-                )
-                if resume_ckpt is None and suffix == ".epub" and native:
-                    legacy_ckpt = load_resume_checkpoint(
-                        path,
-                        checkpoint_dir,
-                        mode=mode_norm,
-                        preset_sig=legacy_preset_sig,
-                        preprocess_fingerprint=preprocess_fingerprint,
-                        pipeline_mode=pipeline_mode,
-                    )
-                    if (
-                        isinstance(legacy_ckpt, dict)
-                        and str(legacy_ckpt.get("native_sig") or "") == native_info["sig"]
-                    ):
-                        snap_legacy = None
-                        if "encoding" in [str(s) for s in (legacy_ckpt.get("completed_stages") or []) if str(s)]:
-                            snap_legacy = load_checkpoint_snapshot(
-                                path, None, checkpoint_dir, preset_sig=legacy_preset_sig, as_text=True
-                            )
-                        migrated = dict(legacy_ckpt)
-                        migrated["preset_sig"] = preset_sig
-                        if snap_legacy:
-                            save_checkpoint_snapshot(path, snap_legacy, checkpoint_dir, preset_sig=preset_sig)
-                        save_proofread_checkpoint(path, migrated, checkpoint_dir, preset_sig=preset_sig)
-                        clear_proofread_checkpoint(
-                            path, checkpoint_dir, preset_sig=legacy_preset_sig, pipeline_mode=pipeline_mode
-                        )
-                        resume_ckpt = migrated
-            except Exception:
-                resume_ckpt = None
-            if resume_ckpt is not None:
-                try:
-                    ckpt_stages = [
-                        str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)
-                    ]
-                    if "encoding" in ckpt_stages:
-                        snap_text = load_checkpoint_snapshot(
-                            path,
-                            None,
-                            checkpoint_dir,
-                            preset_sig=str(resume_ckpt.get("preset_sig") or preset_sig) or preset_sig,
-                            as_text=True,
-                        )
-                        parsed = self._parse_snapshot_tree(snap_text)
-                        if parsed is not None:
-                            restored_tree = parsed
-                            restored_enc = str(
-                                resume_ckpt.get("encoding_in")
-                                or resume_ckpt.get("source_enc")
-                                or "UTF-8"
-                            )
-                except Exception:
-                    restored_tree = None
-                    restored_enc = ""
-
-        if native and isinstance(resume_ckpt, dict):
-            # Честный Resume: продолжаем только если исходный EPUB и разбор книги те же.
-            if str(resume_ckpt.get("native_sig") or "") != native_info["sig"]:
-                try:
-                    clear_proofread_checkpoint(
-                        path, checkpoint_dir, preset_sig=preset_sig, pipeline_mode=pipeline_mode
-                    )
-                except Exception:
-                    pass
-                resume_ckpt, restored_tree, restored_enc = None, None, ""
-
         import_warnings: list[str] = []
         if native_fallback_note:
             import_warnings.append(native_fallback_note)
         if native:
             import_warnings = [i.text(self._ui_lang) for i in native_doc.issues]
-        if restored_tree is not None:
-            tree, source_enc = restored_tree, restored_enc
-        elif native:
+        if native:
             tree = native_doc.projection.tree
             source_enc = tr("epub.native.label", self._ui_lang)
         elif suffix in FB2_EXTS:
@@ -6095,6 +6001,131 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     "xsd_actions": [],
                 }
 
+        self._select_book_language(tree.getroot())
+        if not self._language_profile.allow_proofread:
+            ai_ocr = ai_headings = ai_proofread = False
+            use_ai = bool(use_ai and ai_metadata)
+
+        mode_norm = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
+        workers = max(1, min(4, int(concurrency or 1)))
+        preprocess_fingerprint = make_preprocess_fingerprint(
+            fix_encoding=bool(fix_encoding),
+            fix_structure=bool(fix_structure),
+            fix_typography=bool(fix_typography),
+            ai_metadata=bool(ai_metadata),
+            ai_headings=bool(ai_headings),
+            ai_ocr=bool(ai_ocr),
+            proofread_mode=mode_norm,
+            batch_size=batch_size,
+            fast_no_think=bool(fast_no_think),
+            use_ai=bool(use_ai),
+            model=model,
+            pipeline_mode=pipeline_mode,
+        )
+        preset_sig = make_checkpoint_preset_sig(
+            mode_norm,
+            batch_size,
+            custom_dictionary=custom_dictionary,
+            verify_review_edits=verify_review_edits,
+            ai_arbiter_enabled=ai_arbiter_enabled,
+            concurrency=workers,
+        )
+        preset_sig = self._profile_signature(preset_sig)
+        legacy_preset_sig = preset_sig
+        if suffix == ".epub":
+            # Два режима EPUB используют независимые ключи чекпоинтов.
+            preset_sig = hashlib.sha256(f"{pipeline_mode}:{preset_sig}".encode()).hexdigest()
+        self._init_checkpoint_runtime()
+
+        resume_ckpt = None
+        restored_tree = None
+        restored_enc = ""
+        if str(checkpoint_action or "resume").strip().lower() == "restart":
+            try:
+                clear_proofread_checkpoint(path, checkpoint_dir, pipeline_mode=pipeline_mode)
+            except Exception:
+                pass
+            self._purge_source_checkpoints(path, checkpoint_dir, pipeline_mode=pipeline_mode)
+            resume_ckpt = None
+        else:
+            try:
+                resume_ckpt = load_resume_checkpoint(
+                    path,
+                    checkpoint_dir,
+                    mode=mode_norm,
+                    preset_sig=preset_sig,
+                    preprocess_fingerprint=preprocess_fingerprint,
+                    pipeline_mode=pipeline_mode,
+                )
+                if resume_ckpt is None and suffix == ".epub" and native:
+                    legacy_ckpt = load_resume_checkpoint(
+                        path,
+                        checkpoint_dir,
+                        mode=mode_norm,
+                        preset_sig=legacy_preset_sig,
+                        preprocess_fingerprint=preprocess_fingerprint,
+                        pipeline_mode=pipeline_mode,
+                    )
+                    if (
+                        isinstance(legacy_ckpt, dict)
+                        and str(legacy_ckpt.get("native_sig") or "") == native_info["sig"]
+                    ):
+                        snap_legacy = None
+                        if "encoding" in [str(s) for s in (legacy_ckpt.get("completed_stages") or []) if str(s)]:
+                            snap_legacy = load_checkpoint_snapshot(
+                                path, None, checkpoint_dir, preset_sig=legacy_preset_sig, as_text=True
+                            )
+                        migrated = dict(legacy_ckpt)
+                        migrated["preset_sig"] = preset_sig
+                        if snap_legacy:
+                            save_checkpoint_snapshot(path, snap_legacy, checkpoint_dir, preset_sig=preset_sig)
+                        save_proofread_checkpoint(path, migrated, checkpoint_dir, preset_sig=preset_sig)
+                        clear_proofread_checkpoint(
+                            path, checkpoint_dir, preset_sig=legacy_preset_sig, pipeline_mode=pipeline_mode
+                        )
+                        resume_ckpt = migrated
+            except Exception:
+                resume_ckpt = None
+            if resume_ckpt and resume_ckpt.get("language_profile", "ru") != self._language_profile.code:
+                resume_ckpt = None
+            if resume_ckpt is not None:
+                try:
+                    ckpt_stages = [
+                        str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)
+                    ]
+                    if "encoding" in ckpt_stages:
+                        snap_text = load_checkpoint_snapshot(
+                            path,
+                            None,
+                            checkpoint_dir,
+                            preset_sig=str(resume_ckpt.get("preset_sig") or preset_sig) or preset_sig,
+                            as_text=True,
+                        )
+                        parsed = self._parse_snapshot_tree(snap_text)
+                        if parsed is not None:
+                            restored_tree = parsed
+                            restored_enc = str(
+                                resume_ckpt.get("encoding_in")
+                                or resume_ckpt.get("source_enc")
+                                or "UTF-8"
+                            )
+                except Exception:
+                    restored_tree = None
+                    restored_enc = ""
+
+        if native and isinstance(resume_ckpt, dict):
+            # Честный Resume: продолжаем только если исходный EPUB и разбор книги те же.
+            if str(resume_ckpt.get("native_sig") or "") != native_info["sig"]:
+                try:
+                    clear_proofread_checkpoint(
+                        path, checkpoint_dir, preset_sig=preset_sig, pipeline_mode=pipeline_mode
+                    )
+                except Exception:
+                    pass
+                resume_ckpt, restored_tree, restored_enc = None, None, ""
+
+        if restored_tree is not None:
+            tree, source_enc = restored_tree, restored_enc
         resume_skip_stages = (
             [str(s) for s in (resume_ckpt.get("completed_stages") or []) if str(s)]
             if (restored_tree is not None and isinstance(resume_ckpt, dict))

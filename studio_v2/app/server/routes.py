@@ -243,6 +243,11 @@ def _queue_audit_apply(service, p, body, q):
     )
 
 
+@route("POST", r"/api/items/(?P<item_id>[^/]+)/language")
+def _item_language(service, p, body, q):
+    return service.set_item_language(p["item_id"], _body_dict(body).get("language"))
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/output-format")
 def _item_output_format(service, p, body, q):
     return service.set_item_output_format(p["item_id"], _body_dict(body).get("format"))
