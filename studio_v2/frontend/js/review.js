@@ -143,7 +143,8 @@ function queueFormatChipHtml(it) {
 async function pickItemFormat(anchorEl, itemId) {
   const it = state.queue.find((x) => x.id === itemId);
   if (!it || !api() || !api().set_item_output_format) return;
-  openFormatMenu(anchorEl, formatMenuItems(String(it.output_format || "")), async (choice) => {
+  const itemDefault = itemFormat({ ...it, output_format: "" });
+  openFormatMenu(anchorEl, formatMenuItems(String(it.output_format || ""), { itemDefault }), async (choice) => {
     const res = await api().set_item_output_format(itemId, choice);
     if (res && res.ok === false && res.message) showToast(res.message, "warn");
     if (res && Array.isArray(res.queue)) state.queue = res.queue;
@@ -258,7 +259,13 @@ function bindQueueCardEvents(scopeEl, list) {
       ev.stopPropagation();
       const it = state.queue.find(q => q.id === btn.dataset.qLanguage);
       if (!it) return;
-      const options = languageOptions().map(opt => ({ ...opt, current: opt.id === (it.language_override || "") }));
+      const detected = languageOptions().find(opt => opt.id && opt.id === (it.language_profile || ""));
+      const options = languageOptions().map(opt => ({
+        ...opt,
+        label: !opt.id && detected && !it.language_override
+          ? t("sidebar.languageAutoDetected", { profile: detected.label }) : opt.label,
+        current: opt.id === (it.language_override || ""),
+      }));
       openFormatMenu(btn, options, async (choice) => {
         const res = await api().set_item_language(it.id, choice);
         if (res && !res.ok && res.message) showToast(res.message, "warn");

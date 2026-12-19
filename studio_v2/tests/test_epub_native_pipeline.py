@@ -261,6 +261,52 @@ def test_service_explicit_fb2_choice_converts(bridge, epub):
     assert next(q for q in bridge._serialize_queue() if q["id"] == iid)["pipeline_mode"] == "fb2_pipeline"
 
 
+def _row(bridge, iid):
+    return next(q for q in bridge._serialize_queue() if q["id"] == iid)
+
+
+def test_queue_format_native_epub_with_global_fb2_stays_epub_until_user_picks(bridge, epub):
+    """Подпись «EPUB → EPUB» опирается на pipeline_mode, а не на глобальный формат: при FB2 в очереди
+    нативный EPUB без ручного выбора всё равно остаётся EPUB (меню в UI показывает то же значение)."""
+    bridge._settings = bridge._store.save({"output_format": "fb2"})
+    iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
+    row = _row(bridge, iid)
+    assert row["output_format"] == "" and row["pipeline_mode"] == NATIVE
+    assert bridge._item_output_format(bridge._items_by_id[iid], for_run=True) == "epub"
+    # ручной выбор FB2 сохраняется и переключает контур; сброс возвращает нативный
+    assert bridge.set_item_output_format(iid, "fb2")["ok"]
+    assert _row(bridge, iid)["output_format"] == "fb2"
+    assert bridge._item_pipeline_mode(bridge._items_by_id[iid], for_run=True) == "fb2_pipeline"
+    assert bridge.set_item_output_format(iid, "")["ok"]
+    assert bridge._item_pipeline_mode(bridge._items_by_id[iid], for_run=True) == NATIVE
+    # явный выбор EPUB
+    assert bridge.set_item_output_format(iid, "epub")["ok"]
+    assert _row(bridge, iid)["output_format"] == "epub" and _row(bridge, iid)["pipeline_mode"] == NATIVE
+
+
+def test_queue_format_follows_global_change_after_adding(bridge, epub):
+    iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
+    assert _row(bridge, iid)["pipeline_mode"] == NATIVE
+    bridge.save_settings({"output_format": "fb2", "epub_native": False})
+    assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
+    bridge.save_settings({"output_format": "fb2", "epub_native": True})
+    assert _row(bridge, iid)["pipeline_mode"] == NATIVE
+
+
+def test_queue_language_manual_choice_persists_and_auto_shows_detected(bridge, epub):
+    iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
+    item = bridge._items_by_id[iid]
+    auto_profile = _row(bridge, iid)["language_profile"]
+    assert _row(bridge, iid)["language_override"] == ""
+    assert bridge.set_item_language(iid, "generic")["ok"]
+    row = _row(bridge, iid)
+    assert row["language_override"] == "generic" and row["language_profile"] == "generic"
+    assert bridge.set_item_language(iid, "")["ok"]
+    row = _row(bridge, iid)
+    assert row["language_override"] == "" and row["language_profile"] == auto_profile
+    assert item["language_override"] == ""
+
+
 def test_service_edit_in_review_is_written_into_chapter_and_source_is_kept(bridge, epub):
     before = epub.read_bytes()
     item_id, item = _process(bridge, epub)
