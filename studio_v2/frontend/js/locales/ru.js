@@ -169,6 +169,8 @@ const RU = {
   "sidebar.formatCustomTitle": "Формат выбран для этой книги. Нажмите, чтобы изменить",
   "sidebar.formatDefaultTitle": "Формат по умолчанию из настроек. Нажмите, чтобы изменить",
   "sidebar.formatAsSettings": "Как в очереди ({fmt})",
+  "sidebar.formatAsSource": "Как в исходнике ({fmt})",
+  "sidebar.languageAutoDetected": "Авто ({profile})",
 
   // --- Plurals ---
   "plural.files.one": "{count} файл",
