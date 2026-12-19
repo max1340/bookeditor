@@ -78,6 +78,8 @@ def bridge(tmp_path, books_dir):
 def _process(bridge, src: Path, save_mode: str = "library"):
     added = bridge.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
+    if src.suffix.lower() == ".epub":
+        bridge.set_item_output_format(item_id, "epub")  # нативный EPUB → EPUB: выбор формата книги
     res = bridge.start_processing({"use_ai": False, "save_mode": save_mode, "item_id": item_id})
     assert res["ok"], res
     deadline = time.time() + 60

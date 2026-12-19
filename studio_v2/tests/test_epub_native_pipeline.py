@@ -218,14 +218,20 @@ def test_resume_with_replaced_source_starts_over(epub, tmp_path):
 def bridge(tmp_path):
     import web_ui as wu
 
-    return wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+    b = wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+    # Нативный EPUB → EPUB включается глобальным форматом очереди EPUB (EPUB-вход следует ему).
+    b._settings = b._store.save({"output_format": "epub"})
+    return b
 
 
-def _process(bridge, src: Path, **opts):
+def _process(bridge, src: Path, fmt: str | None = "epub", **opts):
+    """fmt — формат книги, выбранный вручную для EPUB-входа (None — следовать формату очереди)."""
     import time
 
     added = bridge.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
+    if fmt and src.suffix.lower() == ".epub":
+        bridge.set_item_output_format(item_id, fmt)
     res = bridge.start_processing({"use_ai": False, "save_mode": "sidecar", "item_id": item_id, **opts})
     assert res["ok"], res
     deadline = time.time() + 60
@@ -265,32 +271,43 @@ def _row(bridge, iid):
     return next(q for q in bridge._serialize_queue() if q["id"] == iid)
 
 
-def test_queue_format_native_epub_with_global_fb2_stays_epub_until_user_picks(bridge, epub):
-    """Подпись «EPUB → EPUB» опирается на pipeline_mode, а не на глобальный формат: при FB2 в очереди
-    нативный EPUB без ручного выбора всё равно остаётся EPUB (меню в UI показывает то же значение)."""
+def test_queue_format_global_applies_to_epub_and_manual_choice_wins(bridge, epub):
+    """Глобальный формат очереди действует и на EPUB-вход; ручной выбор книги важнее."""
     bridge._settings = bridge._store.save({"output_format": "fb2"})
     iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
+    item = bridge._items_by_id[iid]
     row = _row(bridge, iid)
-    assert row["output_format"] == "" and row["pipeline_mode"] == NATIVE
-    assert bridge._item_output_format(bridge._items_by_id[iid], for_run=True) == "epub"
-    # ручной выбор FB2 сохраняется и переключает контур; сброс возвращает нативный
-    assert bridge.set_item_output_format(iid, "fb2")["ok"]
-    assert _row(bridge, iid)["output_format"] == "fb2"
-    assert bridge._item_pipeline_mode(bridge._items_by_id[iid], for_run=True) == "fb2_pipeline"
-    assert bridge.set_item_output_format(iid, "")["ok"]
-    assert bridge._item_pipeline_mode(bridge._items_by_id[iid], for_run=True) == NATIVE
-    # явный выбор EPUB
+    assert row["output_format"] == "" and row["pipeline_mode"] == "fb2_pipeline"
+    assert bridge._item_output_format(item, for_run=True) == "fb2"
     assert bridge.set_item_output_format(iid, "epub")["ok"]
-    assert _row(bridge, iid)["output_format"] == "epub" and _row(bridge, iid)["pipeline_mode"] == NATIVE
+    assert bridge._item_pipeline_mode(item, for_run=True) == NATIVE
+    assert _row(bridge, iid)["pipeline_mode"] == NATIVE
+    assert bridge.set_item_output_format(iid, "")["ok"]
+    assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
+    # глобальный EPUB → нативный EPUB → EPUB; ручной FB2 побеждает
+    bridge.save_settings({"output_format": "epub"})
+    assert _row(bridge, iid)["pipeline_mode"] == NATIVE
+    assert bridge.set_item_output_format(iid, "fb2")["ok"]
+    assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
+
+
+def test_epub_with_global_fb2_is_really_converted(bridge, epub):
+    bridge._settings = bridge._store.save({"output_format": "fb2"})
+    item_id, item = _process(bridge, epub, fmt=None)
+    assert item["status"] == "done", item.get("error_detail")
+    assert item["pipeline_mode"] == "fb2_pipeline" and item["out_format"] == "fb2"
 
 
 def test_queue_format_follows_global_change_after_adding(bridge, epub):
+    bridge.save_settings({"output_format": "epub"})
     iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
     assert _row(bridge, iid)["pipeline_mode"] == NATIVE
-    bridge.save_settings({"output_format": "fb2", "epub_native": False})
+    bridge.save_settings({"output_format": "epub", "epub_native": False})
     assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
-    bridge.save_settings({"output_format": "fb2", "epub_native": True})
+    bridge.save_settings({"output_format": "epub", "epub_native": True})
     assert _row(bridge, iid)["pipeline_mode"] == NATIVE
+    bridge.save_settings({"output_format": "fb2"})
+    assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
 
 
 def test_queue_language_manual_choice_persists_and_auto_shows_detected(bridge, epub):

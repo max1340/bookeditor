@@ -109,12 +109,27 @@ function languageOptions() {
   ];
 }
 
+// Определённый язык книги: код (RU/EN/UK…) или "" — если определить не удалось.
+function detectedLangCode(it) {
+  let code = String(it.language || "").split(/[-_]/)[0].toLowerCase();
+  if (!code || code === "und" || code === "auto") code = it.language_override ? "" : String(it.language_profile || "").toLowerCase();
+  return code === "generic" || code === "und" ? "" : code;
+}
+
+function detectedLangName(it) {
+  const code = detectedLangCode(it);
+  if (!code) return "—";
+  if (code === "ru") return t("sidebar.languageRu");
+  if (code === "en") return t("sidebar.languageEn");
+  return code.toUpperCase();
+}
+
+// Чип языка: всегда код (RU/EN/…) либо одинаковый «—»; при ручном выборе — выбранный профиль.
 function profileLabel(it) {
-  const lang = (it.language || "").toUpperCase();
-  const profile = (it.language_profile || "").toUpperCase();
-  if (!profile) return t("sidebar.languageAuto");
-  if (profile === "GENERIC") return (lang && lang !== "UND" ? lang + " · " : "") + t("sidebar.languageBasic");
-  return lang && lang.split(/[-_]/)[0] !== profile ? lang + " → " + profile : profile;
+  const override = String(it.language_override || "");
+  if (override === "generic") return t("sidebar.languageBasic");
+  if (override) return override.toUpperCase();
+  return detectedLangCode(it).toUpperCase() || "—";
 }
 
 function queueLanguageChipHtml(it) {
@@ -131,7 +146,13 @@ function queueLanguageChipHtml(it) {
 function queueFormatChipHtml(it) {
   if (availableFormats().length < 2) return "";
   const fmt = itemFormat(it);
-  const native = it.pipeline_mode === "native_epub" && fmt === "epub";
+  // Нативный режим — только EPUB → EPUB; у ещё не обработанной книги считаем сразу по текущим настройкам,
+  // чтобы подпись менялась при смене глобального формата без ожидания ответа сервера.
+  const pending = it.status !== "done" && it.status !== "running";
+  const srcEpub = /\.epub$/i.test(String(it.path || it.name || ""));
+  const native = fmt === "epub" && (pending
+    ? srcEpub && !(state.settings && state.settings.epub_native === false)
+    : it.pipeline_mode === "native_epub");
   const label = native ? `EPUB → EPUB` : `→ ${formatLabel(fmt)}`;
   const nativeTitle = native ? t("queue.nativeEpub") : "";
   const locked = it.status === "running" || it.status === "done";
@@ -143,8 +164,7 @@ function queueFormatChipHtml(it) {
 async function pickItemFormat(anchorEl, itemId) {
   const it = state.queue.find((x) => x.id === itemId);
   if (!it || !api() || !api().set_item_output_format) return;
-  const itemDefault = itemFormat({ ...it, output_format: "" });
-  openFormatMenu(anchorEl, formatMenuItems(String(it.output_format || ""), { itemDefault }), async (choice) => {
+  openFormatMenu(anchorEl, formatMenuItems(String(it.output_format || "")), async (choice) => {
     const res = await api().set_item_output_format(itemId, choice);
     if (res && res.ok === false && res.message) showToast(res.message, "warn");
     if (res && Array.isArray(res.queue)) state.queue = res.queue;
@@ -259,11 +279,9 @@ function bindQueueCardEvents(scopeEl, list) {
       ev.stopPropagation();
       const it = state.queue.find(q => q.id === btn.dataset.qLanguage);
       if (!it) return;
-      const detected = languageOptions().find(opt => opt.id && opt.id === (it.language_profile || ""));
       const options = languageOptions().map(opt => ({
         ...opt,
-        label: !opt.id && detected && !it.language_override
-          ? t("sidebar.languageAutoDetected", { profile: detected.label }) : opt.label,
+        label: !opt.id ? t("sidebar.languageAutoDetected", { profile: detectedLangName(it) }) : opt.label,
         current: opt.id === (it.language_override || ""),
       }));
       openFormatMenu(btn, options, async (choice) => {

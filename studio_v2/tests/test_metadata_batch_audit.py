@@ -341,7 +341,7 @@ def test_audit_without_ai_runs_local_clean_and_duplicates(tmp_path):
 def test_sand_manual_author_conflict_in_queue_and_library(tmp_path, monkeypatch):
     from test_epub_native import _opf, _png, make_epub
 
-    service = _bridge(tmp_path, use_ai=False)
+    service = _bridge(tmp_path, use_ai=False, output_format="epub")  # EPUB-вход следует формату очереди
     fb2 = tmp_path / "sand.fb2"
     fb2.write_text(_fb2(first="Джеймс", last="Роллинс", series="Песчаные хроники", cover=_png())
                    .replace('number="2"', 'number="1"'), encoding="utf-8")
@@ -761,7 +761,7 @@ def test_late_ai_result_for_changed_queue_book_is_discarded(tmp_path, monkeypatc
 def test_audit_title_patch_preserves_series_and_supports_explicit_clear(tmp_path, fmt):
     title = "01_Песок_-spcs_me"
     series = "Трилогия"
-    b = _bridge(tmp_path, use_ai=False)
+    b = _bridge(tmp_path, use_ai=False, output_format=fmt)  # формат очереди = формат входа
     source = tmp_path / f"book.{fmt}"
     if fmt == "fb2":
         source.write_text(_fb2(title=title, series=series).replace('number="2"', 'number="3"'), encoding="utf-8")

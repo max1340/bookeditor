@@ -1744,20 +1744,7 @@ class WebBridge:
                 for it in self._queue:
                     if it.get("status") != "pending":
                         continue
-                    p = Path(str(it.get("path") or ""))
-                    if p.suffix.lower() != ".epub":
-                        continue
-                    new_mode = self._item_pipeline_mode(it, for_run=True)
-                    if it.get("pipeline_mode") != new_mode:
-                        it["pipeline_mode"] = new_mode
-                        if not it.get("_unsaved") and not it.get("edits"):
-                            it["original_full_xml"] = ""
-                            it["current_full_xml"] = ""
-                            it["baseline_editor_xml"] = ""
-                            it["editor_xml"] = ""
-                            it["bin_map"] = {}
-                            it.pop("_orig_root_cache", None)
-                            it["encoding"] = i18n.tr("epub.native.label", lang) if new_mode == fmt_registry.PIPELINE_NATIVE_EPUB else "UTF-8 (EPUB)"
+                    if self._refresh_pending_epub_mode(it, lang):
                         queue_changed = True
         queue_snap = self._serialize_queue()
         if queue_changed:
@@ -1778,6 +1765,24 @@ class WebBridge:
             "active_pricing": self._current_pricing(new_active),
             "queue": queue_snap,
         }
+
+    def _refresh_pending_epub_mode(self, it: dict, lang: str) -> bool:
+        """Пересчитывает контур (нативный/через FB2) у ещё не запущенного EPUB; True — режим сменился."""
+        if it.get("status") != "pending" or Path(str(it.get("path") or "")).suffix.lower() != ".epub":
+            return False
+        new_mode = self._item_pipeline_mode(it, for_run=True)
+        if it.get("pipeline_mode") == new_mode:
+            return False
+        it["pipeline_mode"] = new_mode
+        if not it.get("_unsaved") and not it.get("edits"):
+            it["original_full_xml"] = ""
+            it["current_full_xml"] = ""
+            it["baseline_editor_xml"] = ""
+            it["editor_xml"] = ""
+            it["bin_map"] = {}
+            it.pop("_orig_root_cache", None)
+            it["encoding"] = i18n.tr("epub.native.label", lang) if new_mode == fmt_registry.PIPELINE_NATIVE_EPUB else "UTF-8 (EPUB)"
+        return True
 
     def reset_model_prefs(self, provider_id: str | None = None) -> dict:
         """Сброс закреплённых моделей (и прежних скрытых) к полному списку каталога.
@@ -3266,6 +3271,10 @@ class WebBridge:
 
                 # Лёгкое чтение метаданных (без разбора глав и блокировки _queue_lock).
                 probe_info, probe_exc = self._probe_book_light(resolved_path, ext_kind)
+                if probe_exc is None and str(probe_info.get("language") or "").strip().lower() in ("", "und", "auto", "mul", "zxx"):
+                    # Единое определение языка для всех форматов — по ограниченному образцу текста.
+                    from app.core.languages.sample import sample_book_language
+                    probe_info["language"] = sample_book_language(resolved_path, ext_kind)
                 if probe_exc is not None:
                     from app.core.formats.epub_native.errors import NativeEpubError
                     if isinstance(probe_exc, NativeEpubError) and probe_exc.code in ("too_big", "drm", "duplicate_member"):
@@ -7918,6 +7927,7 @@ class WebBridge:
                 skipped.append(iid)
                 continue
             it["output_format"] = chosen
+            self._refresh_pending_epub_mode(it, self._lang())
             changed.append(iid)
         return {
             "ok": True, "format": chosen, "changed": changed, "skipped": skipped,
@@ -8923,8 +8933,8 @@ class WebBridge:
         """
         chosen = str(item.get("output_format") or "")
         if for_run:
-            if not chosen and self._native_epub_enabled() and Path(str(item.get("path") or "")).suffix.lower() == ".epub":
-                return fmt_registry.EPUB  # EPUB в очереди по умолчанию остаётся EPUB без пересборки
+            # Глобальный «Формат очереди» действует и на EPUB-вход; ручной выбор книги важнее.
+            # EPUB → EPUB идёт нативно (resolve_pipeline_mode), EPUB → FB2 — через конвертацию.
             return fmt_output.effective_format(chosen or self._settings.get("output_format"))
         if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
             return fmt_registry.EPUB

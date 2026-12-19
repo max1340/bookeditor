@@ -169,7 +169,6 @@ const EN = {
   "sidebar.formatCustomTitle": "Custom format for this book. Click to change",
   "sidebar.formatDefaultTitle": "Default format from Settings. Click to change",
   "sidebar.formatAsSettings": "Use queue format ({fmt})",
-  "sidebar.formatAsSource": "Same as source ({fmt})",
   "sidebar.languageAutoDetected": "Auto ({profile})",
 
   // --- Plurals ---
