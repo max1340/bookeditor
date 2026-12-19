@@ -1489,6 +1489,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             cur_max_tokens = aip.ensure_fast_max_tokens(combined_mt if combined_mt > 0 else None)
 
         use_schema = bool(json_schema is not None and getattr(self, "_json_schema_supported", True))
+        # Ожидаемый ключ списка из схемы: голый массив/одиночный элемент не должен терять правки.
+        _array_keys = [
+            k for k, v in ((json_schema or {}).get("properties") or {}).items()
+            if isinstance(v, dict) and v.get("type") == "array"
+        ]
+        _expected_array_key = _array_keys[0] if len(_array_keys) == 1 else None
         schema_kwargs = (
             {
                 "response_format": {
@@ -1866,7 +1872,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                         raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
                     try:
-                        return common.repair_and_parse_json(content)
+                        return common.repair_and_parse_json(content, array_key=_expected_array_key)
                     except (json.JSONDecodeError, ValueError) as exc_p:
                         if finish_reason == "length":
                             raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины") from exc_p
@@ -2038,7 +2044,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 if finish_reason == "length" and (cur_max_tokens is None or int(cur_max_tokens) < 4096) and trunc_boosts < 2:
                     raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины (finish_reason=length)")
                 try:
-                    return common.repair_and_parse_json(full_content)
+                    return common.repair_and_parse_json(full_content, array_key=_expected_array_key)
                 except (json.JSONDecodeError, ValueError) as exc_p:
                     if finish_reason == "length":
                         raise _LLMLengthTruncatedError("Ответ модели обрезан по лимиту длины") from exc_p
@@ -3293,7 +3299,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         fixed = 0
         sample_cards: list[dict] = []
         ctx_map = build_paragraph_context_map(root)
-        for p, info in ctx_map.items():
+        _svc_idx = common.service_paragraph_indices([(q.text or "") for q in ctx_map])
+        for _pos, (p, info) in enumerate(ctx_map.items()):
+            if _pos in _svc_idx:
+                continue
             if any(_local_name(a.tag) in _TYPOGRAPHY_SKIP_ANCESTORS for a in p.iterancestors()):
                 continue
             if any(
@@ -3426,7 +3435,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             max_attempts=2,
             max_tokens=pr_max_tokens,
         )
-        if data is None:
+        # Ответ без списка правок — непригодный: не считаем абзацы проверенными, а дробим/повторяем.
+        if data is None or not isinstance(data.get("edits"), list):
             if len(sub_batch) > 1:
                 mid = len(sub_batch) // 2
                 self._emit_event({
@@ -3452,11 +3462,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 "Один абзац пропущен из-за некорректного ответа ИИ",
                 detail=f"{stage_label}: пропущен абзац p_idx={sub_batch[0][2].get('p_idx')}",
             )
+            self._proofread_unverified_paragraphs = getattr(self, "_proofread_unverified_paragraphs", 0) + 1
             return []
 
-        raw_edits = data.get("edits")
-        if not isinstance(raw_edits, list):
-            return []
+        raw_edits = data["edits"]
+        self._proofread_ok_batches = getattr(self, "_proofread_ok_batches", 0) + 1
 
         grouped: dict[int, list[dict]] = {}
         for item in raw_edits:
@@ -3776,7 +3786,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self._collect_offline_edits = True
         ctx_map = build_paragraph_context_map(root)
         all_cands: list[tuple[etree._Element, str, dict]] = []
-        for p, info in ctx_map.items():
+        _svc_idx = common.service_paragraph_indices([(q.text or "") for q in ctx_map])
+        for _pos, (p, info) in enumerate(ctx_map.items()):
+            if _pos in _svc_idx:
+                continue
             in_notes = any(
                 _local_name(a.tag) == "body" and (a.get("name") or "").strip().lower() == "notes"
                 for a in p.iterancestors()
@@ -4763,6 +4776,14 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self.info(f"ИИ-корректура: автоматически исправлено абзацев ({total_fixed})")
         if stats is not None and stats.get("review_pending", 0):
             self.info(f"Требуют проверки пользователем: {stats['review_pending']}")
+        _unver = int(getattr(self, "_proofread_unverified_paragraphs", 0) or 0)
+        if _unver:
+            self.warn(
+                self._ui_t(
+                    f"Не вычитано ИИ: абзацев — {_unver} (некорректный ответ модели). Текст оставлен без изменений.",
+                    f"Not proofread by AI: {_unver} paragraph(s) (invalid model response). Text left unchanged.",
+                )
+            )
         return total_fixed
 
     def deterministic_pass(self, root, stats: dict, *, progress_range: tuple[float, float] | None = (0.02, 0.30)):
@@ -5087,6 +5108,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             _save_start = 0.90
 
         self.server_ok = None
+        self._proofread_ok_batches = 0
+        self._proofread_unverified_paragraphs = 0
         self.auth_error = False
         try:
             if self._resume_info:
@@ -5665,6 +5688,21 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             self._checkpoint_runtime_active = False
             self.close()
             stats["ai_usage"] = self.get_usage_snapshot()
+            # Честный статус ИИ: подключение к серверу ≠ вычитка. Если провайдер отказал
+            # (429, обрыв), ни одна порция не проверена и нет ни одного учтённого ответа —
+            # книга не считается обработанной ИИ.
+            stats["proofread_batches_ok"] = int(getattr(self, "_proofread_ok_batches", 0) or 0)
+            stats["proofread_unverified_paragraphs"] = int(
+                getattr(self, "_proofread_unverified_paragraphs", 0) or 0
+            )
+            stats["ai_degraded"] = bool(self.server_ok is False)
+            if (
+                stats.get("used_ai")
+                and self.server_ok is False
+                and stats["proofread_batches_ok"] == 0
+                and int((stats["ai_usage"] or {}).get("requests") or 0) == 0
+            ):
+                stats["used_ai"] = False
             stats["elapsed_sec"] = round(max(0.0, time.monotonic() - t_pipeline_start), 1)
             stats["finished_at"] = time.time()
             stats["ai_provider_id"] = eff_pid if stats.get("used_ai") else ""

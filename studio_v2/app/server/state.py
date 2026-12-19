@@ -11000,6 +11000,8 @@ class WebBridge:
                         item["overall_pct"] = round(float(info.get("pct") or 0.0), 1)
                         item["current_batch"] = info.get("current_batch")
                     item["used_ai"] = bool(stats.get("used_ai"))
+                    item["proofread_unverified"] = int(stats.get("proofread_unverified_paragraphs") or 0)
+                    item["ai_degraded"] = bool(stats.get("ai_degraded"))
                     item["model"] = str(stats.get("ai_model_used") or "")
                     item["ai_provider_id"] = str(stats.get("ai_provider_id") or "")
                     item["proofread_mode"] = str(stats.get("proofread_mode") or "")

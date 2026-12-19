@@ -136,15 +136,162 @@ def _try_loads_dict(candidate: str) -> dict[str, Any] | None:
     return None
 
 
-def repair_and_parse_json(text: str) -> dict[str, Any]:
-    """Устойчивый парсер ответов ИИ с автопочинкой типичных сбоев JSON."""
+_SVC_START_RE = re.compile(r"\*{3}\s*start of (?:th(?:e|is) )?project gutenberg", re.IGNORECASE)
+_SVC_END_RE = re.compile(r"\*{3}\s*end of (?:th(?:e|is) )?project gutenberg", re.IGNORECASE)
+_SVC_PARA_RE = re.compile(
+    r"project gutenberg|gutenberg\.org|gutenberg literary archive|"
+    r"litres\.ru|ООО\s*[«\"]ЛитРес|конец ознакомительного фрагмента|"
+    r"текст предоставлен ООО",
+    re.IGNORECASE,
+)
+
+
+def service_paragraph_indices(texts: list[str]) -> set[int]:
+    """Индексы абзацев служебного текста (лицензия Project Gutenberg, ЛитРес и т. п.).
+
+    Служебный текст не должен проходить ни типографику, ни ИИ-вычитку: это юридические
+    формулировки, а не авторский текст. Если в книге есть маркеры «*** START/END OF …»,
+    служебными считаются все абзацы до START и после END; абзацы с явными
+    упоминаниями проекта/площадки — служебные всегда.
+    """
+    n = len(texts)
+    start_idx = next((i for i, t in enumerate(texts) if _SVC_START_RE.search(t or "")), None)
+    end_idx = next(
+        (i for i in range(n - 1, -1, -1) if _SVC_END_RE.search(texts[i] or "")), None
+    )
+    out: set[int] = set()
+    if start_idx is not None:
+        out.update(range(0, start_idx + 1))
+    if end_idx is not None and (start_idx is None or end_idx > start_idx):
+        out.update(range(end_idx, n))
+    for i, t in enumerate(texts):
+        if _SVC_PARA_RE.search(t or ""):
+            out.add(i)
+    return out
+
+
+def _infer_array_key(items: list[Any]) -> str | None:
+    """Ключ контейнера по форме элементов: правки корректора или решения арбитра/проверки."""
+    dicts = [x for x in items if isinstance(x, dict)]
+    if not dicts:
+        return None
+    if all("before" in x and "after" in x for x in dicts):
+        return "edits"
+    if all("id" in x and ("decision" in x or "allow" in x) for x in dicts):
+        return "results"
+    return None
+
+
+def _collect_top_level_objects(text: str) -> list[dict[str, Any]]:
+    """Все подряд идущие JSON-объекты верхнего уровня (JSON Lines / склеенные объекты)."""
+    dec = json.JSONDecoder()
+    out: list[dict[str, Any]] = []
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, start)
+        except ValueError:
+            break
+        if isinstance(obj, dict):
+            out.append(obj)
+        pos = end
+    return out
+
+
+def _normalize_payload(parsed: Any, array_key: str | None, cleaned: str) -> dict[str, Any] | None:
+    """Приводит ответ к виду {array_key: [...]}: принимает массив, одиночный элемент и поток объектов."""
+    if isinstance(parsed, list):
+        if len(parsed) == 1 and isinstance(parsed[0], dict) and array_key and array_key in parsed[0]:
+            return parsed[0]
+        key = array_key or _infer_array_key(parsed)
+        if key and parsed and all(isinstance(x, dict) for x in parsed):
+            return {key: list(parsed)}
+        return None
+    if isinstance(parsed, dict):
+        if array_key and array_key in parsed:
+            return parsed
+        key = array_key or _infer_array_key([parsed])
+        if key and key not in parsed and _infer_array_key([parsed]) == key:
+            items = _collect_top_level_objects(cleaned)
+            items = [x for x in items if _infer_array_key([x]) == key] or [parsed]
+            return {key: items}
+        return parsed
+    return None
+
+
+def _try_loads_any(candidate: str) -> Any:
+    try:
+        return json.loads(candidate)
+    except Exception:
+        return None
+
+
+def _extract_outer_array(text: str) -> str | None:
+    start = text.find("[")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_str:
+            esc = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if not in_str:
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    return text[start : idx + 1]
+    return text[start:]
+
+
+def repair_and_parse_json(text: str, *, array_key: str | None = None) -> dict[str, Any]:
+    """Устойчивый парсер ответов ИИ с автопочинкой типичных сбоев JSON.
+
+    ``array_key`` — ожидаемый ключ списка («edits», «results»). Если модель вернула
+    голый массив, одиночный элемент или поток объектов, они оборачиваются в
+    ``{array_key: [...]}``, а не теряются (раньше брался только первый объект).
+    """
     cleaned = _strip_think_and_fences(text)
     if not cleaned:
         raise json.JSONDecodeError("Пустой ответ от ИИ", "", 0)
 
+    # Голый массив: целиком или внутри пояснительного текста, раньше первого объекта.
+    first_brace = cleaned.find("{")
+    first_bracket = cleaned.find("[")
+    if first_bracket >= 0 and (first_brace < 0 or first_bracket < first_brace):
+        arr_src = cleaned if cleaned.startswith("[") else _extract_outer_array(cleaned)
+        if arr_src:
+            for cand in (
+                arr_src,
+                _TRAILING_COMMA_RE.sub(r"\1", arr_src),
+                _TRAILING_COMMA_RE.sub(r"\1", _escape_raw_newlines_in_strings(arr_src)),
+                _close_truncated_json(
+                    _TRAILING_COMMA_RE.sub(r"\1", _escape_raw_newlines_in_strings(arr_src))
+                ),
+            ):
+                loaded = _try_loads_any(cand)
+                if isinstance(loaded, list):
+                    norm = _normalize_payload(loaded, array_key, cleaned)
+                    if norm is not None:
+                        return norm
+                    break
+
     res = _try_loads_dict(cleaned)
     if res is not None:
-        return res
+        return _normalize_payload(res, array_key, cleaned) or res
 
     extracted = _extract_outer_json(cleaned)
     variants = [
@@ -156,7 +303,7 @@ def repair_and_parse_json(text: str) -> dict[str, Any]:
     for cand in variants:
         res = _try_loads_dict(cand)
         if res is not None:
-            return res
+            return _normalize_payload(res, array_key, cleaned) or res
 
     # Fallback для Python-подобных словарей с одинарными кавычками
     if "'" in extracted and "{" in extracted:
@@ -164,7 +311,7 @@ def repair_and_parse_json(text: str) -> dict[str, Any]:
         try:
             lit = ast.literal_eval(py_cand)
             if isinstance(lit, dict):
-                return lit
+                return _normalize_payload(lit, array_key, cleaned) or lit
         except Exception:
             pass
 
