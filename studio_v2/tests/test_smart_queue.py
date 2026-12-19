@@ -632,6 +632,9 @@ def test_full_run_on_free_model_is_sequential_and_quota_stops_ai_for_all_books(t
     assert state["max"] == 1, "запросы разных книг не должны идти параллельно на free-тарифе при явной «1»"
     start = next(e for e in events if e.get("type") == "run_start")
     assert start["plan"]["tier"] == rc.TIER_FREE and start["plan"]["requests"] == 1
+    pb = [e for e in events if e.get("type") == "parallel_books"]
+    assert pb and pb[0]["ceiling"] == 3 and pb[0]["set"] == 3          # настройка пользователя — потолок
+    assert all(e["effective"] <= e["ceiling"] for e in pb)
     done = next(e for e in events if e.get("type") == "run_done")
     assert done["ai_quota_exhausted"] is True and done["quota"]["kind"] == rc.KIND_DAILY
     assert "Дневной лимит" in done["quota"]["message"] and done["quota"]["reset_at_ts"] > time.time()
@@ -639,3 +642,91 @@ def test_full_run_on_free_model_is_sequential_and_quota_stops_ai_for_all_books(t
     assert all(o.get("can_retry_ai") and o.get("reason") == "quota" for o in outcomes)
     assert done["retry_ai_ids"] and set(done["retry_ai_ids"]) <= set(added)
     assert len(calls) <= 5, "после суточного лимита провайдера не долбим впустую"
+
+
+# ------------------------------------------------------------------ подсказка «Сменить модель»
+
+
+from app.core.providers import model_switch as ms  # noqa: E402
+
+_CATALOG = [
+    {"id": "google/gemma-4-31b-it:free", "name": "Gemma 31B", "input_per_1m": 0.0, "output_per_1m": 0.0,
+     "context_length": 32000, "price_source": "api"},
+    {"id": "meta/llama-3.3-70b:free", "name": "Llama 70B", "input_per_1m": 0.0, "output_per_1m": 0.0,
+     "context_length": 128000, "price_source": "api"},
+    {"id": "tiny/cheap-model", "name": "Cheap", "input_per_1m": 0.05, "output_per_1m": 0.10,
+     "context_length": 4000, "price_source": "api"},       # контекст мал — не предлагаем
+    {"id": "acme/small", "name": "Small", "input_per_1m": 0.10, "output_per_1m": 0.30,
+     "context_length": 128000, "price_source": "api"},
+    {"id": "acme/big", "name": "Big", "input_per_1m": 3.0, "output_per_1m": 15.0,
+     "context_length": 200000, "price_source": "api"},
+    {"id": "mystery/no-price", "name": "?", "input_per_1m": None, "output_per_1m": None, "price_source": "unknown"},
+]
+
+
+def test_switch_reason_thresholds():
+    assert ms.detect_switch_reason({}) == ""
+    assert ms.detect_switch_reason({"rate_limit_hits": 2}) == ""
+    assert ms.detect_switch_reason({"rate_limit_hits": 3}) == "rate_limit"
+    assert ms.detect_switch_reason({"quota_exhausted": True, "rate_limit_hits": 9}) == "quota"
+    assert ms.detect_switch_reason({"unverified_paragraphs": 31, "total_paragraphs": 100}) == "invalid_responses"
+    assert ms.detect_switch_reason({"unverified_paragraphs": 30, "total_paragraphs": 100}) == ""
+    assert ms.detect_switch_reason({"unverified_paragraphs": 5, "total_paragraphs": 10}) == ""   # выборка мала
+
+
+def test_switch_suggests_other_free_and_cheapest_paid_with_cost():
+    sug = ms.suggest_model_switch(
+        current_model="google/gemma-4-31b-it:free", provider_id="openrouter", catalog=_CATALOG,
+        portions=100, signals={"rate_limit_hits": 5})
+    assert sug["reason"] == "rate_limit"
+    free, paid = sug["candidates"]
+    assert free["model"] == "meta/llama-3.3-70b:free" and free["free"] and free["cost_usd"] == 0.0
+    assert paid["model"] == "acme/small" and not paid["free"]
+    # 100 порций * (2500*0.10 + 2500*0.30) / 1e6 = 0.1
+    assert paid["cost_usd"] == pytest.approx(0.1)
+
+
+def test_switch_quota_on_openrouter_does_not_offer_another_free_model():
+    sug = ms.suggest_model_switch(
+        current_model="google/gemma-4-31b-it:free", provider_id="openrouter", catalog=_CATALOG,
+        portions=10, signals={"quota_exhausted": True})
+    assert sug["reason"] == "quota" and [c["free"] for c in sug["candidates"]] == [False]
+    other = ms.suggest_model_switch(
+        current_model="gemini-a", provider_id="google", catalog=_CATALOG, portions=10,
+        signals={"quota_exhausted": True})
+    assert other["candidates"][0]["free"] is True      # у других провайдеров квота на модель
+
+
+def test_switch_none_for_healthy_local_or_empty_catalog():
+    ok = {"rate_limit_hits": 0}
+    assert ms.suggest_model_switch(current_model="m", provider_id="openrouter", catalog=_CATALOG, signals=ok) is None
+    assert ms.suggest_model_switch(current_model="m", provider_id="local", catalog=_CATALOG,
+                                   signals={"rate_limit_hits": 9}) is None
+    assert ms.suggest_model_switch(current_model="m", provider_id="openrouter", catalog=[],
+                                   signals={"rate_limit_hits": 9}) is None
+    assert ms.estimate_batch_cost({"input_per_1m": None, "output_per_1m": 1.0}, 5) is None
+
+
+def test_service_switch_model_requires_known_model_and_retries(tmp_path):
+    svc, items = _svc_with(tmp_path, oc.PARTIAL)
+    svc._last_model_suggestion = {"candidates": [{"model": "acme/small"}], "item_ids": ["b0"]}
+    bad = svc.switch_model_and_retry({"model": "evil/unknown"})
+    assert bad["ok"] is False and svc._settings.get("model") != "evil/unknown"
+    with mock.patch.object(StudioService, "retry_ai", return_value={"ok": True, "retried": ["b0"]}) as ra, \
+            mock.patch.object(StudioService, "save_settings") as ss:
+        res = svc.switch_model_and_retry({"model": "acme/small"})
+    ss.assert_called_once_with({"model": "acme/small"})
+    assert ra.call_args[0][0] == {"item_ids": ["b0"]} and res["ok"] and res["model"] == "acme/small"
+    assert svc.switch_model_and_retry({})["ok"] is False
+
+
+def test_effective_books_never_exceed_user_ceiling():
+    """Итог = min(потолок пользователя, слоты регулятора); пользовательское значение превысить нельзя."""
+    plan = rc.resolve_run_plan("openrouter", "x:free", books_setting=3, books_total=5)
+    reg = rc.RunRegulator(plan)
+    assert min(plan.books, reg.book_slots) == 3
+    reg.report_rate_limit(retry_after=0.0)
+    assert min(plan.books, reg.book_slots) == 1
+    for _ in range(80):
+        reg.report_success()
+    assert min(plan.books, reg.book_slots) == 3 and reg.book_slots <= plan.books_cap

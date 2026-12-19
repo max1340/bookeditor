@@ -205,6 +205,23 @@ export function syncParallelBooksUI(value) {
   });
 }
 
+/** Эффективная параллельность книг рядом с настройкой: «Задано 3, сейчас 1 из-за лимитов провайдера».
+ *  ev = {set (0 = Авто), ceiling, effective, reason}; пустое/равное значение прячет строку. */
+export function renderParallelEffective(ev) {
+  const el = $("parallel-books-effective");
+  if (!el) return;
+  const eff = Number(ev && ev.effective);
+  const ceil = Number(ev && ev.ceiling);
+  const set = Number(ev && ev.set);
+  let text = "";
+  if (ev && Number.isFinite(eff) && eff > 0) {
+    if (set > 0 && eff < set) text = t("parallel.effectiveLimited", { set, now: eff });
+    else if (!(set > 0) && Number.isFinite(ceil)) text = t("parallel.effectiveAuto", { now: eff });
+  }
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
+}
+
 // Рендер индикатора подключения ИИ в шапке: точка + короткий статус.
 // Название модели не показываем — оно в подсказке и в окне выбора модели.
 
@@ -1401,7 +1418,6 @@ export function populateSettingsModal() {
   if ($("set-batch")) $("set-batch").value = String(sanitizeBatchSize(s.batch_size));
   if ($("set-char-budget")) $("set-char-budget").value = String(sanitizeBatchCharBudget(s.batch_char_budget));
   if ($("set-concurrency")) $("set-concurrency").value = String(sanitizeAiConcurrency(s.ai_concurrency));
-  if ($("set-parallel-books")) $("set-parallel-books").value = String(sanitizeParallelBooks(s.max_parallel_books));
   $("set-autoconnect").checked = Boolean(s.auto_connect !== false);
   $("set-fast-nothink").checked = Boolean(s.fast_no_think !== false);
   $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);
@@ -1944,7 +1960,7 @@ export async function saveSettingsFromModal() {
     batch_size: sanitizeBatchSize($("set-batch") ? $("set-batch").value : state.settings.batch_size),
     batch_char_budget: sanitizeBatchCharBudget($("set-char-budget") ? $("set-char-budget").value : state.settings.batch_char_budget),
     ai_concurrency: sanitizeAiConcurrency($("set-concurrency") ? $("set-concurrency").value : state.settings.ai_concurrency),
-    max_parallel_books: sanitizeParallelBooks($("set-parallel-books") ? $("set-parallel-books").value : state.settings.max_parallel_books),
+    max_parallel_books: sanitizeParallelBooks(state.settings.max_parallel_books),
     auto_connect: $("set-autoconnect").checked,
     fast_no_think: $("set-fast-nothink").checked,
     verify_review_edits: $("set-verify-review").checked,

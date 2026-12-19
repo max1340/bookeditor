@@ -71,6 +71,7 @@ from app.core.formats.fb2 import FB2Document
 from app.core.languages.base import detect_language, get_language_profile
 from app.core.pipeline import engine as bc
 from app.core.providers import catalog as aip
+from app.core.providers import model_switch
 from app.core.providers import rate_control as rc
 from app.core.formats._staging import watch_replacements
 from app.desktop import updater
@@ -368,6 +369,7 @@ class WebBridge:
         # «Умная очередь»: общий регулятор текущего запуска и отложенный автоповтор после суточного лимита.
         self._run_regulator: "rc.RunRegulator | None" = None
         self._retry_later: dict | None = None
+        self._last_model_suggestion: dict | None = None
         self._stop_event = threading.Event()
         self._eta = bc.ETATracker()
         self._run_started_at: float = 0.0
@@ -2480,6 +2482,7 @@ class WebBridge:
             "can_retry_ai": bool(ai_outcome and ai_outcome.get("can_retry_ai") and it.get("status") == "done"),
             # Ожидание лимита провайдера: {"sec", "until_ts" (epoch, с), "kind"} либо None.
             "rate_limit_wait": it.get("rate_limit_wait") if it.get("status") == "running" else None,
+            "suggest_model_switch": it.get("_suggest_model_switch") if ai_outcome and ai_outcome.get("can_retry_ai") else None,
             "run_stats": WebBridge._build_book_stats_summary(it),
             "stats": st if st else None,
         }
@@ -11089,6 +11092,7 @@ class WebBridge:
             last_active_item = None
             run_outcomes: list[dict] = []
             run_ai_outcomes: list[dict] = []
+            run_para_counts = [0, 0]  # [абзацев без проверки, абзацев в вычитке] за запуск (для подсказки смены модели)
 
             def _run_one(item: dict, idx: int) -> None:
                 nonlocal last_overall_frac, last_active_item, used_ai_any, degraded_reason
@@ -11613,6 +11617,9 @@ class WebBridge:
                         })
                         if item["status"] == "done" and isinstance(item.get("ai_outcome"), dict):
                             run_ai_outcomes.append({**item["ai_outcome"], "id": str(item.get("id") or "")})
+                            st_run = item.get("stats") if isinstance(item.get("stats"), dict) else {}
+                            run_para_counts[0] += int(st_run.get("proofread_unverified_paragraphs") or 0)
+                            run_para_counts[1] += int(st_run.get("proofread_total_paragraphs") or 0)
                         if isinstance(st_u, dict):
                             run_usage["prompt_tokens"] += int(st_u.get("prompt_tokens") or 0)
                             run_usage["completion_tokens"] += int(st_u.get("completion_tokens") or 0)
@@ -11738,6 +11745,7 @@ class WebBridge:
 
             active_threads: dict[str, threading.Thread] = {}
             next_idx = 0
+            last_eff_books = None
             while True:
                 to_launch: list[tuple[dict, int]] = []
                 with self._queue_lock:
@@ -11747,6 +11755,7 @@ class WebBridge:
                     if not self._stop_event.is_set():
                         # После 429 регулятор сужает число книг в работе до одной (новые не стартуют,
                         # пока идущие не освободят место); при долгом успехе лимит возвращается.
+                        # Значение пользователя — потолок: эффективное число книг никогда его не превышает.
                         allowed_books = max(1, min(
                             max_parallel_books,
                             regulator.book_slots if regulator is not None else max_parallel_books,
@@ -11765,6 +11774,18 @@ class WebBridge:
                         break
                     if not to_launch:
                         self._run_cond.wait(timeout=0.5)
+                    eff_now = max(1, min(
+                        max_parallel_books,
+                        regulator.book_slots if regulator is not None else max_parallel_books,
+                    ))
+                if eff_now != last_eff_books:
+                    last_eff_books = eff_now
+                    self._push_event({
+                        "type": "parallel_books", "set": books_setting, "ceiling": max_parallel_books,
+                        "effective": eff_now,
+                        "reason": "rate_limit" if (regulator is not None and eff_now < max_parallel_books
+                                                   and regulator.rate_limit_hits) else "",
+                    })
                 for it_obj, item_idx in to_launch:
                     t = threading.Thread(target=_run_one, args=(it_obj, item_idx), daemon=True)
                     with self._queue_lock:
@@ -11798,8 +11819,26 @@ class WebBridge:
                 }
             rate_snapshot = regulator.snapshot() if regulator is not None else None
             self._run_regulator = None
+            model_suggestion = None
+            if regulator is not None and not stopped:
+                try:
+                    model_suggestion = self._build_model_switch_suggestion(
+                        provider_id, model, run_ai_outcomes,
+                        {
+                            "quota_exhausted": bool(exhausted),
+                            "rate_limit_hits": int((rate_snapshot or {}).get("rate_limit_hits") or 0),
+                            "unverified_paragraphs": run_para_counts[0],
+                            "total_paragraphs": run_para_counts[1],
+                        },
+                    )
+                except Exception as exc:
+                    _log.warning("Подсказка смены модели не построена: %s", diag.mask_secrets(str(exc)))
+            if model_suggestion:
+                self._last_model_suggestion = model_suggestion
+                self._push_event({"type": "suggest_model_switch", **model_suggestion})
             self._push_event({
                 "type": "run_done",
+                "suggest_model_switch": model_suggestion,
                 "ai_quota_exhausted": bool(exhausted),
                 "quota": quota_payload,
                 "rate_limit": rate_snapshot,
@@ -11843,6 +11882,60 @@ class WebBridge:
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
+
+    # --- Подсказка «Сменить модель» ------------------------------------------------
+
+    def _build_model_switch_suggestion(self, provider_id: str, model: str, outcomes: list[dict],
+                                       signals: dict) -> dict | None:
+        """Подсказка о смене модели (только предложение, модель не меняется без согласия пользователя)."""
+        if not model_switch.detect_switch_reason(signals):
+            return None
+        retry_ids = [str(o["id"]) for o in outcomes if o.get("can_retry_ai")]
+        portions = 0
+        for iid in retry_ids:
+            it = self._items_by_id.get(iid)
+            if not it:
+                continue
+            try:
+                _, n_chars = self._item_text_stats(it)
+            except Exception:
+                n_chars = 0
+            portions += max(1, -(-int(n_chars) // 8000))
+        sug = model_switch.suggest_model_switch(
+            current_model=model, provider_id=provider_id,
+            catalog=self._current_provider_models_meta(provider_id),
+            portions=portions, signals=signals,
+        )
+        if sug:
+            sug["item_ids"] = retry_ids
+            for iid in retry_ids:
+                it = self._items_by_id.get(iid)
+                if it is not None:
+                    it["_suggest_model_switch"] = sug
+        return sug
+
+    def switch_model_and_retry(self, options: dict | None = None) -> dict:
+        """«Сменить и повторить»: по явному согласию пользователя меняет модель и повторяет ИИ-вычитку.
+
+        Допустима только модель из последней подсказки либо из каталога текущего провайдера.
+        """
+        opts = dict(options or {})
+        target = str(opts.get("model") or "").strip()
+        if not target:
+            return {"ok": False, "message": i18n.tr("state.switch_model_none", self._lang())}
+        pid = self._current_provider_id()
+        known = {str(c.get("model")) for c in ((self._last_model_suggestion or {}).get("candidates") or [])}
+        known |= {str(m.get("id")) for m in self._current_provider_models_meta(pid)}
+        if target not in known:
+            return {"ok": False, "message": i18n.tr("state.switch_model_unknown", self._lang())}
+        self.save_settings({"model": target})
+        ids = opts.get("item_ids") or (self._last_model_suggestion or {}).get("item_ids") or None
+        for iid in (ids or []):
+            it = self._items_by_id.get(str(iid))
+            if it is not None:
+                it.pop("_suggest_model_switch", None)
+        res = self.retry_ai({"item_ids": list(ids)} if ids else {})
+        return {**res, "model": target}
 
     # --- Отложенный повтор после суточного лимита ---------------------------------
 

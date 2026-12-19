@@ -691,6 +691,13 @@ def _retry_ai_later_cancel(service, p, body, q):
     return service.cancel_retry_ai_later(b.get("options") or b)
 
 
+@route("POST", r"/api/processing/switch-model-retry")
+def _switch_model_retry(service, p, body, q):
+    """«Сменить и повторить»: только по явному согласию пользователя (кнопка в подсказке)."""
+    b = _body_dict(body)
+    return service.switch_model_and_retry(b.get("options") or b)
+
+
 @route("POST", r"/api/processing/enqueue")
 def _enqueue_items(service, p, body, q):
     b = _body_dict(body)

@@ -278,6 +278,7 @@
                     <div class="task-text">
                       <span class="task-title" data-i18n="sidebar.parallel">Книг одновременно</span>
                       <span class="task-desc" data-i18n="sidebar.parallelDesc">Сколько файлов обрабатывать сразу</span>
+                      <span id="parallel-books-effective" class="task-desc hidden" role="status"></span>
                     </div>
                     <div id="parallel-books-seg" class="seg-group seg-group-xs" role="group" aria-label="Книг одновременно" data-i18n-aria="sidebar.parallel">
                       <button class="seg-btn is-active" type="button" data-parallel="0" aria-pressed="true" data-i18n="set.autoPlaceholder">Авто</button>
@@ -1317,7 +1318,7 @@
                 </label>
                 <div class="setting-row">
                   <div class="setting-row-text">
-                    <label class="setting-row-title" for="set-concurrency" data-i18n="set.concurrency">Параллельность запросов</label>
+                    <label class="setting-row-title" for="set-concurrency" data-i18n="set.concurrency">Запросов одновременно внутри книги</label>
                     <span class="setting-row-desc" data-i18n="set.concurrencyDesc">Авто подстраивается под тариф и лимиты провайдера</span>
                   </div>
                   <select id="set-concurrency" class="input set-select" title="Авто: бесплатные модели — по одному запросу, платные — до 8–16" data-i18n-title="set.concurrencyTitle">
@@ -1325,18 +1326,6 @@
                     <option value="1">1</option>
                     <option value="2">2</option>
                     <option value="4">4</option>
-                  </select>
-                </div>
-                <div class="setting-row">
-                  <div class="setting-row-text">
-                    <label class="setting-row-title" for="set-parallel-books" data-i18n="set.parallelBooks">Параллельность книг</label>
-                    <span class="setting-row-desc" data-i18n="set.parallelBooksDesc">Сколько книг обрабатывать одновременно. Авто: бесплатные модели — по одной</span>
-                  </div>
-                  <select id="set-parallel-books" class="input set-select" title="Запросы всех книг идут через общий регулятор лимитов" data-i18n-title="set.parallelBooksTitle">
-                    <option value="0" data-i18n="set.autoPlaceholder">Авто</option>
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                    <option value="3">3</option>
                   </select>
                 </div>
                 <label class="setting-row is-stack">

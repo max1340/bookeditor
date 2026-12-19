@@ -1250,7 +1250,7 @@ class FrontendV24ContractTests(unittest.TestCase):
             'id="set-batch"',
             'id="set-char-budget"',
             'id="set-concurrency"',
-            'id="set-parallel-books"',  # «умная очередь»: Авто/1/2/4 запросов и Авто/1/2/3 книг
+            'id="parallel-books-seg"',  # «умная очередь»: Авто/1/2/3 книг в сайдбаре (одна настройка, без дубля)
             '<option value="0" data-i18n="set.autoPlaceholder">',
             'min="0" max="120"',
             'min="0" max="20000"',

@@ -4218,6 +4218,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
         total_batches = len(batches)
         total_paras = sum(len(b) for b in batches)
+        self._proofread_total_paragraphs = int(getattr(self, "_proofread_total_paragraphs", 0) or 0) + total_paras
         paras_before_batch: dict[int, int] = {}
         _acc_p = 0
         for _bi, _b in enumerate(batches, 1):
@@ -5923,6 +5924,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 getattr(self, "_proofread_unverified_paragraphs", 0) or 0
             )
             stats["ai_degraded"] = bool(self.server_ok is False)
+            stats["proofread_total_paragraphs"] = int(getattr(self, "_proofread_total_paragraphs", 0) or 0)
             stats["proofread_incomplete"] = bool(getattr(self, "_proofread_incomplete", False))
             stats["ai_requested"] = bool(use_ai and str(model or "").strip())
             stats["rate_limit_hits"] = int(getattr(self, "_rate_limit_hits", 0) or 0)

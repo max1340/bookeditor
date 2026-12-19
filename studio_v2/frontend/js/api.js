@@ -348,6 +348,7 @@ const httpFacade = {
   cancel_retry_ai: (item_ids) => post("/api/processing/retry-ai/cancel", { options: item_ids && item_ids.length ? { item_ids } : {} }),
   retry_ai: (item_ids) => post("/api/processing/retry-ai", { options: item_ids && item_ids.length ? { item_ids } : {} }),
   retry_ai_later: (item_ids, opts) => post("/api/processing/retry-ai/later", { options: { ...(opts || {}), ...(item_ids && item_ids.length ? { item_ids } : {}) } }),
+  switch_model_and_retry: (model, item_ids) => post("/api/processing/switch-model-retry", { options: { model, ...(item_ids && item_ids.length ? { item_ids } : {}) } }),
   cancel_retry_ai_later: () => post("/api/processing/retry-ai/later/cancel", { options: {} }),
   start_processing: (options, force_lxml) => post("/api/processing/start", { options: options || {}, force_lxml: Boolean(force_lxml) }),
   enqueue_items: (item_ids, source_choices) => post("/api/processing/enqueue", { item_ids: Array.isArray(item_ids) ? item_ids : [], source_choices }),
