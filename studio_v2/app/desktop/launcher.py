@@ -538,14 +538,8 @@ def run_desktop() -> int:
     def on_loaded(win):
         apply_light_window_style(win)
 
-        def _bg_ota_check():
-            if not service._settings.get("check_updates_on_start", True):
-                return
-            service.check_for_updates(manual=False)
-
-        ota_timer = threading.Timer(4.0, _bg_ota_check)
-        ota_timer.daemon = True
-        ota_timer.start()
+        # Первая проверка через несколько секунд, дальше — периодически, пока окно открыто.
+        service.start_background_update_checks()
 
     def on_shown():
         apply_light_window_style(window)
@@ -589,6 +583,7 @@ def run_browser(port: int = 0, open_browser: bool = True) -> int:
     actual_port = int(server.server_address[1])
     url = f"http://127.0.0.1:{actual_port}/"
     print(url, flush=True)
+    service.start_background_update_checks()
     if open_browser:
         webbrowser.open(url)
     try:

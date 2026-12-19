@@ -842,6 +842,38 @@ class OTAUpdaterTests(unittest.TestCase):
             self.assertEqual(state["error"], "")
             self.assertTrue(Path(state["downloaded_path"]).is_file())
 
+    def test_background_update_checks_repeat_and_respect_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
+            calls = []
+            done = threading.Event()
+
+            def fake_check(manual=False, api_url=None):
+                calls.append(manual)
+                if len(calls) >= 2:
+                    done.set()
+                return {"ok": True}
+
+            bridge.check_for_updates = fake_check
+            bridge._settings["check_updates_on_start"] = True
+            stop = bridge.start_background_update_checks(first_delay=0.02, interval=0.05)
+            try:
+                self.assertTrue(done.wait(5.0), "periodic check must repeat")
+            finally:
+                stop.set()
+            self.assertTrue(all(manual is False for manual in calls))
+
+    def test_background_update_checks_skip_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
+            calls = []
+            bridge.check_for_updates = lambda manual=False, api_url=None: calls.append(manual) or {"ok": True}
+            bridge._settings["check_updates_on_start"] = False
+            stop = bridge.start_background_update_checks(first_delay=0.05, interval=60)
+            time.sleep(0.4)
+            stop.set()
+            self.assertEqual(calls, [])
+
     def test_auto_check_exposes_update_and_release_notes_without_installing(self):
         with tempfile.TemporaryDirectory() as tmp:
             bridge = wu.WebBridge(config_path=Path(tmp) / "cfg.json")
@@ -891,11 +923,17 @@ class OTAUpdaterTests(unittest.TestCase):
         self.assertIn('t("upd.btnUpdateTo"', app_js)
         self.assertIn("Обновить до v", ru_js)
         self.assertIn("btn-settings-update-action", app_js)
-        # Ручная проверка при доступном обновлении открывает окно:
-        self.assertIn("res.update_available && res.latest_version", updater_js)
-        self.assertIn("openUpdateModal(null, { manual: true })", updater_js)
-        self.assertIn("dismissedUpdateTag", updater_js)
-        self.assertIn("autoPromptedTag", updater_js)
+        # Найденное обновление (проверка при запуске, по таймеру и ручная) окно само не открывает:
+        # его открывает только кнопка «Обновить».
+        self.assertNotIn("autoPromptedTag", updater_js)
+        self.assertNotIn("dismissedUpdateTag", updater_js)
+        handle_check = updater_js[updater_js.index("export async function handleCheckUpdates"):
+                                  updater_js.index("export async function handleUpdatePrimaryAction")]
+        self.assertNotIn("openUpdateModal", handle_check)
+        handle_event = updater_js[updater_js.index("export function handleUpdateEvent"):
+                                  updater_js.index("export async function handleCheckUpdates")]
+        self.assertNotIn("openUpdateModal", handle_event)
+        self.assertIn("openUpdateModal(trigger, { manual: true })", updater_js)
         self.assertIn("readyPromptedTag", updater_js)
         # Ошибки не оставляют вечное busy-состояние:
         self.assertIn('t("upd.errCheck")', app_js)

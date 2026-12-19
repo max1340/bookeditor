@@ -1053,6 +1053,40 @@ class WebBridge:
         with self._update_lock:
             return bool(self._update_state.get("downloading") or self._update_state.get("installing"))
 
+    UPDATE_BG_FIRST_DELAY_SEC = 4.0
+    UPDATE_BG_INTERVAL_SEC = 3600.0
+
+    def start_background_update_checks(
+        self,
+        first_delay: float | None = None,
+        interval: float | None = None,
+    ) -> threading.Event:
+        """Тихая проверка обновлений: через несколько секунд после запуска и затем периодически.
+
+        Настройка ``check_updates_on_start`` читается перед каждой проверкой, поэтому
+        её можно включить или выключить, не перезапуская приложение. Возвращает Event:
+        ``set()`` останавливает цикл.
+        """
+        stop = threading.Event()
+        delay = self.UPDATE_BG_FIRST_DELAY_SEC if first_delay is None else float(first_delay)
+        period = max(0.01, self.UPDATE_BG_INTERVAL_SEC if interval is None else float(interval))
+
+        def _loop() -> None:
+            wait = delay
+            while not stop.wait(wait):
+                wait = period
+                try:
+                    if not self._settings.get("check_updates_on_start", True):
+                        continue
+                    if self._update_busy():
+                        continue
+                    self.check_for_updates(manual=False)
+                except Exception:
+                    _log.debug("OTA: фоновая проверка не удалась", exc_info=True)
+
+        threading.Thread(target=_loop, name="update-bg-check", daemon=True).start()
+        return stop
+
     def check_for_updates(self, manual: bool = False, api_url: str | None = None) -> dict:
         with self._update_lock:
             if any(self._update_state.get(k) for k in ("checking", "downloading", "installing")):

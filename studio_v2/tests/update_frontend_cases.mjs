@@ -38,7 +38,6 @@ assert.ok(!closeBlock.includes("updateBusy("), "closeUpdateModal must be allowed
 const initBlock = updater.slice(updater.indexOf("export function initUpdateUi"));
 const laterBlock = block(initBlock, 'const laterBtn = $("btn-update-later")', 'const cancelBtn = $("btn-update-cancel-download")');
 assert.ok(!laterBlock.includes("cancel_update_download"), "Later/background button must not cancel download");
-assert.ok(laterBlock.includes("dismissedUpdateTag"), "Later must remember dismissed update tag");
 assert.ok(laterBlock.includes("closeUpdateModal(false)"));
 
 // Отмена выполняется только явной отдельной кнопкой.
@@ -47,11 +46,12 @@ assert.ok(cancelBlock.includes("cancel_update_download"), "explicit cancel butto
 
 // Автопоказ и ручная проверка.
 assert.ok(updater.includes("function maybeAutoOpenUpdate"));
-assert.ok(updater.includes("autoPromptedTag"));
+assert.ok(!updater.includes("autoPromptedTag"), "found update must not auto-open the modal");
 assert.ok(updater.includes("readyPromptedTag"));
 assert.ok(updater.includes("phase === \"ready\" && i.ready_to_install"));
-assert.ok(updater.includes("if (res && res.update_available && res.latest_version)"));
-assert.ok(updater.includes("openUpdateModal(null, { manual: true })"));
+assert.ok(!block(updater, "export async function handleCheckUpdates", "export async function handleUpdatePrimaryAction").includes("openUpdateModal"),
+  "manual check must only report status, not open the modal");
+assert.ok(updater.includes("openUpdateModal(trigger, { manual: true })"), "modal opens from the Update button");
 assert.ok(updater.includes("closeSettingsBeforeUpdate"));
 
 // Капсула прогресса и готовность.

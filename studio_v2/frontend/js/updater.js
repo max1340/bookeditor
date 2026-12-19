@@ -12,8 +12,6 @@ export const updateUi = { info: {}, version: "" };
 
 const notesView = { raw: null, latest: "", blocks: [], textLength: 0, unitCount: 0, expanded: false };
 let updateTrigger = null;
-let autoPromptedTag = "";
-let dismissedUpdateTag = "";
 let readyPromptedTag = "";
 let readyNotifiedTag = "";
 let floatingBadgeDismissedTag = "";
@@ -323,10 +321,8 @@ function maybeAutoOpenUpdate() {
     }
     return;
   }
-  if (!i.update_available || phase !== "idle") return;
-  if (dismissedUpdateTag === tag || autoPromptedTag === tag) return;
-  autoPromptedTag = tag;
-  openUpdateModal(null, { auto: true });
+  // Найденное обновление (при запуске, по таймеру или из «Проверить») окно само не открывает:
+  // о нём говорят бейджи и статус в настройках, окно — только по кнопке «Обновить».
 }
 
 function notesHaveMore() {
@@ -715,11 +711,6 @@ export function handleUpdateEvent(ev) {
     return;
   }
   if (ev.manual && ev.type === "update_status" && !ev.checking) {
-    if (ev.update_available && ev.latest_version
-      && (ev.phase === "idle" || ev.phase === "error" || ev.phase === "verification_failed")) {
-      openUpdateModal(null, { manual: true });
-      return;
-    }
     if (ev.phase !== "ready_to_install" && ev.phase !== "installing" && ev.phase !== "stopping_processing"
       && ev.phase !== "verification_failed") {
       showToast(ev.update_available ? t("upd.checkToastAvail", { ver: ev.latest_version })
@@ -738,11 +729,6 @@ export async function handleCheckUpdates() {
     const res = await api().check_for_updates(true);
     updateUi.info.checking = false;
     mergeUpdateInfo(res);
-    if (res && res.update_available && res.latest_version) {
-      const tag = currentTag(res);
-      autoPromptedTag = tag;
-      openUpdateModal(null, { manual: true });
-    }
   } catch (_e) {
     updateUi.info.checking = false;
     updateUi.info.phase = "error";
@@ -891,10 +877,6 @@ export function initUpdateUi() {
   const laterBtn = $("btn-update-later");
   if (laterBtn) laterBtn.addEventListener("click", () => {
     const phase = updatePhase(updateUi.info);
-    if (phase === "idle" && updateUi.info.update_available) {
-      dismissedUpdateTag = currentTag();
-      autoPromptedTag = dismissedUpdateTag;
-    }
     if (phase === "ready") readyPromptedTag = currentTag();
     closeUpdateModal(false);
   });
