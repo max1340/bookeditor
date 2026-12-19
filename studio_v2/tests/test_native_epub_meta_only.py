@@ -179,6 +179,8 @@ def bridge(tmp_path):
 def _process(bridge, src: Path, **opts):
     added = bridge.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
+    if src.suffix.lower() == ".epub":
+        bridge.set_item_output_format(item_id, "epub")
     res = bridge.start_processing({"use_ai": False, "item_id": item_id, **opts})
     assert res["ok"], res
     deadline = time.time() + 60

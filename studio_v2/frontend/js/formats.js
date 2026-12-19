@@ -36,8 +36,7 @@ export function itemFormat(item) {
   if (item.status === "done" && item.out_format) return String(item.out_format).toLowerCase();
   const choice = String(item.output_format || "").toLowerCase();
   if (choice && availableFormats().some((f) => f.id === choice)) return choice;
-  // EPUB в очереди по умолчанию остаётся EPUB (нативный режим решает сервер и присылает pipeline_mode)
-  if (item.pipeline_mode === "native_epub") return "epub";
+  // Без ручного выбора действует глобальный «Формат очереди» (и для EPUB-входа тоже).
   return defaultFormat();
 }
 
@@ -199,16 +198,11 @@ export function openFormatMenu(anchorEl, items, onPick, title = "") {
 }
 
 /** Пункты меню выбора формата: «Как в настройках» + доступные форматы. */
-export function formatMenuItems(choice, { withDefault = true, itemDefault = "" } = {}) {
+export function formatMenuItems(choice, { withDefault = true } = {}) {
   const items = [];
   if (withDefault) {
-    // itemDefault — фактический формат книги без ручного выбора (нативный EPUB остаётся EPUB,
-    // даже если в очереди выбран FB2): меню показывает то же, что подпись в строке.
-    const eff = itemDefault || defaultFormat();
-    const label = eff === defaultFormat()
-      ? t("sidebar.formatAsSettings", { fmt: formatLabel(eff) })
-      : t("sidebar.formatAsSource", { fmt: formatLabel(eff) });
-    items.push({ id: "", label, current: !choice });
+    // «Как в очереди (X)» — глобальный формат; он же действует на книгу без ручного выбора.
+    items.push({ id: "", label: t("sidebar.formatAsSettings", { fmt: formatLabel(defaultFormat()) }), current: !choice });
   }
   availableFormats().forEach((f) => items.push({ id: f.id, label: f.label, hint: f.hint, current: choice === f.id }));
   return items;

@@ -66,6 +66,8 @@ def _service(profile: Path, **settings) -> StudioService:
 def _process_sync(svc: StudioService, src: Path, *, save_mode: str = "library", **extra) -> tuple[str, dict]:
     added = svc.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if svc._items_by_id[q["id"]]["path"] == str(src))
+    if src.suffix.lower() == ".epub":
+        svc._items_by_id[item_id]["output_format"] = "epub"  # нативный EPUB → EPUB: выбор формата книги
     if extra:
         svc._items_by_id[item_id].update(extra)
     res = svc.start_processing({"use_ai": False, "save_mode": save_mode, "item_id": item_id})
