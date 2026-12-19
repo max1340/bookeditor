@@ -183,6 +183,20 @@ function renderQueueSkeletonHtml(count = 2) {
     </div>`).join("");
 }
 
+/** Компактный значок ↻ «Повторить с ИИ» в строке статуса (без рамки-контейнера, высота строки не меняется). */
+function aiRetryChipHtml(it) {
+  if (it.status === "running" || !isAiRetryable(it)) return "";
+  if (it.retry_queued) {
+    // Книга уже стоит в очереди повторов: компактно «Ожидает» + отмена, без рамки и без скачка высоты.
+    const waiting = escapeHtml(t("ai.retry.queued"));
+    const cancel = escapeHtml(t("ai.retry.cancel"));
+    return `<span class="q-retry-queued" title="${waiting}">${waiting}</span>`
+      + `<button class="q-retry-ai is-cancel" type="button" data-retry-ai-cancel="${escapeHtml(it.id)}" title="${cancel}" aria-label="${cancel}">${icon("close", "sm")}</button>`;
+  }
+  const label = escapeHtml(t("ai.retry.btn"));
+  return `<button class="q-retry-ai" type="button" data-retry-ai="${escapeHtml(it.id)}" title="${label}" aria-label="${label}">${icon("retry", "sm")}</button>`;
+}
+
 function renderQueueCardHtml(it, { animate = false, enterDelayMs = 0 } = {}) {
   const sel = it.id === state.activeId ? "is-selected" : "";
   const sizeStr = formatFileSize(it.size_bytes);
@@ -205,13 +219,6 @@ function renderQueueCardHtml(it, { animate = false, enterDelayMs = 0 } = {}) {
       <div class="q-ckpt-block">
         <span class="q-ckpt-actions">
           <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">${escapeHtml(t("rev.retrySaveBtn"))}</button>
-        </span>
-      </div>` : isAiRetryable(it) && it.status !== "running" ? `
-      <div class="q-ckpt-block">
-        <span class="q-ckpt-actions">
-          ${it.retry_queued
-    ? `<span class="q-ckpt-meta">${escapeHtml(t("ai.retry.queued"))}</span><button class="q-ckpt-btn is-secondary" type="button" data-retry-ai-cancel="${escapeHtml(it.id)}">${escapeHtml(t("ai.retry.cancel"))}</button>`
-    : `<button class="q-ckpt-btn is-primary" type="button" data-retry-ai="${escapeHtml(it.id)}">${escapeHtml(t("ai.retry.btn"))}</button>`}
         </span>
       </div>` : (it.has_checkpoint && it.status !== "running" && it.status !== "done" ? `
 
@@ -245,7 +252,7 @@ function renderQueueCardHtml(it, { animate = false, enterDelayMs = 0 } = {}) {
           <span class="q-author-line" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</span>
           ${queueFormatChipHtml(it)}
           ${queueLanguageChipHtml(it)}
-          <span class="q-meta-row">${queueStatusHtml(it)}</span>
+          <span class="q-meta-row">${queueStatusHtml(it)}${aiRetryChipHtml(it)}</span>
         </div>
       </div>
       ${checkpointHtml}
@@ -532,7 +539,7 @@ export function renderQueue() {
 
   const retryable = retryableAiItems();
   const retryAllHtml = retryable.length > 1
-    ? `<div class="q-retry-all"><button class="q-ckpt-btn is-primary" type="button" data-retry-ai-all>${escapeHtml(t("ai.retry.all", { n: retryable.length }))}</button></div>`
+    ? `<div class="q-retry-all"><button class="q-ckpt-btn is-secondary" type="button" data-retry-ai-all>${escapeHtml(t("ai.retry.all", { n: retryable.length }))}</button></div>`
     : "";
   list.innerHTML = retryAllHtml + state.queue.map((it) => renderQueueCardHtml(it)).join("");
 

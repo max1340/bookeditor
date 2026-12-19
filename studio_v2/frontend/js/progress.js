@@ -3,7 +3,7 @@
 
 import { updateQueueRunningPct } from "./status.js";
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
-import { aiOutcomeBanner, aiOutcomeTitle, aiRateLimitHint, itemAiOutcome } from "./aioutcome.js";
+import { aiBannerParts, aiOutcomeTitle, itemAiOutcome } from "./aioutcome.js";
 import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
 import { handleQueueAuditEvent } from "./batchpassport.js";
@@ -2306,7 +2306,10 @@ export async function pollEvents() {
       const aiIncomplete = Boolean(
         !ev.stopped && !allFailed && runAiOc && (runAiOc.state === "done_no_ai" || runAiOc.state === "partial"),
       );
-      if (aiIncomplete && !someFailed) $("tel-dot").className = "tel-dot is-stopped";
+      if (aiIncomplete && !someFailed) {
+        $("tel-dot").className = "tel-dot is-stopped";
+        $("tel-pct").textContent = tr("ai.outcome.stages");
+      }
       $("tel-title").textContent = ev.stopped
         ? tr("res.pausedToast", { pct: pctNow })
         : (allFailed
@@ -2342,8 +2345,7 @@ export async function pollEvents() {
         );
       } else if (aiIncomplete) {
         const retryIds = Array.isArray(ev.retry_ai_ids) ? ev.retry_ai_ids : [];
-        const hint = aiRateLimitHint(runAiOc);
-        showAlert(`${aiOutcomeBanner(runAiOc)}${hint ? ` ${hint}` : ""}`, true, { retryIds, kind: "ai" });
+        showAlert("", true, { retryIds, kind: "ai", parts: aiBannerParts(runAiOc) });
         showToast(aiOutcomeTitle(runAiOc, ev.used_ai), "warn", folderAction);
       } else if (ev.requested_ai && !ev.used_ai) {
         showAlert(tr("proc.typoOnlyAlert"), true);

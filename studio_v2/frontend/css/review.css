@@ -220,9 +220,52 @@
   font-size: var(--text-xs);
   font-weight: var(--fw-medium);
 }
+.alert-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.alert-title {
+  font-size: var(--text-sm);
+  font-weight: var(--fw-bold);
+  color: var(--ink);
+}
+.alert-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-2);
+}
+.alert-banner.is-ai .alert-line,
+.alert-banner.is-ai .alert-details {
+  color: var(--ink-2);
+  font-weight: var(--fw-regular);
+}
+.alert-more {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--ink-3);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.alert-more:hover {
+  color: var(--ink);
+}
+.alert-details {
+  margin-top: 2px;
+  max-width: 72ch;
+  line-height: 1.45;
+}
 .alert-actions {
   display: flex;
   align-items: center;
+  flex: none;
   gap: 6px;
 }
 
