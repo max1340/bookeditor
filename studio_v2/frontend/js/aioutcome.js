@@ -62,6 +62,18 @@ export function aiOutcomeBanner(o) {
   return `${reasonText(o.reason)} ${tail}`;
 }
 
+/** Части баннера: короткий заголовок, причина одним предложением и «Подробнее» (хвост + совет). */
+export function aiBannerParts(o) {
+  if (!o || (o.state !== "done_no_ai" && o.state !== "partial")) return null;
+  const n = Number(o.unverified || 0);
+  const title = o.state === "done_no_ai"
+    ? t("ai.banner.titleNoAi")
+    : (n > 0 ? t("ai.banner.titlePartialN", { paragraphs: tp("plural.paragraphs", n) }) : t("ai.banner.titlePartial"));
+  const tail = o.state === "partial" ? t("ai.banner.partialTail") : t("ai.banner.noAiTail");
+  const hint = aiRateLimitHint(o);
+  return { title, text: reasonText(o.reason), details: hint ? `${tail} ${hint}` : tail };
+}
+
 /** Подсказка про лимиты бесплатных моделей: показываем только при ограничении запросов. */
 export function aiRateLimitHint(o) {
   return o && o.reason === "rate_limit" ? t("ai.hint.freeLimits") : "";

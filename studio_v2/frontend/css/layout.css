@@ -253,9 +253,42 @@
   justify-content: flex-end;
   max-width: 55%;
 }
+.q-meta-row {
+  gap: 2px;
+  min-height: 20px;
+}
+.q-meta-row:has(.q-retry-ai) {
+  max-width: 100%;
+}
 .q-meta-row .status-label {
   flex-shrink: 1;
   min-width: 0;
+}
+.q-meta-row .status-label-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* «Повторить с ИИ» в очереди: маленький значок ↻ рядом со статусом, без рамки и заливки */
+.q-retry-ai {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.q-retry-ai:hover,
+.q-retry-ai:focus-visible {
+  background: var(--bg-subtle);
+  color: var(--ink);
 }
 .q-size {
   font-size: var(--text-2xs);

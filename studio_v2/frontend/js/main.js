@@ -2,7 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { aiOutcomeBanner, aiOutcomeTitle, aiRateLimitHint, itemAiOutcome, retryAi } from "./aioutcome.js";
+import { aiBannerParts, aiOutcomeTitle, itemAiOutcome, retryAi } from "./aioutcome.js";
 import { startRunWithSources } from "./settings.js";
 import { confirmWorkLink, groupLibraryEntries, workCards, workFilesHtml, workLabels } from "./libraryworks.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
@@ -1359,7 +1359,8 @@ export function syncActiveBookHeader() {
     $("tel-title").textContent = aiOc ? aiOutcomeTitle(aiOc, usedAi) : (usedAi ? t("res.doneWithAiLabel") : TERMS.scenarioTypoOnlyDone);
     syncAiOutcomeBanner(activeQ);
     $("btn-tel-stages").classList.remove("hidden");
-    $("tel-pct").textContent = "100%";
+    // «100%» рядом с «Частично вычитано» путает: у неполного итога вместо числа — подпись «Этапы».
+    $("tel-pct").textContent = aiIncomplete ? t("ai.outcome.stages") : "100%";
     $("tel-progress-wrap").classList.add("hidden");
     $("tel-progress-bar").style.width = "100%";
     return;
@@ -1466,9 +1467,27 @@ export function showToast(text, kind = "info", action = null) {
   if (life) setTimeout(dismiss, life);
 }
 
-export function showAlert(text, showSettingsBtn = true, { retryIds = null, kind = "" } = {}) {
-  $("alert-text").textContent = text;
-  $("btn-alert-settings").classList.toggle("hidden", !showSettingsBtn);
+/** Баннер: обычный (одна строка) или «ИИ» (parts: заголовок, причина, сворачиваемое «Подробнее»). */
+export function showAlert(text, showSettingsBtn = true, { retryIds = null, kind = "", parts = null } = {}) {
+  const isAi = Boolean(parts);
+  $("alert-text").textContent = isAi ? parts.text : text;
+  const titleEl = $("alert-title");
+  titleEl.textContent = isAi ? parts.title : "";
+  titleEl.classList.toggle("hidden", !isAi);
+  const details = $("alert-details");
+  const more = $("btn-alert-more");
+  details.textContent = isAi ? parts.details : "";
+  details.classList.add("hidden");
+  more.classList.toggle("hidden", !isAi || !parts.details);
+  more.setAttribute("aria-expanded", "false");
+  more.textContent = t("ai.banner.more");
+  const settingsBtn = $("btn-alert-settings");
+  settingsBtn.dataset.i18n = isAi ? "ai.banner.changeModel" : "alert.openAiSettings";
+  settingsBtn.textContent = t(settingsBtn.dataset.i18n);
+  settingsBtn.classList.toggle("btn-secondary", !isAi);
+  settingsBtn.classList.toggle("btn-ghost", isAi);
+  settingsBtn.classList.toggle("hidden", isAi ? false : !showSettingsBtn);
+  $("alert-banner").classList.toggle("is-ai", isAi);
   const retryBtn = $("btn-alert-retry-ai");
   if (retryBtn) {
     retryBtn.classList.toggle("hidden", !retryIds || !retryIds.length);
@@ -1489,9 +1508,7 @@ function syncAiOutcomeBanner(activeQ) {
   const o = activeQ && activeQ.status === "done" ? itemAiOutcome(activeQ) : null;
   const incomplete = o && (o.state === "done_no_ai" || o.state === "partial");
   if (incomplete) {
-    const hint = aiRateLimitHint(o);
-    showAlert(`${aiOutcomeBanner(o)}${hint ? ` ${hint}` : ""}`, o.reason === "auth" || o.reason === "offline",
-      { retryIds: activeQ.can_retry_ai ? [activeQ.id] : null, kind: "ai" });
+    showAlert("", true, { retryIds: activeQ.can_retry_ai ? [activeQ.id] : null, kind: "ai", parts: aiBannerParts(o) });
   } else if (banner.dataset.kind === "ai") {
     hideAlert();
   }
@@ -2467,6 +2484,12 @@ export function bindEvents() {
   $("btn-open-settings").addEventListener("click", () => openSettingsModal("providers"));
   $("btn-alert-settings").addEventListener("click", () => openSettingsModal("providers"));
   $("btn-alert-close").addEventListener("click", hideAlert);
+  $("btn-alert-more").addEventListener("click", () => {
+    const details = $("alert-details");
+    const open = details.classList.toggle("hidden") === false;
+    $("btn-alert-more").setAttribute("aria-expanded", String(open));
+    $("btn-alert-more").textContent = t(open ? "ai.banner.less" : "ai.banner.more");
+  });
   if ($("btn-alert-retry-ai")) {
     $("btn-alert-retry-ai").addEventListener("click", async () => {
       const ids = String($("btn-alert-retry-ai").dataset.retryIds || "").split(",").filter(Boolean);
