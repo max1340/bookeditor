@@ -1,0 +1,187 @@
+/* Модуль reviewflow.js — чистая логика «Режима проверки»: поток спорных правок по книгам очереди,
+   навигация, решения, отмена и итоги. Без DOM и без обращений к серверу: UI — reviewmode.js. */
+"use strict";
+
+/** Книга участвует в проверке: готова (не в работе, без ошибки) и у неё есть спорные правки. */
+export function isReviewableBook(item) {
+  if (!item || !item.id) return false;
+  if (item.status === "error" || item.status === "running" || item.status === "queued") return false;
+  return Number(item.pending_review_count || 0) > 0;
+}
+
+/** Сколько всего правок ждёт проверки в очереди (для кнопки входа). */
+export function reviewableTotal(queue) {
+  let n = 0;
+  for (const it of queue || []) if (isReviewableBook(it)) n += Number(it.pending_review_count || 0);
+  return n;
+}
+
+/** Правка попадает в поток: на проверке, откатываемая, не native_skipped. */
+export function isStreamEdit(c) {
+  return Boolean(c && c.id && c.decision === "pending" && c.revertible !== false
+    && c.p_idx != null && !c.native_skipped);
+}
+
+export function editGroupKey(c) {
+  return String((c && (c.group_key || c.kind)) || "other");
+}
+
+/**
+ * Собирает поток: книги в порядке очереди, внутри — правки в порядке книги.
+ * books: [{item, edits}] (edits — полный список правок книги с сервера).
+ */
+export function buildStream(books) {
+  const out = [];
+  for (const b of books || []) {
+    if (!b || !b.item) continue;
+    const edits = (b.edits || []).filter(isStreamEdit).map((c) => ({ ...c, flow: "pending" }));
+    if (!edits.length) continue;
+    out.push({
+      id: b.item.id,
+      title: b.item.title || b.item.name || "",
+      author: b.item.author || "",
+      edits,
+    });
+  }
+  return out;
+}
+
+export function createSession(books) {
+  return { books: buildStream(books), b: 0, i: 0, undo: [], flash: null };
+}
+
+export function current(s) {
+  const book = s.books[s.b];
+  return book ? { book, edit: book.edits[s.i] || null } : { book: null, edit: null };
+}
+
+export function remaining(book) {
+  return book.edits.reduce((n, c) => n + (c.flow === "pending" ? 1 : 0), 0);
+}
+
+export function bookCounts(book) {
+  const r = { accepted: 0, rejected: 0, skipped: 0, pending: 0, total: book.edits.length };
+  for (const c of book.edits) r[c.flow] += 1;
+  return r;
+}
+
+export function totals(s) {
+  const r = { accepted: 0, rejected: 0, skipped: 0, pending: 0, total: 0 };
+  for (const b of s.books) {
+    const c = bookCounts(b);
+    for (const k of Object.keys(r)) r[k] += c[k];
+  }
+  return r;
+}
+
+export function isFinished(s) {
+  return totals(s).pending === 0;
+}
+
+/** Номер правки во всём потоке (для «3 из 120»). */
+export function position(s) {
+  let before = 0;
+  for (let k = 0; k < s.b; k++) before += s.books[k].edits.length;
+  return { index: before + s.i + 1, total: s.books.reduce((n, b) => n + b.edits.length, 0) };
+}
+
+function flat(s) {
+  const out = [];
+  s.books.forEach((b, bi) => b.edits.forEach((_c, ei) => out.push([bi, ei])));
+  return out;
+}
+
+/** Шаг стрелками по всему потоку; на краях остаётся на месте. Возвращает true, если сдвинулись. */
+export function move(s, delta) {
+  const list = flat(s);
+  const at = list.findIndex(([bi, ei]) => bi === s.b && ei === s.i);
+  const to = at + delta;
+  if (at < 0 || to < 0 || to >= list.length) return false;
+  [s.b, s.i] = list[to];
+  return true;
+}
+
+/** Переход к следующей нерешённой правке: вперёд от текущей, затем с начала. false — не осталось. */
+export function gotoNextPending(s) {
+  const list = flat(s);
+  const at = Math.max(0, list.findIndex(([bi, ei]) => bi === s.b && ei === s.i));
+  for (let step = 1; step <= list.length; step++) {
+    const [bi, ei] = list[(at + step) % list.length];
+    if (s.books[bi].edits[ei].flow === "pending") {
+      s.b = bi;
+      s.i = ei;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Переход к книге из ленты: на первую нерешённую правку или на первую вообще. */
+export function gotoBook(s, bookIdx) {
+  const book = s.books[bookIdx];
+  if (!book) return false;
+  s.b = bookIdx;
+  const first = book.edits.findIndex((c) => c.flow === "pending");
+  s.i = first >= 0 ? first : 0;
+  return true;
+}
+
+/** Правки текущей книги той же категории, которые ещё не решены (включая текущую). */
+export function sameCategory(s) {
+  const { book, edit } = current(s);
+  if (!book || !edit) return { key: "", ids: [] };
+  const key = editGroupKey(edit);
+  return { key, ids: book.edits.filter((c) => c.flow === "pending" && editGroupKey(c) === key).map((c) => c.id) };
+}
+
+export function pendingIds(book) {
+  return book.edits.filter((c) => c.flow === "pending").map((c) => c.id);
+}
+
+/** Применяет решение к списку правок книги локально; undoEntry пишется в журнал отмены. */
+export function applyFlow(s, bookId, ids, flow, serverPrev) {
+  const book = s.books.find((b) => b.id === bookId);
+  if (!book) return null;
+  const set = new Set(ids);
+  const prevFlow = {};
+  for (const c of book.edits) {
+    if (!set.has(c.id)) continue;
+    prevFlow[c.id] = c.flow;
+    c.flow = flow;
+  }
+  const entry = { bookId, prevFlow, serverPrev: serverPrev && Object.keys(serverPrev).length ? serverPrev : null };
+  if (Object.keys(prevFlow).length) s.undo.push(entry);
+  return entry;
+}
+
+/** Снимает последнее решение локально. Возвращает запись, чтобы UI откатил и сервер. */
+export function popUndo(s) {
+  const entry = s.undo.pop();
+  if (!entry) return null;
+  const book = s.books.find((b) => b.id === entry.bookId);
+  if (book) {
+    for (const c of book.edits) {
+      if (entry.prevFlow[c.id] !== undefined) c.flow = entry.prevFlow[c.id];
+    }
+    const first = book.edits.findIndex((c) => entry.prevFlow[c.id] !== undefined);
+    s.b = s.books.indexOf(book);
+    s.i = Math.max(0, first);
+  }
+  return entry;
+}
+
+/** Возвращает пропущенные правки в очередь проверки (кнопка «К пропущенным»). */
+export function requeueSkipped(s) {
+  let n = 0;
+  for (const b of s.books) for (const c of b.edits) if (c.flow === "skipped") { c.flow = "pending"; n += 1; }
+  if (n) gotoNextPending(s);
+  return n;
+}
+
+/** Для ленты книг: счётчик «осталось» и признак «книга закончена». */
+export function railItems(s) {
+  return s.books.map((b, idx) => ({
+    id: b.id, title: b.title, author: b.author, left: remaining(b), total: b.edits.length,
+    done: remaining(b) === 0, active: idx === s.b,
+  }));
+}

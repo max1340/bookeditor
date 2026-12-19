@@ -1,0 +1,443 @@
+/* Модуль reviewmode.js — «Режим проверки»: полноэкранное потоковое принятие спорных правок по книгам
+   очереди (по одной правке, клавиши A/R/S, автопереход между книгами). Логика потока — reviewflow.js.
+   Решения сразу уходят на сервер существующими API (accept_edits_batch / restore_decisions_batch). */
+"use strict";
+
+import { $, state } from "./state.js";
+import { api } from "./api.js";
+import { escapeHtml } from "./utils.js";
+import { t } from "./i18n.js";
+import { icon } from "./icons.js";
+import * as flow from "./reviewflow.js";
+
+let hooks = { toast: () => {}, renderQueue: () => {}, restoreActive: async () => {}, saveReady: () => {} };
+let root = null;
+let sess = null;
+let loading = false;
+let closing = false;
+let cancelled = false;
+let saved = null;
+let baseCounts = new Map();
+let lastLeft = new Map();
+let flashTimer = null;
+
+export function syncReviewModeButton() {
+  const btn = $("btn-review-mode");
+  if (!btn) return;
+  const n = flow.reviewableTotal(state.queue);
+  btn.classList.toggle("hidden", n < 1);
+  btn.textContent = t("rvm.btn", { n });
+}
+
+export function isReviewModeOpen() {
+  return Boolean(root);
+}
+
+function reducedMotion() {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function queueItem(id) {
+  return (state.queue || []).find((q) => q && q.id === id);
+}
+
+/** Счётчик очереди = то, что не решено на сервере: нерешённые и пропущенные + правки вне потока. */
+function syncCounts() {
+  if (!sess) return;
+  for (const b of sess.books) {
+    const it = queueItem(b.id);
+    if (!it) continue;
+    const c = flow.bookCounts(b);
+    it.pending_review_count = (baseCounts.get(b.id) || 0) + c.pending + c.skipped;
+  }
+}
+
+function buildShell() {
+  const el = document.createElement("div");
+  el.className = "rm-root";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  el.setAttribute("aria-label", t("rvm.title"));
+  el.innerHTML = `
+    <div class="rm-top">
+      <h2 class="rm-title">${escapeHtml(t("rvm.title"))}</h2>
+      <div class="rm-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="${escapeHtml(t("rvm.progress"))}"><i data-rm-bar></i></div>
+      <span class="rm-total" data-rm-total></span>
+      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="exit" aria-label="${escapeHtml(t("rvm.exitAria"))}">${escapeHtml(t("rvm.exit"))} <kbd>Esc</kbd></button>
+    </div>
+    <div class="rm-body">
+      <ul class="rm-rail" data-rm-rail aria-label="${escapeHtml(t("rvm.books"))}"></ul>
+      <div class="rm-stage-wrap">
+        <div class="rm-flash" data-rm-flash role="status" aria-live="polite"></div>
+        <div class="rm-stage" data-rm-stage tabindex="-1" aria-live="polite" aria-atomic="true"></div>
+      </div>
+    </div>
+    <div class="rm-hints" data-rm-hints></div>`;
+  document.body.appendChild(el);
+  return el;
+}
+
+function hintsHtml() {
+  const k = (s) => `<kbd>${escapeHtml(s)}</kbd>`;
+  return [
+    `${k("A")} ${t("rvm.hintAccept")}`, `${k("R")} ${t("rvm.hintReject")}`, `${k("S")} ${t("rvm.hintSkip")}`,
+    `<kbd class="rm-arrows">${icon("back", "xs")}</kbd><kbd class="rm-arrows is-fwd">${icon("back", "xs")}</kbd> ${t("rvm.hintNav")}`, `${k("Ctrl")}+${k("Z")} ${t("rvm.hintUndo")}`, `${k("Esc")} ${t("rvm.hintExit")}`,
+  ].map((h) => `<span>${h}</span>`).join("");
+}
+
+function railBuild() {
+  const rail = root.querySelector("[data-rm-rail]");
+  rail.innerHTML = sess.books.map((b, i) => `
+    <li><button type="button" class="rm-book" data-rm-book="${i}">
+      <span class="rm-book-main"><span class="rm-book-title">${escapeHtml(b.title || t("rvm.untitled"))}</span><span class="rm-book-author">${escapeHtml(b.author || "")}</span></span>
+      <span class="rm-count" data-rm-count></span>
+    </button></li>`).join("");
+  lastLeft = new Map();
+}
+
+function renderRail() {
+  const items = flow.railItems(sess);
+  const nodes = root.querySelectorAll("[data-rm-book]");
+  items.forEach((it, i) => {
+    const btn = nodes[i];
+    if (!btn) return;
+    btn.classList.toggle("is-active", it.active);
+    btn.classList.toggle("is-done", it.done);
+    if (it.active) btn.setAttribute("aria-current", "true"); else btn.removeAttribute("aria-current");
+    const cnt = btn.querySelector("[data-rm-count]");
+    cnt.innerHTML = it.done ? icon("check", "xs") : String(it.left);
+    btn.setAttribute("aria-label", `${it.title}: ${it.done ? t("rvm.bookDone") : t("rvm.bookLeft", { n: it.left })}`);
+    if (lastLeft.has(it.id) && lastLeft.get(it.id) !== it.left) {
+      cnt.classList.remove("is-bump");
+      void cnt.offsetWidth;
+      cnt.classList.add("is-bump");
+    }
+    lastLeft.set(it.id, it.left);
+    if (it.active && btn.scrollIntoView) btn.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function renderProgress() {
+  const tot = flow.totals(sess);
+  const handled = tot.total - tot.pending;
+  const frac = tot.total ? handled / tot.total : 1;
+  root.querySelector("[data-rm-bar]").style.transform = `scaleX(${frac})`;
+  const bar = root.querySelector(".rm-progress");
+  bar.setAttribute("aria-valuenow", String(Math.round(frac * 100)));
+  root.querySelector("[data-rm-total]").textContent = t("rvm.handled", { done: handled, total: tot.total });
+}
+
+function flowChip(f) {
+  if (f === "accepted") return `<span class="rm-chip is-ok">${escapeHtml(t("rvm.stAccepted"))}</span>`;
+  if (f === "rejected") return `<span class="rm-chip is-err">${escapeHtml(t("rvm.stRejected"))}</span>`;
+  if (f === "skipped") return `<span class="rm-chip">${escapeHtml(t("rvm.stSkipped"))}</span>`;
+  return `<span class="rm-chip is-review">${escapeHtml(t("rev.pending"))}</span>`;
+}
+
+function cardHtml(book, c, dir) {
+  const before = c.sentence_before_html || c.before_html || escapeHtml(c.sentence_before || c.before || "");
+  const after = c.sentence_after_html || c.after_html || escapeHtml(c.sentence_after || c.after || "");
+  const same = flow.sameCategory(sess);
+  const label = c.group_label || t(`rev.kind${(c.kind || "edit").replace(/^./, (m) => m.toUpperCase())}`);
+  const nBook = flow.pendingIds(book).length;
+  const pos = flow.position(sess);
+  const ctxB = c.context_before ? `<p class="rm-ctx">${escapeHtml(c.context_before)}</p>` : "";
+  const ctxA = c.context_after ? `<p class="rm-ctx is-after">${escapeHtml(c.context_after)}</p>` : "";
+  const pending = c.flow === "pending";
+  return `<article class="rm-card is-in-${dir}" data-edit-id="${escapeHtml(c.id)}">
+    <div class="rm-meta">
+      <span class="rm-book-name">${escapeHtml(book.title || "")}</span>
+      <span>·</span><span>${escapeHtml(c.chapter || "")}</span>
+      <span class="rm-chip">${escapeHtml(label)}</span>${flowChip(c.flow)}
+    </div>
+    ${ctxB}
+    <div class="rm-diff">
+      <div class="rm-col is-before"><span class="rm-lbl">${escapeHtml(t("rev.diffBefore"))}</span><div class="rm-txt">${before || "—"}</div></div>
+      <div class="rm-col is-after"><span class="rm-lbl">${escapeHtml(t("rvm.after"))}</span><div class="rm-txt">${after || "—"}</div></div>
+    </div>
+    ${ctxA}
+    <p class="rm-reason">${escapeHtml((c.native_skipped && c.native_skipped.reason_text) || c.reason || c.summary || "")}</p>
+    <div class="rm-actions">
+      <button type="button" class="btn btn-primary" data-rm-act="accept" aria-keyshortcuts="A">${escapeHtml(t("rev.accept"))} <kbd>A</kbd></button>
+      <button type="button" class="btn btn-secondary" data-rm-act="reject" aria-keyshortcuts="R">${escapeHtml(t("rev.reject"))} <kbd>R</kbd></button>
+      <button type="button" class="btn btn-secondary" data-rm-act="skip" aria-keyshortcuts="S"${pending ? "" : " disabled"}>${escapeHtml(t("rvm.skip"))} <kbd>S</kbd></button>
+      <span class="rm-sp"></span>
+      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="undo" aria-keyshortcuts="Control+Z"${sess.undo.length ? "" : " disabled"}>${icon("retry", "xs")}${escapeHtml(t("rev.undo"))}</button>
+    </div>
+    <div class="rm-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="same"${same.ids.length > 1 ? "" : " disabled"}>${escapeHtml(t("rvm.acceptSame", { label, n: same.ids.length }))}</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="book"${nBook ? "" : " disabled"}>${escapeHtml(t("rvm.acceptBook", { n: nBook }))}</button>
+    </div>
+    <div class="rm-nav">
+      <button type="button" class="btn btn-ghost btn-sm" data-rm-act="prev" aria-label="${escapeHtml(t("rvm.prev"))}">${icon("back", "xs")}</button>
+      <span>${escapeHtml(t("rvm.pos", { i: pos.index, n: pos.total }))}</span>
+      <button type="button" class="btn btn-ghost btn-sm is-fwd" data-rm-act="next" aria-label="${escapeHtml(t("rvm.next"))}">${icon("back", "xs")}</button>
+    </div>
+  </article>`;
+}
+
+function doneHtml() {
+  const tot = flow.totals(sess);
+  const anyHandled = tot.accepted + tot.rejected > 0;
+  return `<section class="rm-done">
+    <h3>${escapeHtml(t("rvm.doneTitle"))}</h3>
+    <p>${escapeHtml(tot.skipped ? t("rvm.doneSkipped", { n: tot.skipped }) : t("rvm.doneAll"))}</p>
+    <div class="rm-stats">
+      <div class="rm-stat"><b>${tot.accepted}</b><span>${escapeHtml(t("rvm.stAccepted"))}</span></div>
+      <div class="rm-stat"><b>${tot.rejected}</b><span>${escapeHtml(t("rvm.stRejected"))}</span></div>
+      <div class="rm-stat"><b>${tot.skipped}</b><span>${escapeHtml(t("rvm.stSkipped"))}</span></div>
+    </div>
+    <div class="rm-actions">
+      <button type="button" class="btn btn-primary" data-rm-act="save"${anyHandled || tot.total ? "" : " disabled"}>${escapeHtml(t("rvm.saveReady"))}</button>
+      ${tot.skipped ? `<button type="button" class="btn btn-secondary" data-rm-act="requeue">${escapeHtml(t("rvm.toSkipped", { n: tot.skipped }))}</button>` : ""}
+      <button type="button" class="btn btn-secondary" data-rm-act="exit">${escapeHtml(t("rvm.exit"))}</button>
+    </div>
+  </section>`;
+}
+
+function renderStage(dir = "next") {
+  const stage = root.querySelector("[data-rm-stage]");
+  if (flow.isFinished(sess)) {
+    stage.innerHTML = doneHtml();
+  } else {
+    const { book, edit } = flow.current(sess);
+    stage.innerHTML = edit ? cardHtml(book, edit, dir) : `<p class="rm-loading">${escapeHtml(t("rvm.empty"))}</p>`;
+  }
+  renderRail();
+  renderProgress();
+  const primary = stage.querySelector("[data-rm-act=accept]") || stage.querySelector("[data-rm-act=save]");
+  if (primary) primary.focus({ preventScroll: true });
+}
+
+function showFlash(text) {
+  const el = root && root.querySelector("[data-rm-flash]");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add("is-on");
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => el.classList.remove("is-on"), 2600);
+}
+
+function bookSummary(book) {
+  const c = flow.bookCounts(book);
+  return t("rvm.bookSummary", { title: book.title || t("rvm.untitled"), a: c.accepted, r: c.rejected, s: c.skipped });
+}
+
+/** Решение по правке (или группе): на сервер сразу, затем автопереход к следующей. */
+/** Решения идут строго по очереди: быстрые нажатия A/R не теряются и не обгоняют сервер. */
+let chain = Promise.resolve();
+function serial(fn) {
+  chain = chain.then(fn).catch(() => {});
+  return chain;
+}
+
+function decide(kind, ids) {
+  return serial(() => decideNow(kind, ids));
+}
+
+async function decideNow(kind, ids) {
+  if (loading || !sess || flow.isFinished(sess)) return;
+  const { book, edit } = flow.current(sess);
+  if (!book || !edit) return;
+  const target = ids || [edit.id];
+  const prevBook = sess.b;
+  if (kind === "skipped") {
+    if (edit.flow !== "pending") { step(1); return; }
+    flow.applyFlow(sess, book.id, target, "skipped", null);
+  } else {
+    try {
+      const res = await api().accept_edits_batch(book.id, target, kind);
+      if (!res || !res.ok) {
+        hooks.toast((res && res.message) || t("rev.saveShortFail"), "warn");
+        return;
+      }
+      flow.applyFlow(sess, book.id, target, kind, res.prev_decisions);
+    } catch (_e) {
+      hooks.toast(t("rev.saveShortFail"), "warn");
+      return;
+    }
+  }
+  if (!sess) return;
+  syncCounts();
+  const closed = flow.remaining(book) === 0;
+  const finished = !flow.gotoNextPending(sess);
+  if (closed && (finished || sess.b !== prevBook)) showFlash(bookSummary(book));
+  renderStage(sess.b !== prevBook ? "book" : "next");
+}
+
+function undo() {
+  return serial(undoNow);
+}
+
+async function undoNow() {
+  if (loading || !sess || !sess.undo.length) return;
+  const entry = sess.undo[sess.undo.length - 1];
+  try {
+    if (entry.serverPrev) {
+      const res = await api().restore_decisions_batch(entry.bookId, entry.serverPrev);
+      if (!res || !res.ok) {
+        hooks.toast((res && res.message) || t("rev.saveShortFail"), "warn");
+        return;
+      }
+    }
+    flow.popUndo(sess);
+  } catch (_e) {
+    hooks.toast(t("rev.saveShortFail"), "warn");
+    return;
+  }
+  if (!sess) return;
+  syncCounts();
+  renderStage("prev");
+}
+
+function step(delta) {
+  if (!sess || !sess.books.length) return;
+  const b = sess.b;
+  if (flow.move(sess, delta)) renderStage(sess.b !== b ? "book" : delta > 0 ? "next" : "prev");
+}
+
+async function loadBooks(ids) {
+  const out = new Array(ids.length);
+  let next = 0;
+  let failed = 0;
+  const worker = async () => {
+    while (!cancelled) {
+      const k = next++;
+      if (k >= ids.length) return;
+      try {
+        const pv = await api().select_item(ids[k]);
+        out[k] = pv && pv.ok !== false && Array.isArray(pv.edits) ? pv.edits : null;
+      } catch (_e) { out[k] = null; }
+      if (!out[k]) failed += 1;
+      const label = root && root.querySelector("[data-rm-loading]");
+      if (label) label.textContent = t("rvm.loading", { done: Math.min(ids.length, next), total: ids.length });
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  return { out, failed };
+}
+
+export async function openReviewMode() {
+  if (root || closing || !api() || !api().select_item) return;
+  const items = (state.queue || []).filter(flow.isReviewableBook);
+  if (!items.length) { hooks.toast(t("rvm.nothing"), "info"); return; }
+  const feed = $("edits-feed");
+  const ql = $("queue-list");
+  saved = {
+    activeId: state.activeId,
+    feedScroll: feed ? feed.scrollTop : 0,
+    queueScroll: ql ? ql.scrollTop : 0,
+    trigger: document.activeElement,
+  };
+  cancelled = false;
+  root = buildShell();
+  root.querySelector("[data-rm-hints]").innerHTML = hintsHtml();
+  root.querySelector("[data-rm-stage]").innerHTML = `<p class="rm-loading" data-rm-loading>${escapeHtml(t("rvm.loading", { done: 0, total: items.length }))}</p>`;
+  root.addEventListener("click", onClick);
+  document.addEventListener("keydown", onKey, true);
+  requestAnimationFrame(() => root && root.classList.add("is-open"));
+  loading = true;
+  const { out, failed } = await loadBooks(items.map((i) => i.id));
+  loading = false;
+  if (cancelled || !root) return;
+  baseCounts = new Map();
+  const books = [];
+  items.forEach((it, k) => {
+    if (!out[k]) return;
+    books.push({ item: it, edits: out[k] });
+    baseCounts.set(it.id, Math.max(0, Number(it.pending_review_count || 0) - out[k].filter(flow.isStreamEdit).length));
+  });
+  sess = flow.createSession(books);
+  if (failed) hooks.toast(t("rvm.loadFailed", { n: failed }), "warn");
+  railBuild();
+  renderStage("book");
+}
+
+export async function closeReviewMode() {
+  if (!root || closing) return;
+  closing = true;
+  await chain;
+  const el = root;
+  cancelled = true;
+  document.removeEventListener("keydown", onKey, true);
+  clearTimeout(flashTimer);
+  syncCounts();
+  const info = saved;
+  root = null;
+  sess = null;
+  loading = false;
+  closing = false;
+  state.libraryDirty = true;
+  try {
+    hooks.renderQueue();
+    await hooks.restoreActive(info && info.activeId, info);
+  } finally {
+    el.classList.remove("is-open");
+    el.classList.add("is-leaving");
+    setTimeout(() => el.remove(), reducedMotion() ? 0 : 220);
+    syncReviewModeButton();
+    const trg = info && info.trigger;
+    if (trg && typeof trg.focus === "function" && document.contains(trg)) trg.focus({ preventScroll: true });
+  }
+}
+
+function onClick(ev) {
+  const book = ev.target.closest("[data-rm-book]");
+  if (book && sess) {
+    flow.gotoBook(sess, Number(book.dataset.rmBook));
+    renderStage("book");
+    return;
+  }
+  const btn = ev.target.closest("[data-rm-act]");
+  if (!btn || btn.disabled) return;
+  runAction(btn.dataset.rmAct);
+}
+
+function runAction(act) {
+  if (act === "exit") closeReviewMode();
+  else if (!sess) return;
+  else if (act === "accept") decide("accepted");
+  else if (act === "reject") decide("rejected");
+  else if (act === "skip") decide("skipped");
+  else if (act === "same") decide("accepted", flow.sameCategory(sess).ids);
+  else if (act === "book") { const { book } = flow.current(sess); if (book) decide("accepted", flow.pendingIds(book)); }
+  else if (act === "undo") undo();
+  else if (act === "prev") step(-1);
+  else if (act === "next") step(1);
+  else if (act === "requeue") { if (flow.requeueSkipped(sess)) renderStage("book"); }
+  else if (act === "save") { closeReviewMode().then(() => hooks.saveReady()); }
+}
+
+function onKey(ev) {
+  if (!root) return;
+  const code = ev.code;
+  if (code === "Tab") {
+    const f = Array.from(root.querySelectorAll("button:not([disabled])"));
+    if (!f.length) return;
+    const first = f[0];
+    const last = f[f.length - 1];
+    if (!root.contains(document.activeElement)) { ev.preventDefault(); first.focus(); }
+    else if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+    return;
+  }
+  let handled = true;
+  if (code === "Escape") closeReviewMode();
+  else if (!sess) handled = false;
+  else if (ev.ctrlKey && code === "KeyZ") undo();
+  else if (ev.ctrlKey || ev.metaKey || ev.altKey) handled = false;
+  else if (code === "KeyA") { if (!ev.repeat) decide("accepted"); }
+  else if (code === "KeyR") { if (!ev.repeat) decide("rejected"); }
+  else if (code === "KeyS") { if (!ev.repeat) decide("skipped"); }
+  else if (code === "ArrowLeft") step(-1);
+  else if (code === "ArrowRight") step(1);
+  else handled = false;
+  if (handled) { ev.preventDefault(); ev.stopPropagation(); }
+}
+
+export function initReviewMode(h) {
+  hooks = { ...hooks, ...h };
+  const btn = $("btn-review-mode");
+  if (btn) btn.addEventListener("click", () => { openReviewMode(); });
+  syncReviewModeButton();
+}

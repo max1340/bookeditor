@@ -22,6 +22,7 @@ import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, 
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
 import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
 import { initBatchReview } from "./batchreview.js";
+import { initReviewMode, syncReviewModeButton } from "./reviewmode.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix, startMetaFixTab, stopMetaFixPoll } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, loadAuthorsTab, openAuthorsModal, rerenderAuthorsIfOpen, stopAuthorsPoll, syncAuthorsButton } from "./authors.js";
 import { initIntegrityUi, openIntegrityTab, rerenderIntegrityIfOpen, stopIntegrityPoll } from "./integrity.js";
@@ -1234,6 +1235,7 @@ export function syncActiveBookHeader() {
     }
   }
   syncSaveAllReadyButton();
+  syncReviewModeButton();
   if (state.running) {
     const activeQRunning = state.queue.find((x) => x.id === state.activeId);
     const isViewingRunning = isActiveBookProcessing();
@@ -3450,6 +3452,24 @@ export function bindEvents() {
       const passports = Array.isArray(res.needs_passport) ? res.needs_passport : [];
       if (passports.length) openBatchPassportConfirm(passports);
     },
+  });
+  // «Режим проверки»: полноэкранный поток спорных правок (reviewmode.js).
+  initReviewMode({
+    toast: showToast,
+    renderQueue,
+    restoreActive: async (id, info) => {
+      if (id && api() && api().select_item) {
+        const pv = await api().select_item(id);
+        if (pv && pv.ok !== false) applyPreviewPayload(pv);
+      }
+      requestAnimationFrame(() => {
+        const feed = $("edits-feed");
+        const ql = $("queue-list");
+        if (feed && info) feed.scrollTop = info.feedScroll;
+        if (ql && info) ql.scrollTop = info.queueScroll;
+      });
+    },
+    saveReady: () => { const b = $("btn-save-all-ready"); if (b && !b.disabled) b.click(); },
   });
   $("btn-xml-save").addEventListener("click", saveCurrent);
   $("btn-open-folder").addEventListener("click", async () => {
