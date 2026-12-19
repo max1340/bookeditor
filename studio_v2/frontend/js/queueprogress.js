@@ -49,6 +49,25 @@ export function queueGroup(it) {
   return PHASE_GROUP[bookPhase(it)];
 }
 
+/** Ключи групп в порядке показа и группа по умолчанию свёрнутых. */
+export const QUEUE_GROUP_KEYS = ["review", "active", "attention", "queued", "done"];
+export const DEFAULT_COLLAPSED_GROUPS = ["done"];
+
+export function queueGroupKey(it) {
+  return QUEUE_GROUP_KEYS[queueGroup(it)];
+}
+
+/** Разбивает уже отсортированный список на непустые группы: [{key, items}]. */
+export function groupQueueItems(sortedItems) {
+  const map = new Map();
+  for (const it of sortedItems || []) {
+    const key = queueGroupKey(it);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(it);
+  }
+  return QUEUE_GROUP_KEYS.filter((k) => map.has(k)).map((key) => ({ key, items: map.get(key) }));
+}
+
 /** Порядок очереди: «auto» — по группе, внутри группы — порядок добавления; «added» — как есть. */
 export function sortQueueItems(items, mode = "auto") {
   const list = Array.isArray(items) ? items.slice() : [];

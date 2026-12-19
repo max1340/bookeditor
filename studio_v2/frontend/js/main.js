@@ -3777,6 +3777,7 @@ export async function bootstrap() {
   state.canPickExportFolder = Boolean(init.can_pick_export_folder);
   state.libView = state.settings.library_view === "grid" ? "grid" : "list";
   state.queueSort = state.settings.queue_sort === "added" ? "added" : "auto";
+  if (Array.isArray(state.settings.queue_collapsed_groups)) state.queueCollapsed = new Set(state.settings.queue_collapsed_groups);
   state.activeId = init.active_id || null;
   if (Array.isArray(init.output_formats) && init.output_formats.length) state.outputFormats = init.output_formats;
 

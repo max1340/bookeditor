@@ -4556,3 +4556,26 @@ button.lib-fmt-chip:focus-visible {
   .run-pop,
   .run-pop-bar > i { transition: none; }
 }
+/* Группы очереди: компактные заголовки со счётчиком */
+.q-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px 4px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-semibold);
+  text-align: left;
+  cursor: pointer;
+}
+.q-group-head:hover { color: var(--ink); }
+.q-group-head .ic { transition: transform var(--dur-fast) var(--ease); }
+.q-group-head[aria-expanded="false"] .ic { transform: rotate(-90deg); }
+.q-group-count { margin-left: auto; font-weight: var(--fw-regular); }
+@media (prefers-reduced-motion: reduce) {
+  .q-group-head .ic { transition: none; }
+}

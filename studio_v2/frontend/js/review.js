@@ -8,7 +8,7 @@ import { queueStatusHtml } from "./status.js";
 import { cancelRetryAi, isAiRetryable, retryAi, retryableAiItems } from "./aioutcome.js";
 import { classifyLogLine, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
-import { sortQueueItems } from "./queueprogress.js";
+import { groupQueueItems, sortQueueItems } from "./queueprogress.js";
 import { api } from "./api.js";
 import { availableFormats, formatLabel, formatMenuItems, itemFormat, openFormatMenu } from "./formats.js";
 import { cancelScheduledRenders, switchProcessingViewToItem, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
@@ -603,12 +603,50 @@ export function renderQueue() {
     ? `<div class="q-retry-all"><button class="q-ckpt-btn is-secondary" type="button" data-retry-ai-all>${escapeHtml(t("ai.retry.all", { n: retryable.length }))}</button></div>`
     : "";
   const ordered = sortQueueItems(state.queue, state.queueSort);
-  list.innerHTML = retryAllHtml + ordered.map((it) => renderQueueCardHtml(it)).join("");
+  let cardsHtml;
+  if (state.queueSort === "added") {
+    cardsHtml = ordered.map((it) => renderQueueCardHtml(it)).join("");
+  } else {
+    // Группы с компактными заголовками; пустые не показываем, свёрнутые не рисуют карточки.
+    cardsHtml = groupQueueItems(ordered).map((g) => {
+      const open = !state.queueCollapsed.has(g.key);
+      const label = t(`queue.group.${g.key}`);
+      return `<button class="q-group-head" type="button" data-q-group="${g.key}" aria-expanded="${open}" title="${escapeHtml(t("queue.groupToggle"))}">${SVG_CHEVRON}<span class="q-group-name">${escapeHtml(label)}</span><span class="q-group-count tabular">${g.items.length}</span></button>`
+        + (open ? g.items.map((it) => renderQueueCardHtml(it)).join("") : "");
+    }).join("");
+  }
+  list.innerHTML = retryAllHtml + cardsHtml;
 
   list.scrollTop = prevScrollTop;
   flipQueueCards(list, prevRects);
   scrollActiveQueueCardIntoView(list);
   bindQueueCardEvents(list, list);
+  list.querySelectorAll("[data-q-group]").forEach((head) => {
+    head.addEventListener("click", () => toggleQueueGroup(head.dataset.qGroup));
+  });
+}
+
+function saveQueueCollapsed() {
+  const arr = Array.from(state.queueCollapsed);
+  if (state.settings) state.settings.queue_collapsed_groups = arr;
+  if (api() && api().save_settings) api().save_settings({ queue_collapsed_groups: arr });
+}
+
+export function toggleQueueGroup(key) {
+  if (state.queueCollapsed.has(key)) state.queueCollapsed.delete(key);
+  else state.queueCollapsed.add(key);
+  saveQueueCollapsed();
+  renderQueue();
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  // Поповер хода запуска просит показать книгу, спрятанную в свёрнутой группе.
+  document.addEventListener("queue-reveal", () => {
+    if (!state.queueCollapsed.size) return;
+    state.queueCollapsed.clear();
+    saveQueueCollapsed();
+    renderQueue();
+  });
 }
 
 export function clearPreview(isLoading = false) {

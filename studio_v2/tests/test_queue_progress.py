@@ -37,3 +37,11 @@ def test_queue_sort_setting_default_and_sanitize():
         assert store.save({"queue_sort": "added"}).get("queue_sort") == "added"
         assert SettingsStoreV2(Path(td) / "settings.json").load().get("queue_sort") == "added"
         assert store.save({"queue_sort": "weird"}).get("queue_sort") == "auto"
+
+
+def test_queue_collapsed_groups_setting():
+    assert DEFAULT_SETTINGS_V2.get("queue_collapsed_groups") == ["done"]
+    with tempfile.TemporaryDirectory() as td:
+        store = SettingsStoreV2(Path(td) / "settings.json")
+        assert store.save({"queue_collapsed_groups": ["review", "bogus", "done"]}).get("queue_collapsed_groups") == ["review", "done"]
+        assert store.save({"queue_collapsed_groups": []}).get("queue_collapsed_groups") == []

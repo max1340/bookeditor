@@ -149,6 +149,11 @@ function openBook(id) {
       return;
     }
   }
+  // Карточки нет: книга в свёрнутой группе — раскрываем и повторяем.
+  document.dispatchEvent(new CustomEvent("queue-reveal", { detail: { id } }));
+  for (const card of document.querySelectorAll("#queue-list .q-card")) {
+    if (card.dataset.id === id) { card.click(); return; }
+  }
 }
 
 export function closeRunPopover(restoreFocus = false) {

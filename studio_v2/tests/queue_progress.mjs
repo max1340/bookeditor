@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  bookPhase, bookPct, estimateRunEta, isRateLimitDetail, monotonicPct, queueGroup, runSummary, sortQueueItems,
+  bookPhase, bookPct, groupQueueItems, DEFAULT_COLLAPSED_GROUPS, estimateRunEta, isRateLimitDetail, monotonicPct, queueGroup, runSummary, sortQueueItems,
 } from "../frontend/js/queueprogress.js";
 
 const mk = (id, extra) => ({ id, status: "pending", ...extra });
@@ -30,6 +30,13 @@ const once = sortQueueItems(queue).map((x) => x.id);
 assert.deepEqual(sortQueueItems(sortQueueItems(queue)).map((x) => x.id), once);
 const flipped = queue.map((x) => (x.id === "q2" ? { ...x, status: "done", pending_review_count: 3 } : x));
 assert.deepEqual(sortQueueItems(flipped).slice(0, 3).map((x) => x.id), ["rev", "q2", "rev2"]); // внутри группы — порядок добавления
+
+// Группы: только непустые, в порядке показа.
+const grouped = groupQueueItems(sortQueueItems(queue));
+assert.deepEqual(grouped.map((g) => [g.key, g.items.length]), [["review", 2], ["active", 1], ["attention", 3], ["queued", 2], ["done", 1]]);
+assert.deepEqual(groupQueueItems([mk("x", { status: "done" })]).map((g) => g.key), ["done"]);
+assert.deepEqual(groupQueueItems([]), []);
+assert.deepEqual(DEFAULT_COLLAPSED_GROUPS, ["done"]);
 
 // Фазы.
 assert.equal(bookPhase(mk("a", { status: "running" }), new Set(["a"])), "paused");
