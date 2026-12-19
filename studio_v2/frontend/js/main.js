@@ -236,12 +236,40 @@ function libCoverTone(e) {
 }
 
 // Типографская обложка: инициалы берутся из названия книги (а не из имени файла) и автора
-function libCoverHtml(e, authorDisplay) {
+// Обложки в свёрнутой группе грузим сразу (eager): lazy-картинка в схлопнутом блоке не
+// загрузится, и первое раскрытие подгружало бы и декодировало их прямо во время анимации.
+function libImgAttrs(eager) {
+  return eager ? 'loading="eager" decoding="async"' : 'loading="lazy" decoding="async"';
+}
+
+// Прогрев декодирования обложек свёрнутых групп в простое: JPEG/PNG декодируется при первой
+// отрисовке, и без прогрева это происходило бы прямо в кадрах первой анимации раскрытия.
+let libWarmToken = 0;
+function warmLibraryCovers(grid) {
+  const token = ++libWarmToken;
+  const imgs = Array.from(grid.querySelectorAll(".lib-author-group.is-collapsed img")).slice(0, 240);
+  if (!imgs.length) return;
+  const idle = window.requestIdleCallback || ((fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 60));
+  let i = 0;
+  const step = (deadline) => {
+    if (token !== libWarmToken) return;
+    let budget = 0;
+    while (i < imgs.length && budget < 4 && deadline.timeRemaining() > 4) {
+      const img = imgs[i++];
+      budget++;
+      if (img.isConnected && img.decode) img.decode().catch(() => {});
+    }
+    if (i < imgs.length) idle(step);
+  };
+  idle(step);
+}
+
+function libCoverHtml(e, authorDisplay, opts) {
   const tone = libCoverTone(e);
   const hasAuthor = authorDisplay && !isPlaceholderAuthor(authorDisplay);
   const initials = computeBookInitials(e.title, hasAuthor ? authorDisplay : "", "");
   const inner = e.cover_url
-    ? `<img src="${escapeHtml(e.cover_url)}" alt="" loading="lazy">`
+    ? `<img src="${escapeHtml(e.cover_url)}" alt="" ${libImgAttrs(opts && opts.eager)}>`
     : `<span class="lib-cover-mono">${escapeHtml(initials)}</span><span class="lib-cover-title">${escapeHtml(e.title || t("lib.untitled"))}</span>`;
   return `<div class="lib-cover" data-tone="${tone}" aria-hidden="true">${inner}</div>`;
 }
@@ -254,7 +282,7 @@ function libPeekHtml(items) {
   const picks = (items || []).slice(0, LIB_PEEK_MAX);
   if (!picks.length) return "";
   const covers = picks.map((e, i) => {
-    const inner = e.cover_url ? `<img src="${escapeHtml(e.cover_url)}" alt="" loading="lazy">` : "";
+    const inner = e.cover_url ? `<img src="${escapeHtml(e.cover_url)}" alt="" loading="eager" decoding="async">` : "";
     return `<span class="lib-peek-cover" data-tone="${libCoverTone(e)}" style="--i:${i}">${inner}</span>`;
   }).join("");
   return `<div class="lib-author-peek" aria-hidden="true"><div class="lib-peek-row"><div class="lib-peek-strip">${covers}</div></div></div>`;
@@ -340,7 +368,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const progressHtml = isProcessing
     ? `<span class="lib-progress" style="--p:${(procPct / 100).toFixed(2)}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${procPct}"></span>`
     : "";
-  const cover = libCoverHtml(e, authorDisplay);
+  const cover = libCoverHtml(e, authorDisplay, opts);
   const titleText = e.title || t("lib.untitled");
   const seriesLabel = e.series ? (e.series_no ? `${e.series} · №${e.series_no}` : String(e.series)) : "";
   const subParts = [];
@@ -999,13 +1027,14 @@ export function renderLibraryShelf() {
           <span class="lib-author-count">${groupItems.length}</span>
         </button>
         <div class="lib-author-body">
-          <div class="${gridClass}" style="--cols:${Math.min(groupItems.length, 5)}">${groupItems.map((e) => renderLibraryCardHtml(e, cardOpts)).join("")}</div>
+          <div class="${gridClass}" style="--cols:${Math.min(groupItems.length, 5)}">${groupItems.map((e) => renderLibraryCardHtml(e, collapsed ? { ...cardOpts, eager: true } : cardOpts)).join("")}</div>
         </div>
       </div>
     `;
   }).join("");
   syncLibCollapseAll();
   if (animate) animateLibraryCards(grid, oldRects, viewKey);
+  warmLibraryCovers(grid);
 }
 
 // Тумблер «Свернуть / Развернуть все» над полкой: виден только при группировке по авторам.
