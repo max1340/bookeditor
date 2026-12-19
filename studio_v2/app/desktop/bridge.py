@@ -186,3 +186,68 @@ class NativeBridge:
         """Открыть файл программой по умолчанию (Windows)."""
         if os.name == "nt":
             os.startfile(str(Path(target)))
+
+    # -- Уведомления ---------------------------------------------------------
+    @staticmethod
+    def window_is_active() -> bool:
+        """True, если активное окно Windows принадлежит этому процессу (иначе — свёрнуто/в фоне).
+
+        Вне Windows или при сбое считаем окно активным: лучше промолчать, чем показать лишнее.
+        """
+        if os.name != "nt":
+            return True
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return int(pid.value) == os.getpid()
+        except Exception:  # noqa: BLE001
+            return True
+
+    # Тост через встроенный Windows PowerShell и WinRT: без новых пакетов и регистрации приложения.
+    _TOAST_PS = (
+        "$ErrorActionPreference='Stop';"
+        "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;"
+        "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;"
+        "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        "$t=[Security.SecurityElement]::Escape($env:FB2RS_TOAST_TITLE);"
+        "$b=[Security.SecurityElement]::Escape($env:FB2RS_TOAST_BODY);"
+        "$x.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual><audio silent='true'/></toast>\");"
+        "$id='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show("
+        "[Windows.UI.Notifications.ToastNotification]::new($x))"
+    )
+
+    def notify(self, title: str, body: str, *, sound: bool = False) -> None:
+        """Системное уведомление Windows (не блокирует; любой сбой молча пропускается)."""
+        if os.name != "nt":
+            return
+        try:
+            import base64
+            import threading
+
+            def _run() -> None:
+                try:
+                    env = dict(os.environ, FB2RS_TOAST_TITLE=str(title), FB2RS_TOAST_BODY=str(body))
+                    encoded = base64.b64encode(self._TOAST_PS.encode("utf-16-le")).decode("ascii")
+                    subprocess.run(
+                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                         "-EncodedCommand", encoded],
+                        env=env, timeout=20, capture_output=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Уведомление не показано: %s", exc)
+
+            threading.Thread(target=_run, daemon=True).start()
+            if sound:
+                import winsound
+
+                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Уведомление не показано: %s", exc)

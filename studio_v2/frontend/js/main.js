@@ -5,7 +5,7 @@ import { $, state } from "./state.js";
 import { aiBannerParts, aiOutcomeTitle, itemAiOutcome, retryAi } from "./aioutcome.js";
 import { startRunWithSources } from "./settings.js";
 import { confirmWorkLink, groupLibraryEntries, workCards, workFilesHtml, workLabels } from "./libraryworks.js";
-import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
+import { computeBookInitials, coverTone, typoCoverInner, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { applyDomTranslations, getLang, initLangFromStorage, setLang, t, tp } from "./i18n.js";
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
 import { TERMS, formatNumberRu } from "./messages.js";
@@ -232,10 +232,7 @@ export async function pickLibraryDir() {
 
 // Оттенок обложки без картинки: стабильный по названию (8 монохромных серых тонов из tokens.css)
 function libCoverTone(e) {
-  const s = String(e.title || e.author_display || e.author || e.id || "");
-  let h = 0;
-  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return h % 8;
+  return coverTone(e.title, e.author_display, e.author, e.id);
 }
 
 // Типографская обложка: инициалы берутся из названия книги (а не из имени файла) и автора
@@ -280,8 +277,14 @@ function libCoverHtml(e, authorDisplay, opts) {
   const initials = computeBookInitials(e.title, hasAuthor ? authorDisplay : "", "");
   const inner = e.cover_url
     ? `<img src="${escapeHtml(e.cover_url)}" alt="" ${libImgAttrs(opts && opts.eager)}>`
-    : `<span class="lib-cover-mono">${escapeHtml(initials)}</span><span class="lib-cover-title">${escapeHtml(e.title || t("lib.untitled"))}</span>`;
-  return `<div class="lib-cover" data-tone="${tone}" aria-hidden="true">${inner}</div>`;
+    : typoCoverInner({
+      title: e.title || t("lib.untitled"),
+      author: hasAuthor ? authorDisplay : "",
+      initials,
+      monoCls: "lib-cover-mono",
+      titleCls: "lib-cover-title",
+    });
+  return `<div class="lib-cover${e.cover_url ? "" : " typo-cover"}" data-tone="${tone}" aria-hidden="true">${inner}</div>`;
 }
 
 // «Полка» свёрнутой группы: до 5 обложек выглядывают из-за передней панели (шапки автора),

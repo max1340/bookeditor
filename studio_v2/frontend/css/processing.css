@@ -90,6 +90,65 @@
   box-shadow: var(--shadow-xs);
   display: block;
 }
+/* Единая типографская обложка (очередь, карточка книги, библиотека): светлая бумага, чернила в тон,
+   рамка-линия. По умолчанию — монограмма (малые размеры); в плитке библиотеки — автор и название. */
+.typo-cover {
+  --tc-paper: var(--paper-0);
+  --tc-ink: var(--paper-ink-0);
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  overflow: hidden;
+  background: var(--tc-paper);
+  color: var(--tc-ink);
+  font-family: var(--font-book);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-dark-soft);
+  box-shadow: var(--shadow-xs);
+}
+.typo-cover[data-tone="0"] { --tc-paper: var(--paper-0); --tc-ink: var(--paper-ink-0); }
+.typo-cover[data-tone="1"] { --tc-paper: var(--paper-1); --tc-ink: var(--paper-ink-1); }
+.typo-cover[data-tone="2"] { --tc-paper: var(--paper-2); --tc-ink: var(--paper-ink-2); }
+.typo-cover[data-tone="3"] { --tc-paper: var(--paper-3); --tc-ink: var(--paper-ink-3); }
+.typo-cover[data-tone="4"] { --tc-paper: var(--paper-4); --tc-ink: var(--paper-ink-4); }
+.typo-cover[data-tone="5"] { --tc-paper: var(--paper-5); --tc-ink: var(--paper-ink-5); }
+.typo-cover[data-tone="6"] { --tc-paper: var(--paper-6); --tc-ink: var(--paper-ink-6); }
+.typo-cover[data-tone="7"] { --tc-paper: var(--paper-7); --tc-ink: var(--paper-ink-7); }
+/* Тонкая внутренняя рамка цвета чернил */
+.typo-cover::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  opacity: 0.28;
+  pointer-events: none;
+}
+.typo-cover .tc-author,
+.typo-cover .tc-title { display: none; }
+.typo-cover .tc-mono {
+  font-size: var(--text-lg);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.typo-cover .tc-mark {
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--label-caps-tracking);
+  opacity: 0.7;
+  margin-top: 4px;
+}
+.typo-cover.is-mini { width: 26px; height: 36px; border-radius: 3px; }
+.typo-cover.is-mini::before { inset: 2px; }
+.typo-cover.is-mini .tc-mono { font-size: var(--text-xs); }
 .book-cover-fallback {
   width: 100%;
   height: 100%;

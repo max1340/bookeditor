@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 import { withSourceChoices } from "./sourcechoices.js";
 import { queueStatusHtml } from "./status.js";
 import { cancelRetryAi, isAiRetryable, retryAi, retryableAiItems } from "./aioutcome.js";
-import { classifyLogLine, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
+import { classifyLogLine, computeBookInitials, coverTone, typoCoverInner, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
 import { groupQueueItems, sortQueueItems } from "./queueprogress.js";
 import { api } from "./api.js";
@@ -96,8 +96,8 @@ function queueThumbHtml(it) {
   if (it.cover_url) {
     return `<img class="book-cover-thumb" src="${escapeHtml(it.cover_url)}" alt="">`;
   }
-  const ext = String(it.ext || "").replace(/^\./, "").toUpperCase().slice(0, 4) || "FB2";
-  return `<span class="q-ext">${escapeHtml(ext)}</span>`;
+  const initials = computeBookInitials(it.book_title, it.book_author, it.name);
+  return `<span class="typo-cover is-mini" data-tone="${coverTone(it.book_title, it.name)}">${typoCoverInner({ title: it.book_title || it.name, author: it.book_author, initials })}</span>`;
 }
 
 // Метка «→ EPUB» у книги очереди: формат результата. Пока книга не обработана — кнопка, открывающая меню выбора.

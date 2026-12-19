@@ -702,6 +702,22 @@ class WebBridge:
         """Callback остановки HTTP-сервера и desktop-ресурсов перед тихим OTA."""
         self._update_shutdown_callback = callback
 
+    def _notify_run_done(self, event: dict) -> None:
+        """Системное уведомление о конце пачки, если окно не в фокусе (внутри окна — тост приложения)."""
+        try:
+            bridge = self._native_bridge
+            if bridge is None or not self._settings.get("notify_on_finish", True):
+                return
+            if bridge.window_is_active():
+                return
+            from app.core.notify_text import build_run_summary
+
+            summary = build_run_summary(event, self._lang())
+            if summary:
+                bridge.notify(summary[0], summary[1], sound=bool(self._settings.get("notify_sound", False)))
+        except Exception as exc:  # noqa: BLE001 - уведомление не должно ломать обработку
+            _log.debug("Уведомление о завершении пропущено: %s", exc)
+
     def _native_open_file(self, target: Path) -> None:
         if self._native_bridge is not None:
             self._native_bridge.open_file(target)
@@ -11666,7 +11682,7 @@ class WebBridge:
                 if isinstance(last_active_item, dict)
                 else 0
             )
-            self._push_event({
+            run_done_event = {
                 "type": "run_done",
                 "stopped": stopped,
                 "pct": queue_pct,
@@ -11692,7 +11708,9 @@ class WebBridge:
                 "books_failed": sum(1 for o in run_outcomes if o["status"] == "error"),
                 "failed_items": [o for o in run_outcomes if o["status"] == "error"][:20],
                 "library": self._list_library(),
-            })
+            }
+            self._push_event(run_done_event)
+            self._notify_run_done(run_done_event)
             if stopped:
                 self._clear_retry_queue("stopped")
             else:

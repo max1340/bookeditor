@@ -4,7 +4,7 @@
 import { updateQueueRunningPct } from "./status.js";
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
 import { aiBannerParts, aiOutcomeTitle, itemAiOutcome } from "./aioutcome.js";
-import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
+import { STAGE_ORDER, classifyLogLine, computeBookInitials, coverTone, typoCoverInner, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
 import { handleQueueAuditEvent } from "./batchpassport.js";
 import { KIND_LABELS, _xmlWrapMirror, appendQueueItems, applyPreviewPayload, clearPreview, patchQueueItemMeta, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
@@ -475,12 +475,13 @@ export function renderCoverTileHtml(item, opts = {}) {
     return `<img class="book-cover-thumb" src="${escapeHtml(item.cover_url)}" alt="">`;
   }
   const initials = computeBookInitials(item.book_title, item.book_author, item.name);
-  const ext = String(item.ext || "").toUpperCase();
-  return `
-    <div class="book-cover-fallback">
-      <span class="book-cover-initials">${escapeHtml(initials)}</span>
-      ${ext && opts.ext !== false ? `<span class="book-cover-ext-tag">${escapeHtml(ext)}</span>` : ""}
-    </div>`;
+  const ext = String(item.ext || "").replace(/^\./, "").toUpperCase();
+  return `<div class="typo-cover" data-tone="${coverTone(item.book_title, item.name)}">${typoCoverInner({
+    title: item.book_title || item.name,
+    author: item.book_author,
+    initials,
+    mark: ext && opts.ext !== false ? ext : "",
+  })}</div>`;
 }
 
 export function humanStagePhrase(stageId) {
