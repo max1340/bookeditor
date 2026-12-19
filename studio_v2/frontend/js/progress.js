@@ -13,6 +13,20 @@ import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
 import { computeEnabledStagesFromUI, finishImportBatch, hideAlert, refreshLibraryQuiet, renderImportReport, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, startImportBatch, syncActiveBookHeader, updateImportBatch, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 import { TERMS } from "./messages.js";
 import { t as tr, tp } from "./i18n.js";
+import { currentRunEta, currentRunPct, renderRunPill } from "./runpopover.js";
+import { isRateLimitDetail, monotonicPct } from "./queueprogress.js";
+
+/** Кнопка «Обработка · N%» внизу — ОБЩИЙ процент запуска; процент книги остаётся в её карточке и строке очереди. */
+export function applyRunButtonPct() {
+  if (!state.running) return;
+  const pct = currentRunPct();
+  if ($("btn-run-fill")) $("btn-run-fill").style.width = `${pct}%`;
+  const label = $("btn-run-label");
+  if (label && !state.queue.some((x) => x && state.checkedQueueIds.has(x.id) && x.status !== "running" && !x.in_current_run)) {
+    label.textContent = pct > 0 ? tr("proc.runPctBtn", { pct }) : tr("sidebar.runningLabel");
+  }
+  renderRunPill();
+}
 
 export function tickRunClock() {
   if (!state.running) return;
@@ -24,18 +38,23 @@ export function tickRunClock() {
     $("proc-top-timer").textContent = formatTimer(elapsedSec);
   }
   if ($("proc-top-eta")) {
-    if (state.etaAnchorSec != null) {
-      const rem = state.etaAnchorSec - Math.floor((now - state.etaAnchorMs) / 1000);
-      if (rem >= 5) {
-        $("proc-top-eta").textContent = tr("proc.etaWithVal", { val: formatEtaRu(rem) });
-      } else if (rem >= -8) {
-        $("proc-top-eta").textContent = TERMS.etaAlmostDone;
-      } else {
-        $("proc-top-eta").textContent = tr("proc.etaRefiningFull");
-      }
+    const eta = currentRunEta();
+    const srvRem = state.etaAnchorSec != null ? state.etaAnchorSec - Math.floor((now - state.etaAnchorMs) / 1000) : null;
+    if (eta.kind === "value" && eta.source === "server") {
+      $("proc-top-eta").textContent = tr("proc.etaWithVal", { val: formatEtaRu(eta.sec) });
+    } else if (srvRem != null && srvRem >= -8 && srvRem < 5) {
+      $("proc-top-eta").textContent = TERMS.etaAlmostDone;
+    } else if (eta.kind === "value" && eta.sec <= 0) {
+      $("proc-top-eta").textContent = TERMS.etaAlmostDone;
+    } else if (eta.kind === "value") {
+      // Серверной оценки нет (она появляется после первой порции) — считаем по скорости, чтобы не висеть на «уточняю…».
+      $("proc-top-eta").textContent = tr("proc.etaApprox", { val: formatEtaRu(eta.sec) });
+    } else if (eta.kind === "paused") {
+      $("proc-top-eta").textContent = tr("proc.etaPaused");
     } else {
-      $("proc-top-eta").textContent = tr("proc.etaWithVal", { val: state.etaText || tr("proc.etaCalc") });
+      $("proc-top-eta").textContent = tr("proc.etaWithVal", { val: tr("proc.etaCalc") });
     }
+    renderRunPill();
   }
   scheduleProcTelemetryRender();
 }
@@ -286,6 +305,7 @@ export function renderProcTelemetry() {
   const batchPrefix = t.batchTotal > 0 ? tr("proc.batchPrefix", { idx: t.batchIdx, total: t.batchTotal }) : "";
   if ($("proc-sub-detail")) {
     $("proc-sub-detail").textContent = `${batchPrefix}${phaseLine}`;
+    $("proc-sub-detail").title = `${batchPrefix}${phaseLine}`;
   }
 
   if ($("proc-detail-grid")) {
@@ -1263,9 +1283,9 @@ export function restoreResumePayload(payload, options = {}) {
   if ($("tel-progress-bar")) $("tel-progress-bar").style.width = barW;
   const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct || 0);
   if ($("tel-pct")) $("tel-pct").textContent = pctStr;
-  const shownPct = Math.round(Math.min(100, Number(t.displayPctExact || 0)));
-  if ($("btn-run-fill")) $("btn-run-fill").style.width = `${shownPct}%`;
-  if ($("btn-run-label")) $("btn-run-label").textContent = tr("proc.runPctBtn", { pct: shownPct });
+  const resumedItem = state.queue.find((x) => x && x.id === (options.itemId || state.runItemId || state.activeId));
+  if (resumedItem) resumedItem.item_pct = Math.max(Number(resumedItem.item_pct || 0), Math.round(Math.min(100, Number(t.displayPctExact || 0))));
+  applyRunButtonPct();
 
   const phraseEl = $("proc-human-phrase");
   if (phraseEl) {
@@ -1337,7 +1357,7 @@ export function syncRunControls() {
     if (state.running && $("btn-run-label")) {
       $("btn-run-label").textContent = toEnqueueCount > 0
         ? tr("sidebar.runAddQueue", { count: toEnqueueCount })
-        : (state.lastPct > 0 ? tr("proc.runPctBtn", { pct: state.lastPct }) : tr("sidebar.runningLabel"));
+        : (currentRunPct() > 0 ? tr("proc.runPctBtn", { pct: currentRunPct() }) : tr("sidebar.runningLabel"));
     }
   }
   const importBar = $("sidebar-import");
@@ -1363,6 +1383,15 @@ export function syncRunControls() {
 }
 
 export function setRunningUI(isRunning) {
+  if (isRunning && !state.running) {
+    state.runPct = 0;
+    state.runPctServer = null;
+    state.itemStageById = Object.create(null);
+  }
+  if (!isRunning) {
+    state.rateLimitIds.clear();
+    state.runPctServer = null;
+  }
   state.running = isRunning;
   if (isRunning && $("run-cost-box")) $("run-cost-box").classList.add("hidden");
   if (!isRunning) refreshCostEstimate();
@@ -1781,6 +1810,7 @@ export async function pollEvents() {
           const bg = state.procTelemetryById[ev.item_id] || (state.procTelemetryById[ev.item_id] = createEmptyProcTelemetry());
           bg.stageId = ev.stage_id || "";
           bg.phaseDetail = humanStagePhrase(ev.stage_id);
+          state.itemStageById[ev.item_id] = bg.phaseDetail;
         }
         continue;
       }
@@ -1804,6 +1834,8 @@ export async function pollEvents() {
           t.phaseDetail = humanStagePhrase(ev.stage_id);
         }
         const phrase = humanStagePhrase(ev.stage_id);
+        const stageItemId = ev.item_id || state.runItemId;
+        if (stageItemId) state.itemStageById[stageItemId] = phrase;
         $("proc-human-phrase").textContent = `${phrase} · ${formatPctDisplay(t.displayPctExact, state.lastPct || 0)}`;
         $("proc-human-phrase").dataset.phrase = phrase;
         const cur = state.queue.find((x) => x.id === ev.item_id);
@@ -1895,6 +1927,16 @@ export async function pollEvents() {
       t.phaseStartedAtMs = Date.now();
       scheduleProcTelemetryRender();
     } else if (ev.type === "ai_phase") {
+      {
+        const pauseId = ev.item_id || state.runItemId;
+        if (pauseId) {
+          const limited = String(ev.phase || "") === "retry" && isRateLimitDetail(ev.detail);
+          if (limited !== state.rateLimitIds.has(pauseId)) {
+            if (limited) state.rateLimitIds.add(pauseId); else state.rateLimitIds.delete(pauseId);
+            needQueueRender = true;
+          }
+        }
+      }
       if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) continue;
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       t.phase = String(ev.phase || "prefill");
@@ -1905,6 +1947,10 @@ export async function pollEvents() {
       t.reqElapsedSec = 0;
       scheduleProcTelemetryRender();
     } else if (ev.type === "stream") {
+      {
+        const pauseId = ev.item_id || state.runItemId;
+        if (pauseId && state.rateLimitIds.delete(pauseId)) needQueueRender = true;
+      }
       if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) continue;
       const t = state.procTelemetry || (state.procTelemetry = createEmptyProcTelemetry());
       t.phase = ev.phase || (ev.thinking ? "thinking" : "generating");
@@ -1925,9 +1971,8 @@ export async function pollEvents() {
           const roundPct = Math.round(t.displayPctExact);
           if (roundPct > state.lastPct) {
             state.lastPct = roundPct;
-            $("btn-run-fill").style.width = `${state.lastPct}%`;
-            $("btn-run-label").textContent = tr("proc.runPctBtn", { pct: state.lastPct });
             updateQueueRunningPct(state.lastPct, ev.item_id || state.runItemId);
+            applyRunButtonPct();
           }
           const phrase = $("proc-human-phrase").dataset.phrase || tr("proc.processingWord");
           const pctStr = formatPctDisplay(t.displayPctExact, state.lastPct);
@@ -1955,9 +2000,10 @@ export async function pollEvents() {
       if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
         const qItem = state.queue.find((x) => x.id === ev.item_id);
         if (qItem && ev.pct != null) {
-          qItem.item_pct = Math.round(Number(ev.pct) || 0);
+          qItem.item_pct = Math.max(Number(qItem.item_pct || 0), Math.round(Number(ev.pct) || 0));
           needQueueRender = true;
         }
+        if (ev.run_pct != null) state.runPctServer = monotonicPct(state.runPctServer || 0, ev.run_pct);
         continue;
       }
       const isResumeEvent = ev.resumed === true
@@ -2010,9 +2056,9 @@ export async function pollEvents() {
       tickRunClock();
       const phrase = $("proc-human-phrase").dataset.phrase || tr("proc.processingWord");
       $("proc-human-phrase").textContent = `${phrase} · ${pctStr}`;
-      $("btn-run-fill").style.width = `${state.lastPct}%`;
-      $("btn-run-label").textContent = tr("proc.runPctBtn", { pct: state.lastPct });
+      if (ev.run_pct != null) state.runPctServer = monotonicPct(state.runPctServer || 0, ev.run_pct);
       updateQueueRunningPct(state.lastPct, ev.item_id || state.runItemId);
+      applyRunButtonPct();
     } else if (ev.type === "edit") {
       if (ev.item_id && state.runItemId && ev.item_id !== state.runItemId) {
         if (!state.runPreviewsById) state.runPreviewsById = Object.create(null);

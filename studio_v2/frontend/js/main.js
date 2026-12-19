@@ -10,11 +10,12 @@ import { applyDomTranslations, getLang, initLangFromStorage, setLang, t, tp } fr
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
 import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
+import { renderRunPill, toggleRunPopover } from "./runpopover.js";
 import { fixedMarkHtml, statusLabelHtml } from "./status.js";
 import "./modal_dismiss.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { askPendingBeforeSave, passportChipText } from "./review.js";
-import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
+import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, toggleQueueSort, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
 import { addCustomDictTerms, autoConnectOnStartup, resetSettingsConnection, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
@@ -1138,24 +1139,7 @@ export async function openLibraryBook(entryId, options = {}) {
 }
 
 export function renderRunningReturnPill() {
-  const btn = $("btn-return-processing");
-  if (!btn) return;
-  const runningId = state.runItemId;
-  const active = Boolean(state.running && runningId);
-  const showingRun = Boolean(active && !state.libraryOpen && state.activeId === runningId);
-  const show = Boolean(active && !showingRun);
-  btn.classList.toggle("hidden", !show);
-  if (!show) return;
-  const pct = Math.max(0, Math.min(100, Math.round(Number(state.lastPct || 0))));
-  let ring = btn.querySelector(".ring");
-  if (!ring) {
-    btn.innerHTML = `${progressRing(pct)}<span class="btn-running-label">${escapeHtml(t("lib.statusRunning"))}</span><span class="btn-running-pct"></span>`;
-    ring = btn.querySelector(".ring");
-  }
-  setRingProgress(ring, pct);
-  const pctEl = btn.querySelector(".btn-running-pct");
-  if (pctEl) pctEl.textContent = `${pct}%`;
-  btn.title = t("nav.returnProcTitle");
+  renderRunPill();
 }
 
 export async function returnToProcessing() {
@@ -2270,7 +2254,7 @@ export function bindEvents() {
     });
   }
   if ($("btn-return-processing")) {
-    $("btn-return-processing").addEventListener("click", returnToProcessing);
+    $("btn-return-processing").addEventListener("click", toggleRunPopover);
   }
   if ($("btn-open-lib-root")) {
     $("btn-open-lib-root").addEventListener("click", async () => {
@@ -2742,6 +2726,7 @@ export function bindEvents() {
       renderEditsFeed();
     });
   }
+  if ($("btn-queue-sort")) $("btn-queue-sort").addEventListener("click", toggleQueueSort);
   if ($("btn-queue-select")) {
     $("btn-queue-select").addEventListener("click", () => {
       state.queueSelectMode = !state.queueSelectMode;
@@ -3791,6 +3776,7 @@ export async function bootstrap() {
   state.library = Array.isArray(init.library) ? init.library : [];
   state.canPickExportFolder = Boolean(init.can_pick_export_folder);
   state.libView = state.settings.library_view === "grid" ? "grid" : "list";
+  state.queueSort = state.settings.queue_sort === "added" ? "added" : "auto";
   state.activeId = init.active_id || null;
   if (Array.isArray(init.output_formats) && init.output_formats.length) state.outputFormats = init.output_formats;
 
