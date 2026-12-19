@@ -588,6 +588,8 @@
 .lib-author-body > .lib-cards-grid {
   min-height: 0;
   overflow: hidden;
+  /* Раскладка плиток изолирована: пока меняется высота строки, внутренности не пересчитываются */
+  contain: layout paint style;
 }
 .lib-author-group.is-collapsed .lib-author-body {
   grid-template-rows: 0fr;
