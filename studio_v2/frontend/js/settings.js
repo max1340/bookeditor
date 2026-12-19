@@ -1409,6 +1409,8 @@ export function populateSettingsModal() {
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
   if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
   if ($("set-epub-native")) $("set-epub-native").checked = s.epub_native !== false;
+  if ($("set-notify-finish")) $("set-notify-finish").checked = s.notify_on_finish !== false;
+  if ($("set-notify-sound")) $("set-notify-sound").checked = Boolean(s.notify_sound);
   setSaveMode(state.saveMode || s.save_mode || "library", false);
 
   selectSettingsProvider(activePid, false);
@@ -1952,6 +1954,8 @@ export async function saveSettingsFromModal() {
     ),
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
     epub_native: $("set-epub-native") ? $("set-epub-native").checked : true,
+    notify_on_finish: $("set-notify-finish") ? $("set-notify-finish").checked : true,
+    notify_sound: $("set-notify-sound") ? $("set-notify-sound").checked : false,
     save_mode: state.saveMode,
     use_ai: Boolean(state.settings.use_ai),
     ui_lang: getLang(),

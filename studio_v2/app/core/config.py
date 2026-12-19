@@ -82,6 +82,9 @@ DEFAULT_SETTINGS_V2 = {
     "metadata_review_on_save": "unverified",
     # Фоновая ИИ-проверка названий/авторов пачки при добавлении в очередь (сам аудит — этап 3).
     "auto_audit_queue_metadata": True,
+    # Системное уведомление о завершении пачки (только когда окно не в фокусе) и звук к нему.
+    "notify_on_finish": True,
+    "notify_sound": False,
     # Выбор пользователя в списке моделей: {"<provider_id>": {"pinned": [ids], "hidden": [ids]}}.
     # Пусто = список как в каталоге (рекомендуемые по умолчанию).
     "model_prefs": {},
@@ -283,6 +286,10 @@ class SettingsStoreV2:
             out["metadata_review_on_save"] = normalize_metadata_review_mode(raw.get("metadata_review_on_save"))
         if "auto_audit_queue_metadata" in raw:
             out["auto_audit_queue_metadata"] = _coerce_bool(raw.get("auto_audit_queue_metadata"), True)
+        if "notify_on_finish" in raw:
+            out["notify_on_finish"] = _coerce_bool(raw.get("notify_on_finish"), True)
+        if "notify_sound" in raw:
+            out["notify_sound"] = _coerce_bool(raw.get("notify_sound"), False)
         if "model_prefs" in raw:
             out["model_prefs"] = mprefs.sanitize_model_prefs(raw.get("model_prefs"))
         if "ui_lang" in raw:

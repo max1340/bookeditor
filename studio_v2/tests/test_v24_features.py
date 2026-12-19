@@ -1168,9 +1168,10 @@ class FrontendV24ContractTests(unittest.TestCase):
         self.assertNotIn("● В работе", main_js)
         self.assertNotIn("q-status-dot", review_js)
         self.assertNotIn("is-fixed", main_js)
-        # Плоская очередь: вместо монограмм — метка формата (queueThumbHtml), обложка только настоящая.
+        # Очередь: настоящая обложка, иначе единая типографская (общая с библиотекой), а не метка формата.
         self.assertIn("queueThumbHtml(it)", review_js)
-        self.assertIn('class="q-ext"', review_js)
+        self.assertIn("typo-cover is-mini", review_js)
+        self.assertNotIn('class="q-ext"', review_js)
         # дуга меняется плавно, при «уменьшении движения» — без перехода
         self.assertIn("transition: stroke-dashoffset var(--dur-2)", base_css)
         self.assertIn("prefers-reduced-motion: reduce", base_css)

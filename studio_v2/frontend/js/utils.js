@@ -271,6 +271,25 @@ export function computeBookInitials(title, author, fallbackName) {
   return (words[0] || fallback).slice(0, 2).toUpperCase();
 }
 
+// Оттенок типографской обложки: стабильный по названию (первая непустая строка), 0..7.
+export function coverTone(...parts) {
+  const s = String(parts.find((p) => p && String(p).trim()) || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return h % 8;
+}
+
+// Единая типографская обложка для книг без настоящей картинки (только отображение, в файл не пишется).
+// Внутренности: автор · правка-линия · название · монограмма; что видно — решает размер (CSS, см. .typo-cover).
+export function typoCoverInner({ title, author, initials, mark, monoCls = "", titleCls = "" } = {}) {
+  const esc = escapeHtml;
+  const au = author && !isPlaceholderAuthor(author) ? String(author) : "";
+  return `<span class="tc-author">${esc(au)}</span>`
+    + `<span class="tc-mono ${monoCls}">${esc(initials || "")}</span>`
+    + `<span class="tc-title ${titleCls}">${esc(title || "")}</span>`
+    + (mark ? `<span class="tc-mark">${esc(mark)}</span>` : "");
+}
+
 export function pluralRu(n, one, few, many) {
   const abs = Math.abs(Math.trunc(Number(n) || 0));
   const mod100 = abs % 100;

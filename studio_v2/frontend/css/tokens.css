@@ -135,6 +135,15 @@
   --cover-tone-5: #5A5E66;
   --cover-tone-6: #2F3237;
   --cover-tone-7: #40434A;
+  /* Типографская обложка без картинки: светлая бумага и чернила одного оттенка (8 тонов по хэшу названия) */
+  --paper-0: #F4EFE4; --paper-ink-0: #5B4A32;
+  --paper-1: #E6EBDD; --paper-ink-1: #3F5A3C;
+  --paper-2: #E3E8EE; --paper-ink-2: #34495E;
+  --paper-3: #F1E4E1; --paper-ink-3: #7A3B3B;
+  --paper-4: #EFE7D6; --paper-ink-4: #6B5426;
+  --paper-5: #E8E4EE; --paper-ink-5: #50416E;
+  --paper-6: #DEEBEA; --paper-ink-6: #2D5E5B;
+  --paper-7: #ECEAE6; --paper-ink-7: #4A4741;
   --overlay-white-soft: rgba(255, 255, 255, 0.16);
   --overlay-white-strong: rgba(255, 255, 255, 0.2);
   --overlay-scrim: rgba(17, 18, 20, 0.28);

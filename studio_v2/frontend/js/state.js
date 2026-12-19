@@ -49,6 +49,8 @@ export const state = {
     library_view: "list",
     backup_source: true,
     epub_native: true,
+    notify_on_finish: true,
+    notify_sound: false,
     metadata_review_on_save: "unverified",
     metadata_write_to_file: true,
     auto_audit_queue_metadata: true,
