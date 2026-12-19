@@ -789,8 +789,19 @@
 /* «Сохранить все готовые»: пакетная финализация черновиков очереди */
 .queue-save-all-bar {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin-bottom: 6px;
 }
+.queue-save-all-bar .btn.hidden {
+  display: none;
+}
+/* «Принять уверенные и сохранить…»: окно со сводкой (batchreview.js) */
+.bres-list { margin: 0 0 8px; padding-inline-start: 1.25em; }
+.bres-note { margin: 4px 0 8px; font-size: 0.9em; }
+.bres-warn { color: var(--warn); margin: 8px 0; }
+.bres-risky { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.bres-skipped { max-height: 180px; overflow-y: auto; }
 .queue-save-all-bar.hidden {
   display: none;
 }

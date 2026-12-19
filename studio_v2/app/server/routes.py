@@ -333,6 +333,27 @@ def _finalize_all(service, p, body, q):
     return service.finalize_all_ready(str(b.get("save_mode") or ""))
 
 
+def _batch_ids(b):
+    ids = b.get("item_ids")
+    return [str(x) for x in ids] if isinstance(ids, list) else None
+
+
+@route("POST", r"/api/queue/batch-review/plan")
+def _batch_review_plan(service, p, body, q):
+    return service.batch_review_plan(_batch_ids(_body_dict(body)))
+
+
+@route("POST", r"/api/queue/batch-review/run")
+def _batch_review_run(service, p, body, q):
+    b = _body_dict(body)
+    risky = b.get("confirm_risky_ids")
+    return service.batch_accept_confident(
+        _batch_ids(b), save=bool(b.get("save")),
+        confirm_risky_ids=[str(x) for x in risky] if isinstance(risky, list) else None,
+        save_mode=str(b.get("save_mode") or ""),
+    )
+
+
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/metadata-proposal")
 def _metadata_proposal(service, p, body, q):
     b = _body_dict(body)

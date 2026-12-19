@@ -8596,7 +8596,8 @@ class WebBridge:
             return "pending_review"
         return ""
 
-    def finalize_all_ready(self, save_mode: str = "", *, confirmed_ids: set[str] | None = None) -> dict:
+    def finalize_all_ready(self, save_mode: str = "", *, confirmed_ids: set[str] | None = None,
+                           only_ids: set[str] | None = None) -> dict:
         """«Сохранить все готовые»: финализирует черновики очереди и библиотеки без спорных правок.
 
         Пропускаются книги со спорными правками (``pending_review``), с данными книги, которые
@@ -8607,9 +8608,13 @@ class WebBridge:
         ``confirmed_ids`` — ID книг очереди и записей библиотеки, чей паспорт пользователь только что
         подтвердил («Паспорт пачки» → ``apply_queue_metadata_audit(finalize=True)``): для них проверка
         данных книги в этом вызове не повторяется (в том числе в режиме «всегда»).
+
+        ``only_ids`` — ограничить пакет книгами очереди с этими ID (записи библиотеки вне очереди
+        тогда не открываются): так работает «Принять уверенные и сохранить» по выбранным книгам.
         """
         lang = self._lang()
         confirmed = {str(x) for x in (confirmed_ids or ()) if str(x or "")}
+        only = None if only_ids is None else {str(x) for x in only_ids if str(x or "")}
         results: list[dict] = []
         needs_passport: list[dict] = []
         seen_entries: set[str] = set()
@@ -8617,10 +8622,13 @@ class WebBridge:
         for it in list(self._items_by_id.values()):
             if it.get("library_id"):
                 seen_entries.add(str(it["library_id"]))
+            if only is not None and str(it.get("id") or "") not in only:
+                continue
             if it.get("status") == "done" and (not self._item_finalized(it) or it.get("_unsaved")):
                 candidates.append((it, False))
         try:
-            entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+            entries = [] if only is not None else self._library.list_entries(
+                checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         except Exception:
             entries = []
         # До первой записи и до открытия черновиков: хватит ли места на каждом томе для всей пачки.
@@ -8710,6 +8718,161 @@ class WebBridge:
             "active_id": self._active_id,
             "library": self._list_library(),
         }
+        active = self._items_by_id.get(str(self._active_id or ""))
+        if active is not None and active.get("status") == "done":
+            try:
+                out["preview"] = self._build_preview_payload(active)
+            except Exception:
+                pass
+        return out
+
+    @staticmethod
+    def _batch_risk_reason(item: dict) -> str:
+        """Почему книгу нельзя сохранять пакетом без явного подтверждения («» — можно).
+
+        Поля статуса ИИ вводятся отдельно, поэтому читаем только через ``get`` с безопасными
+        значениями: ``ai_degraded`` (ИИ отключился), ``proofread_unverified`` (частичная вычитка),
+        ``ai_status`` / ``stats.ai_status`` в «error|partial|failed|degraded|disabled».
+        """
+        st = item.get("stats") if isinstance(item.get("stats"), dict) else {}
+        ai_status = str(item.get("ai_status") or st.get("ai_status") or "").strip().lower()
+        if item.get("ai_degraded") or st.get("ai_degraded") or ai_status in ("error", "failed", "degraded", "disabled"):
+            return "ai_failed"
+        try:
+            unverified = int(item.get("proofread_unverified") or st.get("proofread_unverified_paragraphs") or 0)
+        except (TypeError, ValueError):
+            unverified = 0
+        if unverified > 0 or ai_status == "partial" or st.get("proofread_partial"):
+            return "ai_partial"
+        return ""
+
+    def _batch_target_items(self, item_ids: list[str] | None) -> list[dict]:
+        """Книги очереди для пакетного действия: все или выбранные, в порядке очереди."""
+        wanted = None if item_ids is None else {str(x) for x in item_ids if str(x or "")}
+        out: list[dict] = []
+        for q in list(self._queue):
+            iid = str(q.get("id") or "")
+            if not iid or (wanted is not None and iid not in wanted):
+                continue
+            item = self._items_by_id.get(iid)
+            if item is not None:
+                out.append(item)
+        return out
+
+    @staticmethod
+    def _batch_confident_ids(item: dict) -> list[str]:
+        """Уверенные правки, ещё не решённые (``pending``). Отклонённые пользователем не трогаем."""
+        return [
+            str(c.get("id")) for c in item.get("edits") or []
+            if c.get("id") and not c.get("native_skipped")
+            and c.get("confidence", "confident") == "confident" and c.get("decision") == "pending"
+        ]
+
+    def batch_review_plan(self, item_ids: list[str] | None = None) -> dict:
+        """Сводка для подтверждения массового действия; ничего не меняет."""
+        books: list[dict] = []
+        for item in self._batch_target_items(item_ids):
+            iid = str(item.get("id") or "")
+            row = {"item_id": iid, "title": str(item.get("book_title") or item.get("name") or ""),
+                   "confident": 0, "review": 0, "risk": "", "skip": ""}
+            if item.get("status") != "done":
+                row["skip"] = "not_ready"
+            elif self._is_item_in_current_run(iid):
+                row["skip"] = "processing"
+            else:
+                conf = self._batch_confident_ids(item)
+                pend = self._get_decision_counts(item)["pending"]
+                row.update(confident=len(conf), review=max(0, pend - len(conf)),
+                           risk=self._batch_risk_reason(item),
+                           saved=bool(self._item_finalized(item) and not item.get("_unsaved")))
+                if row["saved"] and not conf:
+                    row["skip"] = "already_saved"
+            books.append(row)
+        active = [b for b in books if not b["skip"]]
+        return {
+            "ok": True, "books": books,
+            "total": len(books), "actionable": len(active),
+            "confident": sum(b["confident"] for b in active),
+            "ready": sum(1 for b in active if b["review"] == 0 and not b["risk"]),
+            "needs_review": sum(1 for b in active if b["review"] > 0),
+            "risky": sum(1 for b in active if b["risk"]),
+        }
+
+    def batch_accept_confident(self, item_ids: list[str] | None = None, *, save: bool = False,
+                               confirm_risky_ids: list[str] | None = None, save_mode: str = "") -> dict:
+        """Пакетно: принять уверенные правки выбранных книг и (``save``) сохранить готовые.
+
+        Спорные правки («Проверьте») не принимаются никогда: книга с ними остаётся на проверку и не
+        сохраняется. Книги с ИИ-сбоем / частичной вычиткой сохраняются только если их ID есть в
+        ``confirm_risky_ids``. Принятие идёт через ``accept_edits_batch`` — журнал и отмена прежние.
+        """
+        lang = self._lang()
+        risky_ok = {str(x) for x in (confirm_risky_ids or ()) if str(x or "")}
+        rows: list[dict] = []
+        accepted_total = 0
+        to_save: set[str] = set()
+        for item in self._batch_target_items(item_ids):
+            iid = str(item.get("id") or "")
+            row = {"item_id": iid, "title": str(item.get("book_title") or item.get("name") or ""),
+                   "accepted": 0, "remaining_review": 0, "code": "", "ok": True}
+            rows.append(row)
+            if item.get("status") != "done":
+                row.update(ok=False, code="not_ready")
+                continue
+            if self._is_item_in_current_run(iid):
+                row.update(ok=False, code="processing")
+                continue
+            conf = self._batch_confident_ids(item)
+            if conf:
+                res = self.accept_edits_batch(iid, conf, "accepted")
+                if not res.get("ok"):
+                    row.update(ok=False, code="accept_failed", message=str(res.get("message") or ""))
+                    continue
+                row["accepted"] = int(res.get("updated") or 0)
+                accepted_total += row["accepted"]
+            row["remaining_review"] = self._get_decision_counts(item)["pending"]
+            if row["remaining_review"] > 0:
+                row.update(ok=False, code="pending_review")
+                continue
+            risk = self._batch_risk_reason(item)
+            if save and risk and iid not in risky_ok:
+                row.update(ok=False, code=risk)
+                continue
+            if save:
+                to_save.add(iid)
+        out: dict = {"ok": True, "accepted": accepted_total, "saved": 0, "failed": 0,
+                     "needs_passport": [], "no_space": None}
+        if save and to_save:
+            fin = self.finalize_all_ready(save_mode, only_ids=to_save)
+            if fin.get("code") in ("no_space", "volume_unavailable") or fin.get("ok") is False:
+                out["no_space"] = {k: fin.get(k) for k in ("code", "message") if fin.get(k)}
+                for row in rows:
+                    if row["item_id"] in to_save:
+                        row.update(ok=False, code="save_failed", reason=str(fin.get("code") or ""))
+            else:
+                by_id = {str(r.get("item_id") or ""): r for r in fin.get("results") or []}
+                for row in rows:
+                    r = by_id.get(row["item_id"])
+                    if row["item_id"] not in to_save:
+                        continue
+                    if r is None:
+                        row.update(ok=False, code="save_failed")
+                    elif r.get("ok"):
+                        row["saved"] = True
+                    else:
+                        row.update(ok=False, code=str(r.get("code") or "save_failed"),
+                                   **({"reason": r["reason"]} if r.get("reason") else {}))
+                out["needs_passport"] = fin.get("needs_passport") or []
+        out["saved"] = sum(1 for r in rows if r.get("saved"))
+        out["failed"] = sum(1 for r in rows if r.get("code") == "save_failed")
+        out["needs_review"] = sum(1 for r in rows if r.get("code") in ("pending_review", "needs_metadata"))
+        out["needs_confirm"] = sum(1 for r in rows if r.get("code") in ("ai_failed", "ai_partial"))
+        out["skipped"] = sum(1 for r in rows if not r["ok"] and r.get("code") not in ("save_failed",))
+        out["books"] = rows
+        out["message"] = i18n.tr("state.batch_review_done", lang, accepted=accepted_total, saved=out["saved"])
+        out["queue"] = self._serialize_queue()
+        out["active_id"] = self._active_id
+        out["library"] = self._list_library()
         active = self._items_by_id.get(str(self._active_id or ""))
         if active is not None and active.get("status") == "done":
             try:
