@@ -248,8 +248,15 @@ function libImgAttrs(eager) {
 // отрисовке, и без прогрева это происходило бы прямо в кадрах первой анимации раскрытия.
 let libWarmToken = 0;
 function warmLibraryCovers(grid) {
+  // Оптимизация не должна ломать отрисовку полки: без DOM-метода или при сбое просто выходим.
+  if (!grid || typeof grid.querySelectorAll !== "function") return;
   const token = ++libWarmToken;
-  const imgs = Array.from(grid.querySelectorAll(".lib-author-group.is-collapsed img")).slice(0, 240);
+  let imgs = [];
+  try {
+    imgs = Array.from(grid.querySelectorAll(".lib-author-group.is-collapsed img")).slice(0, 240);
+  } catch (_) {
+    return;
+  }
   if (!imgs.length) return;
   const idle = window.requestIdleCallback || ((fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 60));
   let i = 0;
