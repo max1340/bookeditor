@@ -1509,7 +1509,7 @@ const EN = {
   "rvm.stSkipped": "Skipped",
   "rvm.after": "After",
   "rvm.skip": "Skip",
-  "rvm.acceptSame": "Accept similar ({label} · {n})",
+  "rvm.acceptSame": "Accept similar ({n})",
   "rvm.acceptBook": "Accept all in book ({n})",
   "rvm.prev": "Previous edit",
   "rvm.next": "Next edit",

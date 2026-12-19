@@ -59,11 +59,11 @@ function buildShell() {
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", t("rvm.title"));
   el.innerHTML = `
+    <div class="rm-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="${escapeHtml(t("rvm.progress"))}"><i data-rm-bar></i></div>
     <div class="rm-top">
       <h2 class="rm-title">${escapeHtml(t("rvm.title"))}</h2>
-      <div class="rm-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="${escapeHtml(t("rvm.progress"))}"><i data-rm-bar></i></div>
       <span class="rm-total" data-rm-total></span>
-      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="exit" aria-label="${escapeHtml(t("rvm.exitAria"))}">${escapeHtml(t("rvm.exit"))} <kbd>Esc</kbd></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rm-act="exit" aria-label="${escapeHtml(t("rvm.exitAria"))}">${escapeHtml(t("rvm.exit"))}<kbd>Esc</kbd></button>
     </div>
     <div class="rm-body">
       <ul class="rm-rail" data-rm-rail aria-label="${escapeHtml(t("rvm.books"))}"></ul>
@@ -80,8 +80,9 @@ function buildShell() {
 function hintsHtml() {
   const k = (s) => `<kbd>${escapeHtml(s)}</kbd>`;
   return [
-    `${k("A")} ${t("rvm.hintAccept")}`, `${k("R")} ${t("rvm.hintReject")}`, `${k("S")} ${t("rvm.hintSkip")}`,
-    `<kbd class="rm-arrows">${icon("back", "xs")}</kbd><kbd class="rm-arrows is-fwd">${icon("back", "xs")}</kbd> ${t("rvm.hintNav")}`, `${k("Ctrl")}+${k("Z")} ${t("rvm.hintUndo")}`, `${k("Esc")} ${t("rvm.hintExit")}`,
+    `${k("A")}${t("rvm.hintAccept")}`, `${k("R")}${t("rvm.hintReject")}`, `${k("S")}${t("rvm.hintSkip")}`,
+    `<kbd class="rm-arrows">${icon("back", "xs")}</kbd><kbd class="rm-arrows is-fwd">${icon("back", "xs")}</kbd>${t("rvm.hintNav")}`,
+    `${k("Ctrl Z")}${t("rvm.hintUndo")}`, `${k("Esc")}${t("rvm.hintExit")}`,
   ].map((h) => `<span>${h}</span>`).join("");
 }
 
@@ -94,7 +95,6 @@ function railBuild() {
     </button></li>`).join("");
   lastLeft = new Map();
 }
-
 function renderRail() {
   const items = flow.railItems(sess);
   const nodes = root.querySelectorAll("[data-rm-book]");
@@ -128,46 +128,52 @@ function renderProgress() {
   root.querySelector("[data-rm-total]").textContent = t("rvm.handled", { done: handled, total: tot.total });
 }
 
-function flowChip(f) {
-  if (f === "accepted") return `<span class="rm-chip is-ok">${escapeHtml(t("rvm.stAccepted"))}</span>`;
-  if (f === "rejected") return `<span class="rm-chip is-err">${escapeHtml(t("rvm.stRejected"))}</span>`;
-  if (f === "skipped") return `<span class="rm-chip">${escapeHtml(t("rvm.stSkipped"))}</span>`;
-  return `<span class="rm-chip is-review">${escapeHtml(t("rev.pending"))}</span>`;
+function kindLabel(kind) {
+  const key = `rev.kind${String(kind || "edit").replace(/^./, (m) => m.toUpperCase())}`;
+  const v = t(key);
+  return v === key ? t("rev.kindOther") : v;
+}
+
+function flowLabel(f) {
+  if (f === "accepted") return t("rvm.stAccepted");
+  if (f === "rejected") return t("rvm.stRejected");
+  if (f === "skipped") return t("rvm.stSkipped");
+  return "";
 }
 
 function cardHtml(book, c, dir) {
   const before = c.sentence_before_html || c.before_html || escapeHtml(c.sentence_before || c.before || "");
   const after = c.sentence_after_html || c.after_html || escapeHtml(c.sentence_after || c.after || "");
   const same = flow.sameCategory(sess);
-  const label = c.group_label || t(`rev.kind${(c.kind || "edit").replace(/^./, (m) => m.toUpperCase())}`);
   const nBook = flow.pendingIds(book).length;
   const pos = flow.position(sess);
   const ctxB = c.context_before ? `<p class="rm-ctx">${escapeHtml(c.context_before)}</p>` : "";
-  const ctxA = c.context_after ? `<p class="rm-ctx is-after">${escapeHtml(c.context_after)}</p>` : "";
+  const ctxA = c.context_after ? `<p class="rm-ctx">${escapeHtml(c.context_after)}</p>` : "";
   const pending = c.flow === "pending";
+  const reason = (c.native_skipped && c.native_skipped.reason_text) || c.reason || c.summary || "";
+  const st = flowLabel(c.flow);
   return `<article class="rm-card is-in-${dir}" data-edit-id="${escapeHtml(c.id)}">
-    <div class="rm-meta">
-      <span class="rm-book-name">${escapeHtml(book.title || "")}</span>
-      <span>·</span><span>${escapeHtml(c.chapter || "")}</span>
-      <span class="rm-chip">${escapeHtml(label)}</span>${flowChip(c.flow)}
-    </div>
+    <header class="rm-meta">
+      <span class="rm-where">${escapeHtml(book.title || "")}${c.chapter ? `<span> · ${escapeHtml(c.chapter)}</span>` : ""}</span>
+      ${st ? `<span class="rm-state">${escapeHtml(st)}</span>` : ""}
+    </header>
     ${ctxB}
     <div class="rm-diff">
-      <div class="rm-col is-before"><span class="rm-lbl">${escapeHtml(t("rev.diffBefore"))}</span><div class="rm-txt">${before || "—"}</div></div>
-      <div class="rm-col is-after"><span class="rm-lbl">${escapeHtml(t("rvm.after"))}</span><div class="rm-txt">${after || "—"}</div></div>
+      <section class="rm-col"><span class="rm-lbl">${escapeHtml(t("rev.diffBefore"))}</span><div class="rm-txt">${before || "—"}</div></section>
+      <section class="rm-col"><span class="rm-lbl">${escapeHtml(t("rvm.after"))}</span><div class="rm-txt">${after || "—"}</div></section>
     </div>
     ${ctxA}
-    <p class="rm-reason">${escapeHtml((c.native_skipped && c.native_skipped.reason_text) || c.reason || c.summary || "")}</p>
+    <p class="rm-reason"><span>${escapeHtml(kindLabel(c.kind))}</span>${reason ? ` · ${escapeHtml(reason)}` : ""}</p>
     <div class="rm-actions">
-      <button type="button" class="btn btn-primary" data-rm-act="accept" aria-keyshortcuts="A">${escapeHtml(t("rev.accept"))} <kbd>A</kbd></button>
-      <button type="button" class="btn btn-secondary" data-rm-act="reject" aria-keyshortcuts="R">${escapeHtml(t("rev.reject"))} <kbd>R</kbd></button>
-      <button type="button" class="btn btn-secondary" data-rm-act="skip" aria-keyshortcuts="S"${pending ? "" : " disabled"}>${escapeHtml(t("rvm.skip"))} <kbd>S</kbd></button>
+      <button type="button" class="btn btn-primary" data-rm-act="accept" aria-keyshortcuts="A">${escapeHtml(t("rev.accept"))}<kbd>A</kbd></button>
+      <button type="button" class="btn btn-secondary" data-rm-act="reject" aria-keyshortcuts="R">${escapeHtml(t("rev.reject"))}<kbd>R</kbd></button>
+      <button type="button" class="btn btn-secondary" data-rm-act="skip" aria-keyshortcuts="S"${pending ? "" : " disabled"}>${escapeHtml(t("rvm.skip"))}<kbd>S</kbd></button>
       <span class="rm-sp"></span>
-      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="undo" aria-keyshortcuts="Control+Z"${sess.undo.length ? "" : " disabled"}>${icon("retry", "xs")}${escapeHtml(t("rev.undo"))}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rm-act="undo" aria-keyshortcuts="Control+Z"${sess.undo.length ? "" : " disabled"}>${escapeHtml(t("rev.undo"))}</button>
     </div>
-    <div class="rm-actions">
-      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="same"${same.ids.length > 1 ? "" : " disabled"}>${escapeHtml(t("rvm.acceptSame", { label, n: same.ids.length }))}</button>
-      <button type="button" class="btn btn-secondary btn-sm" data-rm-act="book"${nBook ? "" : " disabled"}>${escapeHtml(t("rvm.acceptBook", { n: nBook }))}</button>
+    <div class="rm-actions is-secondary">
+      <button type="button" class="btn btn-ghost btn-sm" data-rm-act="same"${same.ids.length > 1 ? "" : " disabled"}>${escapeHtml(t("rvm.acceptSame", { n: same.ids.length }))}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rm-act="book"${nBook ? "" : " disabled"}>${escapeHtml(t("rvm.acceptBook", { n: nBook }))}</button>
     </div>
     <div class="rm-nav">
       <button type="button" class="btn btn-ghost btn-sm" data-rm-act="prev" aria-label="${escapeHtml(t("rvm.prev"))}">${icon("back", "xs")}</button>
@@ -176,7 +182,6 @@ function cardHtml(book, c, dir) {
     </div>
   </article>`;
 }
-
 function doneHtml() {
   const tot = flow.totals(sess);
   const anyHandled = tot.accepted + tot.rejected > 0;
@@ -326,16 +331,17 @@ let settled = 0;
 let totalBooks = 0;
 
 /** Книга пришла с сервера: подставляем правки; если экран ждал её, сразу показываем. */
-function onBookLoaded(item, edits) {
+function onBookLoaded(item, edits, meta) {
   if (!sess) return;
   settled += 1;
   const ok = Array.isArray(edits);
   if (!ok) failed += 1;
   const before = sess.books.length;
   if (ok) flow.fillBook(sess, item.id, edits); else flow.dropBook(sess, item.id);
+  if (ok && meta) flow.setMeta(sess, item.id, meta.book_title, meta.book_author);
   const book = sess.books.find((b) => b.id === item.id);
   if (book) baseCounts.set(item.id, Math.max(0, Number(item.pending_review_count || 0) - book.edits.length));
-  if (sess.books.length !== before) railBuild();
+  if (sess.books.length !== before || (ok && meta && (meta.book_title || meta.book_author))) railBuild();
   if (!sess.waiting && flow.current(sess).edit) {
     renderRail();
     renderProgress();
@@ -375,12 +381,14 @@ async function loadBooks(items) {
       const k = next++;
       if (k >= items.length) return;
       let edits = null;
+      let meta = null;
       try {
         const res = await api().review_stream_edits(items[k].id);
         edits = res && res.ok && Array.isArray(res.edits) ? res.edits : null;
+        meta = res && res.ok ? res : null;
       } catch (_e) { edits = null; }
       if (cancelled || !root) return;
-      onBookLoaded(items[k], edits);
+      onBookLoaded(items[k], edits, meta);
     }
   };
   await Promise.all([worker(), worker()]);

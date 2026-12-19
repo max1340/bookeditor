@@ -3851,7 +3851,11 @@ class WebBridge:
                 if c.get("decision") == "pending" and c.get("revertible") and c.get("p_idx") is not None
                 and not c.get("native_skipped")
             ]
-        return {"ok": True, "id": item_id, "edits": edits, "pending_review_count": len(edits)}
+        return {
+            "ok": True, "id": item_id, "edits": edits, "pending_review_count": len(edits),
+            "book_title": str(item.get("book_title") or ""),
+            "book_author": lib_store.normalize_author_display(item.get("book_author")),
+        }
 
     def select_item(self, item_id: str) -> dict:
         item = self._items_by_id.get(item_id)

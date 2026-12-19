@@ -1517,7 +1517,7 @@ const RU = {
   "rvm.stSkipped": "Пропущено",
   "rvm.after": "Стало",
   "rvm.skip": "Пропустить",
-  "rvm.acceptSame": "Принять такие же ({label} · {n})",
+  "rvm.acceptSame": "Принять такие же ({n})",
   "rvm.acceptBook": "Принять всё по книге ({n})",
   "rvm.prev": "Предыдущая правка",
   "rvm.next": "Следующая правка",

@@ -2,6 +2,19 @@
    навигация, решения, отмена и итоги. Без DOM и без обращений к серверу: UI — reviewmode.js. */
 "use strict";
 
+/** Имя файла без расширения: пока не пришло настоящее название книги. */
+export function stripExt(name) {
+  return String(name || "").replace(/\.[A-Za-z0-9]{2,5}$/, "");
+}
+
+/** Подставляет название и автора книги с сервера. */
+export function setMeta(s, id, title, author) {
+  const book = s.books.find((b) => b.id === id);
+  if (!book) return;
+  if (title) book.title = title;
+  if (author) book.author = author;
+}
+
 /** Книга участвует в проверке: готова (не в работе, без ошибки) и у неё есть спорные правки. */
 export function isReviewableBook(item) {
   if (!item || !item.id) return false;
@@ -40,7 +53,7 @@ export function buildStream(books) {
     if (loaded && !edits.length) continue;
     out.push({
       id: b.item.id,
-      title: b.item.title || b.item.name || "",
+      title: b.item.title || stripExt(b.item.name),
       author: b.item.author || "",
       loaded,
       expected: loaded ? edits.length : Math.max(1, Number(b.item.pending_review_count || 0)),
