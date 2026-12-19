@@ -2183,6 +2183,12 @@ export async function pollEvents() {
         state.procTelemetry.usage = usageObj;
         scheduleProcTelemetryRender();
       }
+    } else if (ev.type === "retry_queue") {
+      const queuedIds = new Set(Array.isArray(ev.ids) ? ev.ids : []);
+      for (const x of state.queue) x.retry_queued = queuedIds.has(x.id);
+      needQueueRender = true;
+      if (ev.cancelled === "stopped") showToast(tr("ai.retry.queueStopped"), "warn");
+      else if (ev.failed) showToast(ev.failed, "warn");
     } else if (ev.type === "ai_degraded") {
       showAlert(
         ev.reason === "rate_limit"
