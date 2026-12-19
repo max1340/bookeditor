@@ -20,6 +20,7 @@ import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
 import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
+import { initBatchReview } from "./batchreview.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix, startMetaFixTab, stopMetaFixPoll } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, loadAuthorsTab, openAuthorsModal, rerenderAuthorsIfOpen, stopAuthorsPoll, syncAuthorsButton } from "./authors.js";
 import { initIntegrityUi, openIntegrityTab, rerenderIntegrityIfOpen, stopIntegrityPoll } from "./integrity.js";
@@ -1374,7 +1375,10 @@ function syncSaveAllReadyButton() {
   const bar = $("queue-save-all-bar");
   if (!bar) return;
   const n = readyToSaveCount();
-  bar.classList.toggle("hidden", n < 1);
+  const doneCount = (state.queue || []).filter((q) => q && q.status === "done" && !q.in_current_run).length;
+  bar.classList.toggle("hidden", doneCount < 1);
+  const saveBtn = $("btn-save-all-ready");
+  if (saveBtn) saveBtn.classList.toggle("hidden", n < 1);
   const lbl = $("btn-save-all-ready-label");
   if (lbl) lbl.textContent = n > 1 ? t("sidebar.saveAllReadyN", { n }) : t("sidebar.saveAllReady");
 }
@@ -3381,6 +3385,25 @@ export function bindEvents() {
       }
     });
   }
+  // «Принять уверенные и сохранить…»: сводка и итог показывает окно batchreview.js.
+  initBatchReview({
+    toast: showToast,
+    beforeRun: async () => !state.activeId || (await flushXmlBeforeSave(state.activeId)),
+    onResult: (res) => {
+      if (Array.isArray(res.queue)) {
+        state.queue = res.queue;
+        renderQueue();
+      }
+      if (res.preview && res.preview.id === state.activeId) applyPreviewPayload(res.preview);
+      if (Array.isArray(res.library)) {
+        state.library = res.library;
+        renderLibraryShelf();
+      }
+      syncActiveBookHeader();
+      const passports = Array.isArray(res.needs_passport) ? res.needs_passport : [];
+      if (passports.length) openBatchPassportConfirm(passports);
+    },
+  });
   $("btn-xml-save").addEventListener("click", saveCurrent);
   $("btn-open-folder").addEventListener("click", async () => {
     if (api() && state.activeId) await api().open_item_folder(state.activeId);
