@@ -91,6 +91,14 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Провайдер ограничил запросы — книга обработана без ИИ или вычитана не полностью.",
         "Повторите позже или выберите другую модель. У бесплатных моделей жёсткие лимиты: снизьте параллельность до 1.",
     ),
+    "ai_degraded_quota": (
+        "Дневной лимит бесплатной модели исчерпан — книга обработана без ИИ или вычитана не полностью.",
+        "Продолжить завтра, выбрать другую модель или платный тариф. «Повторить с ИИ» продолжит вычитку с места остановки.",
+    ),
+    "ai_degraded_credits": (
+        "У провайдера закончились кредиты или квота — книга обработана без ИИ или вычитана не полностью.",
+        "Пополните баланс, выберите другую модель или продолжите позже. «Повторить с ИИ» продолжит с места остановки.",
+    ),
     # --- обновление ---
     "update_check_failed": ("Не удалось проверить обновления.", "Проверьте интернет и повторите."),
     "update_no_asset": ("Для этой версии нет подходящего установщика.", "Скачайте обновление со страницы релиза."),
@@ -212,6 +220,14 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     "ai_degraded_rate_limit": (
         "The provider rate-limited requests — the book was processed without AI or only partly proofread.",
         "Try again later or pick another model. Free models have strict limits: set concurrency to 1.",
+    ),
+    "ai_degraded_quota": (
+        "The free model's daily limit is used up — the book was processed without AI or only partly proofread.",
+        "Continue tomorrow, pick another model, or switch to a paid plan. Use “Retry with AI” — proofreading resumes where it stopped.",
+    ),
+    "ai_degraded_credits": (
+        "The provider reports no credits or quota left — the book was processed without AI or only partly proofread.",
+        "Top up the balance, pick another model, or continue later. “Retry with AI” resumes where it stopped.",
     ),
     # --- updates ---
     "update_check_failed": ("Could not check for updates.", "Check your internet connection and try again."),

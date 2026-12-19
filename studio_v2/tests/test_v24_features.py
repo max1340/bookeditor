@@ -1250,22 +1250,22 @@ class FrontendV24ContractTests(unittest.TestCase):
             'id="set-batch"',
             'id="set-char-budget"',
             'id="set-concurrency"',
+            'id="set-parallel-books"',  # «умная очередь»: Авто/1/2/4 запросов и Авто/1/2/3 книг
+            '<option value="0" data-i18n="set.autoPlaceholder">',
             'min="0" max="120"',
             'min="0" max="20000"',
-            'min="0" max="16"',
             "Бюджет символов",
             "облако ~8000",
             "локальные ~3000",
-            "потолок 16",
         ):
             self.assertIn(marker, html)
         for marker in (
             "export function sanitizeBatchSize",
             "export function sanitizeBatchCharBudget",
             "export function sanitizeAiConcurrency",
+            "export function sanitizeParallelBooks",
             "Math.min(120",
             "Math.min(20000",
-            "Math.min(16",
             "batch_char_budget: sanitizeBatchCharBudget",
             "ai_concurrency: sanitizeAiConcurrency",
             'set-char-budget',

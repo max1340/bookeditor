@@ -41,6 +41,8 @@ class ETATracker:
         self._expecting_ai_batches: bool = False
         self._active_stage: str = ""
         self._batch_started_at: float | None = None
+        # Известные паузы из-за лимитов провайдера: ключ (книга) -> момент окончания (monotonic).
+        self._waits: dict[str, float] = {}
 
     def reset(self, *, expecting_ai_batches: bool = False) -> None:
         self._started_at = time.monotonic()
@@ -50,6 +52,28 @@ class ETATracker:
         self._expecting_ai_batches = bool(expecting_ai_batches)
         self._active_stage = ""
         self._batch_started_at = None
+        self._waits = {}
+
+    # --- Паузы лимитов ------------------------------------------------------
+    def note_wait(self, seconds: float, key: str = "") -> None:
+        """Книга ``key`` ждёт ``seconds`` с из-за лимита провайдера; ``seconds <= 0`` снимает паузу."""
+        sec = float(seconds or 0.0)
+        if sec <= 0:
+            self._waits.pop(str(key), None)
+            return
+        self._waits[str(key)] = time.monotonic() + sec
+
+    def clear_wait(self, key: str = "") -> None:
+        self._waits.pop(str(key), None)
+
+    def wait_left(self) -> float:
+        """Сколько секунд ещё продлится известная пауза лимита (0, если пауз нет)."""
+        if not self._waits:
+            return 0.0
+        now = time.monotonic()
+        for k in [k for k, until in self._waits.items() if until <= now]:
+            self._waits.pop(k, None)
+        return max((until - now for until in self._waits.values()), default=0.0)
 
     def start_batch(self, stage_id: str, batch_idx: int, batch_total: int) -> None:
         st = str(stage_id or "").strip()
@@ -98,9 +122,14 @@ class ETATracker:
         if frac >= 0.995:
             return 0, fin_lbl
 
+        wait_left = self.wait_left()
+        wait_lbl = tr("eta.rate_wait", clean, sec=max(1, int(round(wait_left)))) if wait_left > 0 else ""
+
         if self._active_stage or self._batches_total > 0:
             if self._ema_batch_sec is None:
-                return None, calc_lbl
+                # Первый батч ещё не завершён: если стоим на лимите провайдера, честно говорим об этом,
+                # а не показываем вечное «расчёт…».
+                return None, (wait_lbl or calc_lbl)
             rem_batches = max(0, self._batches_total - self._batches_done)
             if rem_batches == 0:
                 return (0, fin_lbl) if frac >= 0.96 else (None, calc_lbl)
@@ -113,11 +142,14 @@ class ETATracker:
                 est = max(1.0, rem_batches * self._ema_batch_sec - in_flight)
             else:
                 est = rem_batches * self._ema_batch_sec
+            # Длительность батчей в EMA уже включает прошлые паузы; текущую известную паузу
+            # добавляем сверху, если её ещё не отразил завершённый батч.
+            est += wait_left
             est_int = max(1, int(round(est)))
             return est_int, format_eta(est_int, clean)
 
         if self._expecting_ai_batches:
-            return None, calc_lbl
+            return None, (wait_lbl or calc_lbl)
 
         elapsed = max(0.0, time.monotonic() - self._started_at)
         if elapsed >= 2.0 and frac >= 0.05:

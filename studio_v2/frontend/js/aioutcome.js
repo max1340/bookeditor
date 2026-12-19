@@ -59,6 +59,7 @@ export function aiOutcomeShort(o) {
 /** Причина неполной вычитки (человеческим языком). */
 function reasonText(reason) {
   if (reason === "rate_limit") return t("ai.reason.rateLimit");
+  if (reason === "quota") return t("ai.reason.quota");
   if (reason === "auth") return t("ai.reason.auth");
   if (reason === "invalid_response") return t("ai.reason.invalidResponse");
   return t("ai.reason.offline");
@@ -85,6 +86,7 @@ export function aiBannerParts(o) {
 
 /** Подсказка про лимиты бесплатных моделей: показываем только при ограничении запросов. */
 export function aiRateLimitHint(o) {
+  if (o && o.reason === "quota") return t("ai.hint.quota");
   return o && o.reason === "rate_limit" ? t("ai.hint.freeLimits") : "";
 }
 

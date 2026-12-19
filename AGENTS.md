@@ -58,7 +58,10 @@ studio_v2/
 │   │   │   ├── checkpoints.py # Resume v3: SHA источника + preset sig, TTL 7 дн.
 │   │   │   └── eta.py         # ETATracker, format_eta_ru
 │   │   └── providers/
-│   │       └── catalog.py     # Провайдеры, модели, цены, reasoning-профили
+│   │       ├── catalog.py     # Провайдеры, модели, цены, reasoning-профили
+│   │       ├── http_runtime.py # Пул httpx, AdaptiveRequestGate (слоты, backoff, пауза между запросами)
+│   │       └── rate_control.py # «Умная очередь»: тариф free/paid/local, классификация 429 (минутный/суточный/кредиты),
+│   │                           # RunRegulator — один AIMD-регулятор на весь запуск (все книги), план параллельности
 │   ├── server/          # Локальный HTTP/SSE поверх core (без pywebview)
 │   │   ├── app.py             # ThreadingHTTPServer: статика frontend/, SSE
 │   │   ├── routes.py          # REST-маршруты /api/* (контракты прежнего RPC)

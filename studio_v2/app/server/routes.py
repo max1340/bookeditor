@@ -678,6 +678,19 @@ def _retry_ai_cancel(service, p, body, q):
     return service.cancel_retry_ai(b.get("options") or b)
 
 
+@route("POST", r"/api/processing/retry-ai/later")
+def _retry_ai_later(service, p, body, q):
+    """Автопродолжение: повторить вычитку позже (после сброса суточного лимита либо ``at_ts``/``delay_sec``)."""
+    b = _body_dict(body)
+    return service.retry_ai_later(b.get("options") or b)
+
+
+@route("POST", r"/api/processing/retry-ai/later/cancel")
+def _retry_ai_later_cancel(service, p, body, q):
+    b = _body_dict(body)
+    return service.cancel_retry_ai_later(b.get("options") or b)
+
+
 @route("POST", r"/api/processing/enqueue")
 def _enqueue_items(service, p, body, q):
     b = _body_dict(body)
