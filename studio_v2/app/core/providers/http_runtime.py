@@ -125,6 +125,8 @@ class AdaptiveRequestGate:
         stop_event: Optional[threading.Event] = None,
         retry_delays: Iterable[float] = (2, 5, 15),
         success_streak_to_recover: int = 4,
+        min_interval: float = 0.0,
+        clock=None,
     ) -> None:
         if initial_limit is None or int(initial_limit) <= 0:
             initial_limit = 1
@@ -138,6 +140,9 @@ class AdaptiveRequestGate:
             initial_limit = min_limit
 
         self._cond = threading.Condition(threading.Lock())
+        self._clock = clock or (lambda: time.monotonic())
+        self._min_interval = max(0.0, float(min_interval or 0.0))
+        self._next_start = 0.0
         self._stop_event = stop_event
         self._min_limit = int(min_limit)
         self._hard_cap = int(hard_cap) if hard_cap is not None else None
@@ -178,7 +183,18 @@ class AdaptiveRequestGate:
     def wait_time(self) -> float:
         """Оставшееся время общего backoff (секунды), 0 если не в backoff."""
         with self._cond:
-            return max(0.0, self._not_before - time.monotonic())
+            return max(0.0, self._not_before - self._clock())
+
+    def wait_hint(self) -> float:
+        """Секунды до ближайшего возможного старта запроса (backoff и пауза между запросами)."""
+        with self._cond:
+            now = self._clock()
+            return max(0.0, self._not_before - now, self._next_start - now)
+
+    @property
+    def min_interval(self) -> float:
+        with self._cond:
+            return self._min_interval
 
     # --- Синхронизация ------------------------------------------------------
     def _is_stopped(self) -> bool:
@@ -191,16 +207,19 @@ class AdaptiveRequestGate:
         прервано ``stop_event`` или истёк ``timeout`` (в этом случае слот не
         захвачен и ``release`` вызывать не нужно).
         """
+        # Дедлайн ожидания считаем по реальному времени: инъецируемые часы нужны только для логики пауз.
         deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
         with self._cond:
             while True:
-                if self._is_stopped():
+                if self._is_stopped() or self._acquire_blocked():
                     return False
-                now = time.monotonic()
+                now = self._clock()
                 has_slot = self._active < self._limit
-                backoff_left = self._not_before - now
+                backoff_left = max(self._not_before, self._next_start) - now
                 if has_slot and backoff_left <= 0:
                     self._active += 1
+                    if self._min_interval > 0:
+                        self._next_start = now + self._min_interval
                     return True
 
                 wait_for = 0.0
@@ -211,13 +230,17 @@ class AdaptiveRequestGate:
                     wait_for = backoff_left
 
                 if deadline is not None:
-                    remaining = deadline - now
+                    remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return False
                     wait_for = min(wait_for, remaining)
                 if wait_for <= 0:
                     wait_for = 0.05
                 self._cond.wait(timeout=wait_for)
+
+    def _acquire_blocked(self) -> bool:
+        """Хук для наследников: True — ждать слот бессмысленно (например, исчерпана квота)."""
+        return False
 
     def release(self) -> None:
         """Освобождает слот и уведомляет ожидающих."""
@@ -256,6 +279,6 @@ class AdaptiveRequestGate:
                 idx = min(self._rate_limit_streak, len(self._retry_delays) - 1)
                 delay = self._retry_delays[idx]
                 self._rate_limit_streak += 1
-            self._not_before = max(self._not_before, time.monotonic() + delay)
+            self._not_before = max(self._not_before, self._clock() + delay)
             self._cond.notify_all()
             return delay

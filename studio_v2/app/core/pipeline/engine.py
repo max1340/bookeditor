@@ -83,6 +83,7 @@ from ..formats.fb2 import (
 from ..languages.base import detect_body_language, get_language_profile
 from ..languages import common
 from ..providers import catalog as aip
+from ..providers import rate_control as rctl
 from ..providers.http_runtime import (
     AdaptiveRequestGate,
     create_pooled_httpx_client,
@@ -624,6 +625,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         # Рантайм ускорения: пул httpx, политика, адаптивный гейт и кэш профилей этапов.
         self._active_http_client = None
         self._request_gate: AdaptiveRequestGate | None = None
+        # Общий регулятор запуска («умная очередь»): один на все книги, иначе None (гейт на книгу).
+        self._shared_gate: rctl.RunRegulator | None = None
         self._runtime_policy = None
         self._effective_concurrency: int = 1
         self._reasoning_stage_cache: dict[tuple, int] = {}
@@ -1088,20 +1091,40 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             snap = dict(totals)
         self._emit_event({"type": "usage", **snap})
 
-    def _wait_network_retry(self, delay_sec: float) -> None:
-        """Прерываемо ждёт между сетевыми повторами через stop_event движка."""
+    def _rate_wait_total(self, delay_sec: float, gate=None) -> float:
+        """Сколько секунд реально ждать лимита: своя пауза либо общий backoff регулятора (что дольше)."""
+        hint = 0.0
+        if gate is not None:
+            try:
+                hint = float(gate.wait_hint() if hasattr(gate, "wait_hint") else gate.wait_time())
+            except Exception:
+                hint = 0.0
+        return max(float(delay_sec or 0.0), hint)
+
+    def _wait_network_retry(self, delay_sec: float, *, announce: float = 0.0) -> None:
+        """Прерываемо ждёт между сетевыми повторами через stop_event движка.
+
+        ``announce`` > 0 — ждём из-за лимита провайдера: UI получает ``rate_limit_wait`` с секундами
+        до продолжения (по окончании ожидание снимается).
+        """
         deadline = time.monotonic() + max(0.0, float(delay_sec or 0.0))
         stop_event = getattr(self, "stop_event", None) or getattr(self, "_stop_event", None)
-        while True:
-            self._check_stop()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            if stop_event is not None and hasattr(stop_event, "wait"):
-                if stop_event.wait(min(0.05, remaining)):
-                    self._check_stop()
-            else:
-                time.sleep(min(0.05, remaining))
+        if announce > 0:
+            self._emit_rate_wait(announce, "rate_limit")
+        try:
+            while True:
+                self._check_stop()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                if stop_event is not None and hasattr(stop_event, "wait"):
+                    if stop_event.wait(min(0.05, remaining)):
+                        self._check_stop()
+                else:
+                    time.sleep(min(0.05, remaining))
+        finally:
+            if announce > 0:
+                self._emit_rate_wait(0)
 
     @staticmethod
     def _extract_usage_counts(usage_obj) -> tuple[int, int, int, int]:
@@ -1351,6 +1374,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             concurrency=concurrency,
         )
         self._runtime_policy = policy
+        shared = self._shared_gate
+        if shared is not None:
+            # Один регулятор на весь запуск: параллельность и паузы общие для всех книг.
+            self._effective_concurrency = max(1, int(shared.worker_hint))
+            self._request_gate = shared
+            return policy
         self._effective_concurrency = max(
             1, min(int(policy.default_concurrency or 1), int(policy.hard_cap or 1))
         )
@@ -1363,6 +1392,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         )
         return policy
 
+    def attach_run_regulator(self, regulator: "rctl.RunRegulator | None") -> None:
+        """Подключает общий регулятор запуска (вызывать до ``process_file``)."""
+        self._shared_gate = regulator
+        if regulator is not None:
+            self._request_gate = regulator
+            self._effective_concurrency = max(1, int(regulator.worker_hint))
+
     def _mark_proofread_interrupted(self, ai_proofread: bool) -> None:
         """Вычитка не дошла до конца: этап — «частично»/«пропущен», а не «активный»; чекпоинт сохраняется."""
         if not ai_proofread:
@@ -1373,6 +1409,107 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "type": "stage", "stage_id": "proofread",
             "state": "partial" if ok > 0 else "skipped",
         })
+
+    def _emit_rate_wait(self, wait_sec: float, kind: str = "rate_limit") -> None:
+        """Сообщает UI об ожидании лимита: вместо «замороженного» процента — секунды до продолжения.
+
+        ``wait_sec == 0`` снимает ожидание. Поле ``until_ts`` — абсолютное время (epoch, секунды).
+        """
+        sec = max(0.0, float(wait_sec or 0.0))
+        gate = self._request_gate
+        ev = {
+            "type": "rate_limit_wait",
+            "wait_sec": round(sec, 1),
+            "until_ts": (time.time() + sec) if sec > 0 else 0,
+            "kind": kind if sec > 0 else "",
+        }
+        if gate is not None:
+            ev["limit"] = gate.limit
+        self._emit_event(ev)
+
+    def _acquire_request_slot(self, gate: AdaptiveRequestGate) -> None:
+        """Берёт слот общего регулятора; при исчерпанной квоте не ждёт, а останавливает ИИ-этап."""
+        self._raise_if_quota_exhausted(gate)
+        hint = gate.wait_hint() if hasattr(gate, "wait_hint") else gate.wait_time()
+        announced = hint >= 2.0
+        if announced:
+            kind = gate.wait_kind() if hasattr(gate, "wait_kind") else "rate_limit"
+            self._emit_rate_wait(hint, kind or "rate_limit")
+        try:
+            ok = gate.acquire(timeout=None)
+        finally:
+            if announced:
+                self._emit_rate_wait(0)
+        if not ok:
+            self._raise_if_quota_exhausted(gate)
+            self._check_stop()
+            raise core.StopRequested()
+
+    def _emit_quota_degraded(self, exc: "core.QuotaExhausted") -> None:
+        """Событие ``ai_degraded`` для суточного лимита/нехватки кредитов (с понятным текстом и временем сброса)."""
+        kind = str(getattr(exc, "kind", "") or "daily")
+        reset_in = getattr(exc, "reset_in", None)
+        code = "ai_degraded_credits" if kind == rctl.KIND_CREDITS else "ai_degraded_quota"
+        self._quota_info = {
+            "kind": kind,
+            "reset_in": reset_in,
+            "reset_at_ts": (time.time() + float(reset_in)) if reset_in is not None else None,
+        }
+        self._emit_event({
+            "type": "ai_degraded",
+            "reason": "quota",
+            "code": code,
+            "quota_kind": kind,
+            "reset_in": reset_in,
+            "reset_at_ts": (time.time() + float(reset_in)) if reset_in is not None else None,
+            "message": msg_catalog.full_text(code, lang=self._ui_lang),
+            "detail": diagnostics.mask_secrets(str(exc)),
+        })
+
+    def _raise_if_quota_exhausted(self, gate) -> None:
+        info = getattr(gate, "exhausted", None)
+        if info:
+            self._ai_failure_kind = "quota"
+            raise core.QuotaExhausted(
+                str(info.get("message") or "quota exhausted"),
+                kind=str(info.get("kind") or "daily"),
+                reset_in=info.get("reset_in"),
+            )
+
+    def _report_gate_rate_limit(self, gate, exc: BaseException) -> None:
+        """Передаёт регулятору 429/402 с классификацией (минутный/суточный/кредиты) и заголовками."""
+        if gate is None:
+            return
+        info = rctl.classify_rate_limit(exc)
+        if isinstance(gate, rctl.RunRegulator) and info is not None:
+            gate.report_rate_limit(
+                retry_after=info.retry_after if info.retry_after is not None else info.reset_in,
+                kind=info.kind,
+                headers=None,
+                message=info.message,
+            )
+        elif _http_status_code(exc) == 429:
+            gate.report_rate_limit(retry_after=retry_after_seconds(exc))
+
+    def _quota_from_exception(self, exc: BaseException, gate=None) -> "core.QuotaExhausted | None":
+        """Если ответ — суточный лимит/нехватка кредитов, возвращает исключение для остановки ИИ."""
+        if isinstance(exc, core.QuotaExhausted):
+            self._ai_failure_kind = "quota"
+            return exc
+        info = rctl.classify_rate_limit(exc)
+        if info is None or not info.exhausting:
+            return None
+        self._ai_failure_kind = "quota"
+        reset = info.wait_hint
+        if reset is None and info.kind == rctl.KIND_DAILY:
+            reset = rctl.seconds_until_daily_reset()
+        if gate is not None and isinstance(gate, rctl.RunRegulator) and not gate.exhausted:
+            gate.report_rate_limit(
+                retry_after=info.retry_after if info.retry_after is not None else info.reset_in,
+                kind=info.kind,
+                message=info.message,
+            )
+        return core.QuotaExhausted(info.message or str(exc), kind=info.kind, reset_in=reset)
 
     def _note_transient_ai_error(self, exc: BaseException) -> None:
         """Запоминает последнюю временную ошибку ИИ: 429 отличаем от обрыва связи."""
@@ -1385,6 +1522,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
     def _ensure_request_gate(self, base_url: str, provider_id: str, model: str):
         """Лениво создаёт гейт, если _ask_llm вызван вне полного прогона."""
         if self._request_gate is not None:
+            return self._request_gate
+        if self._shared_gate is not None:
+            self._request_gate = self._shared_gate
             return self._request_gate
         policy = self._resolve_stage_policy(
             model,
@@ -1629,22 +1769,24 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     call_kw.update(schema_kwargs)
                 gate_acquired = False
                 if gate is not None:
-                    if not gate.acquire(timeout=None):
-                        self._check_stop()
-                        raise core.StopRequested()
+                    self._acquire_request_slot(gate)
                     gate_acquired = True
                 try:
                     try:
                         resp_obj = client.chat.completions.create(**call_kw)
                     except Exception as exc_gate:
-                        if gate is not None and _http_status_code(exc_gate) == 429:
-                            gate.report_rate_limit(retry_after=retry_after_seconds(exc_gate))
+                        if gate is not None and _http_status_code(exc_gate) in (429, 402):
+                            self._report_gate_rate_limit(gate, exc_gate)
                         raise
                     finally:
                         if gate_acquired:
                             gate.release()
                     if gate is not None:
                         gate.report_success()
+                        if isinstance(gate, rctl.RunRegulator):
+                            gate.report_headers(
+                                getattr(getattr(resp_obj, "response", None), "headers", None)
+                            )
                     _remember_profile(prof_idx)
                     self._no_think_mode = prof.get("id", "none")
                     return resp_obj
@@ -1652,6 +1794,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     kind, msg = core.classify_api_error(exc)
                     if kind == "auth":
                         raise core.AuthFailed(msg) from exc
+                    quota_exc = self._quota_from_exception(exc, gate)
+                    if quota_exc is not None:
+                        raise quota_exc from exc
                     if is_transient_network_error(exc):
                         self._note_transient_ai_error(exc)
                         if network_retries >= network_retry_budget(exc):
@@ -1682,6 +1827,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             retry_extra["delay"] = delay_sec
                             if gate is not None:
                                 retry_extra["limit"] = gate.limit
+                        wait_total = self._rate_wait_total(delay_sec, gate) if is_rate else 0.0
+                        if wait_total > 0:
+                            retry_extra.update(
+                                rate_limit_wait=True,
+                                wait_sec=round(wait_total, 1),
+                                until_ts=time.time() + wait_total,
+                            )
                         _emit_retry(
                             "timeout" if is_timeout else "http_error",
                             attempt=network_retries,
@@ -1694,7 +1846,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             "Временный сбой связи с ИИ — повторяю запрос",
                             detail=f"{stage_label}: {type(exc).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
                         )
-                        self._wait_network_retry(delay_sec)
+                        self._wait_network_retry(delay_sec, announce=wait_total if is_rate else 0.0)
                         continue
                     if kind == "connection":
                         raise core.ServerUnavailable(str(exc)) from exc
@@ -2235,6 +2387,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     detail=f"{stage_label}: {type(e).__name__}: {e}",
                 )
             except Exception as e:
+                if isinstance(e, core.ServerUnavailable):
+                    raise
+                quota_exc = self._quota_from_exception(e, self._request_gate)
+                if quota_exc is not None:
+                    raise quota_exc from e
                 if is_transient_network_error(e):
                     self._note_transient_ai_error(e)
                     if transport_retries >= network_retry_budget(e):
@@ -2245,9 +2402,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     is_rate = status_code == 429
                     is_timeout = _is_timeout_error(e)
                     if is_rate and self._request_gate is not None:
-                        self._request_gate.report_rate_limit(
-                            retry_after=retry_after_seconds(e)
-                        )
+                        self._report_gate_rate_limit(self._request_gate, e)
                     if is_rate:
                         _lim = (
                             f", параллельность {self._request_gate.limit}"
@@ -2269,10 +2424,17 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                             + f" — повтор через {delay_sec:g} с…"
                         )
                     _extra = {}
+                    _wait_total = 0.0
                     if is_rate:
                         _extra["delay"] = delay_sec
                         if self._request_gate is not None:
                             _extra["limit"] = self._request_gate.limit
+                        _wait_total = self._rate_wait_total(delay_sec, self._request_gate)
+                        _extra.update(
+                            rate_limit_wait=True,
+                            wait_sec=round(_wait_total, 1),
+                            until_ts=time.time() + _wait_total,
+                        )
                     _emit_retry(
                         "timeout" if is_timeout else "http_error",
                         attempt=transport_retries,
@@ -2286,7 +2448,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         "Связь с ИИ прервалась — повторяю запрос",
                         detail=f"{stage_label}: {type(e).__name__}, HTTP {status_code or '-'}, пауза {delay_sec:g} с",
                     )
-                    self._wait_network_retry(delay_sec)
+                    self._wait_network_retry(delay_sec, announce=_wait_total)
                     continue
                 attempt_idx += 1
                 kind, msg = core.classify_api_error(e)
@@ -4056,6 +4218,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
 
         total_batches = len(batches)
         total_paras = sum(len(b) for b in batches)
+        self._proofread_total_paragraphs = int(getattr(self, "_proofread_total_paragraphs", 0) or 0) + total_paras
         paras_before_batch: dict[int, int] = {}
         _acc_p = 0
         for _bi, _b in enumerate(batches, 1):
@@ -5233,6 +5396,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             if ai_alive:
                 try:
                     client = self.make_client(base_url, api_key=api_key, timeout=timeout, provider_id=eff_pid)
+                    if self._shared_gate is not None:
+                        # Квота уже исчерпана другой книгой этого запуска: не тратим запросы, сразу «без ИИ».
+                        self._raise_if_quota_exhausted(self._shared_gate)
                     try:
                         models = self.list_models(client)
                     except Exception as lm_exc:
@@ -5261,8 +5427,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     ai_alive = False
                     self.server_ok = False
                     kind, msg = core.classify_api_error(e)
+                    quota_exc = None if kind == "auth" else self._quota_from_exception(e, self._request_gate)
                     self._ai_failure_kind = (
                         "auth" if kind == "auth"
+                        else "quota" if quota_exc is not None
                         else "rate_limit" if (kind == "rate_limit" or _http_status_code(e) == 429)
                         else "offline"
                     )
@@ -5271,6 +5439,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         self.auth_error = True
                         self.error(f"{msg} Продолжаю без ИИ.")
                         self._emit_event({"type": "ai_degraded", "reason": "auth", "message": msg})
+                    elif quota_exc is not None:
+                        self._emit_quota_degraded(quota_exc)
                     else:
                         self.warn(f"Сервер ИИ не отвечает, продолжаю без ИИ. Причина: {e}")
                         self._emit_event({"type": "ai_degraded", "reason": "offline", "message": msg})
@@ -5398,6 +5568,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     self._ai_failure_kind = "auth"
                     self.error(f"{e} — завершаю в режиме lxml")
                     self._emit_event({"type": "ai_degraded", "reason": "auth", "message": str(e)})
+                    self._mark_proofread_interrupted(ai_proofread)
+                except core.QuotaExhausted as e:
+                    self.server_ok = False
+                    self._ai_failure_kind = "quota"
+                    self.warn(f"Лимит/квота ИИ исчерпаны — завершаю в режиме lxml ({e})")
+                    self._emit_quota_degraded(e)
                     self._mark_proofread_interrupted(ai_proofread)
                 except core.ServerUnavailable as e:
                     self.server_ok = False
@@ -5748,6 +5924,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 getattr(self, "_proofread_unverified_paragraphs", 0) or 0
             )
             stats["ai_degraded"] = bool(self.server_ok is False)
+            stats["proofread_total_paragraphs"] = int(getattr(self, "_proofread_total_paragraphs", 0) or 0)
             stats["proofread_incomplete"] = bool(getattr(self, "_proofread_incomplete", False))
             stats["ai_requested"] = bool(use_ai and str(model or "").strip())
             stats["rate_limit_hits"] = int(getattr(self, "_rate_limit_hits", 0) or 0)
@@ -5755,6 +5932,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 str(getattr(self, "_ai_failure_kind", "") or "")
                 if (stats["ai_degraded"] or stats["proofread_incomplete"]) else ""
             )
+            if stats["ai_failure"] == "quota" and getattr(self, "_quota_info", None):
+                stats["ai_quota"] = dict(self._quota_info)
             if (
                 stats.get("used_ai")
                 and self.server_ok is False

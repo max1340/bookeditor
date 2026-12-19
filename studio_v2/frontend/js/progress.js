@@ -8,7 +8,7 @@ import { STAGE_ORDER, classifyLogLine, computeBookInitials, coverTone, typoCover
 import { api } from "./api.js";
 import { handleQueueAuditEvent } from "./batchpassport.js";
 import { KIND_LABELS, _xmlWrapMirror, appendQueueItems, applyPreviewPayload, clearPreview, patchQueueItemMeta, renderEditsFeed, renderLogs, renderQueue, updateBookEditableState } from "./review.js";
-import { refreshCostEstimate, renderHeaderAiStatus } from "./settings.js";
+import { refreshCostEstimate, renderHeaderAiStatus, renderParallelEffective } from "./settings.js";
 import { handleUpdateEvent, updateBusy, updateUi } from "./updater.js";
 import { computeEnabledStagesFromUI, finishImportBatch, hideAlert, refreshLibraryQuiet, renderImportReport, renderLibraryShelf, renderRunningReturnPill, showAlert, showImportReport, showToast, startImportBatch, syncActiveBookHeader, updateImportBatch, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 import { TERMS } from "./messages.js";
@@ -2229,6 +2229,20 @@ export async function pollEvents() {
         if (!state.procTelemetry) state.procTelemetry = createEmptyProcTelemetry();
         state.procTelemetry.usage = usageObj;
         scheduleProcTelemetryRender();
+      }
+    } else if (ev.type === "parallel_books") {
+      renderParallelEffective(ev);
+    } else if (ev.type === "suggest_model_switch") {
+      // Только предложение: модель не меняется и деньги не списываются без нажатия кнопки.
+      const cand = Array.isArray(ev.candidates) ? ev.candidates[0] : null;
+      if (cand && cand.model) {
+        const text = cand.free
+          ? tr("switch.suggestFree", { model: cand.name || cand.model })
+          : tr("switch.suggestPaid", { model: cand.name || cand.model, cost: formatCostUsdShort(cand.cost_usd) });
+        showToast(text, "warn", {
+          label: tr("switch.action"),
+          onClick: () => { if (api() && api().switch_model_and_retry) api().switch_model_and_retry(cand.model, ev.item_ids); },
+        });
       }
     } else if (ev.type === "retry_queue") {
       const queuedIds = new Set(Array.isArray(ev.ids) ? ev.ids : []);

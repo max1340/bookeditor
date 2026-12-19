@@ -71,6 +71,8 @@ from app.core.formats.fb2 import FB2Document
 from app.core.languages.base import detect_language, get_language_profile
 from app.core.pipeline import engine as bc
 from app.core.providers import catalog as aip
+from app.core.providers import model_switch
+from app.core.providers import rate_control as rc
 from app.core.formats._staging import watch_replacements
 from app.desktop import updater
 from app.server.recovery_runner import RecoveryRunner
@@ -364,6 +366,10 @@ class WebBridge:
         # Очередь повторов «Повторить с ИИ», нажатых во время работы: id книг, без дублей.
         self._retry_queue: list[str] = []
         self._retry_lock = threading.RLock()
+        # «Умная очередь»: общий регулятор текущего запуска и отложенный автоповтор после суточного лимита.
+        self._run_regulator: "rc.RunRegulator | None" = None
+        self._retry_later: dict | None = None
+        self._last_model_suggestion: dict | None = None
         self._stop_event = threading.Event()
         self._eta = bc.ETATracker()
         self._run_started_at: float = 0.0
@@ -2490,6 +2496,9 @@ class WebBridge:
             "ai_outcome": ai_outcome,
             "retry_queued": bool(it.get("_retry_queued")),
             "can_retry_ai": bool(ai_outcome and ai_outcome.get("can_retry_ai") and it.get("status") == "done"),
+            # Ожидание лимита провайдера: {"sec", "until_ts" (epoch, с), "kind"} либо None.
+            "rate_limit_wait": it.get("rate_limit_wait") if it.get("status") == "running" else None,
+            "suggest_model_switch": it.get("_suggest_model_switch") if ai_outcome and ai_outcome.get("can_retry_ai") else None,
             "run_stats": WebBridge._build_book_stats_summary(it),
             "stats": st if st else None,
         }
@@ -2698,6 +2707,16 @@ class WebBridge:
             ev["run_frac"] = run_frac
             ev["run_pct"] = int(round(run_frac * 100))
             ev["run_pct_exact"] = round(run_frac * 100.0, 1)
+        wait = it.get("rate_limit_wait")
+        if isinstance(wait, dict) and float(wait.get("until_ts") or 0) > time.time():
+            # Вместо «замороженного» процента UI показывает секунды до продолжения.
+            ev["rate_limit_wait"] = True
+            ev["wait_sec"] = round(max(0.0, float(wait["until_ts"]) - time.time()), 1)
+            ev["wait_until_ts"] = float(wait["until_ts"])
+            ev["wait_kind"] = str(wait.get("kind") or "rate_limit")
+        else:
+            ev["rate_limit_wait"] = False
+            ev["wait_sec"] = 0
         batch_progress = it.get("_batch_progress")
         if isinstance(batch_progress, dict):
             ev.update(batch_progress)
@@ -10427,7 +10446,42 @@ class WebBridge:
             "total_portions": total_portions,
             "portions_total": total_portions,
         })
+        est["free_tier"] = self._free_tier_notice(
+            est, pid=pid, model=model, base_url=base_url, pricing=pricing,
+            mode=mode, books=len(to_process), lang=lang,
+        )
+        ft = est["free_tier"]
+        if ft and ft.get("large"):
+            # Без блокировки запуска: оценка времени при лимитах и совет показываются в строке предупреждения.
+            note = ft["text"] + (f". {ft['advice']}" if ft.get("advice") else "")
+            est["warning"] = f"{est['warning']} {note}".strip() if est.get("warning") else note
         return est
+
+    @staticmethod
+    def _free_tier_notice(est: dict, *, pid: str, model: str, base_url: str, pricing, mode: str,
+                          books: int, lang: str) -> dict | None:
+        """Предупреждение до запуска на бесплатной модели: ≈ время при лимитах и совет (запуск не блокируется)."""
+        portions = int(est.get("portions") or 0)
+        if mode == "offline" or not model or portions <= 0 or not est.get("ai") or est.get("estimate_all_done"):
+            return None
+        info = rc.detect_tier(pid, model, base_url, pricing)
+        if info["tier"] != rc.TIER_FREE:
+            return None
+        minutes = rc.estimate_free_tier_minutes(portions)
+        large = portions >= 30 or minutes >= 10
+        return {
+            "tier": info["tier"],
+            "source": info["source"],
+            "minutes": minutes,
+            "portions": portions,
+            "books": int(books),
+            "large": bool(large),
+            "sequential": True,
+            "text": i18n.tr("state.free_tier_eta", lang, minutes=minutes),
+            "advice": i18n.tr("state.free_tier_advice", lang) if (large and books > 1) else (
+                i18n.tr("state.free_tier_advice_one", lang) if large else ""
+            ),
+        }
 
     def open_logs_folder(self) -> dict:
         folder = diag.get_logs_dir()
@@ -10883,6 +10937,31 @@ class WebBridge:
             return diskspace.verdict_payload(verdict, self._lang())
         return None
 
+    def _smart_order(self, pending: list[dict]) -> list[dict]:
+        """Порядок обработки на лимитированном тарифе: сначала начатые (resume), затем мелкие книги.
+
+        Начатые книги дообрабатываются первыми, чтобы не оставлять хвосты и не терять чекпоинты при
+        суточном лимите; мелкие раньше крупных — первые готовые результаты приходят быстрее, а
+        исчерпание квоты ударяет по самым длинным книгам. Сортировка устойчивая: книги одного ранга
+        сохраняют порядок очереди пользователя. Платные и локальные модели порядок не меняют.
+        """
+        def _rank(it: dict) -> tuple[int, int]:
+            try:
+                started = it.get("status") == "stopped" or bc.has_proofread_checkpoint(
+                    Path(it["path"]),
+                    pipeline_mode=self._item_pipeline_mode(it),
+                    source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
+                )
+            except Exception:
+                started = False
+            try:
+                size = self._size_hint(Path(str(it.get("path") or ""))) or int(it.get("size_bytes") or 0)
+            except Exception:
+                size = 0
+            return (0 if started else 1, int(size or 0))
+
+        return sorted(pending, key=_rank)
+
     def start_processing(self, options: dict | None = None, force_lxml: bool = False) -> dict:
         if self._running:
             return {"ok": False, "message": i18n.tr("state.processing_already_running", self._lang())}
@@ -10916,17 +10995,16 @@ class WebBridge:
         proofread_mode = "full" if raw_pr_mode == "full" else "smart"
         verify_review_edits = bool(opts.get("verify_review_edits", self._settings.get("verify_review_edits", True)))
         ai_arbiter_enabled = bool(opts.get("ai_arbiter_enabled", self._settings.get("ai_arbiter_enabled", True)))
+        # 0 = Авто («умная очередь» сама подбирает под тариф), иначе явный выбор пользователя.
         try:
-            ai_concurrency = max(1, min(4, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 1)))))
+            ai_concurrency = max(0, min(4, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 0)) or 0)))
         except (TypeError, ValueError):
-            ai_concurrency = 1
+            ai_concurrency = 0
         try:
-            max_parallel_books = max(
-                1,
-                min(3, int(opts.get("max_parallel_books", self._settings.get("max_parallel_books", 1)))),
-            )
+            books_setting = max(0, min(3, int(opts.get("max_parallel_books", self._settings.get("max_parallel_books", 0)) or 0)))
         except (TypeError, ValueError):
-            max_parallel_books = 1
+            books_setting = 0
+        max_parallel_books = max(1, books_setting)  # уточняется планом запуска ниже
         custom_dictionary = list(opts.get("custom_dictionary", self._settings.get("custom_dictionary", [])) or [])
         checkpoint_action = str(opts.get("checkpoint_action") or "resume").strip().lower()
         if checkpoint_action not in {"resume", "restart"}:
@@ -10957,9 +11035,24 @@ class WebBridge:
                                              opts.get("source_choices"))
             if prompt:
                 return prompt
+            # «Умная очередь»: тариф → параллельность запросов и книг, единый регулятор на весь запуск.
+            ai_active = bool(use_ai and model)
+            run_plan = rc.resolve_run_plan(
+                provider_id, model, base_url, model_pricing,
+                requests_setting=ai_concurrency, books_setting=books_setting,
+                books_total=len(pending),
+            )
+            max_parallel_books = run_plan.books if ai_active else max(1, books_setting or 1)
+            regulator = (
+                rc.RunRegulator(run_plan, stop_event=self._stop_event, provider_id=provider_id, model=model)
+                if ai_active else None
+            )
+            if ai_active and run_plan.limited:
+                pending = self._smart_order(pending)
             no_room = self._run_space_precheck(pending, save_mode, max_parallel_books)
             if no_room is not None:
                 return no_room  # обработка не запускалась: очередь, чекпоинты и файлы не тронуты
+            self._run_regulator = regulator
             total = len(pending)
             with self._queue_lock:
                 self._run_queue_ids = [str(it.get("id") or "") for it in pending if it.get("id")]
@@ -10999,6 +11092,8 @@ class WebBridge:
             "model": model,
             "pricing": model_pricing,
             "max_parallel_books": max_parallel_books,
+            "plan": run_plan.as_dict() if regulator is not None else None,
+            "run_order": [str(it.get("id") or "") for it in pending],
             "enabled_stages": canonical_stage_order(enabled_stages),
             "queue": self._serialize_queue(),
         })
@@ -11022,6 +11117,7 @@ class WebBridge:
             last_active_item = None
             run_outcomes: list[dict] = []
             run_ai_outcomes: list[dict] = []
+            run_para_counts = [0, 0]  # [абзацев без проверки, абзацев в вычитке] за запуск (для подсказки смены модели)
 
             def _run_one(item: dict, idx: int) -> None:
                 nonlocal last_overall_frac, last_active_item, used_ai_any, degraded_reason
@@ -11294,10 +11390,39 @@ class WebBridge:
                             self._append_item_log_entry(it, entry)
                             self._push_event({"type": "log_entry", "item_id": it["id"], "entry": entry})
                             return
+                        if etype == "rate_limit_wait":
+                            sec = max(0.0, float(ev.get("wait_sec") or 0.0))
+                            it["rate_limit_wait"] = (
+                                {"sec": sec, "until_ts": ev.get("until_ts"), "kind": ev.get("kind") or "rate_limit"}
+                                if sec > 0 else None
+                            )
+                            with self._run_state_lock:
+                                self._eta.note_wait(sec, key=str(it["id"]))
+                                frac_snap = last_overall_frac
+                                eta_sec, eta_text = self._eta.estimate(frac_snap, lang=self._lang())
+                            self._push_event({
+                                "type": "rate_limit_wait",
+                                "item_id": it["id"],
+                                "wait_sec": sec,
+                                "until_ts": ev.get("until_ts") or 0,
+                                "kind": ev.get("kind") or "",
+                                "limit": ev.get("limit"),
+                            })
+                            elapsed = int(max(0, time.monotonic() - self._run_started_at))
+                            with self._queue_lock:
+                                active_ids = sorted(self._active_run_ids)
+                            self._push_event(
+                                self._make_progress_event(
+                                    it, frac_snap, elapsed, eta_sec, eta_text, active_run_ids=active_ids
+                                )
+                            )
+                            return
                         if etype == "ai_degraded":
                             item_degraded = True
                             with self._run_state_lock:
                                 degraded_reason = ev.get("message") or "ИИ отключился"
+                            it["rate_limit_wait"] = None
+                            self._eta.clear_wait(str(it["id"]))
                             self._push_event({"type": "ai_degraded", "item_id": it["id"], **ev})
                             return
                         self._push_event({"item_id": it["id"], **ev})
@@ -11312,6 +11437,8 @@ class WebBridge:
                         **({"language_profile": _item_profile(item)} if item.get("language_override") else {}),
                     )
                     engine.ui_lang = self._lang()
+                    if regulator is not None and hasattr(engine, "attach_run_regulator"):
+                        engine.attach_run_regulator(regulator)
                     # «Библиотека»: обработка даёт черновик в служебной папке приложения, а в
                     # «Документы\FB2 Repair Library» книга попадает только по «Сохранить книгу».
                     draft_run = save_mode == "library"
@@ -11330,7 +11457,8 @@ class WebBridge:
                             proofread_mode=proofread_mode,
                             verify_review_edits=verify_review_edits,
                             ai_arbiter_enabled=ai_arbiter_enabled,
-                            concurrency=ai_concurrency,
+                            concurrency=max(1, ai_concurrency),
+                            ai_concurrency=ai_concurrency,
                             custom_dictionary=custom_dictionary,
                             excluded_auto_terms=list(item.get("excluded_auto_terms") or []),
                             excluded_auto_terms_provider=lambda it=item: list(it.get("excluded_auto_terms") or []),
@@ -11517,6 +11645,9 @@ class WebBridge:
                         })
                         if item["status"] == "done" and isinstance(item.get("ai_outcome"), dict):
                             run_ai_outcomes.append({**item["ai_outcome"], "id": str(item.get("id") or "")})
+                            st_run = item.get("stats") if isinstance(item.get("stats"), dict) else {}
+                            run_para_counts[0] += int(st_run.get("proofread_unverified_paragraphs") or 0)
+                            run_para_counts[1] += int(st_run.get("proofread_total_paragraphs") or 0)
                         if isinstance(st_u, dict):
                             run_usage["prompt_tokens"] += int(st_u.get("prompt_tokens") or 0)
                             run_usage["completion_tokens"] += int(st_u.get("completion_tokens") or 0)
@@ -11630,6 +11761,8 @@ class WebBridge:
                 except Exception as exc:
                     _log.warning("Внутренняя ошибка воркера книги: %s", diag.mask_secrets(str(exc)))
                 finally:
+                    item["rate_limit_wait"] = None
+                    self._eta.clear_wait(str(item["id"]))
                     with self._update_lock:
                         self._run_item_ids.discard(item["id"])
                     with self._queue_lock:
@@ -11640,6 +11773,7 @@ class WebBridge:
 
             active_threads: dict[str, threading.Thread] = {}
             next_idx = 0
+            last_eff_books = None
             while True:
                 to_launch: list[tuple[dict, int]] = []
                 with self._queue_lock:
@@ -11647,7 +11781,14 @@ class WebBridge:
                         if not active_threads[iid].is_alive():
                             active_threads.pop(iid, None)
                     if not self._stop_event.is_set():
-                        while len(active_threads) + len(to_launch) < max_parallel_books and self._run_queue_ids:
+                        # После 429 регулятор сужает число книг в работе до одной (новые не стартуют,
+                        # пока идущие не освободят место); при долгом успехе лимит возвращается.
+                        # Значение пользователя — потолок: эффективное число книг никогда его не превышает.
+                        allowed_books = max(1, min(
+                            max_parallel_books,
+                            regulator.book_slots if regulator is not None else max_parallel_books,
+                        ))
+                        while len(active_threads) + len(to_launch) < allowed_books and self._run_queue_ids:
                             next_id = self._run_queue_ids.pop(0)
                             it_obj = self._items_by_id.get(next_id)
                             if it_obj is None:
@@ -11661,6 +11802,18 @@ class WebBridge:
                         break
                     if not to_launch:
                         self._run_cond.wait(timeout=0.5)
+                    eff_now = max(1, min(
+                        max_parallel_books,
+                        regulator.book_slots if regulator is not None else max_parallel_books,
+                    ))
+                if eff_now != last_eff_books:
+                    last_eff_books = eff_now
+                    self._push_event({
+                        "type": "parallel_books", "set": books_setting, "ceiling": max_parallel_books,
+                        "effective": eff_now,
+                        "reason": "rate_limit" if (regulator is not None and eff_now < max_parallel_books
+                                                   and regulator.rate_limit_hits) else "",
+                    })
                 for it_obj, item_idx in to_launch:
                     t = threading.Thread(target=_run_one, args=(it_obj, item_idx), daemon=True)
                     with self._queue_lock:
@@ -11682,8 +11835,41 @@ class WebBridge:
                 if isinstance(last_active_item, dict)
                 else 0
             )
+            exhausted = regulator.exhausted if regulator is not None else None
+            quota_payload = None
+            if exhausted:
+                q_code = "ai_degraded_credits" if exhausted.get("kind") == rc.KIND_CREDITS else "ai_degraded_quota"
+                quota_payload = {
+                    "kind": exhausted.get("kind"),
+                    "reset_in": exhausted.get("reset_in"),
+                    "reset_at_ts": exhausted.get("reset_at_ts"),
+                    "message": msg_catalog.full_text(q_code, lang=self._lang()),
+                }
+            rate_snapshot = regulator.snapshot() if regulator is not None else None
+            self._run_regulator = None
+            model_suggestion = None
+            if regulator is not None and not stopped:
+                try:
+                    model_suggestion = self._build_model_switch_suggestion(
+                        provider_id, model, run_ai_outcomes,
+                        {
+                            "quota_exhausted": bool(exhausted),
+                            "rate_limit_hits": int((rate_snapshot or {}).get("rate_limit_hits") or 0),
+                            "unverified_paragraphs": run_para_counts[0],
+                            "total_paragraphs": run_para_counts[1],
+                        },
+                    )
+                except Exception as exc:
+                    _log.warning("Подсказка смены модели не построена: %s", diag.mask_secrets(str(exc)))
+            if model_suggestion:
+                self._last_model_suggestion = model_suggestion
+                self._push_event({"type": "suggest_model_switch", **model_suggestion})
             run_done_event = {
                 "type": "run_done",
+                "suggest_model_switch": model_suggestion,
+                "ai_quota_exhausted": bool(exhausted),
+                "quota": quota_payload,
+                "rate_limit": rate_snapshot,
                 "stopped": stopped,
                 "pct": queue_pct,
                 "queue_pct": queue_pct,
@@ -11713,11 +11899,137 @@ class WebBridge:
             self._notify_run_done(run_done_event)
             if stopped:
                 self._clear_retry_queue("stopped")
+            elif exhausted:
+                # Суточный лимит/кредиты: немедленные повторы бессмысленны. Книги из очереди повторов
+                # переносим в отложенный повтор на время сброса лимита (пользователь может отменить).
+                with self._retry_lock:
+                    queued, self._retry_queue = list(dict.fromkeys(self._retry_queue)), []
+                if queued:
+                    self._push_retry_queue_event()
+                    self._schedule_retry_later(queued, at_ts=exhausted.get("reset_at_ts"))
             else:
                 threading.Thread(target=self._drain_retry_queue, daemon=True).start()
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
+
+    # --- Подсказка «Сменить модель» ------------------------------------------------
+
+    def _build_model_switch_suggestion(self, provider_id: str, model: str, outcomes: list[dict],
+                                       signals: dict) -> dict | None:
+        """Подсказка о смене модели (только предложение, модель не меняется без согласия пользователя)."""
+        if not model_switch.detect_switch_reason(signals):
+            return None
+        retry_ids = [str(o["id"]) for o in outcomes if o.get("can_retry_ai")]
+        portions = 0
+        for iid in retry_ids:
+            it = self._items_by_id.get(iid)
+            if not it:
+                continue
+            try:
+                _, n_chars = self._item_text_stats(it)
+            except Exception:
+                n_chars = 0
+            portions += max(1, -(-int(n_chars) // 8000))
+        sug = model_switch.suggest_model_switch(
+            current_model=model, provider_id=provider_id,
+            catalog=self._current_provider_models_meta(provider_id),
+            portions=portions, signals=signals,
+        )
+        if sug:
+            sug["item_ids"] = retry_ids
+            for iid in retry_ids:
+                it = self._items_by_id.get(iid)
+                if it is not None:
+                    it["_suggest_model_switch"] = sug
+        return sug
+
+    def switch_model_and_retry(self, options: dict | None = None) -> dict:
+        """«Сменить и повторить»: по явному согласию пользователя меняет модель и повторяет ИИ-вычитку.
+
+        Допустима только модель из последней подсказки либо из каталога текущего провайдера.
+        """
+        opts = dict(options or {})
+        target = str(opts.get("model") or "").strip()
+        if not target:
+            return {"ok": False, "message": i18n.tr("state.switch_model_none", self._lang())}
+        pid = self._current_provider_id()
+        known = {str(c.get("model")) for c in ((self._last_model_suggestion or {}).get("candidates") or [])}
+        known |= {str(m.get("id")) for m in self._current_provider_models_meta(pid)}
+        if target not in known:
+            return {"ok": False, "message": i18n.tr("state.switch_model_unknown", self._lang())}
+        self.save_settings({"model": target})
+        ids = opts.get("item_ids") or (self._last_model_suggestion or {}).get("item_ids") or None
+        for iid in (ids or []):
+            it = self._items_by_id.get(str(iid))
+            if it is not None:
+                it.pop("_suggest_model_switch", None)
+        res = self.retry_ai({"item_ids": list(ids)} if ids else {})
+        return {**res, "model": target}
+
+    # --- Отложенный повтор после суточного лимита ---------------------------------
+
+    def _schedule_retry_later(self, ids: list[str], *, at_ts: float | None = None, delay_sec: float | None = None) -> dict:
+        """Планирует «Повторить с ИИ» на потом (по умолчанию — после сброса суточного лимита, 00:00 UTC)."""
+        now = time.time()
+        if at_ts is None:
+            delay = delay_sec if delay_sec is not None else rc.seconds_until_daily_reset()
+            at_ts = now + max(0.0, float(delay))
+        delay = max(0.0, float(at_ts) - now)
+        with self._retry_lock:
+            prev = self._retry_later
+            if prev and prev.get("timer"):
+                prev["timer"].cancel()
+            merged = list(dict.fromkeys(([] if not prev else list(prev.get("ids") or [])) + [str(i) for i in ids]))
+            timer = threading.Timer(delay, self._fire_retry_later)
+            timer.daemon = True
+            self._retry_later = {"ids": merged, "at_ts": float(at_ts), "timer": timer}
+            timer.start()
+        self._push_event({"type": "retry_later", "ids": merged, "at_ts": float(at_ts), "delay_sec": round(delay, 1)})
+        return {"ok": True, "ids": merged, "at_ts": float(at_ts), "delay_sec": round(delay, 1)}
+
+    def _fire_retry_later(self) -> None:
+        with self._retry_lock:
+            state, self._retry_later = self._retry_later, None
+        if not state:
+            return
+        self._push_event({"type": "retry_later", "ids": [], "at_ts": 0, "fired": True})
+        try:
+            self.retry_ai({"item_ids": list(state.get("ids") or [])})
+        except Exception as exc:
+            _log.warning("Отложенный повтор ИИ не запущен: %s", diag.mask_secrets(str(exc)))
+
+    def retry_ai_later(self, options: dict | None = None) -> dict:
+        """Автопродолжение: повторить вычитку позже (``at_ts`` / ``delay_sec`` либо после сброса суточного лимита)."""
+        opts = dict(options or {})
+        raw_ids = opts.get("item_ids")
+        if isinstance(raw_ids, list):
+            candidates = [self._items_by_id[str(i)] for i in raw_ids if str(i) in self._items_by_id]
+        else:
+            candidates = list(self._queue)
+        ids = [
+            str(it["id"]) for it in candidates
+            if it.get("status") == "done" and (self._item_ai_outcome(it) or {}).get("can_retry_ai")
+        ]
+        if not ids:
+            return {"ok": False, "message": i18n.tr("state.retry_later_none", self._lang())}
+        at_ts = opts.get("at_ts")
+        delay_sec = opts.get("delay_sec")
+        res = self._schedule_retry_later(
+            ids,
+            at_ts=float(at_ts) if at_ts not in (None, "") else None,
+            delay_sec=float(delay_sec) if delay_sec not in (None, "") else None,
+        )
+        return {**res, "message": i18n.tr("state.retry_later_set", self._lang())}
+
+    def cancel_retry_ai_later(self, options: dict | None = None) -> dict:
+        with self._retry_lock:
+            state, self._retry_later = self._retry_later, None
+        if state and state.get("timer"):
+            state["timer"].cancel()
+        if state:
+            self._push_event({"type": "retry_later", "ids": [], "at_ts": 0, "cancelled": True})
+        return {"ok": True, "removed": list((state or {}).get("ids") or [])}
 
     def _clear_retry_queue(self, reason: str) -> None:
         with self._retry_lock:

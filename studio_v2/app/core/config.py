@@ -62,7 +62,7 @@ DEFAULT_SETTINGS_V2 = {
     "proofread_mode": "smart",
     "verify_review_edits": True,
     "ai_concurrency": 0,      # 0 = авто по провайдеру; иначе 0…16
-    "max_parallel_books": 1,  # 1…3 одновременно обрабатываемых книг
+    "max_parallel_books": 0,  # 0 = авто (free/локальная — 1, платная — до 2); иначе 1…3 книг одновременно
     "custom_dictionary": [],
     "save_mode": "library",
     # Формат готовых книг по умолчанию: "fb2" | "epub" | "azw3" (у каждой книги можно переопределить).
@@ -315,7 +315,7 @@ class SettingsStoreV2:
             pass
         try:
             mp_val = int(raw.get("max_parallel_books", out["max_parallel_books"]))
-            out["max_parallel_books"] = max(1, min(3, mp_val))
+            out["max_parallel_books"] = max(0, min(3, mp_val))
         except (TypeError, ValueError):
             pass
         if "custom_dictionary" in raw:

@@ -218,6 +218,19 @@ class ServerUnavailable(Exception):
     """Сервер LLM недоступен/таймаут — мягкая деградация до режима lxml."""
 
 
+class QuotaExhausted(ServerUnavailable):
+    """Суточный лимит бесплатной модели / квота / кредиты исчерпаны: повторы бессмысленны.
+
+    Наследник ``ServerUnavailable``: книга мягко деградирует (частично/без ИИ), а чекпоинт
+    остаётся для «Повторить с ИИ». ``kind`` — ``daily`` | ``credits``; ``reset_in`` — секунды до сброса, если известны.
+    """
+
+    def __init__(self, message: str = "", *, kind: str = "daily", reset_in: float | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.reset_in = reset_in
+
+
 class AuthFailed(Exception):
     """Ошибка авторизации на сервере LLM (401/403)."""
 

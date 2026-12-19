@@ -7,7 +7,8 @@
 * ``partial`` — вычитка прошла не полностью (часть абзацев не проверена);
 * ``error`` — обработка завершилась ошибкой.
 
-``reason`` уточняет причину: ``rate_limit`` | ``offline`` | ``auth`` | ``invalid_response`` | ``""``.
+``reason`` уточняет причину: ``rate_limit`` | ``quota`` (суточный лимит/кредиты) | ``offline`` | ``auth`` |
+``invalid_response`` | ``""``.
 Состояния ``done_no_ai`` и ``partial`` можно повторить кнопкой «Повторить с ИИ» (``can_retry_ai``).
 """
 from __future__ import annotations
@@ -37,8 +38,17 @@ def compute_ai_outcome(stats: Mapping[str, Any] | None, *, requested_ai: bool | 
     """Возвращает ``{state, reason, unverified, can_retry_ai}`` из ``stats`` движка.
 
     ``requested_ai`` — запрашивал ли пользователь ИИ-этапы. Если не задан, выводится из stats
-    (``ai_requested``, иначе по признакам ИИ в статистике).
+    (``ai_requested``, иначе по признакам ИИ в статистике). При ``reason == "quota"``
+    (суточный лимит/нехватка кредитов) добавляется ``quota`` — ``{kind, reset_in, reset_at_ts}``.
     """
+    out = _compute_ai_outcome(stats, requested_ai=requested_ai)
+    quota = (stats or {}).get("ai_quota")
+    if out.get("reason") == "quota" and isinstance(quota, Mapping):
+        out["quota"] = dict(quota)
+    return out
+
+
+def _compute_ai_outcome(stats: Mapping[str, Any] | None, *, requested_ai: bool | None = None) -> dict:
     st = dict(stats or {})
     unverified = _int(st.get("proofread_unverified_paragraphs"))
     batches_ok = _int(st.get("proofread_batches_ok"))

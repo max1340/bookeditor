@@ -179,15 +179,18 @@ export function sanitizeBatchCharBudget(value) {
   return Math.max(1000, Math.min(20000, Math.round(n)));
 }
 
+// Параллельность запросов: 0 = Авто, иначе 1 / 2 / 4 (промежуточные значения округляются вверх).
 export function sanitizeAiConcurrency(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.max(1, Math.min(16, Math.round(n)));
+  const r = Math.round(n);
+  return r <= 1 ? 1 : (r === 2 ? 2 : 4);
 }
 
+// Параллельность книг: 0 = Авто (free-модели — по одной), иначе 1…3.
 export function sanitizeParallelBooks(value) {
   const n = Number(value);
-  if (!Number.isFinite(n)) return 1;
+  if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.max(1, Math.min(3, Math.round(n)));
 }
 
@@ -200,6 +203,23 @@ export function syncParallelBooksUI(value) {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", String(active));
   });
+}
+
+/** Эффективная параллельность книг рядом с настройкой: «Задано 3, сейчас 1 из-за лимитов провайдера».
+ *  ev = {set (0 = Авто), ceiling, effective, reason}; пустое/равное значение прячет строку. */
+export function renderParallelEffective(ev) {
+  const el = $("parallel-books-effective");
+  if (!el) return;
+  const eff = Number(ev && ev.effective);
+  const ceil = Number(ev && ev.ceiling);
+  const set = Number(ev && ev.set);
+  let text = "";
+  if (ev && Number.isFinite(eff) && eff > 0) {
+    if (set > 0 && eff < set) text = t("parallel.effectiveLimited", { set, now: eff });
+    else if (!(set > 0) && Number.isFinite(ceil)) text = t("parallel.effectiveAuto", { now: eff });
+  }
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
 }
 
 // Рендер индикатора подключения ИИ в шапке: точка + короткий статус.

@@ -294,7 +294,8 @@ class TestQueueAndParallelV26(unittest.TestCase):
             sp = Path(td) / "settings.json"
             store = cfg.SettingsStoreV2(sp)
             s_low = store.save({"max_parallel_books": 0})
-            self.assertEqual(s_low["max_parallel_books"], 1)
+            self.assertEqual(s_low["max_parallel_books"], 0)  # 0 = Авто («умная очередь» подбирает по тарифу)
+            self.assertEqual(store.save({"max_parallel_books": -4})["max_parallel_books"], 0)
             s_high = store.save({"max_parallel_books": 9})
             self.assertEqual(s_high["max_parallel_books"], 3)
             s_mid = store.save({"max_parallel_books": 2})
