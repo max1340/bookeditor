@@ -645,6 +645,12 @@ def _start_processing(service, p, body, q):
     return service.start_processing(options, bool(b.get("force_lxml", False)))
 
 
+@route("POST", r"/api/processing/retry-ai")
+def _retry_ai(service, p, body, q):
+    b = _body_dict(body)
+    return service.retry_ai(b.get("options") or b)
+
+
 @route("POST", r"/api/processing/enqueue")
 def _enqueue_items(service, p, body, q):
     b = _body_dict(body)

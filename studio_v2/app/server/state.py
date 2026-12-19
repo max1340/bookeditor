@@ -40,6 +40,12 @@ from lxml import etree
 from PIL import Image
 
 from app.core import author_merge
+from app.core.ai_outcome import (
+    RETRYABLE_STATES as RETRYABLE_AI_STATES,
+    compute_ai_outcome,
+    final_stage_states,
+    worst_outcome,
+)
 from app.core import changelog
 from app.core import config as app_meta
 from app.core import diagnostics as diag
@@ -2380,6 +2386,7 @@ class WebBridge:
         # used_ai задаётся по завершении книги (см. run_processing); до этого — None.
         raw_used_ai = it.get("used_ai")
         used_ai_val = bool(raw_used_ai) if isinstance(raw_used_ai, bool) else None
+        ai_outcome = WebBridge._item_ai_outcome(it)
         return {
             "id": it["id"],
             "name": it["name"],
@@ -2422,6 +2429,8 @@ class WebBridge:
             "edits_total": edits_total,
             "ai_usage": dict(ai_usage) if isinstance(ai_usage, dict) else None,
             "used_ai": used_ai_val,
+            "ai_outcome": ai_outcome,
+            "can_retry_ai": bool(ai_outcome and ai_outcome.get("can_retry_ai") and it.get("status") == "done"),
             "run_stats": WebBridge._build_book_stats_summary(it),
             "stats": st if st else None,
         }
@@ -10333,6 +10342,80 @@ class WebBridge:
                 }
         return {"ok": True, "ready": True, "mode": "ai", "model": self._settings.get("model", "")}
 
+    @staticmethod
+    def _item_ai_outcome(it: dict) -> dict | None:
+        """Итоговый статус ИИ для завершённой книги (из прогона или из сохранённой статистики)."""
+        oc = it.get("ai_outcome")
+        if isinstance(oc, dict) and oc.get("state"):
+            return oc
+        st = it.get("stats")
+        if it.get("status") in ("done", "error") and isinstance(st, dict) and st:
+            if isinstance(st.get("ai_outcome"), dict) and st["ai_outcome"].get("state"):
+                return st["ai_outcome"]
+            return compute_ai_outcome({**st, "status": it.get("status")})
+        return None
+
+    def _reapply_retry_decisions(self, item: dict) -> None:
+        """После повтора с ИИ возвращает прежние решения пользователя (принято/отклонено) по ключу правки."""
+        snap = item.pop("_retry_decisions", None)
+        if not snap:
+            return
+        changed = False
+        with self._edits_lock:
+            for c in item.get("edits") or []:
+                if not isinstance(c, dict):
+                    continue
+                dec = snap.get(self._edit_stable_key(c))
+                if dec and dec != (c.get("decision") or "accepted"):
+                    c["decision"] = dec
+                    changed = True
+                    if c.get("revertible") and c.get("p_idx") is not None:
+                        item["_xml_dirty_decisions"] = True
+            if changed:
+                self._bump_edits_version(item)
+
+    def retry_ai(self, options: dict | None = None) -> dict:
+        """«Повторить с ИИ»: повторно запускает ИИ-вычитку у книг, обработанных не полностью.
+
+        Книги с сохранённым чекпоинтом продолжаются с места обрыва (resume), остальные
+        обрабатываются заново; прежние решения по правкам возвращаются по ключу правки.
+        Без ``item_ids`` берутся все недообработанные книги очереди.
+        """
+        opts = dict(options or {})
+        if self._running:
+            return {"ok": False, "message": i18n.tr("state.processing_already_running", self._lang())}
+        raw_ids = opts.get("item_ids")
+        if isinstance(raw_ids, list):
+            candidates = [self._items_by_id[str(i)] for i in raw_ids if str(i) in self._items_by_id]
+        else:
+            candidates = list(self._queue)
+        eligible: list[dict] = []
+        for it in candidates:
+            oc = self._item_ai_outcome(it)
+            if it.get("status") == "done" and oc and oc.get("can_retry_ai"):
+                eligible.append(it)
+        if not eligible:
+            return {"ok": False, "message": i18n.tr("state.retry_ai_none", self._lang())}
+        for it in eligible:
+            it["_retry_decisions"] = {
+                self._edit_stable_key(c): str(c.get("decision") or "accepted")
+                for c in (it.get("edits") or [])
+                if isinstance(c, dict)
+            }
+        start_opts = {
+            "item_ids": [str(it["id"]) for it in eligible],
+            "checkpoint_action": "resume",
+            "use_ai": True,
+            "ai_proofread": True,
+        }
+        res = self.start_processing(start_opts)
+        if not res.get("ok"):
+            for it in eligible:
+                it.pop("_retry_decisions", None)
+        else:
+            res = {**res, "retried": [str(it["id"]) for it in eligible]}
+        return res
+
     def _prepare_item_for_run(self, it: dict, *, checkpoint_action: str = "resume") -> None:
         self._qaudit_invalidate_item(it)
         keep_resume_state = (
@@ -10639,6 +10722,7 @@ class WebBridge:
             last_overall_frac = 0.0
             last_active_item = None
             run_outcomes: list[dict] = []
+            run_ai_outcomes: list[dict] = []
 
             def _run_one(item: dict, idx: int) -> None:
                 nonlocal last_overall_frac, last_active_item, used_ai_any, degraded_reason
@@ -10786,7 +10870,7 @@ class WebBridge:
                         if etype == "stage":
                             sid = str(ev.get("stage_id") or "")
                             st_state = str(ev.get("state") or "")
-                            if sid and st_state in ("active", "done", "skipped"):
+                            if sid and st_state in ("active", "done", "skipped", "partial"):
                                 it.setdefault("stage_states", {})[sid] = st_state
                             if sid and st_state == "done":
                                 it["completed_stages"] = canonical_stage_order(
@@ -11060,6 +11144,21 @@ class WebBridge:
                     st_val = stats.get("status")
                     is_draft = bool(stats.get("draft"))
                     item["status"] = st_val if st_val in ("done", "error", "stopped") else "error"
+                    outcome = (
+                        stats["ai_outcome"]
+                        if isinstance(stats.get("ai_outcome"), dict)
+                        else compute_ai_outcome(stats, requested_ai=bool(use_ai and model))
+                    )
+                    stats["ai_outcome"] = outcome
+                    item["ai_outcome"] = dict(outcome)
+                    item["stage_states"] = final_stage_states(
+                        item.get("stage_states"), outcome, status=item["status"]
+                    )
+                    if item["status"] == "done" and outcome["state"] in RETRYABLE_AI_STATES:
+                        item["completed_stages"] = [
+                            s for s in (item.get("completed_stages") or []) if s != "proofread"
+                        ]
+                    self._reapply_retry_decisions(item)
                     if is_draft:
                         # Черновик: текст книги лежит в work/ + sessions/ (%APPDATA%), итогового
                         # файла по новой обработке ещё нет. Прежний финализированный файл (повторная
@@ -11114,6 +11213,8 @@ class WebBridge:
                             "status": item["status"],
                             "message": str(item.get("stage_detail") or ""),
                         })
+                        if item["status"] == "done" and isinstance(item.get("ai_outcome"), dict):
+                            run_ai_outcomes.append({**item["ai_outcome"], "id": str(item.get("id") or "")})
                         if isinstance(st_u, dict):
                             run_usage["prompt_tokens"] += int(st_u.get("prompt_tokens") or 0)
                             run_usage["completion_tokens"] += int(st_u.get("completion_tokens") or 0)
@@ -11295,6 +11396,8 @@ class WebBridge:
                 "model": model if used_ai_any else "",
                 "requested_ai": bool(use_ai),
                 "degraded_reason": degraded_reason,
+                "ai_outcome": worst_outcome(run_ai_outcomes),
+                "retry_ai_ids": [o["id"] for o in run_ai_outcomes if o.get("can_retry_ai")],
                 "totals": dict(totals),
                 "ai_usage": dict(run_usage),
                 "elapsed_sec": elapsed,

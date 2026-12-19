@@ -188,6 +188,19 @@
 .step-pill.is-skipped .step-node {
   border-style: dashed;
 }
+/* Этап выполнен не до конца (вычитка прервана/частичная): тёплая метка вместо «активного». */
+.step-pill.is-partial .step-node {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.step-pill.is-partial .step-glyph::after {
+  content: "!";
+  font-weight: var(--fw-medium);
+}
+.q-retry-all {
+  padding: 4px 0 8px;
+}
 .tel-mini-stats {
   font-size: var(--text-2xs);
   color: var(--ink-3);

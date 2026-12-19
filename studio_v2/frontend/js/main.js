@@ -2,6 +2,7 @@
 "use strict";
 
 import { $, state } from "./state.js";
+import { aiOutcomeBanner, aiOutcomeTitle, aiRateLimitHint, itemAiOutcome, retryAi } from "./aioutcome.js";
 import { startRunWithSources } from "./settings.js";
 import { confirmWorkLink, groupLibraryEntries, workCards, workFilesHtml, workLabels } from "./libraryworks.js";
 import { computeBookInitials, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
@@ -111,7 +112,7 @@ export function updateRunButtonLabel() {
   const activeQ = state.queue.find((x) => x.id === state.activeId)
     || state.queue.find((x) => x.status === "stopped" || x.has_checkpoint)
     || state.queue[0];
-  if (activeQ && (activeQ.status === "stopped" || activeQ.has_checkpoint)) {
+  if (activeQ && (activeQ.status === "stopped" || (activeQ.has_checkpoint && activeQ.status !== "done"))) {
     const pct = Math.max(0, Math.min(99, Number(activeQ.checkpoint_pct || 0)));
     const failedItem = activeQ.status === "error";
     $("btn-run-label").textContent = failedItem
@@ -1292,7 +1293,7 @@ export function syncActiveBookHeader() {
   $("btn-tel-save").classList.add("hidden");
   updateStatsButtonVisibility();
 
-  if (activeQ && (activeQ.status === "stopped" || activeQ.has_checkpoint)) {
+  if (activeQ && (activeQ.status === "stopped" || (activeQ.has_checkpoint && activeQ.status !== "done"))) {
     const pct = Math.max(0, Math.min(99, Number(activeQ.checkpoint_pct || 0)));
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = "tel-dot is-stopped";
@@ -1314,9 +1315,12 @@ export function syncActiveBookHeader() {
       enabled_stages: activeQ.enabled_stages,
     });
     const usedAi = Boolean(activeQ.stats && activeQ.stats.used_ai);
+    const aiOc = itemAiOutcome(activeQ);
+    const aiIncomplete = Boolean(aiOc && (aiOc.state === "done_no_ai" || aiOc.state === "partial"));
     $("telemetry-strip").classList.remove("hidden");
-    $("tel-dot").className = "tel-dot is-done";
-    $("tel-title").textContent = usedAi ? t("res.doneWithAiLabel") : TERMS.scenarioTypoOnlyDone;
+    $("tel-dot").className = `tel-dot ${aiIncomplete ? "is-stopped" : "is-done"}`;
+    $("tel-title").textContent = aiOc ? aiOutcomeTitle(aiOc, usedAi) : (usedAi ? t("res.doneWithAiLabel") : TERMS.scenarioTypoOnlyDone);
+    syncAiOutcomeBanner(activeQ);
     $("btn-tel-stages").classList.remove("hidden");
     $("tel-pct").textContent = "100%";
     $("tel-progress-wrap").classList.add("hidden");
@@ -1422,14 +1426,35 @@ export function showToast(text, kind = "info", action = null) {
   if (life) setTimeout(dismiss, life);
 }
 
-export function showAlert(text, showSettingsBtn = true) {
+export function showAlert(text, showSettingsBtn = true, { retryIds = null, kind = "" } = {}) {
   $("alert-text").textContent = text;
   $("btn-alert-settings").classList.toggle("hidden", !showSettingsBtn);
+  const retryBtn = $("btn-alert-retry-ai");
+  if (retryBtn) {
+    retryBtn.classList.toggle("hidden", !retryIds || !retryIds.length);
+    retryBtn.dataset.retryIds = retryIds ? retryIds.join(",") : "";
+  }
+  $("alert-banner").dataset.kind = kind;
   $("alert-banner").classList.remove("hidden");
 }
 
 export function hideAlert() {
   $("alert-banner").classList.add("hidden");
+}
+
+/** Баннер «ИИ» активной книги: согласован с заголовком (одно состояние на книгу). */
+function syncAiOutcomeBanner(activeQ) {
+  const banner = $("alert-banner");
+  if (!banner) return;
+  const o = activeQ && activeQ.status === "done" ? itemAiOutcome(activeQ) : null;
+  const incomplete = o && (o.state === "done_no_ai" || o.state === "partial");
+  if (incomplete) {
+    const hint = aiRateLimitHint(o);
+    showAlert(`${aiOutcomeBanner(o)}${hint ? ` ${hint}` : ""}`, o.reason === "auth" || o.reason === "offline",
+      { retryIds: activeQ.can_retry_ai ? [activeQ.id] : null, kind: "ai" });
+  } else if (banner.dataset.kind === "ai") {
+    hideAlert();
+  }
 }
 
 // Подсветка XML-синтаксиса (монохромная, быстрая)
@@ -2402,6 +2427,12 @@ export function bindEvents() {
   $("btn-open-settings").addEventListener("click", () => openSettingsModal("providers"));
   $("btn-alert-settings").addEventListener("click", () => openSettingsModal("providers"));
   $("btn-alert-close").addEventListener("click", hideAlert);
+  if ($("btn-alert-retry-ai")) {
+    $("btn-alert-retry-ai").addEventListener("click", async () => {
+      const ids = String($("btn-alert-retry-ai").dataset.retryIds || "").split(",").filter(Boolean);
+      await retryAi(ids, { showToast });
+    });
+  }
 
   $("btn-close-guide").addEventListener("click", closeGuideModal);
   $("btn-guide-ok").addEventListener("click", closeGuideModal);

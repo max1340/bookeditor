@@ -87,6 +87,7 @@ from ..providers.http_runtime import (
     AdaptiveRequestGate,
     create_pooled_httpx_client,
 )
+from ..ai_outcome import compute_ai_outcome
 from .checkpoints import (
     _CHECKPOINT_SHA_CACHE,
     _checkpoint_payload_matches,
@@ -321,6 +322,9 @@ def _has_repetition_loop(text: str) -> bool:
 
 
 _NETWORK_RETRY_DELAYS = (2.0, 5.0, 15.0)
+# Лимиты провайдера (HTTP 429, особенно бесплатные модели) сбрасываются за минуту-две:
+# ждём дольше и пробуем чаще, прежде чем объявить ИИ недоступным.
+_RATE_LIMIT_RETRY_DELAYS = (5.0, 15.0, 30.0, 60.0, 90.0)
 _TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503}
 
 # Пакетные лимиты этапов двойной проверки и арбитража.
@@ -579,8 +583,16 @@ def network_retry_delay(exc: BaseException, attempt_index: int) -> float:
     retry_after = retry_after_seconds(exc)
     if retry_after is not None:
         return min(retry_after, 600.0)
-    idx = max(0, min(int(attempt_index or 0), len(_NETWORK_RETRY_DELAYS) - 1))
-    return float(_NETWORK_RETRY_DELAYS[idx])
+    delays = _RATE_LIMIT_RETRY_DELAYS if _http_status_code(exc) == 429 else _NETWORK_RETRY_DELAYS
+    idx = max(0, min(int(attempt_index or 0), len(delays) - 1))
+    return float(delays[idx])
+
+
+def network_retry_budget(exc: BaseException) -> int:
+    """Сколько раз повторять запрос после этой временной ошибки (для 429 — больше)."""
+    if _http_status_code(exc) == 429:
+        return len(_RATE_LIMIT_RETRY_DELAYS)
+    return len(_NETWORK_RETRY_DELAYS)
 
 
 class FB2RepairEngineV2(core.FB2RepairEngine):
@@ -1347,9 +1359,28 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             initial_limit=self._effective_concurrency,
             hard_cap=policy.hard_cap,
             stop_event=stop_event,
-            retry_delays=_NETWORK_RETRY_DELAYS,
+            retry_delays=_RATE_LIMIT_RETRY_DELAYS,
         )
         return policy
+
+    def _mark_proofread_interrupted(self, ai_proofread: bool) -> None:
+        """Вычитка не дошла до конца: этап — «частично»/«пропущен», а не «активный»; чекпоинт сохраняется."""
+        if not ai_proofread:
+            return
+        self._proofread_incomplete = True
+        ok = int(getattr(self, "_proofread_ok_batches", 0) or 0)
+        self._emit_event({
+            "type": "stage", "stage_id": "proofread",
+            "state": "partial" if ok > 0 else "skipped",
+        })
+
+    def _note_transient_ai_error(self, exc: BaseException) -> None:
+        """Запоминает последнюю временную ошибку ИИ: 429 отличаем от обрыва связи."""
+        if _http_status_code(exc) == 429:
+            self._ai_failure_kind = "rate_limit"
+            self._rate_limit_hits = int(getattr(self, "_rate_limit_hits", 0) or 0) + 1
+        else:
+            self._ai_failure_kind = "offline"
 
     def _ensure_request_gate(self, base_url: str, provider_id: str, model: str):
         """Лениво создаёт гейт, если _ask_llm вызван вне полного прогона."""
@@ -1369,7 +1400,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             initial_limit=self._effective_concurrency,
             hard_cap=policy.hard_cap,
             stop_event=stop_event,
-            retry_delays=_NETWORK_RETRY_DELAYS,
+            retry_delays=_RATE_LIMIT_RETRY_DELAYS,
         )
         return self._request_gate
 
@@ -1565,7 +1596,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         def _create_with_fallback(stream_flag: bool, cur_temp: float):
             nonlocal prof_idx, schema_kwargs
             network_retries = 0
-            max_tries = max(len(chain) + 4 + len(_NETWORK_RETRY_DELAYS), 8)
+            max_tries = max(len(chain) + 4 + len(_RATE_LIMIT_RETRY_DELAYS), 10)
             for _ in range(max_tries):
                 prof = chain[min(prof_idx, len(chain) - 1)]
                 call_kw = {
@@ -1622,7 +1653,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     if kind == "auth":
                         raise core.AuthFailed(msg) from exc
                     if is_transient_network_error(exc):
-                        if network_retries >= len(_NETWORK_RETRY_DELAYS):
+                        self._note_transient_ai_error(exc)
+                        if network_retries >= network_retry_budget(exc):
                             raise core.ServerUnavailable(str(exc)) from exc
                         delay_sec = network_retry_delay(exc, network_retries)
                         status_code = _http_status_code(exc)
@@ -1653,7 +1685,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                         _emit_retry(
                             "timeout" if is_timeout else "http_error",
                             attempt=network_retries,
-                            max_attempts=len(_NETWORK_RETRY_DELAYS) + 1,
+                            max_attempts=network_retry_budget(exc) + 1,
                             detail=detail_txt,
                             http_status=status_code,
                             extra=retry_extra,
@@ -2204,7 +2236,8 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 )
             except Exception as e:
                 if is_transient_network_error(e):
-                    if transport_retries >= len(_NETWORK_RETRY_DELAYS):
+                    self._note_transient_ai_error(e)
+                    if transport_retries >= network_retry_budget(e):
                         raise core.ServerUnavailable(str(e)) from e
                     delay_sec = network_retry_delay(e, transport_retries)
                     status_code = _http_status_code(e)
@@ -2243,7 +2276,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     _emit_retry(
                         "timeout" if is_timeout else "http_error",
                         attempt=transport_retries,
-                        max_attempts=len(_NETWORK_RETRY_DELAYS) + 1,
+                        max_attempts=network_retry_budget(e) + 1,
                         detail=_detail,
                         http_status=status_code,
                         finish_reason=finish_reason,
@@ -5110,6 +5143,9 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         self.server_ok = None
         self._proofread_ok_batches = 0
         self._proofread_unverified_paragraphs = 0
+        self._proofread_incomplete = False
+        self._ai_failure_kind = ""
+        self._rate_limit_hits = 0
         self.auth_error = False
         try:
             if self._resume_info:
@@ -5225,6 +5261,12 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     ai_alive = False
                     self.server_ok = False
                     kind, msg = core.classify_api_error(e)
+                    self._ai_failure_kind = (
+                        "auth" if kind == "auth"
+                        else "rate_limit" if (kind == "rate_limit" or _http_status_code(e) == 429)
+                        else "offline"
+                    )
+                    self._proofread_incomplete = bool(ai_proofread)
                     if kind == "auth":
                         self.auth_error = True
                         self.error(f"{msg} Продолжаю без ИИ.")
@@ -5353,18 +5395,25 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 except core.AuthFailed as e:
                     self.server_ok = False
                     self.auth_error = True
+                    self._ai_failure_kind = "auth"
                     self.error(f"{e} — завершаю в режиме lxml")
                     self._emit_event({"type": "ai_degraded", "reason": "auth", "message": str(e)})
+                    self._mark_proofread_interrupted(ai_proofread)
                 except core.ServerUnavailable as e:
                     self.server_ok = False
+                    rate_limited = self._ai_failure_kind == "rate_limit"
+                    if not self._ai_failure_kind:
+                        self._ai_failure_kind = "offline"
                     self.warn(f"Связь с ИИ потеряна — завершаю в режиме lxml ({e})")
+                    code = "ai_degraded_rate_limit" if rate_limited else "ai_degraded_timeout"
                     self._emit_event({
                         "type": "ai_degraded",
-                        "reason": "offline",
-                        "code": "ai_degraded_timeout",
-                        "message": msg_catalog.full_text("ai_degraded_timeout"),
+                        "reason": "rate_limit" if rate_limited else "offline",
+                        "code": code,
+                        "message": msg_catalog.full_text(code, lang=self._ui_lang),
                         "detail": diagnostics.mask_secrets(str(e)),
                     })
+                    self._mark_proofread_interrupted(ai_proofread)
             else:
                 for sid in ("ocr", "headings", "metadata", "proofread"):
                     if sid == "headings" and native:
@@ -5603,12 +5652,15 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 stats["invalid_path"] = None
                 stats["xsd_report_path"] = None
                 stats["export_failed"] = False
-                clear_proofread_checkpoint(
-                    path,
-                    checkpoint_dir=checkpoint_dir,
-                    preset_sig=preset_sig,
-                    pipeline_mode=pipeline_mode,
-                )
+                if not getattr(self, "_proofread_incomplete", False):
+                    # Недовычитанную книгу чекпоинт не стираем: «Повторить с ИИ» продолжит
+                    # с места обрыва, не теряя принятых решений.
+                    clear_proofread_checkpoint(
+                        path,
+                        checkpoint_dir=checkpoint_dir,
+                        preset_sig=preset_sig,
+                        pipeline_mode=pipeline_mode,
+                    )
                 self._emit_event({"type": "stage", "stage_id": "save", "state": "done"})
                 self._progress(1.0)
                 stats["status"] = "done"
@@ -5696,6 +5748,13 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 getattr(self, "_proofread_unverified_paragraphs", 0) or 0
             )
             stats["ai_degraded"] = bool(self.server_ok is False)
+            stats["proofread_incomplete"] = bool(getattr(self, "_proofread_incomplete", False))
+            stats["ai_requested"] = bool(use_ai and str(model or "").strip())
+            stats["rate_limit_hits"] = int(getattr(self, "_rate_limit_hits", 0) or 0)
+            stats["ai_failure"] = (
+                str(getattr(self, "_ai_failure_kind", "") or "")
+                if (stats["ai_degraded"] or stats["proofread_incomplete"]) else ""
+            )
             if (
                 stats.get("used_ai")
                 and self.server_ok is False
@@ -5709,6 +5768,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stats["proofread_mode"] = str(proofread_mode or "") if (ai_proofread and stats.get("used_ai")) else ""
             stats["fast_no_think"] = bool(fast_no_think)
             stats["save_mode"] = str(save_mode or "")
+            stats["ai_outcome"] = compute_ai_outcome(stats)
             if getattr(self, "_bin_holders", None):
                 try:
                     self.restore_binaries()

@@ -437,6 +437,12 @@
 .proc-step-item.is-skipped {
   opacity: 0.42;
 }
+.proc-step-item.is-partial {
+  color: var(--warn);
+}
+.proc-step-item.is-partial .proc-step-dot {
+  background: var(--warn-dot);
+}
 .proc-step-line {
   flex: 1 1 6px;
   min-width: 4px;

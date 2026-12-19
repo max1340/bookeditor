@@ -231,6 +231,7 @@ class AdaptiveRequestGate:
         """Учитывает успешный запрос; возвращает текущий лимит."""
         with self._cond:
             self._success_streak += 1
+            self._rate_limit_streak = 0
             if self._success_streak >= self._success_streak_to_recover:
                 self._success_streak = 0
                 new_limit = self._limit + 1

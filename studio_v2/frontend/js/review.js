@@ -5,6 +5,7 @@ import { $, MAX_LOG_ENTRIES, SVG_ALERT, SVG_CHECK_SM, SVG_CHEVRON, SVG_X_SM, SVG
 import { icon } from "./icons.js";
 import { withSourceChoices } from "./sourcechoices.js";
 import { queueStatusHtml } from "./status.js";
+import { isAiRetryable, retryAi, retryableAiItems } from "./aioutcome.js";
 import { classifyLogLine, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
 import { api } from "./api.js";
@@ -184,7 +185,12 @@ function renderQueueCardHtml(it, { animate = false, enterDelayMs = 0 } = {}) {
         <span class="q-ckpt-actions">
           <button class="q-ckpt-btn is-primary" type="button" data-retry-save="${escapeHtml(it.id)}">${escapeHtml(t("rev.retrySaveBtn"))}</button>
         </span>
-      </div>` : (it.has_checkpoint && it.status !== "running" ? `
+      </div>` : isAiRetryable(it) && it.status !== "running" ? `
+      <div class="q-ckpt-block">
+        <span class="q-ckpt-actions">
+          <button class="q-ckpt-btn is-primary" type="button" data-retry-ai="${escapeHtml(it.id)}">${escapeHtml(t("ai.retry.btn"))}</button>
+        </span>
+      </div>` : (it.has_checkpoint && it.status !== "running" && it.status !== "done" ? `
 
       <div class="q-ckpt-block">
         ${ckptMeta}
@@ -318,6 +324,18 @@ function bindQueueCardEvents(scopeEl, list) {
       } else if (res.message) {
         showToast(res.message, "warn");
       }
+    });
+  });
+  scopeEl.querySelectorAll("[data-retry-ai]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      await retryAi([btn.dataset.retryAi], { showToast });
+    });
+  });
+  scopeEl.querySelectorAll("[data-retry-ai-all]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      await retryAi(null, { showToast });
     });
   });
   scopeEl.querySelectorAll("[data-retry-save]").forEach((btn) => {
@@ -478,7 +496,11 @@ export function renderQueue() {
 
   uncheckNewlyDone(state.queue, state.prevQueueStatuses, state.checkedQueueIds);
 
-  list.innerHTML = state.queue.map((it) => renderQueueCardHtml(it)).join("");
+  const retryable = state.running ? [] : retryableAiItems();
+  const retryAllHtml = retryable.length > 1
+    ? `<div class="q-retry-all"><button class="q-ckpt-btn is-primary" type="button" data-retry-ai-all>${escapeHtml(t("ai.retry.all", { n: retryable.length }))}</button></div>`
+    : "";
+  list.innerHTML = retryAllHtml + state.queue.map((it) => renderQueueCardHtml(it)).join("");
 
   list.scrollTop = prevScrollTop;
   scrollActiveQueueCardIntoView(list);

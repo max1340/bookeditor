@@ -345,6 +345,7 @@ const httpFacade = {
   save_custom_dictionary: (terms) => post("/api/dictionary/custom", { terms: terms || [] }),
   get_cost_estimate: (options) => post("/api/processing/cost-estimate", { options: options || {} }),
   preflight_check: (options) => post("/api/processing/preflight", { options: options || {} }),
+  retry_ai: (item_ids) => post("/api/processing/retry-ai", { options: item_ids && item_ids.length ? { item_ids } : {} }),
   start_processing: (options, force_lxml) => post("/api/processing/start", { options: options || {}, force_lxml: Boolean(force_lxml) }),
   enqueue_items: (item_ids, source_choices) => post("/api/processing/enqueue", { item_ids: Array.isArray(item_ids) ? item_ids : [], source_choices }),
   stop_processing: () => post("/api/processing/stop", {}),

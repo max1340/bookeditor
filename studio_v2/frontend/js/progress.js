@@ -3,6 +3,7 @@
 
 import { updateQueueRunningPct } from "./status.js";
 import { $, MAX_LOG_ENTRIES, SVG_CHECK_XS, SVG_PLAY, SVG_SPINNER, createEmptyProcTelemetry, resetProcTelemetry, state } from "./state.js";
+import { aiOutcomeBanner, aiOutcomeTitle, aiRateLimitHint, itemAiOutcome } from "./aioutcome.js";
 import { STAGE_ORDER, classifyLogLine, computeBookInitials, escapeHtml, formatCostUsdShort, formatDurationHuman, formatEtaRu, formatFileSize, formatPctDisplay, formatSpacedInt, formatTimer, formatTokensCompact, formatUsageDetailedRu, formatUsageInline, normalizeAuthorDisplay, pluralRu, resolveDoneStageStates } from "./utils.js";
 import { api } from "./api.js";
 import { handleQueueAuditEvent } from "./batchpassport.js";
@@ -643,9 +644,11 @@ export function renderResultScreen() {
   // used_ai берём из последнего запуска, а после перезагрузки окна — из элемента очереди
   // (сервер отдаёт used_ai: bool|null). Неизвестно (null/undefined) → нейтральный текст.
   const usedAiKnown = res.usedAi ?? (activeQ ? activeQ.used_ai : undefined);
+  const resAiOc = itemAiOutcome(activeQ);
+  const resAiIncomplete = Boolean(resAiOc && (resAiOc.state === "done_no_ai" || resAiOc.state === "partial"));
   $("res-subline").textContent = pendingReview > 0
     ? tr("res.pendingSub", { count: pendingReview, places: tp("plural.pendingPlaces", pendingReview) })
-    : (usedAiKnown === false ? `${TERMS.scenarioTypoOnly}: ${TERMS.scenarioTypoOnlyHint.toLowerCase()}` : tr("res.confidentAppliedSub"));
+    : (resAiIncomplete ? aiOutcomeTitle(resAiOc, usedAiKnown) : usedAiKnown === false ? `${TERMS.scenarioTypoOnly}: ${TERMS.scenarioTypoOnlyHint.toLowerCase()}` : tr("res.confidentAppliedSub"));
 
   const revBadge = $("res-review-cnt");
   revBadge.textContent = String(pendingReview);
@@ -723,6 +726,7 @@ export function syncProcStepperList() {
     const isDone = p.classList.contains("is-done");
     const cls = p.classList.contains("is-active") ? "is-active"
       : isDone ? "is-done"
+      : p.classList.contains("is-partial") ? "is-partial"
       : p.classList.contains("is-skipped") ? "is-skipped" : "";
     const marker = isDone ? SVG_CHECK_XS : '<span class="proc-step-dot" aria-hidden="true"></span>';
     itemsHtml.push(`<span class="proc-step-item ${cls}">${marker}<span>${escapeHtml(lbl)}</span></span>`);
@@ -735,7 +739,7 @@ export function resetStepper(enabledList) {
   document.querySelectorAll("#stepper .step-pill").forEach((pill) => {
     const sid = pill.dataset.stage;
     const glyph = pill.querySelector(".step-glyph");
-    pill.classList.remove("is-active", "is-done", "is-skipped");
+    pill.classList.remove("is-active", "is-done", "is-skipped", "is-partial");
     if (!enabled.has(sid)) {
       pill.classList.add("is-skipped");
       if (glyph) glyph.innerHTML = "";
@@ -784,7 +788,7 @@ export function setStageState(stageId, st) {
   const pill = document.querySelector(`#stepper .step-pill[data-stage="${stageId}"]`);
   if (!pill) return;
   const glyph = pill.querySelector(".step-glyph");
-  pill.classList.remove("is-active", "is-done", "is-skipped");
+  pill.classList.remove("is-active", "is-done", "is-skipped", "is-partial");
   if (st === "active") {
     pill.classList.add("is-active");
     if (glyph) glyph.innerHTML = "";
@@ -793,6 +797,9 @@ export function setStageState(stageId, st) {
     if (glyph) glyph.innerHTML = SVG_CHECK_XS;
   } else if (st === "skipped") {
     pill.classList.add("is-skipped");
+    if (glyph) glyph.innerHTML = "";
+  } else if (st === "partial") {
+    pill.classList.add("is-partial");
     if (glyph) glyph.innerHTML = "";
   } else {
     if (glyph) glyph.innerHTML = "";
@@ -830,13 +837,16 @@ export function applyDoneBookStepper(payload) {
   for (const pill of pills) {
     const sid = String(pill.dataset.stage || "");
     const st = states[sid];
-    pill.classList.remove("is-active", "is-done", "is-skipped");
+    pill.classList.remove("is-active", "is-done", "is-skipped", "is-partial");
     const glyph = pill.querySelector(".step-glyph");
     if (st === "done") {
       pill.classList.add("is-done");
       if (glyph) glyph.innerHTML = SVG_CHECK_XS;
     } else if (st === "skipped") {
       pill.classList.add("is-skipped");
+      if (glyph) glyph.innerHTML = "";
+    } else if (st === "partial") {
+      pill.classList.add("is-partial");
       if (glyph) glyph.innerHTML = "";
     } else if (st === "active") {
       pill.classList.add("is-active");
@@ -881,8 +891,10 @@ export function applyCompletedStages(completedStages, options = {}) {
       if (pill.classList.contains("is-skipped")) skipped.add(sid);
     }
   }
+  const partial = new Set();
   for (const [sid, st] of Object.entries(stageStates)) {
     if (st === "skipped") skipped.add(String(sid));
+    if (st === "partial") partial.add(String(sid));
   }
 
   const completed = new Set();
@@ -901,11 +913,13 @@ export function applyCompletedStages(completedStages, options = {}) {
     if (explicit === undefined || explicit === "done") completed.add(sid);
   }
 
+  for (const sid of partial) completed.delete(sid);
   const nonSave = STAGE_ORDER.filter((s) => s !== "save");
-  const othersDone = nonSave.every((s) => completed.has(s) || skipped.has(s));
+  const othersDone = nonSave.every((s) => completed.has(s) || skipped.has(s) || partial.has(s));
   const canActivate = (sid) => Boolean(
     sid
     && byStage.has(sid)
+    && !partial.has(sid)
     && !skipped.has(sid)
     && !completed.has(sid)
     && (sid !== "save" || othersDone)
@@ -935,7 +949,7 @@ export function applyCompletedStages(completedStages, options = {}) {
   } else {
     for (const sid of STAGE_ORDER) {
       if (sid === "save" && !othersDone) continue;
-      if (skipped.has(sid) || completed.has(sid)) continue;
+      if (skipped.has(sid) || completed.has(sid) || partial.has(sid)) continue;
       if (!byStage.has(sid)) continue;
       activeStage = sid;
       break;
@@ -951,6 +965,7 @@ export function applyCompletedStages(completedStages, options = {}) {
     const isDone = !isSkipped && completed.has(sid);
     const isActive = !isSkipped && !isDone && sid === activeStage;
     pill.classList.toggle("is-skipped", isSkipped);
+    pill.classList.toggle("is-partial", !isSkipped && partial.has(sid));
     pill.classList.toggle("is-done", isDone);
     pill.classList.toggle("is-active", isActive);
     const glyph = pill.querySelector(".step-glyph");
@@ -2169,7 +2184,13 @@ export async function pollEvents() {
         scheduleProcTelemetryRender();
       }
     } else if (ev.type === "ai_degraded") {
-      showAlert(tr("proc.aiDisconnectedAlert", { msg: ev.message }), true);
+      showAlert(
+        ev.reason === "rate_limit"
+          ? `${tr("ai.reason.rateLimit")} ${tr("ai.hint.freeLimits")}`
+          : tr("proc.aiDisconnectedAlert", { msg: String(ev.message || "").replace(/[.\s]+$/, "") }),
+        true,
+        { kind: "ai" },
+      );
     } else if (ev.type === "file_done") {
       const it = ev.item;
       const idx = state.queue.findIndex((x) => x.id === it.id);
@@ -2275,13 +2296,20 @@ export async function pollEvents() {
         $("tel-progress-bar").style.width = `${pctNow}%`;
         $("tel-pct").textContent = `${pctNow}%`;
       }
+      const runAiOc = ev.ai_outcome && typeof ev.ai_outcome === "object" ? ev.ai_outcome : null;
+      const aiIncomplete = Boolean(
+        !ev.stopped && !allFailed && runAiOc && (runAiOc.state === "done_no_ai" || runAiOc.state === "partial"),
+      );
+      if (aiIncomplete && !someFailed) $("tel-dot").className = "tel-dot is-stopped";
       $("tel-title").textContent = ev.stopped
         ? tr("res.pausedToast", { pct: pctNow })
         : (allFailed
           ? tr("res.headlineError")
           : (someFailed
             ? tr("res.batchDoneWithErr", { done: booksDone, total: booksTotal, failed: booksFailed })
-            : (ev.used_ai ? tr("res.doneWithAiLabel") : tr("res.doneNoAiLabel"))));
+            : (aiIncomplete
+              ? aiOutcomeTitle(runAiOc, ev.used_ai)
+              : (ev.used_ai ? tr("res.doneWithAiLabel") : tr("res.doneNoAiLabel")))));
 
       const t = ev.totals || {};
       const totalN = (t.paragraphs_fixed || 0) + (t.headings_found || 0) + (t.ocr_merged || 0) + (t.broken_links_removed || 0);
@@ -2306,6 +2334,11 @@ export async function pollEvents() {
           "warn",
           logsAction,
         );
+      } else if (aiIncomplete) {
+        const retryIds = Array.isArray(ev.retry_ai_ids) ? ev.retry_ai_ids : [];
+        const hint = aiRateLimitHint(runAiOc);
+        showAlert(`${aiOutcomeBanner(runAiOc)}${hint ? ` ${hint}` : ""}`, true, { retryIds, kind: "ai" });
+        showToast(aiOutcomeTitle(runAiOc, ev.used_ai), "warn", folderAction);
       } else if (ev.requested_ai && !ev.used_ai) {
         showAlert(tr("proc.typoOnlyAlert"), true);
         showToast(tr("res.doneNoAiToast", { count: totalN }), "warn", folderAction);
