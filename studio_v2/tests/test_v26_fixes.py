@@ -402,7 +402,9 @@ class TestQueueAndParallelV26(unittest.TestCase):
                         break
                     threading.Event().wait(0.02)
                 self.assertFalse(svc._running)
-                self.assertEqual([c.args[0] for c in clear.call_args_list], paths[:1])
+                # Windows может вернуть короткий алиас пути (RUNNER~1), поэтому сравниваем разрешённые пути.
+                self.assertEqual([Path(c.args[0]).resolve() for c in clear.call_args_list],
+                                 [p.resolve() for p in paths[:1]])
                 self.assertEqual(actions, [("first.fb2", "restart"), ("later.fb2", "resume")])
             svc.flush_background_writes()
 
