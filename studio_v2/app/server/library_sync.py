@@ -289,7 +289,10 @@ class LibrarySyncService:
             )
         }
         summary = self._build_book_stats_summary(item) or {}
-        eff_save_mode = "library"  # единственный режим; ключ индекса остаётся ради формата
+        # Синхронизация черновика не меняет принадлежность прежнего результата.
+        eff_save_mode = "library"
+        if prev_entry and out_path and Path(prev_entry.get("output_path") or "") == Path(out_path):
+            eff_save_mode = prev_entry.get("save_mode") or "library"
         eff_model = model or str(summary.get("model") or st.get("ai_model_used") or item.get("model") or "")
         entry = {
             **_language_fields(item),

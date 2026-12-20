@@ -110,6 +110,7 @@ def test_old_epub_native_off_still_runs_native_and_finalizes_into_library(tmp_pa
     assert out.resolve().is_relative_to(books_dir.resolve())
     assert epub.read_bytes() == before
     assert svc._items_by_id[iid]["pipeline_mode"] == fmt_registry.PIPELINE_NATIVE_EPUB
+    assert out.name in item["stage_detail"]
 
 
 # ----------------------------------------------------------- 4-5. старые записи библиотеки
@@ -122,8 +123,84 @@ def _legacy_entry(bridge, item, *, mode: str, output: Path, backup: Path | None 
               "status": "done", "finalized": True}
     if backup is not None:
         fields["backup_path"] = str(backup)
-    bridge._library.upsert_entry({"id": eid, **fields})
+    bridge.flush_background_writes()
+    bridge._library.patch_entry(eid, {**fields, "file_saved": True, "saved_current": True, "unsaved": False})
+    assert bridge._library.get_entry(eid)["source_path"] == item["path"]
     return eid
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "sidecar", "library"])
+@pytest.mark.parametrize("native", [False, True])
+def test_passport_never_writes_legacy_file(tmp_path, books_dir, bridge, mode, native):
+    src = tmp_path / "sample.fb2"
+    if native:
+        src = make_epub(tmp_path / "sample.epub", ch1=CH1)
+    else:
+        src.write_text(_fb2(), encoding="utf-8")
+    iid, item = _process(bridge, src)
+    saved = bridge.finalize_item(iid)
+    assert saved["ok"], saved
+    old = src.with_stem("sample_fixed") if mode == "sidecar" else src
+    if not native or old != src:
+        old.write_bytes(Path(saved["path"]).read_bytes())
+    bak = Path(str(src) + ".bak")
+    bak.write_bytes(b"existing backup")
+    eid = _legacy_entry(bridge, item, mode=mode, output=old, backup=bak)
+    before = {p: p.read_bytes() for p in (src, old, bak)}
+    again = _bridge(tmp_path, books_dir)
+    result = again.edit_library_book_metadata(eid, {"title": "Новый паспорт", "author": "Иван Петров"})
+    assert result["ok"] and not result["file_written"], result
+    assert again._library.get_entry(eid)["unsaved"]
+    assert all(p.read_bytes() == data for p, data in before.items())
+    rid = again.open_from_library(eid)["active_id"]
+    assert "Новый паспорт" in again._items_by_id[rid]["editor_xml"]
+    res = again.finalize_item(rid)
+    assert res["ok"], res
+    assert Path(res["path"]).is_relative_to(books_dir)
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+
+@pytest.mark.parametrize("mode", ["sidecar", "library"])
+def test_sidecar_in_library_survives_draft_sync(tmp_path, books_dir, bridge, mode):
+    src = books_dir / "Хью Хауи" / "Песок" / "sample.fb2"
+    src.parent.mkdir(parents=True)
+    src.write_text(_fb2(), encoding="utf-8")
+    _, item = _process(bridge, src)
+    old = src.with_stem("sample_fixed")
+    before = src.read_bytes()
+    old.write_bytes(before)
+    eid = _legacy_entry(bridge, item, mode=mode, output=old)
+    again = _bridge(tmp_path, books_dir)
+    rid = again.open_from_library(eid)["active_id"]
+    xml = again._items_by_id[rid]["editor_xml"].replace("номер", "ПРАВКА")
+    assert again.live_edit_xml(rid, xml)["ok"]
+    again.flush_background_writes()
+    entry = again._library.get_entry(eid)
+    assert entry["save_mode"] == mode and entry["unsaved"]
+    res = again.finalize_item(rid)
+    assert res["ok"] and Path(res["path"]) != old
+    assert again._library.get_entry(eid)["save_mode"] == "library"
+    assert old.read_bytes() == src.read_bytes() == before
+
+
+def test_legacy_sidecar_survives_conversion_and_passport_revert(tmp_path, books_dir, bridge):
+    src = tmp_path / "sample.fb2"
+    src.write_text(_fb2(), encoding="utf-8")
+    iid, item = _process(bridge, src)
+    saved = bridge.finalize_item(iid)
+    assert saved["ok"]
+    eid = item["library_id"]
+    assert bridge.edit_library_book_metadata(eid, {"title": "Правка"})["file_written"]
+    old = src.with_stem("sample_fixed")
+    before = Path(bridge._library.get_entry(eid)["output_path"]).read_bytes()
+    old.write_bytes(before)
+    _legacy_entry(bridge, item, mode="sidecar", output=old)
+    other = _bridge(tmp_path, books_dir)
+    assert other.revert_metadata_fix(eid)["ok"]
+    assert old.read_bytes() == before
+    other._library.patch_entry(eid, {"unsaved": False})
+    assert other.convert_library_entry(eid, "epub")["ok"]
+    assert old.read_bytes() == before
 
 
 def test_old_sidecar_entry_is_saved_into_library_and_old_files_stay(tmp_path, books_dir, bridge):

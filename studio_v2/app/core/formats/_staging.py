@@ -97,26 +97,6 @@ def discard_part(part: Path | None) -> None:
             pass
 
 
-def publish_adjacent_version(part: Path, target: Path) -> Path:
-    """Publish a validated sibling file, even when concurrent books share the same stem."""
-    from ..durable import crash_point
-
-    crash_point("version.before_publish")
-    for number in range(1, 10001):
-        candidate = target if number == 1 else target.with_stem(f"{target.stem} ({number})")
-        try:
-            notify_replace(part, candidate)
-            if os.name == "nt":
-                os.rename(part, win_long_path(candidate))
-            else:
-                os.link(part, candidate)
-            crash_point("version.after_publish")
-            return candidate
-        except FileExistsError:
-            continue
-    raise FileExistsError(target)
-
-
 # Ограниченный набор блокировок: не храним пути всех прочитанных книг.
 _file_locks = tuple(threading.RLock() for _ in range(64))
 

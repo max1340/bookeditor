@@ -100,12 +100,15 @@ def test_stage_detail_respects_en_locale(tmp_path, monkeypatch):
     from test_import_audit import _epub_bytes
     ep = tmp_path / "en_book.epub"
     ep.write_bytes(_epub_bytes(title="English Book"))
-    iid, item = _process(svc, ep)
+    iid, item = _process(svc, ep, finalize=False)
     assert item["status"] == "done"
+    assert not item["finalized"]
     assert item["stage_detail"].startswith("Draft ready")
     fin = svc.finalize_item(iid)
     assert fin["ok"], fin
     assert fin["message"].startswith("Saved to ")
+    assert item["finalized"]
+    assert item["stage_detail"] == f"Saved → {Path(fin['path']).name}"
 
 
 def test_frontend_k_undo_and_settings_queue_refresh():

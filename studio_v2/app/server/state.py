@@ -6187,6 +6187,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         fmt = fmt_registry.normalize_output_format(
             entry.get("out_format"), default=fmt_registry.format_from_output_path(out_s)
         )
+        if lib_store.protected_output(entry):
+            return None, None, fmt, i18n.tr("meta.protected_output", self._lang())
         if not out_s or not Path(out_s).is_file():
             return None, None, fmt, "готового файла нет"
         if fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB:
@@ -6234,7 +6236,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         """
         entry_id = str(entry.get("id") or "")
         out_s = str(entry.get("output_path") or "")
-        if str(entry.get("save_mode") or "library") != "library" or not out_s or not Path(out_s).is_file():
+        if not out_s or lib_store.protected_output(entry) or not Path(out_s).is_file():
             return {}, ""
         lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
         book_dir = Path(str(entry.get("book_dir") or Path(out_s).parent))
@@ -6483,12 +6485,14 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                                                    default=fmt_registry.format_from_output_path(out_s))
         native = fmt_registry.normalize_pipeline_mode(entry.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB
         work = self._library.work_copy_path(entry_id)
+        if lib_store.protected_output(entry):
+            out_s = ""
         targets = [(out_s, "output")] if out_s else []
         if native or fmt != fmt_registry.FB2:
             targets.append((work, "work"))
         args = {"prop": self._json_safe_prop(prop), "verified": bool(verified), "book_saved": bool(book_saved),
                 "output_path": out_s, "out_format": fmt, "work_path": str(work) if (native or fmt != fmt_registry.FB2) else "",
-                "native": native, "derive_output": bool(not native and fmt != fmt_registry.FB2)}
+                "native": native, "derive_output": bool(out_s and not native and fmt != fmt_registry.FB2)}
         try:
             intent = self._begin_intent("passport", entry_id, targets=targets, args=args)
         except OSError as exc:
@@ -7677,9 +7681,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     intent.applied()
                     # прежний результат убираем, но исходник пользователя не трогаем
                     try:
-                        src_s = str(entry.get("source_path") or "")
-                        same_as_source = bool(src_s) and Path(src_s).resolve() == out_p.resolve()
-                        if (out_p.resolve() != new_out.resolve() and not same_as_source
+                        if (out_p.resolve() != new_out.resolve() and not lib_store.protected_output(entry)
                                 and self._library.exclusive_output(entry_id) == out_p):
                             out_p.unlink(missing_ok=True)
                     except OSError:
@@ -7842,7 +7844,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             item["status_label"] = msg_catalog.status_label("done", lang=self._lang())
             item["export_failed"] = False
             item["error_detail"] = ""
-            item["stage_detail"] = i18n.tr("state.saved_arrow", self._lang(), name=saved_target.name)
             if isinstance(item.get("stats"), dict):
                 st = item["stats"]
                 st["status"] = "done"
@@ -7860,7 +7861,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             skipped_list = getattr(save_result, "_native_skipped", None) or []
             if skipped_list:
                 self._apply_native_skipped_to_item(item, skipped_list)
-                item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped_list))
             out = self._commit_saved_item(item, save_result, target, xml_text)
             out["queue"] = self._serialize_queue()
             out["active_id"] = self._active_id
@@ -8477,7 +8477,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
         entry = self._library.get_entry(entry_id)
         owned = None
-        if (entry and entry.get("save_mode", "library") == "library"
+        if (entry and not lib_store.protected_output(entry)
                 and Path(entry.get("source_path") or "") == src):
             owned = self._library.exclusive_output(entry_id)
             if owned and (owned == src or not owned.is_file()
@@ -8489,7 +8489,11 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         book_dir, target, bak_p = lib_store.resolve_library_book_paths(
             lib_root, author=cur_author, title=cur_title, source_path=src, ext=ext,
             owned_output=owned, pin_in_place=pin_in_place, create=True,
+            reservation=item.get("_save_reservation", ()),
         )
+        if not owned or book_dir != owned.parent:
+            info = book_dir.stat()
+            item["_save_reservation"] = (str(book_dir), info.st_dev, info.st_ino)
         if bool(self._settings.get("backup_source", True)):
             original = self._native_baseline_path(item) if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else src
             if original and defer_backup:
@@ -8622,6 +8626,12 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             bc.clear_proofread_checkpoint(src, pipeline_mode=self._item_pipeline_mode(item))
         self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
+        item.pop("_save_reservation", None)
+        if item.get("status") == "done":
+            item["stage_detail"] = i18n.tr("state.saved_arrow", self._lang(), name=saved_target.name)
+            skipped = getattr(save_result, "_native_skipped", None) or (item.get("stats") or {}).get("native_skipped")
+            if skipped:
+                item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped))
         item["save_mode"] = "library"
         item["book_dir"] = str(saved_target.parent)
         fmt_built = self._item_output_format(item)
@@ -8733,6 +8743,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         native = self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB
         work = self._item_work_path(item) if (native or fmt != fmt_registry.FB2) else None
         patch = {"output_path": str(target), "book_dir": str(target.parent), "out_format": fmt, "finalized": True,
+                 "save_mode": "library",
                  "unsaved": False, "file_saved": True, "saved_current": True}
         if work is not None:
             patch["work_path"] = str(work)
@@ -8765,7 +8776,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
         # Старые записи «Рядом/Заменить»: их файл рядом с исходником больше не наш, его не проверяем.
-        legacy = str(item.get("save_mode") or "library") != "library"
+        legacy = lib_store.protected_output({"save_mode": item.get("save_mode"), "source_path": str(src),
+                                             "output_path": item.get("save_target"), "backup_path": item.get("backup_path")})
         if not legacy and item.get("save_target") and self._output_changed(item, Path(item["save_target"])):
             return {"ok": False, "code": "output_changed", "message": i18n.tr("state.output_changed", self._lang())}
         moved = self._relocate_before_finalize_locked(item, root)

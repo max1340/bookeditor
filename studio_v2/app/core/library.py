@@ -237,10 +237,52 @@ def _files_equal(a: Path, b: Path) -> bool:
         return False
 
 
+def protected_output(entry: dict) -> bool:
+    """Прежний результат рядом с книгой, исходник и резервная копия не принадлежат Studio."""
+    if (entry.get("save_mode") or "library") != "library":
+        return True
+    if not entry.get("output_path"):
+        return False
+    try:
+        out = Path(entry["output_path"]).resolve()
+        if entry.get("backup_path") and out == Path(entry["backup_path"]).resolve():
+            return True
+        if entry.get("source_path"):
+            src = Path(entry["source_path"]).resolve()
+            # В 2.22.0 фоновая запись могла уже заменить старый режим на library.
+            if out == src or out == Path(str(src) + ".bak"):
+                return True
+            stem, _ = _split_source_name(src.name)
+            fmt = fmt_registry.format_from_output_path(out)
+            return out == src.with_name(fmt_registry.result_name(stem, fmt))
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return False
+
+
 def _check_library_path(root: Path, path: Path) -> None:
     if (not _within(path, root) or _has_link(path)
             or not LibraryStore._is_strictly_within(path, root)):
         raise ValueError("Небезопасный путь в библиотеке")
+
+
+def _can_retry_directory(book_dir: Path, source: Path, reservation: tuple) -> bool:
+    """Повтор в том же процессе допускает только свою папку и её резервную копию."""
+    if not reservation or reservation[0] != str(book_dir):
+        return False
+    try:
+        folder = win_long_path(book_dir)
+        info = folder.stat()
+        if not info.st_ino or reservation[1:] != (info.st_dev, info.st_ino):
+            return False
+        backup = folder / "backup" / source.name
+        if _has_link(backup) or any(p != backup.parent for p in folder.iterdir()):
+            return False
+        return not backup.parent.exists() or all(
+            p == backup and p.is_file() for p in backup.parent.iterdir()
+        )
+    except OSError:
+        return False
 
 
 def resolve_library_book_paths(
@@ -251,6 +293,7 @@ def resolve_library_book_paths(
     source_path: Path | str,
     ext: str = ".fb2",
     owned_output: Path | None = None,
+    reservation: tuple = (),
     pin_in_place: bool = False,
     create: bool = False,
 ) -> tuple[Path, Path, Path]:
@@ -291,6 +334,9 @@ def resolve_library_book_paths(
             book_dir = base if not number else base.with_name(hashed if number == 1 else f"{hashed}_{number}")
             _check_library_path(root, book_dir)
             if not os.path.lexists(win_long_path(book_dir)):
+                break
+            if _can_retry_directory(book_dir, src, reservation):
+                reuse = True
                 break
         else:
             raise FileExistsError(base)

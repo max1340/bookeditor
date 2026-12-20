@@ -272,13 +272,17 @@ class RecoveryRunner:
 
     def _forward_passport(self, intent: rec.Intent) -> bool:
         eid = intent.entry_id
-        if self._lib.get_entry(eid) is None:
+        entry = self._lib.get_entry(eid)
+        if entry is None:
             return True
         prop = dict(intent.args.get("prop") or {})
         parts = prop.get("author_parts")
         if isinstance(parts, list):
             prop["author_parts"] = tuple(parts)
-        self._rebuild_output_from_work(intent)  # P3: рабочая копия уже с паспортом, готовый файл — прежний
+        # Старые намерения могли указывать на исходник или файл рядом с ним.
+        if (entry.get("output_path") == intent.args.get("output_path")
+                and not lib_store.protected_output(entry)):
+            self._rebuild_output_from_work(intent)
         with self.svc._book_save_lock:
             res = self.svc._apply_book_metadata_locked(
                 eid, prop, verified=bool(intent.args.get("verified", True)),

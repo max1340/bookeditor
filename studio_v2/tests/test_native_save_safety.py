@@ -20,7 +20,8 @@ def test_existing_part_is_never_removed(epub, tmp_path):
     assert part.read_bytes() == b"unrelated"
 
 
-def test_locked_target_retry_keeps_epub(bridge, epub, monkeypatch):
+@pytest.mark.parametrize("intruder", [None, "target", "other"])
+def test_locked_target_retry_keeps_epub(bridge, epub, monkeypatch, intruder):
     bridge._settings["output_format"] = "fb2"
     target = _lib_target(bridge)
     replace = os.replace
@@ -35,11 +36,18 @@ def test_locked_target_retry_keeps_epub(bridge, epub, monkeypatch):
         m.setattr(os, "replace", locked)
         failed = bridge.finalize_item(iid)
     assert not failed["ok"] and not target.exists()
+    foreign = target if intruder == "target" else target.with_name("other.txt")
+    if intruder:
+        foreign.write_bytes(b"unrelated")
     result = bridge.finalize_item(iid)                  # повтор, когда файл свободен
     assert result["ok"]
-    saved = Path(result["path"])   # после неудачной попытки папка книги занята: файл ложится в соседнюю
+    saved = Path(result["path"])
     assert saved.suffix == ".epub" and zipfile.is_zipfile(saved) and Path(item["work_path"]).exists()
-    assert not target.exists()
+    if intruder:
+        assert saved.parent != target.parent and foreign.read_bytes() == b"unrelated"
+    else:
+        assert saved == target
+        assert list(target.parent.parent.glob("*/backup/*")) == [target.parent / "backup" / epub.name]
     bridge.remove_item(iid)
     assert bridge.open_from_library(item["library_id"])["ok"]
 

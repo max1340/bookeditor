@@ -3978,7 +3978,12 @@ class StudioV2MemoryLeakAndChannelTests(unittest.TestCase):
                 if any(e.get("type") == "run_done" for e in evs):
                     break
                 time.sleep(0.02)
-            self.assertTrue(any(e.get("type") == "run_done" for e in events))
+            self.assertTrue(
+                any(e.get("type") == "run_done" for e in events),
+                f"Нет run_done за 20 с, running={bridge._running}, "
+                f"status={bridge._items_by_id.get(item_id, {}).get('status')}, "
+                f"последние события={[e.get('type') for e in events[-10:]]}",
+            )
 
             # Главная проверка: 0 тяжёлых "preview" событий в канале во время вычитки
             mid_previews = [e for e in events if e.get("type") == "preview"]
