@@ -5989,8 +5989,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                             "path": str(first_e.get("source_path") or ""),
                         })
                         try:
-                            sugs, _usage = engine.audit_books_metadata_batch(
-                                client, ai["model"], batch, canonical_authors=canon_authors,
+                            sugs = engine.audit_books_metadata_batch(
+                                client, ai["model"], books=batch, canonical_authors=canon_authors,
                                 fast_no_think=ai["fast_no_think"],
                             )
                             for s in sugs:

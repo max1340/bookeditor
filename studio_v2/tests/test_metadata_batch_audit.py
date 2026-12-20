@@ -393,6 +393,32 @@ def test_sand_manual_author_conflict_in_queue_and_library(tmp_path, monkeypatch)
     assert all(r["kind"] == "format_conflict" and not r["auto"] for r in scan["results"])
 
 
+def test_library_scan_ai_finds_author_from_filename(tmp_path, monkeypatch):
+    """Регресс: сканирование библиотеки с ИИ раньше падало на вызове движка и теряло автора."""
+    service = _bridge(tmp_path, use_ai=True)
+    path = tmp_path / "ru_chekhov_kashtanka.html"
+    path.write_text("<html><body></body></html>", encoding="utf-8")
+    service._library.upsert_entry(dict(
+        id="k1", title="ru_chekhov_kashtanka", author="", out_format="html",
+        source_path=str(path), output_path=str(path), status="done", finalized=True,
+    ))
+    monkeypatch.setattr(service, "_meta_ai_settings", lambda: {
+        "provider_id": "openrouter", "model": "stub", "base_url": "http://127.0.0.1:9", "api_key": "k",
+        "timeout": 5.0, "pricing": None, "fast_no_think": True})
+    monkeypatch.setattr(bc.FB2RepairEngineV2, "make_client", lambda self, *a, **k: object())
+    monkeypatch.setattr(bc.FB2RepairEngineV2, "_ask_llm", lambda self, *a, **k: {"books": [{
+        "id": 1, "kind": "missing_author", "title": "Каштанка", "first_name": "Антон",
+        "last_name": "Чехов", "reason": "автор по имени файла", "confidence": 0.9}]})
+    assert service.start_metadata_scan()["ok"]
+    deadline = time.monotonic() + 10
+    while (scan := service.get_metadata_scan())["running"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    row, = scan["results"]
+    assert not row["ai_failed"]
+    assert row["proposal"]["author"] == "Антон Чехов" and row["proposal"]["title"] == "Каштанка"
+
+
 def test_queue_checks_only_matching_library_cover_once(tmp_path, monkeypatch):
     from test_epub_native import _opf, _png, make_epub
 
