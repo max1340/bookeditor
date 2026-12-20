@@ -337,7 +337,6 @@ class TestQueueAndParallelV26(unittest.TestCase):
             svc._run_queue_ids = [id1]
             svc._run_item_ids = {id1}
             svc._run_total = 1
-            svc._run_checkpoint_action = "resume"
             enq = svc.enqueue_items([id2])
             self.assertTrue(enq["ok"])
             self.assertEqual(enq["enqueued"], [id2])
@@ -377,6 +376,35 @@ class TestQueueAndParallelV26(unittest.TestCase):
             svc._active_id = id2
             selected = [it["id"] for it in svc._select_pending_items({})]
             self.assertEqual(selected, [id2, id1, id3])
+
+    def test_enqueuing_during_restart_preserves_other_checkpoint(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = [Path(td) / name for name in ("first.fb2", "later.fb2")]
+            for path in paths:
+                path.write_text(_wrap_fb2(), encoding="utf-8")
+            svc = self._make_bridge(td)
+            first, later = svc.add_paths(list(map(str, paths)))["added_ids"]
+            actions = []
+
+            def process(engine, path, **kwargs):
+                actions.append((Path(path).name, kwargs["checkpoint_action"]))
+                if len(actions) == 1:
+                    svc.enqueue_items([later])
+                return {"status": "done", "result_xml": _wrap_fb2(), "original_xml": _wrap_fb2()}
+
+            with (mock.patch.object(srv_state.bc.FB2RepairEngineV2, "process_file", new=process),
+                  mock.patch.object(srv_state.bc, "clear_proofread_checkpoint") as clear):
+                start = svc.start_processing({"item_ids": [first], "checkpoint_action": "restart",
+                                              "use_ai": False, "save_mode": "library", "max_parallel_books": 1})
+                self.assertTrue(start["ok"], start)
+                for _ in range(500):
+                    if not svc._running:
+                        break
+                    threading.Event().wait(0.02)
+                self.assertFalse(svc._running)
+                self.assertEqual([c.args[0] for c in clear.call_args_list], paths[:1])
+                self.assertEqual(actions, [("first.fb2", "restart"), ("later.fb2", "resume")])
+            svc.flush_background_writes()
 
     def test_start_processing_parallel_3_books_with_item_ids(self):
         with tempfile.TemporaryDirectory() as td:

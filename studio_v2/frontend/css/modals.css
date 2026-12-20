@@ -373,6 +373,10 @@
   animation: fadeSlideUp var(--dur-base) var(--ease);
 }
 .toast-msg {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow-y: auto;
   flex: 1;
   min-width: 0;
 }

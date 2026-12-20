@@ -51,7 +51,12 @@ export function queueStatusHtml(it, pendingOverride = null) {
     if (aiShort) {
       return statusLabelHtml({ tone: "warn", lead: icon("alert", "sm"), text: aiShort, title: aiOutcomeTitle(itemAiOutcome(it), Boolean(it.used_ai)) });
     }
-    return statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: t("status.done") });
+    if (!it.finalized || it.unsaved) {
+      return statusLabelHtml({ tone: "warn", lead: icon("pencil", "sm"),
+        text: t(it.finalized ? "lib.statusUnsaved" : "lib.statusDraft"),
+        title: t(it.finalized ? "lib.statusUnsavedTitle" : "lib.statusDraftTitle") });
+    }
+    return statusLabelHtml({ tone: "ok", lead: icon("check", "sm"), text: t("lib.statusDone") });
   }
   if (it.status === "error") {
     return statusLabelHtml({ tone: "err", lead: icon("alert", "sm"), text: t("status.error") });

@@ -40,6 +40,7 @@ const context = runInNewContext([
   "({openSettingsModal, closeSettingsModal, resetSettingsConnection, testSettingsConnection, autoConnectOnStartup})",
 ].join("\n"), {
   $, api, state, t: key => key,
+  defaultFormat: () => "fb2", renderFormatControls() {}, setSaveMode() {},
   getEditingProviderDraft: pid => state.draftProviders[pid] || draft,
   getProviderSlot: () => draft,
   getProviderDef: pid => ({ requires_key: pid === "openrouter" }),

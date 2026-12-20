@@ -17,7 +17,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.21.2"
+APP_VERSION = "2.21.3"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -282,7 +282,7 @@ class SettingsStoreV2:
             out["library_view"] = lv if lv in ("list", "grid") else "list"
         if "queue_collapsed_groups" in raw:
             cg = raw.get("queue_collapsed_groups")
-            known = ("review", "active", "attention", "queued", "done")
+            known = ("review", "active", "attention", "queued", "draft", "done")
             out["queue_collapsed_groups"] = [g for g in known if isinstance(cg, (list, tuple)) and g in cg]
         if "queue_sort" in raw:
             qs = str(raw.get("queue_sort") or "auto").strip().lower()

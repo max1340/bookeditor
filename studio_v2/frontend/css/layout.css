@@ -944,33 +944,21 @@ body.is-dragover .hero-icon-badge {
   padding: 0;
   list-style: none;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: var(--sp-3);
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--text-xs);
   font-weight: var(--fw-semibold);
 }
 .hero-step {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px var(--sp-3);
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  color: var(--ink-2);
+  gap: var(--sp-2);
 }
 .hero-step-num {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--bg-muted);
-  color: var(--ink);
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-bold);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  color: var(--ink-3);
 }
 .hero-step-sep {
   display: inline-flex;

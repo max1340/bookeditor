@@ -17,7 +17,7 @@ import "./modal_dismiss.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { askPendingBeforeSave, passportChipText } from "./review.js";
 import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, toggleQueueSort, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
-import { addCustomDictTerms, autoConnectOnStartup, resetSettingsConnection, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, currentRunOptions, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
+import { addCustomDictTerms, autoConnectOnStartup, resetSettingsConnection, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
 import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
@@ -113,27 +113,27 @@ export function applyPreset(presetId, syncCheckboxes = true) {
 
 export function updateRunButtonLabel() {
   if (state.running) return;
-  const activeQ = state.queue.find((x) => x.id === state.activeId)
-    || state.queue.find((x) => x.status === "stopped" || x.has_checkpoint)
-    || state.queue[0];
-  if (activeQ && (activeQ.status === "stopped" || (activeQ.has_checkpoint && activeQ.status !== "done"))) {
-    const pct = Math.max(0, Math.min(99, Number(activeQ.checkpoint_pct || 0)));
-    const failedItem = activeQ.status === "error";
-    $("btn-run-label").textContent = failedItem
-      ? (pct > 0 ? t("sidebar.runRestart") + ` (${pct}%)` : t("sidebar.runRestart"))
-      : (pct > 0 ? `${t("rev.resumeBtn")} (${pct}%)` : t("sidebar.runResume"));
-  } else {
-    $("btn-run-label").textContent = t("sidebar.runStart");
-  }
+  const selected = state.queue.filter(q => state.checkedQueueIds.has(q.id) && q.status !== "running");
+  const resume = selected.length && selected.every(q => q.has_checkpoint && q.status !== "done");
+  const label = t(resume ? "sidebar.runResume" : "sidebar.runStart");
+  const pct = resume && selected.length === 1 ? Math.min(99, Number(selected[0].checkpoint_pct || 0)) : 0;
+  $("btn-run-label").textContent = selected.length > 1 ? label + ` (${selected.length})`
+    : pct > 0 ? label + ` (${pct}%)` : label;
 }
 
-export function setSaveMode(mode, persist = false) {
+export function setSaveMode(mode, draft = false) {
   const clean = (mode === "sidecar" || mode === "overwrite") ? mode : "library";
-  state.saveMode = clean;
+  if (draft) {
+    if (!state.outputDraft) return;
+    state.outputDraft.save_mode = clean;
+  } else {
+    state.saveMode = clean;
+  }
+  const shown = state.outputDraft?.save_mode || clean;
   const grp = $("save-mode-group");
   if (grp) {
-    grp.classList.toggle("is-sidecar", clean === "sidecar");
-    grp.classList.toggle("is-overwrite", clean === "overwrite");
+    grp.classList.toggle("is-sidecar", shown === "sidecar");
+    grp.classList.toggle("is-overwrite", shown === "overwrite");
   }
   const btns = {
     library: $("save-library"),
@@ -142,24 +142,19 @@ export function setSaveMode(mode, persist = false) {
   };
   Object.entries(btns).forEach(([k, btn]) => {
     if (!btn) return;
-    const active = k === clean;
+    const active = k === shown;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-checked", String(active));
   });
   const hintEl = $("save-mode-hint");
   if (hintEl) {
-    const fmt = defaultFormat();
+    const fmt = state.outputDraft?.output_format || defaultFormat();
     const hints = {
       library: t("set.saveHintLib"),
       sidecar: t("set.saveHintSidecar", { suffix: sidecarSuffix(fmt) }),
-      overwrite: fmt === "fb2"
-        ? t("set.saveHintOverwrite")
-        : t("set.saveHintOverwrite"),
+      overwrite: t("set.saveHintOverwrite"),
     };
-    hintEl.textContent = hints[clean] || "";
-  }
-  if (persist && api()) {
-    api().save_settings({ save_mode: clean });
+    hintEl.textContent = hints[shown] || "";
   }
 }
 
@@ -1096,6 +1091,7 @@ function toggleAllLibraryGroups() {
 }
 
 export async function openLibraryBook(entryId, options = {}) {
+  if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
   if (!api() || !api().open_from_library || !entryId) return;
   const reviewOnly = Boolean(state.running && options.reviewOnly !== false);
   const res = await api().open_from_library(entryId, { review_only: reviewOnly });
@@ -1158,6 +1154,7 @@ export function renderRunningReturnPill() {
 }
 
 export async function returnToProcessing() {
+  if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
   if (!state.runItemId) return;
   const runId = state.runItemId;
   state.libraryOpen = false;
@@ -1294,7 +1291,7 @@ export function syncActiveBookHeader() {
   );
   const canSave = Boolean(activeQ && (activeQ.status === "done" || hasChanges));
   const saveBtn = $("btn-save-book");
-  const unsaved = Boolean(pv && (pv.unsaved || state.xmlUserEdited));
+  const unsaved = Boolean(pv ? (pv.unsaved || state.xmlUserEdited) : activeQ?.unsaved);
   let pendingCount = 0;
   if (pv && Array.isArray(pv.edits)) {
     for (const c of pv.edits) {
@@ -1307,7 +1304,8 @@ export function syncActiveBookHeader() {
   //  • «Сохранить книгу» (акцент) — черновик, правки не в файле или остались спорные правки;
   //  • «Сохранить книгу ●» — книга уже сохранена, но после этого появились правки;
   //  • «Сохранено» с галочкой (спокойная) — только финализирована, без правок после и без спорных мест.
-  const finalized = Boolean(pv && pv.finalized);
+  const finalized = Boolean(pv ? pv.finalized : activeQ?.finalized);
+  $("btn-open-folder")?.classList.toggle("hidden", !finalized);
   const savedState = Boolean(pv && canSave && finalized && pv.saved_current && !unsaved && pendingCount === 0);
   saveBtn.classList.remove("hidden");
   saveBtn.disabled = savedState || !canSave || !activeQ || isActiveBookProcessing();
@@ -1326,7 +1324,7 @@ export function syncActiveBookHeader() {
       : (pendingCount > 0
         ? t("rev.savePendingTitle", { n: pendingCount })
         : (finalized ? t("rev.saveChangedAfterTitle") : t("rev.saveDraftTitle"))));
-  if (finalized && pv.save_target && pv.output_modified_ms) {
+  if (finalized && pv?.save_target && pv.output_modified_ms) {
     const when = new Date(pv.output_modified_ms).toLocaleString(getLang(), {
       dateStyle: "short", timeStyle: "medium",
     });
@@ -1362,7 +1360,9 @@ export function syncActiveBookHeader() {
     const aiIncomplete = Boolean(aiOc && (aiOc.state === "done_no_ai" || aiOc.state === "partial"));
     $("telemetry-strip").classList.remove("hidden");
     $("tel-dot").className = `tel-dot ${aiIncomplete ? "is-stopped" : "is-done"}`;
-    $("tel-title").textContent = aiOc ? aiOutcomeTitle(aiOc, usedAi) : (usedAi ? t("res.doneWithAiLabel") : TERMS.scenarioTypoOnlyDone);
+    const outcome = aiOc ? aiOutcomeTitle(aiOc, usedAi) : t(usedAi ? "res.doneWithAiLabel" : "res.doneNoAiLabel");
+    $("tel-title").textContent = aiIncomplete ? outcome
+      : !finalized ? t("lib.statusDraftTitle") : unsaved ? t("lib.statusUnsaved") : outcome;
     syncAiOutcomeBanner(activeQ);
     $("btn-tel-stages").classList.remove("hidden");
     // «100%» рядом с «Частично вычитано» путает: у неполного итога вместо числа — подпись «Этапы».
@@ -1409,15 +1409,15 @@ function syncPassportChip(activeQ, pv) {
 }
 
 /** Книги очереди, которые можно сохранить пакетом: обработаны, не сохранены, без спорных правок. */
-function readyToSaveCount() {
+function readyToSaveIds() {
   return (state.queue || []).filter((q) => q && q.status === "done" && !q.in_current_run
-    && (!q.finalized || q.unsaved) && Number(q.pending_review_count || 0) === 0).length;
+    && (!q.finalized || q.unsaved) && Number(q.pending_review_count || 0) === 0).map(q => q.id);
 }
 
 function syncSaveAllReadyButton() {
   const bar = $("queue-save-all-bar");
   if (!bar) return;
-  const n = readyToSaveCount();
+  const n = readyToSaveIds().length;
   const doneCount = (state.queue || []).filter((q) => q && q.status === "done" && !q.in_current_run).length;
   bar.classList.toggle("hidden", doneCount < 1);
   const saveBtn = $("btn-save-all-ready");
@@ -1976,6 +1976,7 @@ function applyImportSuccess(res, added, summary) {
 }
 
 export async function triggerPickFiles() {
+  if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
   if (!api()) return;
   let res = null;
   try {
@@ -2013,6 +2014,7 @@ export async function triggerPickFiles() {
 }
 
 export async function triggerPickFolder() {
+  if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
   if (!api()) return;
   let res = null;
   try {
@@ -2069,6 +2071,7 @@ export async function triggerPickFolder() {
 
 // Браузерный drag-and-drop: загружаем файлы через multipart-эндпоинт (как uploadViaInput).
 async function uploadDroppedFiles(files) {
+  if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
   if (!files || !files.length) return;
   const localBatchId = startImportBatch(`upload_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, {
     phase: "uploading",
@@ -2144,7 +2147,44 @@ export async function retryItemSave(itemId, triggerBtn = null) {
   }
 }
 
+// One request at a time. Never read a different book from the delayed input callback.
+export async function flushXmlBeforeSave(id = state.activeId, silent = false) {
+  if (id !== state.activeId) return false;
+  clearTimeout(state.xmlDebounce);
+  state.xmlDebounce = null;
+  while (state.xmlUserEdited && id === state.activeId) {
+    const editor = $("xml-editor");
+    const xml = editor.value;
+    if (!id || !xml.trim()) {
+      if (!silent) showToast(t("xml.applyBeforeSaveFail"), "warn");
+      return false;
+    }
+    if (!state.xmlRequest) {
+      const promise = api().live_edit_xml(id, xml).catch(() => null);
+      state.xmlRequest = { id, xml, promise };
+    }
+    const request = state.xmlRequest;
+    const result = await request.promise;
+    if (state.xmlRequest === request) state.xmlRequest = null;
+    if (state.activeId !== id) return false;
+    if (request.id !== id || request.xml !== editor.value) {
+      if (silent) return false;
+      continue;
+    }
+    if (!result?.ok || result.id !== id) {
+      if (!silent) showToast(result?.message || t("xml.applyBeforeSaveFail"), "warn");
+      return false;
+    }
+    if (state.xmlUserEdited) {
+      state.xmlUserEdited = false;
+      applyPreviewPayload(result);
+    }
+  }
+  return id === state.activeId;
+}
+
 export async function executeClearQueue() {
+  if (!(await flushXmlBeforeSave())) return;
   if (!api()) return;
   const res = await api().clear_queue();
   if (res.ok) {
@@ -2441,8 +2481,7 @@ export function bindEvents() {
         }
         const opened = await openLibraryBook(entryId);
         if (opened && opened.ok) {
-          state.checkpointAction = "resume";
-          await handleRunClick();
+          if (state.activeId) await handleRunClick({ targetId: state.activeId });
         }
       } else if (action === "return") {
         await returnToProcessing();
@@ -2784,8 +2823,7 @@ export function bindEvents() {
     $("btn-res-retry").addEventListener("click", async () => {
       if (state.running) return;
       const activeQ = state.queue.find((x) => x.id === state.activeId) || state.queue[0];
-      state.checkpointAction = activeQ && activeQ.has_checkpoint ? "resume" : "restart";
-      await handleRunClick();
+      if (activeQ) await handleRunClick({ targetId: activeQ.id });
     });
   }
   document.querySelectorAll("#parallel-books-seg [data-parallel]").forEach((btn) => {
@@ -2831,7 +2869,8 @@ export function bindEvents() {
   });
   $("btn-clear-queue").addEventListener("click", async () => {
     if (!api() || state.running || !state.queue.length) return;
-    if (state.queue.length >= 3) {
+    if (state.xmlUserEdited || state.queue.some(q => q.unsaved || q.has_checkpoint ||
+        q.pending_review_count > 0 || (q.status === "done" && !q.finalized))) {
       $("confirm-clear-msg").textContent = t("clearQ.confirmCount", { count: state.queue.length });
       $("modal-confirm-clear").classList.remove("hidden");
       return;
@@ -2845,12 +2884,18 @@ export function bindEvents() {
     });
   });
 
-  bindFormatControls((fmt) => setOutputFormat(fmt, true));
+  bindFormatControls((fmt, inSettings) => {
+    if (!inSettings) return setOutputFormat(fmt, true);
+    if (!state.outputDraft) return;
+    state.outputDraft.output_format = fmt;
+    renderFormatControls();
+    setSaveMode(state.outputDraft.save_mode, true);
+  });
   if ($("btn-queue-format")) {
     $("btn-queue-format").addEventListener("click", (ev) => pickQueueFormat(ev.currentTarget));
   }
 
-  $("btn-run").addEventListener("click", handleRunClick);
+  $("btn-run").addEventListener("click", () => handleRunClick());
   $("btn-stop").addEventListener("click", async () => {
     if (api()) await api().stop_processing();
   });
@@ -2869,7 +2914,7 @@ export function bindEvents() {
     const a = api();
     if (a && a.get_initial_state) await a.get_initial_state();
   });
-  const closePf = () => $("modal-preflight").classList.add("hidden");
+  const closePf = () => { state.preflightOptions = null; $("modal-preflight").classList.add("hidden"); };
   $("btn-close-preflight").addEventListener("click", closePf);
   $("btn-pf-cancel").addEventListener("click", closePf);
   $("btn-pf-settings").addEventListener("click", () => {
@@ -2877,9 +2922,10 @@ export function bindEvents() {
     openSettingsModal();
   });
   $("btn-pf-lxml").addEventListener("click", async () => {
+    const opts = state.preflightOptions;
     closePf();
-    if (api()) {
-      await startRunWithSources(currentRunOptions(), true);
+    if (api() && opts) {
+      await startRunWithSources(opts, true);
     }
   });
 
@@ -3024,7 +3070,7 @@ export function bindEvents() {
       }
       syncActiveBookHeader();
     },
-    onFinalized: (res) => applyFinalizeAllResult(res, { fromPassport: true }),
+    onFinalized: (res) => applyFinalizeAllResult(res),
   });
   initMetaFixUi({
     toast: (text, kind) => showToast(text, kind),
@@ -3329,47 +3375,10 @@ export function bindEvents() {
     }
   };
 
-  // Ручную правку XML сначала отправляем в backend; дальше всегда сохраняем
-  // актуальный XML книги (null), а не лениво пустой редактор скрытой вкладки.
-  const flushXmlBeforeSave = async (idNow) => {
-    if (state.xmlDebounce) {
-      clearTimeout(state.xmlDebounce);
-      state.xmlDebounce = null;
-    }
-    const xmlEd = $("xml-editor");
-    if (state.xmlUserEdited && xmlEd && xmlEd.value.trim()) {
-      const live = await api().live_edit_xml(idNow, xmlEd.value);
-      if (live && live.ok) {
-        state.xmlUserEdited = false;
-        applyPreviewPayload(live);
-      } else if (live) {
-        showToast(live.message || t("xml.applyBeforeSaveFail"), "warn");
-        return false;
-      }
-    }
-    return true;
-  };
-
   const saveCurrent = async () => {
     if (!api() || !state.activeId) return;
     const idNow = state.activeId;
-    if (state.xmlDebounce) {
-      clearTimeout(state.xmlDebounce);
-      state.xmlDebounce = null;
-    }
-    // Ручную правку XML сначала отправляем в backend; дальше всегда сохраняем
-    // актуальный XML книги (null), а не лениво пустой редактор скрытой вкладки.
-    const xmlEd = $("xml-editor");
-    if (state.xmlUserEdited && xmlEd && xmlEd.value.trim()) {
-      const live = await api().live_edit_xml(idNow, xmlEd.value);
-      if (live && live.ok) {
-        state.xmlUserEdited = false;
-        applyPreviewPayload(live);
-      } else if (live) {
-        showToast(live.message || t("xml.applyBeforeSaveFail"), "warn");
-        return;
-      }
-    }
+    if (!(await flushXmlBeforeSave(idNow))) return;
     const res = await api().save_item_edits(idNow, null, state.saveMode);
     handleSaveResult(res, idNow);
   };
@@ -3410,7 +3419,11 @@ export function bindEvents() {
   }
   // Итог «Сохранить все готовые». Книги с неподтверждённым паспортом не пропускаются молча:
   // открывается «Паспорт пачки», после «Подтвердить и сохранить» они сохраняются (needs_passport).
-  const applyFinalizeAllResult = (res, { fromPassport = false } = {}) => {
+  const applyFinalizeAllResult = (res) => {
+    if (!res.ok) {
+      showToast(res.message || t("rev.saveShortFail"), "error");
+      return;
+    }
     if (Array.isArray(res.queue)) {
       state.queue = res.queue;
       renderQueue();
@@ -3425,7 +3438,12 @@ export function bindEvents() {
     // спорные правки текста по-прежнему сохраняются только по одной
     const skipped = Math.max(0, Number(res.needs_review || 0) - passports.length);
     if (Number(res.failed || 0) > 0) {
-      showToast(t("sidebar.saveAllFailed", { n: res.failed }), "warn");
+      const failed = (res.results || []).filter(r => r.code === "save_failed");
+      const details = failed.map(r => [r.title, r.message || t("rev.saveShortFail")].filter(Boolean).join(" — "));
+      const summary = [t("sidebar.saveAllDone", { n: saved }), t("sidebar.saveAllFailed", { n: res.failed })];
+      showToast([...summary, ...details].join("\n"), "error", failed.length ? {
+        label: t("res.retry"), onClick: () => saveReadyBooks(failed.map(r => r.item_id)),
+      } : null);
     } else if (skipped > 0) {
       showToast(t("sidebar.saveAllSkipped", { saved, skipped }), saved > 0 ? "ok" : "info");
     } else if (saved > 0) {
@@ -3434,29 +3452,25 @@ export function bindEvents() {
       showToast(t("sidebar.saveAllNothing"), "info");
     }
     syncActiveBookHeader();
-    if (passports.length && !fromPassport) openBatchPassportConfirm(passports);
+    if (passports.length) openBatchPassportConfirm(passports);
   };
-  // «Сохранить все готовые»: черновики очереди и библиотеки без спорных правок одним действием.
   let saveAllBusy = false;
-  if ($("btn-save-all-ready")) {
-    $("btn-save-all-ready").addEventListener("click", async () => {
-      if (!api() || !api().finalize_all_ready || saveAllBusy) return;
-      saveAllBusy = true;
-      $("btn-save-all-ready").disabled = true;
-      try {
-        if (state.activeId && !(await flushXmlBeforeSave(state.activeId))) return;
-        const res = await api().finalize_all_ready(state.saveMode);
-        if (!res || !res.ok) {
-          showToast((res && res.message) || t("rev.saveShortFail"), "warn");
-          return;
-        }
-        applyFinalizeAllResult(res);
-      } finally {
-        saveAllBusy = false;
-        $("btn-save-all-ready").disabled = false;
-      }
-    });
+  async function saveReadyBooks(retryIds = null) {
+    if (!api()?.finalize_all_ready || saveAllBusy) return;
+    const ids = readyToSaveIds().filter(id => !retryIds || retryIds.includes(id));
+    if (!ids.length) return showToast(t("sidebar.saveAllNothing"), "info");
+    saveAllBusy = true;
+    $("btn-save-all-ready").disabled = true;
+    try {
+      if (state.activeId && !(await flushXmlBeforeSave(state.activeId))) return;
+      const res = await api().finalize_all_ready(state.saveMode, ids);
+      applyFinalizeAllResult(res || {});
+    } finally {
+      saveAllBusy = false;
+      $("btn-save-all-ready").disabled = false;
+    }
   }
+  $("btn-save-all-ready")?.addEventListener("click", () => saveReadyBooks());
   // «Принять уверенные и сохранить…»: сводка и итог показывает окно batchreview.js.
   initBatchReview({
     toast: showToast,
@@ -3644,15 +3658,8 @@ export function bindEvents() {
     syncActiveBookHeader();
     syncXmlHighlight();
     if (state.xmlDebounce) clearTimeout(state.xmlDebounce);
-    state.xmlDebounce = setTimeout(async () => {
-      if (!api() || !state.activeId) return;
-      if (!xmlEd.value.trim()) return;
-      const res = await api().live_edit_xml(state.activeId, xmlEd.value);
-      if (res && res.ok) {
-        state.xmlUserEdited = false;
-        applyPreviewPayload(res);
-      }
-    }, 180);
+    const id = state.activeId;
+    state.xmlDebounce = setTimeout(() => flushXmlBeforeSave(id, true), 180);
   });
 
   document.querySelectorAll("#xml-view-modes .seg-btn").forEach((btn) => {

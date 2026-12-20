@@ -88,12 +88,13 @@ export function renderFormatControls() {
   const grp = $("output-format-group");
   if (grp) {
     buildSegment(grp, formats, "data-out-format", "save-seg-btn");
-    paintSegment(grp, cur, "data-out-format");
+    paintSegment(grp, state.outputDraft?.output_format || cur, "data-out-format");
   }
   const hint = $("output-format-hint");
   if (hint) {
-    const info = formatInfo(cur);
-    hint.textContent = cur === "fb2"
+    const selected = state.outputDraft?.output_format || cur;
+    const info = formatInfo(selected);
+    hint.textContent = selected === "fb2"
       ? t("set.outputFormatHintFb2")
       : t("set.outputFormatHintExport", { label: info.label, hint: info.hint || info.label });
   }
@@ -104,7 +105,7 @@ export function bindFormatControls(onChange) {
   const handler = (ev) => {
     const btn = ev.target.closest("[data-out-format]");
     if (!btn || btn.disabled) return;
-    onChange(btn.getAttribute("data-out-format"));
+    onChange(btn.getAttribute("data-out-format"), ev.currentTarget.id === "output-format-group");
   };
   ["output-format-seg", "output-format-group"].forEach((id) => {
     const el = $(id);

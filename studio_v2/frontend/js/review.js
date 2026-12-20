@@ -8,12 +8,12 @@ import { queueStatusHtml } from "./status.js";
 import { cancelRetryAi, isAiRetryable, retryAi, retryableAiItems } from "./aioutcome.js";
 import { classifyLogLine, computeBookInitials, coverTone, typoCoverInner, uncheckNewlyDone, escapeHtml, formatFileSize, isPlaceholderAuthor, normalizeAuthorDisplay, normalizeAuthorField, normalizeAuthorParts } from "./utils.js";
 import { t, tp } from "./i18n.js";
-import { groupQueueItems, sortQueueItems } from "./queueprogress.js";
+import { queueGroup, groupQueueItems, sortQueueItems } from "./queueprogress.js";
 import { api } from "./api.js";
 import { availableFormats, formatLabel, formatMenuItems, itemFormat, openFormatMenu } from "./formats.js";
 import { cancelScheduledRenders, switchProcessingViewToItem, syncPreviewStepper, syncRunControls, trimLogBuffers } from "./progress.js";
 import { getActiveBookStats, handleRunClick, refreshCostEstimate, renderBookStatsModal } from "./settings.js";
-import { refreshLibraryQuiet, retryItemSave, returnToProcessing, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
+import { flushXmlBeforeSave, refreshLibraryQuiet, retryItemSave, returnToProcessing, showToast, syncActiveBookHeader, updateRunButtonLabel, updateWorkspaceVisibility } from "./main.js";
 
 export function isActiveBookProcessing() {
   if (!state.running || !state.activeId) return false;
@@ -318,6 +318,7 @@ function bindQueueCardEvents(scopeEl, list) {
       if (id && api()) {
         state.libraryOpen = false;
         const switched = state.activeId !== id;
+        if (switched && state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
         if (switched) {
           state.collapsedChapters.clear();
           state.expandedChapters.clear();
@@ -348,6 +349,7 @@ function bindQueueCardEvents(scopeEl, list) {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (!api()) return;
+      if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
       const res = await api().remove_item(btn.dataset.rm);
       if (res.ok) {
         state.lastRunResult = null;
@@ -391,18 +393,14 @@ function bindQueueCardEvents(scopeEl, list) {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (state.running) return;
-      state.activeId = btn.dataset.ckptResume;
-      state.checkpointAction = "resume";
-      await handleRunClick();
+      await handleRunClick({ targetId: btn.dataset.ckptResume, action: "resume" });
     });
   });
   scopeEl.querySelectorAll("[data-ckpt-restart]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (state.running) return;
-      state.activeId = btn.dataset.ckptRestart;
-      state.checkpointAction = "restart";
-      await handleRunClick();
+      await handleRunClick({ targetId: btn.dataset.ckptRestart, action: "restart" });
     });
   });
 }
@@ -556,6 +554,23 @@ export function toggleQueueSort() {
 }
 
 export function renderQueue() {
+  const queueIds = new Set(state.queue.map((x) => x.id));
+  for (const id of Array.from(state.checkedQueueIds)) {
+    if (!queueIds.has(id)) state.checkedQueueIds.delete(id);
+  }
+  for (const id of Array.from(state.knownQueueIds)) {
+    if (!queueIds.has(id)) state.knownQueueIds.delete(id);
+  }
+  for (const it of state.queue) {
+    if (!it || !it.id) continue;
+    if (!state.knownQueueIds.has(it.id)) {
+      state.knownQueueIds.add(it.id);
+      if (it.status !== "done") state.checkedQueueIds.add(it.id);
+    }
+  }
+
+  uncheckNewlyDone(state.queue, state.prevQueueStatuses, state.checkedQueueIds);
+
   updateWorkspaceVisibility();
   updateRunButtonLabel();
   syncActiveBookHeader();
@@ -580,23 +595,6 @@ export function renderQueue() {
       : `<button id="queue-empty-add" class="queue-empty" type="button">${escapeHtml(t("sidebar.queueEmpty"))}</button>`;
     return;
   }
-
-  const queueIds = new Set(state.queue.map((x) => x.id));
-  for (const id of Array.from(state.checkedQueueIds)) {
-    if (!queueIds.has(id)) state.checkedQueueIds.delete(id);
-  }
-  for (const id of Array.from(state.knownQueueIds)) {
-    if (!queueIds.has(id)) state.knownQueueIds.delete(id);
-  }
-  for (const it of state.queue) {
-    if (!it || !it.id) continue;
-    if (!state.knownQueueIds.has(it.id)) {
-      state.knownQueueIds.add(it.id);
-      if (it.status !== "done") state.checkedQueueIds.add(it.id);
-    }
-  }
-
-  uncheckNewlyDone(state.queue, state.prevQueueStatuses, state.checkedQueueIds);
 
   const retryable = retryableAiItems();
   const retryAllHtml = retryable.length > 1
@@ -793,7 +791,7 @@ function updateQueueCardReviewCount(it, pending) {
   if (!card) return false;
   const metaRow = card.querySelector(".q-meta-row");
   if (!metaRow) return false;
-  metaRow.innerHTML = queueStatusHtml(it, pending);
+  metaRow.innerHTML = queueStatusHtml(it, pending) + aiRetryChipHtml(it);
   return true;
 }
 
@@ -806,10 +804,17 @@ function syncActiveQueueReviewCount(pv = null) {
   const pending = pendingCountFromPreview(src);
   const it = state.queue[idx];
   const editsTotal = Array.isArray(src.edits) ? src.edits.length : Number(it.edits_total || 0);
-  if (Number(it.pending_review_count || 0) !== pending || Number(it.edits_total || 0) !== editsTotal) {
+  const oldGroup = queueGroup(it);
+  const fileChanged = typeof src.finalized === "boolean" &&
+    (it.finalized !== src.finalized || it.unsaved !== Boolean(src.unsaved));
+  if (fileChanged) {
+    it.finalized = src.finalized;
+    it.unsaved = Boolean(src.unsaved);
+  }
+  if (fileChanged || Number(it.pending_review_count || 0) !== pending || Number(it.edits_total || 0) !== editsTotal) {
     it.pending_review_count = pending;
     it.edits_total = editsTotal;
-    if (!updateQueueCardReviewCount(it, pending)) renderQueue();
+    if ((state.queueSort !== "added" && oldGroup !== queueGroup(it)) || !updateQueueCardReviewCount(it, pending)) renderQueue();
   }
   syncActiveBookHeader();
 }

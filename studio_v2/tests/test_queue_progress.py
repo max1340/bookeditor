@@ -15,6 +15,11 @@ def test_queue_progress_js_logic():
     subprocess.run(["node", str(Path(__file__).with_name("queue_progress.mjs"))], check=True, timeout=20)
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for workflow tests")
+def test_workflow_handlers():
+    subprocess.run(["node", "--test", str(Path(__file__).with_name("workflow.test.mjs"))], check=True, timeout=20)
+
+
 def test_progress_event_pct_is_book_pct_and_run_pct_is_separate():
     it = {"id": "b1"}
     ev = WebBridge._make_progress_event(it, 0.13, 5, None, "", run_frac=0.341)

@@ -3,7 +3,7 @@
 "use strict";
 
 /** Группы порядка очереди (меньше — выше в списке). */
-export const QUEUE_GROUP = { review: 0, active: 1, attention: 2, queued: 3, done: 4 };
+export const QUEUE_GROUP = { review: 0, active: 1, attention: 2, queued: 3, draft: 4, done: 5 };
 
 function num(v) {
   const n = Number(v);
@@ -46,11 +46,13 @@ const PHASE_GROUP = {
 };
 
 export function queueGroup(it) {
-  return PHASE_GROUP[bookPhase(it)];
+  const phase = bookPhase(it);
+  if (phase === "done" && (it.finalized === false || it.unsaved)) return QUEUE_GROUP.draft;
+  return PHASE_GROUP[phase];
 }
 
 /** Ключи групп в порядке показа и группа по умолчанию свёрнутых. */
-export const QUEUE_GROUP_KEYS = ["review", "active", "attention", "queued", "done"];
+export const QUEUE_GROUP_KEYS = ["review", "active", "attention", "queued", "draft", "done"];
 export const DEFAULT_COLLAPSED_GROUPS = ["done"];
 
 export function queueGroupKey(it) {

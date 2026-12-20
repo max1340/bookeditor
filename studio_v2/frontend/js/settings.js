@@ -6,11 +6,11 @@ import { t, getLang } from "./i18n.js";
 import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
 import { withSourceChoices } from "./sourcechoices.js";
-import { defaultFormat, formatLabel, sidecarSuffix } from "./formats.js";
+import { renderFormatControls, defaultFormat, formatLabel, sidecarSuffix } from "./formats.js";
 import { TERMS } from "./messages.js";
 import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
-import { setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
+import { flushXmlBeforeSave, setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
 import { renderQueue } from "./review.js";
 import { pickProviderTag } from "./provider_utils.js";
 import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
@@ -1506,6 +1506,8 @@ export function openSettingsModal(tabId = "providers") {
   }
   toggleModelSwitcher(false);
   toggleSettingsModelDropdown(false);
+  state.outputDraft = { save_mode: state.saveMode, output_format: defaultFormat() };
+  renderFormatControls();
   populateSettingsModal();
   setSettingsTab(typeof tabId === "string" ? tabId : "providers");
   $("modal-settings").classList.remove("hidden");
@@ -1513,14 +1515,19 @@ export function openSettingsModal(tabId = "providers") {
 }
 
 export function closeSettingsModal() {
+  state.outputDraft = null;
+  renderFormatControls();
+  setSaveMode(state.settings.save_mode || state.saveMode);
   toggleSettingsModelDropdown(false);
   $("modal-settings").classList.add("hidden");
   resetSettingsConnection();
 }
 
 export function setGuideTab(tabId) {
-  const clean = (tabId === "models" || tabId === "settings" || tabId === "resume") ? tabId : "modes";
-  document.querySelectorAll("#guide-tabs [data-guide-tab]").forEach((btn) => {
+  const tabs = Array.from(document.querySelectorAll("#guide-tabs [data-guide-tab]"));
+  const ids = tabs.map((btn) => btn.dataset.guideTab);
+  const clean = ids.includes(tabId) ? tabId : "modes";
+  tabs.forEach((btn) => {
     const active = btn.dataset.guideTab === clean;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-selected", String(active));
@@ -1528,7 +1535,7 @@ export function setGuideTab(tabId) {
       btn.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   });
-  ["modes", "models", "settings", "resume"].forEach((id) => {
+  ids.forEach((id) => {
     const panel = $(`guide-panel-${id}`);
     if (panel) panel.classList.toggle("hidden", id !== clean);
   });
@@ -1976,7 +1983,7 @@ export async function saveSettingsFromModal() {
     epub_native: $("set-epub-native") ? $("set-epub-native").checked : true,
     notify_on_finish: $("set-notify-finish") ? $("set-notify-finish").checked : true,
     notify_sound: $("set-notify-sound") ? $("set-notify-sound").checked : false,
-    save_mode: state.saveMode,
+    ...state.outputDraft,
     use_ai: Boolean(state.settings.use_ai),
     ui_lang: getLang(),
   };
@@ -2041,14 +2048,13 @@ export function rerenderSettingsIfOpen() {
 // Запуск с pre-flight проверкой
 
 export function currentRunOptions() {
-  const checkpointAction = state.checkpointAction || "resume";
   const checkedIds = (state.queue || [])
     .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "running")
     .map((x) => x.id);
   return {
     item_id: checkedIds.length === 1 ? checkedIds[0] : "",
     item_ids: checkedIds,
-    checkpoint_action: checkpointAction,
+    checkpoint_action: "resume",
     use_ai: Boolean(state.settings.use_ai),
     fix_encoding: $("chk-encoding").checked,
     fix_structure: $("chk-structure").checked,
@@ -2069,9 +2075,10 @@ export function currentRunOptions() {
   };
 }
 
-export async function handleRunClick() {
+export async function handleRunClick({ targetId, action = "resume" } = {}) {
   if (!api()) return;
   if (state.running) {
+    if (targetId) return;
     const toEnqueue = (state.queue || [])
       .filter((x) => x && state.checkedQueueIds && state.checkedQueueIds.has(x.id) && x.status !== "running" && !x.in_current_run)
       .map((x) => x.id);
@@ -2093,13 +2100,20 @@ export async function handleRunClick() {
     }
     return;
   }
+  if (state.xmlUserEdited && !(await flushXmlBeforeSave())) return;
   const opts = currentRunOptions();
+  if (targetId) {
+    if (!state.queue.some(q => q.id === targetId)) return;
+    opts.item_id = targetId;
+    opts.item_ids = [targetId];
+    opts.checkpoint_action = action;
+  }
   if (state.queue.length > 0 && (!opts.item_ids || !opts.item_ids.length)) {
     showToast(t("set.runSelectAtLeastOne"), "warn");
     return;
   }
   const pf = await api().preflight_check(opts);
-  if (!pf.ok && pf.reason === "empty") {
+  if (pf && !pf.ok && pf.reason === "empty") {
     showToast(pf.message, "warn");
     return;
   }
@@ -2109,6 +2123,7 @@ export async function handleRunClick() {
     return;
   }
   if (!pf.ready) {
+    state.preflightOptions = opts;
     $("preflight-title").textContent = pf.title || t("pf.title");
     $("preflight-msg").textContent = pf.message || "";
     $("modal-preflight").classList.remove("hidden");
@@ -2121,7 +2136,6 @@ export async function startRunWithSources(opts, forceLxml) {
   const res = await withSourceChoices(choices => api().start_processing({ ...opts, source_choices: choices }, forceLxml));
   if (res?.ok) {
     state.libraryOpen = false;
-    state.checkpointAction = "resume";
   } else if (res?.message) {
     showToast(res.message, "warn");
   }

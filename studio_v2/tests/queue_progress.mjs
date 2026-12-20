@@ -23,7 +23,14 @@ assert.deepEqual(
 );
 assert.deepEqual(sortQueueItems(queue, "added").map((x) => x.id), queue.map((x) => x.id));
 assert.notEqual(sortQueueItems(queue, "added"), queue, "возвращается копия");
-assert.equal(queueGroup(mk("x", { status: "done" })), 4);
+const drafts = [
+  mk("saved", { status: "done", finalized: true }),
+  mk("draft", { status: "done", finalized: false }),
+  mk("changed", { status: "done", finalized: true, unsaved: true }),
+];
+assert.ok(queueGroup(drafts[1]) < queueGroup(drafts[0]));
+assert.deepEqual(groupQueueItems(sortQueueItems(drafts)).map(g => [g.key, g.items.map(i => i.id)]),
+  [["draft", ["draft", "changed"]], ["done", ["saved"]]]);
 
 // Повторная сортировка стабильна; книга перепрыгивает при смене статуса.
 const once = sortQueueItems(queue).map((x) => x.id);

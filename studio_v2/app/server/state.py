@@ -349,7 +349,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         self._run_item_id: str | None = None
         self._run_total: int = 0
         self._run_item_fracs: dict[str, float] = {}
-        self._run_checkpoint_action: str = "resume"
         # Очередь повторов «Повторить с ИИ», нажатых во время работы: id книг, без дублей.
         self._retry_queue: list[str] = []
         self._retry_lock = threading.RLock()
@@ -4996,7 +4995,22 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     v = str(r.get(key) or "")
                     if v:
                         confirmed.add(v)
-            out["finalize"] = self.finalize_all_ready(save_mode, confirmed_ids=confirmed)
+            fin = self.finalize_all_ready(save_mode, confirmed_ids=confirmed)
+            out["finalize"] = fin
+            # Ошибка в форме не даёт разрешения записать файл. Вернём строку на исправление
+            # отдельно от кандидатов на запись, даже если повторная проверка отключена.
+            for r in results:
+                iid = str(r.get("item_id") or "")
+                item = self._items_by_id.get(iid)
+                if r.get("code") != "invalid" or item is None or iid in confirmed or not fin.get("ok"):
+                    continue
+                prop = self.get_metadata_proposal(iid)
+                if prop.get("ok"):
+                    fin["needs_passport"].append(self._passport_row_from_proposal(item, prop))
+                    fin["results"].append({"item_id": iid, "entry_id": r.get("entry_id", ""),
+                                           "ok": False, "code": "needs_metadata"})
+                    fin["skipped"] += 1
+                    fin["needs_review"] += 1
         return out
 
     # -- Слияние авторов ------------------------------------------------------------
@@ -8033,6 +8047,9 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         for it in list(self._items_by_id.values()):
             if it.get("library_id"):
                 seen_entries.add(str(it["library_id"]))
+            # После подтверждения паспорта не захватываем другие готовые книги.
+            if confirmed_ids is not None and not confirmed.intersection((it.get("id"), it.get("library_id"))):
+                continue
             if only is not None and str(it.get("id") or "") not in only:
                 continue
             if it.get("status") == "done" and (not self._item_finalized(it) or it.get("_unsaved")):
@@ -8042,6 +8059,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
         except Exception:
             entries = []
+        if confirmed_ids is not None:
+            entries = [e for e in entries if e.get("id") in confirmed]
         # До первой записи и до открытия черновиков: хватит ли места на каждом томе для всей пачки.
         no_room = self._finalize_space_precheck([c for c, _ in candidates], entries, seen_entries, save_mode)
         if no_room is not None:
@@ -10204,14 +10223,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                         already_in_run = iid in self._run_item_ids
                     if already_in_run or iid in self._active_run_ids or it.get("status") == "running":
                         continue
-                    if self._run_checkpoint_action == "restart":
-                        bc.clear_proofread_checkpoint(
-                            Path(it["path"]),
-                            pipeline_mode=self._item_pipeline_mode(it),
-                            source_sha256=str(it.get("native_sha256") or it.get("source_sha256") or "") or None,
-                        )
-                        self._invalidate_checkpoint_cache(it)
-                    self._prepare_item_for_run(it, checkpoint_action=self._run_checkpoint_action)
+                    # Добавленные позднее книги не участвовали в команде «Начать заново».
+                    self._prepare_item_for_run(it, checkpoint_action="resume")
                     self._run_queue_ids.append(iid)
                     with self._update_lock:
                         self._run_item_ids.add(iid)
@@ -10401,7 +10414,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 self._active_run_ids = set()
                 self._run_item_id = self._run_queue_ids[0] if self._run_queue_ids else None
                 self._run_total = total
-                self._run_checkpoint_action = checkpoint_action
+                restart_ids = frozenset(self._run_queue_ids) if checkpoint_action == "restart" else frozenset()
             with self._run_state_lock:
                 self._run_item_fracs = {iid: 0.0 for iid in self._run_queue_ids}
             with self._update_lock:
@@ -10811,7 +10824,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                             backup_source=backup_source,
                             provider_id=provider_id,
                             model_pricing=model_pricing,
-                            checkpoint_action=checkpoint_action,
+                            checkpoint_action="restart" if item["id"] in restart_ids else "resume",
                             openrouter_provider=str(self._settings.get("openrouter_provider") or ""),
                             openrouter_allow_fallbacks=bool(self._settings.get("openrouter_allow_fallbacks", False)),
                             output_format=self._item_output_format(item, for_run=True),

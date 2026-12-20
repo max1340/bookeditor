@@ -336,7 +336,10 @@ def _resume_review(service, p, body, q):
 @route("POST", r"/api/library/finalize-all")
 def _finalize_all(service, p, body, q):
     b = _body_dict(body)
-    return service.finalize_all_ready(str(b.get("save_mode") or ""))
+    mode = str(b.get("save_mode") or "")
+    if "item_ids" in b:
+        return service.finalize_all_ready(mode, only_ids=set(_batch_ids(b) or []))
+    return service.finalize_all_ready(mode)
 
 
 def _batch_ids(b):

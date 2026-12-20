@@ -446,6 +446,23 @@ def test_first_save_refuses_author_junction(tmp_path, books_dir, bridge, backup)
     assert not list(outside.iterdir())
 
 
+def test_queue_finalization_keeps_scope_through_passport(tmp_path, books_dir):
+    from app.server.routes import _finalize_all
+
+    br = _bridge(tmp_path, books_dir, metadata_review_on_save="always")
+    a, b = tmp_path / "a.fb2", tmp_path / "b.fb2"
+    a.write_text(_fb2(title="Первая"), encoding="utf-8")
+    b.write_text(_fb2(title="Вторая"), encoding="utf-8")
+    aid, first = _process(br, a)
+    _, second = _process(br, b)
+    assert not _finalize_all(br, {}, {"item_ids": []}, {})["results"]
+    res = _finalize_all(br, {}, {"item_ids": [aid]}, {})
+    assert [r["item_id"] for r in res["needs_passport"]] == [aid]
+    saved = br.apply_queue_metadata_audit([{"item_id": aid}], finalize=True)["finalize"]
+    assert saved["saved"] == 1 and not saved["needs_passport"]
+    assert first["finalized"] and not second["finalized"]
+
+
 def test_finalize_all_ready_skips_books_needing_review(tmp_path, books_dir, bridge):
     a = tmp_path / "a.fb2"
     a.write_text(_fb2(title="Первая"), encoding="utf-8")

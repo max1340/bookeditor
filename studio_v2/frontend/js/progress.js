@@ -583,6 +583,7 @@ export function renderResultScreen() {
   const canRetrySave = Boolean(failed && activeQ && activeQ.can_retry_save);
   const card = document.querySelector("#workspace-result .result-card");
   if (card) card.classList.toggle("is-error", failed);
+  $("btn-res-folder")?.classList.toggle("hidden", !activeQ?.finalized || failed);
   const logsBtn = $("btn-res-logs");
   if (logsBtn) logsBtn.classList.toggle("hidden", !failed);
   const retrySaveBtn = $("btn-res-retry-save");
@@ -670,6 +671,10 @@ export function renderResultScreen() {
   $("res-subline").textContent = pendingReview > 0
     ? tr("res.pendingSub", { count: pendingReview, places: tp("plural.pendingPlaces", pendingReview) })
     : (resAiIncomplete ? aiOutcomeTitle(resAiOc, usedAiKnown) : usedAiKnown === false ? `${TERMS.scenarioTypoOnly}: ${TERMS.scenarioTypoOnlyHint.toLowerCase()}` : tr("res.confidentAppliedSub"));
+
+  if (activeQ && !activeQ.finalized) {
+    $("res-subline").textContent += " · " + tr("res.draftNext");
+  }
 
   const revBadge = $("res-review-cnt");
   revBadge.textContent = String(pendingReview);
@@ -2384,7 +2389,7 @@ export async function pollEvents() {
       const t = ev.totals || {};
       const totalN = (t.paragraphs_fixed || 0) + (t.headings_found || 0) + (t.ocr_merged || 0) + (t.broken_links_removed || 0);
       const openFolderItemId = state.activeId || (state.queue[0] && state.queue[0].id);
-      const folderAction = openFolderItemId
+      const folderAction = state.queue.some(q => q.id === openFolderItemId && q.finalized && q.status === "done")
         ? { label: tr("rev.openFolder"), onClick: () => api() && api().open_item_folder(openFolderItemId) }
         : null;
       const logsAction = { label: tr("res.logs"), onClick: () => api() && api().open_logs_folder() };

@@ -116,7 +116,6 @@ export async function retryAi(ids, { showToast } = {}) {
         if (showToast) showToast(t("ai.retry.queuedToast", { books: tp("plural.books", queued.length) }), "ok");
       } else {
         state.libraryOpen = false;
-        state.checkpointAction = "resume";
         if (showToast) showToast(t("ai.retry.started", { books: tp("plural.books", list.length) }), "ok");
       }
     } else if (res && res.message && showToast) {

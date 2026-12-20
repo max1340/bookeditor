@@ -134,7 +134,7 @@
             <progress id="queue-import-progress" class="import-progress hidden" value="0" max="1"></progress>
           </div>
           <div id="queue-save-all-bar" class="queue-save-all-bar hidden">
-            <button id="btn-save-all-ready" class="btn btn-secondary btn-sm" type="button" title="Записать в библиотеку все обработанные книги без спорных правок" data-i18n-title="sidebar.saveAllReadyTitle">
+            <button id="btn-save-all-ready" class="btn btn-secondary btn-sm" type="button" title="Сохранить книги текущей очереди без спорных правок в выбранном режиме" data-i18n-title="sidebar.saveAllReadyTitle">
               <span id="btn-save-all-ready-label" data-i18n="sidebar.saveAllReady">Сохранить все готовые</span>
             </button>
             <button id="btn-batch-review" class="btn btn-secondary btn-sm" type="button" title="Принять уверенные правки в книгах очереди и сохранить готовые; спорные правки остаются на проверку" data-i18n-title="bres.btnTitle" data-i18n="bres.btn">Принять уверенные…</button>
@@ -375,6 +375,8 @@
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
             </li>
             <li class="hero-step"><span class="hero-step-num tabular">3</span><span data-i18n="hero.step3">Проверьте правки</span></li>
+            <li class="hero-step-sep" aria-hidden="true">→</li>
+            <li class="hero-step"><span class="hero-step-num tabular">4</span><span data-i18n="hero.step4">Сохраните книгу</span></li>
           </ol>
 
           <section id="library-shelf-section" class="library-shelf hidden" aria-label="Библиотека книг" data-i18n-aria="lib.aria">
@@ -1251,7 +1253,7 @@
                 <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (с суффиксом _fixed)" data-i18n-title="set.saveSidecarTitle">
                   <span data-i18n="set.saveSidecar">Рядом</span>
                 </button>
-                <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="Исходный файл будет заменён, а старая версия сохранится в резервной копии .bak" data-i18n-title="set.saveOverwriteTitle">
+                <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="При совпадении форматов заменит оригинал с резервной копией .bak. Иначе создаст файл рядом." data-i18n-title="set.saveOverwriteTitle">
                   <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
                     <path d="M12 9v4M12 17h.01"/>
@@ -1259,7 +1261,7 @@
                   <span data-i18n="set.saveOverwrite">Заменить</span>
                 </button>
               </div>
-              <span id="save-mode-hint" class="field-hint" data-i18n="set.saveHintLib">Книга сохранится в библиотеку (Автор / Название), оригинал останется без изменений.</span>
+              <span id="save-mode-hint" class="field-hint" data-i18n="set.saveHintLib">После обработки останется черновик. Нажмите «Сохранить книгу», чтобы записать файл в библиотеку.</span>
             </div>
 
             <div class="field-group">
@@ -1453,7 +1455,7 @@
       <div class="modal-head">
         <div>
           <h2 id="modal-guide-title" data-i18n="guide.title">Справка и рекомендации</h2>
-          <p class="modal-sub" data-i18n="guide.sub">Режимы вычитки, выбор облачных и локальных моделей, настройка сохранения и паузы</p>
+          <p class="modal-sub" data-i18n="guide.sub">Режимы и языки, модели ИИ, проверка правок, библиотека, настройки и пауза</p>
         </div>
         <button id="btn-close-guide" class="btn-icon" type="button" aria-label="Закрыть справку" data-i18n-aria="guide.closeAria"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
@@ -1462,6 +1464,8 @@
         <div id="guide-tabs" class="seg-group" role="tablist" aria-label="Разделы справки" data-i18n-aria="guide.tabsAria">
           <button class="seg-btn is-active" data-guide-tab="modes" type="button" role="tab" aria-selected="true" data-i18n="guide.tabModes">Режимы</button>
           <button class="seg-btn" data-guide-tab="models" type="button" role="tab" aria-selected="false" data-i18n="guide.tabModels">Модели ИИ</button>
+          <button class="seg-btn" data-guide-tab="review" type="button" role="tab" aria-selected="false" data-i18n="guide.tabReview">Проверка</button>
+          <button class="seg-btn" data-guide-tab="library" type="button" role="tab" aria-selected="false" data-i18n="guide.tabLibrary">Библиотека</button>
           <button class="seg-btn" data-guide-tab="settings" type="button" role="tab" aria-selected="false" data-i18n="guide.tabSettings">Настройки</button>
           <button class="seg-btn" data-guide-tab="resume" type="button" role="tab" aria-selected="false" data-i18n="guide.tabResume">Пауза и прогресс</button>
         </div>
@@ -1482,7 +1486,7 @@
               <strong data-i18n="guide.modeFullTitle">Полная с ИИ</strong>
               <span class="guide-badge" data-i18n="guide.modeFullBadge">Максимум качества</span>
             </div>
-            <p data-i18n="guide.modeFullDesc">Отправляет в модель каждый абзац, ищет разорванные OCR-строки и перепроверяет спорные места. Этот режим выбирают для неаккуратных сканов и важных книг, где важно не пропустить редкую ошибку.</p>
+            <p data-i18n="guide.modeFullDesc">Отправляет в модель каждый абзац, ищет разорванные OCR-строки, скрытые главы и перепроверяет спорные места. Этот режим выбирают для неаккуратных сканов и важных книг, где важно не пропустить редкую ошибку.</p>
           </div>
 
           <div class="guide-card">
@@ -1493,8 +1497,31 @@
             <p data-i18n="guide.modeTypoDesc">Мгновенно исправляет кодировку, абзацы, прямые кавычки на «ёлочки», дефисы в диалогах на длинное тире, мягкие переносы и лишние пробелы. Смысл фраз, запятые и скрытые главы не меняются — нейросеть не используется.</p>
           </div>
 
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.modeCustomTitle">Вычитка и свой набор этапов</strong>
+              <span class="guide-badge" data-i18n="guide.modeCustomBadge">Боковая панель</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n-html="guide.modeCustom1Html"><strong>Умная</strong> вычитка проверяет только абзацы с опечатками и пропусками знаков — в 3–5 раз быстрее. <strong>Полная</strong> проходит по всем абзацам и перепроверяет спорные правки.</li>
+              <li data-i18n-html="guide.modeCustom2Html">Отдельные этапы в блоке «Что сделать с книгами» можно включать и выключать вручную: рядом появится метка «Свой набор». Этапы с нейросетью работают, только если подключён ИИ.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.modeLangTitle">Язык книги</strong>
+              <span class="guide-badge" data-i18n="guide.modeLangBadge">Русский и английский</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.modeLang1">Русский и английский обрабатываются полностью: типографика, словарь, защита имён и чисел, вычитка ИИ.</li>
+              <li data-i18n="guide.modeLang2">Для остальных языков применяется только типографика — слова ИИ не правит.</li>
+              <li data-i18n="guide.modeLang3">Язык определяется при добавлении книги. Если определился неверно, откройте меню языка на карточке в очереди и выберите профиль для следующей обработки.</li>
+            </ul>
+          </div>
+
           <div class="guide-tip" data-i18n-html="guide.modeTipHtml">
-            <strong>Защита текста и фильтр «Проверить»:</strong> программная проверка по морфологии и словарю имён книги не даёт заменить падеж, число, имя героя или слова прямой речи вроде <em>«Велеса → Велес»</em>. Опечатки и сомнительные места попадают в фильтр <strong>«Проверить»</strong> и применяются только после вашего решения.
+            <strong>Защита текста и фильтр «Нужно проверить»:</strong> программная проверка по морфологии и словарю имён книги не даёт заменить падеж, число, имя героя или слова прямой речи вроде <em>«Велеса → Велес»</em>. Опечатки и сомнительные места попадают в фильтр <strong>«Нужно проверить»</strong> и применяются только после вашего решения.
           </div>
         </div>
 
@@ -1507,19 +1534,32 @@
             <ul class="guide-list">
               <li data-i18n-html="guide.modelsCloud1Html"><strong>OpenRouter</strong> даёт доступ к бесплатным и недорогим моделям DeepSeek, Qwen, Muse и другим. В настройках можно выбрать конкретного провайдера модели — хост с лучшей ценой, скоростью или кэшем.</li>
               <li data-i18n-html="guide.modelsCloud2Html"><strong>Google Gemini</strong> подключается напрямую по своему ключу. Это простой вариант, если вы уже пользуетесь сервисами Google.</li>
-              <li data-i18n="guide.modelsCloud3">Для облака важнее стабильность соединения и подходящий таймаут, чем мощность вашего компьютера.</li>
+              <li data-i18n="guide.modelsCloud3">Любой другой OpenAI-совместимый сервис подключается по своему ключу и адресу сервера («Расширенные → Адрес сервера»).</li>
+              <li data-i18n="guide.modelsCloud4">Для облака важнее стабильность соединения и подходящий таймаут, чем мощность вашего компьютера.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
               <strong data-i18n="guide.modelsLocalTitle">Локальные модели</strong>
-              <span class="guide-badge">LM Studio / Ollama</span>
+              <span class="guide-badge" data-i18n="guide.modelsLocalBadge">LM Studio / Ollama</span>
             </div>
             <ul class="guide-list">
               <li data-i18n-html="guide.modelsLocal1Html">Запускаются на вашем компьютере через <strong>LM Studio</strong> или <strong>Ollama</strong> — данные книги не покидают устройство.</li>
               <li data-i18n-html="guide.modelsLocal2Html">Хорошо подходят <strong>Qwen 3 / Qwen 4</strong> и <strong>Gemma 3 / Gemma 4</strong>. Рекомендуем модели от <code>7B</code> и квантование <code>Q4_K_M</code> или выше.</li>
               <li data-i18n-html="guide.modelsLocal3Html">Для длинных книг и сложных абзацев лучше брать модели <code>14B–35B</code>, если хватает памяти.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.modelsQueueTitle">Лимиты и умная очередь</strong>
+              <span class="guide-badge" data-i18n="guide.modelsQueueBadge">Для бесплатных тарифов</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.modelsQueue1">Число одновременных запросов подстраивается под лимиты провайдера: после ответа «слишком много запросов» (429) оно снижается и возвращается, когда связь стабильна.</li>
+              <li data-i18n="guide.modelsQueue2">Если дневной лимит или кредиты закончились, этап ИИ останавливается без лишних повторов. Книга получает статус «Частично вычитано», а «Повторить с ИИ» продолжит с места обрыва.</li>
+              <li data-i18n="guide.modelsQueue3">Если модель часто отказывает, приложение предложит «Сменить модель». Модель меняется только с вашего согласия. Быстро выбрать провайдера и модель можно по плашке ИИ в шапке.</li>
             </ul>
           </div>
 
@@ -1535,16 +1575,122 @@
           </div>
         </div>
 
+        <div id="guide-panel-review" class="guide-panel hidden">
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.revListTitle">Правки «Было → Стало»</strong>
+              <span class="guide-badge is-ok" data-i18n="guide.revListBadge">Список и текст</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.revList1">После обработки правки видны в двух видах: «Список» — карточки с категорией, «В тексте» — книга в сравнении с исходником. Абзац в колонке «Стало» можно поправить вручную.</li>
+              <li data-i18n="guide.revList2">Правку можно принять, отклонить или отменить. Фильтры по категориям, поиск и группировка по типам или главам помогают в длинных книгах.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.revModeTitle">Режим проверки</strong>
+              <span class="guide-badge" data-i18n="guide.revModeBadge">Все книги очереди</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.revMode1">Кнопка «Проверить правки · N» в очереди открывает спорные правки по одной, с контекстом и «Было → Стало», сразу по всем книгам. Решения применяются сразу.</li>
+              <li data-i18n-html="guide.revMode2Html">Клавиши: <code>A</code> — принять, <code>R</code> — отклонить, <code>S</code> — пропустить, стрелки влево и вправо — между правками, <code>Ctrl+Z</code> — отменить, <code>Esc</code> — выйти.</li>
+              <li data-i18n="guide.revMode3">«Принять такие же» применяет решение ко всей категории, «Принять всё по книге» — ко всей книге. В конце — «Сохранить готовые книги». После перезапуска проверку можно продолжить.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.revBatchTitle">Быстро принять уверенное</strong>
+              <span class="guide-badge" data-i18n="guide.revBatchBadge">Спорное — за вами</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.revBatch1">«Принять все уверенные» в книге применяет надёжные правки типографики и правописания. Для нескольких книг — «Принять уверенные…» в очереди: можно только принять или принять и сохранить.</li>
+              <li data-i18n="guide.revBatch2">«Сохранить все готовые» записывает в библиотеку книги без спорных правок. Спорные правки без вашего решения не принимаются никогда.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.revStatusTitle">Итог обработки</strong>
+              <span class="guide-badge" data-i18n="guide.revStatusBadge">Честный статус</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.revStatus1">Статус один везде: «Обработано с ИИ», «Обработано без ИИ», «Частично вычитано» или «Ошибка». Если ИИ ответил не на всё, видно, сколько абзацев не вычитано.</li>
+              <li data-i18n="guide.revStatus2">«Повторить с ИИ» продолжает с места обрыва и сохраняет принятые решения. В очереди есть «Повторить для всех недообработанных».</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="guide-panel-library" class="guide-panel hidden">
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.libDraftTitle">Черновик и готовая книга</strong>
+              <span class="guide-badge is-ok" data-i18n="guide.libDraftBadge">Сохранить книгу</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.libDraft1">В режиме «Библиотека» после обработки остаётся черновик: готовый файл записывается, когда вы нажимаете «Сохранить книгу» или «Сохранить все готовые». В режимах «Рядом» и «Заменить» файл создаётся сразу после обработки. В очереди такие книги стоят в группе «К сохранению», сохранённые — в «Сохранено».</li>
+              <li data-i18n="guide.libDraft2">Перед записью окно «Данные книги» показывает название, автора и серию. Подтверждённое попадает в файл и в имя папки. Как часто спрашивать, задаёт «Настройки → Вычитка».</li>
+              <li data-i18n="guide.libDraft3">Данные книги можно поправить позже, не пересохраняя файл: плашка с автором и названием в шапке или «Данные книги…» в меню книги. Исходное название возвращает «Вернуть исходное название».</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.libOrderTitle">Порядок в библиотеке</strong>
+              <span class="guide-badge" data-i18n="guide.libOrderBadge">Кнопка в шапке библиотеки</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n-html="guide.libOrder1Html"><strong>Паспорта книг</strong> — исправление названий, недостающих авторов и серий, а также расхождений между форматами одной книги. ИИ только предлагает, применяете вы.</li>
+              <li data-i18n-html="guide.libOrder2Html"><strong>Авторы</strong> — объединение одного автора, записанного по-разному. Одинаковые имена в другом порядке объединяются сами, похожие предлагаются на подтверждение. Объединение можно отменить.</li>
+              <li data-i18n-html="guide.libOrder3Html"><strong>Целостность</strong> — проверка, что файлы библиотеки на месте и не повреждены. Она только читает файлы. Запустить её можно и в «Настройки → Общие → Проверить библиотеку».</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.libFormatsTitle">Форматы книги в библиотеке</strong>
+              <span class="guide-badge" data-i18n="guide.libFormatsBadge">Без повторного ИИ</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.libFormats1">В меню книги: «Сменить формат в библиотеке…» заменяет файл, «Экспортировать копию в…» создаёт копию в выбранной папке, «Добавить … в библиотеку…» добавляет второй формат отдельным файлом. ИИ при этом не запускается.</li>
+              <li data-i18n="guide.libFormats2">Форматы результата: FB2 и EPUB. Читать можно FB2, EPUB, DOCX, TXT, HTML и RTF. Вёрстка при конвертации может измениться.</li>
+              <li data-i18n="guide.libFormats3">EPUB → EPUB без пересборки (включено по умолчанию) правит текст прямо в EPUB: обложка, стили и оглавление не меняются. Правки, которые нельзя внести без искажения разметки, остаются как в оригинале. Для другого формата отключите эту настройку и обработайте книгу заново.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.libTrashTitle">Корзина и удаление</strong>
+              <span class="guide-badge" data-i18n="guide.libTrashBadge">Можно восстановить</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.libTrash1">«Убрать из библиотеки…» → «В корзину»: запись и история правок сохраняются, файлы книг остаются на месте. «Корзина» в верхней панели возвращает книгу командой «Восстановить» и после перезапуска.</li>
+              <li data-i18n="guide.libTrash2">«Удалить навсегда» стирает также черновик, историю правок, готовый файл и копию в библиотеке. Исходный файл вне библиотеки остаётся.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.libUsageTitle">Расходы на ИИ</strong>
+              <span class="guide-badge" data-i18n="guide.libUsageBadge">Кнопка «Расходы» в шапке</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.libUsage1">Показывает траты по вашим ключам: по дням, книгам и моделям. По одной книге — «Расходы по книге…» в её меню. Если тариф модели неизвестен, сумма не считается.</li>
+            </ul>
+          </div>
+        </div>
+
         <div id="guide-panel-settings" class="guide-panel hidden">
           <div class="guide-card">
             <div class="guide-card-head">
               <strong data-i18n="guide.setBatchTitle">Размер порции текста</strong>
-              <span class="guide-badge" data-i18n="guide.setBatchBadge">По умолчанию: 25 абзацев</span>
+              <span class="guide-badge" data-i18n="guide.setBatchBadge">По умолчанию: авто</span>
             </div>
             <ul class="guide-list">
-              <li data-i18n-html="guide.setBatch1Html"><code>10–15</code> — спокойнее для компактных моделей и медленного ответа.</li>
-              <li data-i18n-html="guide.setBatch2Html"><code>25</code> — сбалансированный вариант для большинства книг и моделей.</li>
-              <li data-i18n-html="guide.setBatch3Html"><code>40</code> — меньше промежуточных запросов для длинных книг, если модель уверенно держит большой фрагмент.</li>
+              <li data-i18n-html="guide.setBatch1Html"><code>0 — Авто</code>: для облака около 110 абзацев в запросе, для локальных моделей около 60. Подходит большинству книг.</li>
+              <li data-i18n-html="guide.setBatch2Html"><code>20–40</code> — спокойнее для компактных локальных моделей и медленного ответа.</li>
+              <li data-i18n-html="guide.setBatch3Html"><code>до 120</code> — меньше запросов на длинных книгах, если модель уверенно держит большой фрагмент. Настройка находится в «Расширенные → Запросы к ИИ».</li>
             </ul>
           </div>
 
@@ -1562,23 +1708,34 @@
               <span class="guide-badge" data-i18n="guide.setSaveBadge">Настройки → Файлы</span>
             </div>
             <ul class="guide-list">
-              <li data-i18n-html="guide.setSave1Html"><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам авторов, а исходник сохраняется в папке <code>backup</code>.</li>
+              <li data-i18n-html="guide.setSave1Html"><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам «Автор / Название», а исходник сохраняется в подпапке <code>backup</code>.</li>
               <li data-i18n-html="guide.setSave2Html"><strong>Рядом</strong> — создаёт рядом с исходной книгой новый файл с суффиксом <code>_fixed</code>.</li>
-              <li data-i18n-html="guide.setSave3"><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию. Если формат результата отличается от формата исходника, книга сохраняется рядом.</li>
+              <li data-i18n-html="guide.setSave3Html"><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию <code>.bak</code>. Если формат результата отличается от формата исходника, книга сохраняется рядом.</li>
+              <li data-i18n="guide.setSave4">Перед записью Studio сверяет файл на диске: если его изменила другая программа, перезапись останавливается, чтобы не потерять чужие правки.</li>
             </ul>
           </div>
 
           <div class="guide-card">
             <div class="guide-card-head">
               <strong data-i18n="guide.setFmtTitle">В каком формате получить книгу</strong>
-              <span class="guide-badge" data-i18n="guide.setFmtBadge">Боковая панель → Формат книги</span>
+              <span class="guide-badge" data-i18n="guide.setFmtBadge">Боковая панель → Формат очереди</span>
             </div>
             <ul class="guide-list">
-              <li data-i18n-html="guide.setFmt1Html"><strong>По умолчанию</strong> формат выбирается в боковой панели или в «Настройки → Файлы». Он действует для новых запусков.</li>
-              <li data-i18n-html="guide.setFmt2Html"><strong>Для одной книги</strong> формат меняется по метке <code>→ EPUB</code> на карточке в очереди, для нескольких — через «Выбрать» → «Формат…».</li>
-              <li data-i18n-html="guide.setFmt3Html"><strong>Готовую книгу</strong> можно пересобрать в другом формате: меню книги в библиотеке → «Конвертировать в…». ИИ при этом не запускается.</li>
-              <li data-i18n-html="guide.setFmt4Html"><strong>EPUB</strong> — стандартный формат для большинства читалок и приложений на телефонах, планшетах и ридерах.</li>
-              <li data-i18n="guide.setFmt5">Правки всегда делаются в FB2. Для других форматов его рабочая копия хранится в данных приложения, поэтому проверку и правку данных книги можно продолжать как обычно.</li>
+              <li data-i18n-html="guide.setFmt1Html"><strong>По умолчанию</strong> формат выбирается в боковой панели («Формат очереди») или в «Настройки → Файлы». Он действует для новых запусков.</li>
+              <li data-i18n-html="guide.setFmt2Html"><strong>Для одной книги</strong> формат меняется по метке <code>→ EPUB</code> на карточке в очереди. Ручной выбор сильнее общего. Для нескольких книг — «Выбрать» → «Формат…».</li>
+              <li data-i18n-html="guide.setFmt3Html"><strong>EPUB</strong> — стандартный формат для большинства читалок и приложений на телефонах, планшетах и ридерах.</li>
+              <li data-i18n="guide.setFmt4">Правки всегда делаются в FB2. Для других форматов его рабочая копия хранится в данных приложения, поэтому проверку и правку данных книги можно продолжать как обычно.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <div class="guide-card-head">
+              <strong data-i18n="guide.setAppTitle">Уведомления и обновления</strong>
+              <span class="guide-badge" data-i18n="guide.setAppBadge">Общие и Файлы</span>
+            </div>
+            <ul class="guide-list">
+              <li data-i18n="guide.setApp1">«Уведомлять о завершении» показывает уведомление Windows, когда пачка обработана или остановлена из-за лимита, а окно свёрнуто. Звук включается отдельно. Включить можно в «Настройки → Файлы».</li>
+              <li data-i18n="guide.setApp2">Обновления проверяются при запуске и раз в час. О новой версии сообщает значок в шапке, окно само не открывается. Язык интерфейса переключается в «Настройки → Общие».</li>
             </ul>
           </div>
         </div>
@@ -1591,8 +1748,9 @@
             </div>
             <ul class="guide-list">
               <li data-i18n="guide.resume1">Во время работы сохраняются и пройденные предварительные этапы — символы, разметка, «О книге», главы и переносы, — и каждая завершённая порция вычитки. Исходный файл книги при этом не меняется.</li>
-              <li data-i18n="guide.resume2">Если нажать «Остановить» или закрыть программу, при продолжении книга сразу вернётся к месту остановки без повторного прогона начальных этапов.</li>
-              <li data-i18n="guide.resume3">Можно переключиться на другую книгу, посмотреть библиотеку или обработать другую книгу отдельно — сохранённый прогресс первой книги не пропадёт.</li>
+              <li data-i18n="guide.resume2">Если нажать «Остановить» или закрыть программу, при продолжении книга сразу вернётся к месту остановки без повторного прогона начальных этапов. Выбор — «Продолжить обработку» или «Начать заново».</li>
+              <li data-i18n="guide.resume3">Можно переключиться на другую книгу, посмотреть библиотеку или обработать другую книгу отдельно — сохранённый прогресс первой книги не пропадёт. Он хранится 7 дней.</li>
+              <li data-i18n="guide.resume4">Перед установкой обновления Studio аккуратно ставит обработку на паузу, а после перезапуска книга возвращается к месту остановки.</li>
             </ul>
           </div>
 
