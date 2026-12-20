@@ -138,7 +138,7 @@
 
 ## Для тестировщиков
 
-Спасибо, что помогаете! Больше всего нужны:
+Спасибо, что помогаете! Пожалуйста, не выкладывайте установщик и сборки на другие сайты: ссылайтесь на [официальные релизы](https://github.com/max1340/bookeditor/releases) (см. [Лицензию](#лицензия)). Больше всего нужны:
 - **Реальные книги** из вашей коллекции: сканы с OCR, кривые кодировки, EPUB из разных источников, большие тома, книги с поэзией и таблицами.
 - **Разные провайдеры и модели**, особенно бесплатные тарифы и локальные модели: как ведёт себя очередь при лимитах.
 - **Сценарии вокруг сохранения:** остановка и продолжение, закрытие во время обработки, режимы «Библиотека» / «Рядом» / «Заменить», корзина, объединение авторов.
@@ -199,7 +199,7 @@ python scripts/release.py --bump patch -m "Краткое описание"
 
 ## Лицензия
 
-Лицензия пока не указана: по умолчанию все права принадлежат автору. Если хотите использовать код в своих проектах, спросите разрешения в Issues.
+Исходный код открыт для чтения, а программа **бесплатна для личного некоммерческого использования**. Можно устанавливать и запускать её у себя, изучать код и менять его для себя. **Нельзя** распространять программу или её изменённые версии (форки, перепаковки, зеркала), использовать код в других проектах и применять программу в коммерческих целях без письменного разрешения автора. Делиться ссылкой на этот репозиторий можно и нужно. Полный текст — в [LICENSE](LICENSE), лицензии сторонних компонентов — в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Нужно разрешение? Напишите в [Issues](https://github.com/max1340/bookeditor/issues).
 
 ---
 
@@ -278,4 +278,4 @@ Tests: `python -m pytest -q --tb=short`. Project layout and layer rules are desc
 
 ## License
 
-No license has been specified yet: all rights are reserved by the author by default. If you want to reuse the code, please ask in Issues.
+The source code is open for reading, and the app is **free for personal, non-commercial use**. You may install and run it, study the code and modify it for yourself. You may **not** redistribute the app or modified versions of it (forks, repackaged builds, mirrors), reuse the code in other projects, or use it commercially without the author's written permission. Sharing a link to this repository is welcome. See [LICENSE](LICENSE) for the full text and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party components. Need permission? Ask in [Issues](https://github.com/max1340/bookeditor/issues).

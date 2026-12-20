@@ -1,0 +1,162 @@
+FB2 Repair Studio — Source-Available Personal Use License
+Copyright (c) 2026 max1340 (https://github.com/max1340). All rights reserved.
+
+Русская версия приведена ниже / the Russian version follows the English text.
+If the two versions differ, the English text prevails.
+
+======================================================================
+ENGLISH
+======================================================================
+
+1. DEFINITIONS
+   "Software" means FB2 Repair Studio: all source code, binaries, installers,
+   documentation, user interface designs, texts and other materials in this
+   repository and in its official releases, in original or modified form.
+   "Author" means the copyright holder named above.
+   "Official Sources" means the repository https://github.com/max1340/bookeditor
+   and the releases published there by the Author.
+
+2. WHAT YOU MAY DO
+   You may, free of charge:
+   a) download, install and run the Software on devices you own or control,
+      for your own personal, non-commercial use;
+   b) read and study the source code;
+   c) modify the Software for your own personal use only, without sharing the
+      modified version with anyone;
+   d) share a link to the Official Sources, and quote short excerpts of the
+      documentation with attribution;
+   e) publish bug reports, screenshots of the application and reviews.
+
+3. WHAT YOU MAY NOT DO
+   Without the Author's prior written permission you may not:
+   a) copy, redistribute, re-upload, mirror, host or otherwise make the
+      Software available to others, in whole or in part, whether original or
+      modified, in source or binary form, on any medium, with or without
+      charge (links to the Official Sources are allowed, see 2d);
+   b) publish or distribute modified versions, forks, derivative works,
+      ports or reimplementations of the Software, or products that
+      substantially reproduce its code, structure or user interface;
+   c) copy code, text, translations or design from the Software into
+      another project;
+   d) use the Software or its output for commercial purposes, including
+      selling it, bundling it with a paid product or service, offering it as
+      a hosted or paid service, or processing books for payment on a
+      commercial scale;
+   e) remove or alter copyright, license or attribution notices;
+   f) misrepresent the origin of the Software or present it, or any
+      modified version, as your own work.
+
+4. THIRD-PARTY COMPONENTS
+   The Software uses third-party components (fonts, FictionBook schemas,
+   Python libraries and others) that remain under their own licenses. This
+   license does not change those licenses; see THIRD_PARTY_NOTICES.md.
+
+5. YOUR BOOKS AND DATA
+   The Software processes files you provide. You keep all rights to your own
+   books and files. You are responsible for having the right to process them.
+   The Author does not collect or receive your books or settings.
+
+6. CONTRIBUTIONS
+   If you send the Author code, text or other material (for example in an
+   issue or pull request), you grant the Author a perpetual, worldwide,
+   royalty-free right to use, modify and distribute it as part of the
+   Software under any license of the Author's choosing.
+
+7. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM,
+   DAMAGES, LOSS OF DATA OR OTHER LIABILITY ARISING FROM THE USE OF THE
+   SOFTWARE. KEEP BACKUPS OF YOUR BOOKS.
+
+8. TERMINATION
+   This license terminates automatically if you breach it. Upon termination
+   you must stop using the Software and delete all copies, except the rights
+   of third parties under section 4.
+
+9. PERMISSIONS
+   Anything not expressly allowed here is reserved by the Author. To ask for
+   permission (for example to redistribute, translate or reuse parts of the
+   Software), open an issue at https://github.com/max1340/bookeditor/issues.
+
+   Note: this license does not limit rights that the GitHub Terms of Service
+   grant to other GitHub users, such as viewing and forking public
+   repositories within GitHub. Those rights do not extend to publishing,
+   distributing or using forks and modified versions outside the limits of
+   this license.
+
+======================================================================
+РУССКИЙ
+======================================================================
+
+FB2 Repair Studio — лицензия «исходный код доступен, использование личное».
+© 2026 max1340 (https://github.com/max1340). Все права защищены.
+
+1. Определения.
+   «Программа» — FB2 Repair Studio: исходный код, сборки, установщики,
+   документация, дизайн интерфейса, тексты и прочие материалы этого
+   репозитория и официальных релизов, в исходном или изменённом виде.
+   «Автор» — правообладатель, указанный выше.
+   «Официальные источники» — репозиторий
+   https://github.com/max1340/bookeditor и опубликованные в нём релизы.
+
+2. Что разрешено. Бесплатно вы можете:
+   а) скачивать, устанавливать и запускать Программу на своих устройствах
+      для личного некоммерческого использования;
+   б) читать и изучать исходный код;
+   в) изменять Программу для собственного личного использования, не передавая
+      изменённую версию никому;
+   г) давать ссылку на Официальные источники и цитировать короткие фрагменты
+      документации с указанием источника;
+   д) публиковать сообщения об ошибках, скриншоты и отзывы о приложении.
+
+3. Что запрещено без предварительного письменного разрешения Автора:
+   а) копировать, распространять, перезаливать, зеркалировать, размещать или
+      иным образом предоставлять Программу другим лицам целиком или частично,
+      в оригинале или в изменённом виде, в исходниках или в сборках, на любом
+      носителе, платно или бесплатно (ссылки на Официальные источники
+      разрешены, см. п. 2г);
+   б) публиковать и распространять изменённые версии, форки, производные
+      произведения, порты и переработки Программы, а также продукты,
+      существенно повторяющие её код, структуру или интерфейс;
+   в) переносить код, тексты, переводы или дизайн Программы в другие проекты;
+   г) использовать Программу и результаты её работы в коммерческих целях:
+      продавать её, включать в платный продукт или сервис, предлагать как
+      облачный или платный сервис, обрабатывать книги за плату в
+      коммерческих объёмах;
+   д) удалять или изменять уведомления об авторских правах и лицензии;
+   е) выдавать Программу или её изменённую версию за собственную работу.
+
+4. Сторонние компоненты (шрифты, схемы FictionBook, библиотеки Python и др.)
+   остаются под своими лицензиями; эта лицензия их не меняет. См.
+   THIRD_PARTY_NOTICES.md.
+
+5. Ваши книги и данные. Программа обрабатывает файлы, которые вы ей даёте.
+   Права на ваши книги остаются у вас, и вы отвечаете за право их обрабатывать.
+   Автор не получает ваши книги и настройки.
+
+6. Вклад в проект. Если вы присылаете Автору код, тексты или другие материалы
+   (например, в issue или pull request), вы безвозмездно, бессрочно и без
+   территориальных ограничений предоставляете Автору право использовать,
+   изменять и распространять их в составе Программы на любых условиях по
+   выбору Автора.
+
+7. Отсутствие гарантий. ПРОГРАММА ПРЕДОСТАВЛЯЕТСЯ «КАК ЕСТЬ», БЕЗ КАКИХ-ЛИБО
+   ГАРАНТИЙ, ЯВНЫХ ИЛИ ПОДРАЗУМЕВАЕМЫХ. АВТОР НЕ НЕСЁТ ОТВЕТСТВЕННОСТИ ЗА
+   УБЫТКИ, ПОТЕРЮ ДАННЫХ И ИНЫЕ ПОСЛЕДСТВИЯ ИСПОЛЬЗОВАНИЯ ПРОГРАММЫ. ДЕЛАЙТЕ
+   РЕЗЕРВНЫЕ КОПИИ СВОИХ КНИГ.
+
+8. Прекращение. При нарушении условий лицензия прекращается автоматически:
+   вы обязаны прекратить использование Программы и удалить все копии, кроме
+   прав третьих лиц по п. 4.
+
+9. Разрешения. Всё, что прямо не разрешено, зарезервировано за Автором. Чтобы
+   попросить разрешение (например, на распространение, перевод или
+   использование частей Программы), создайте issue:
+   https://github.com/max1340/bookeditor/issues.
+
+   Примечание: лицензия не ограничивает права, которые Условия использования
+   GitHub дают другим пользователям GitHub (просмотр и форк публичных
+   репозиториев внутри GitHub). Эти права не распространяются на публикацию,
+   распространение и использование форков и изменённых версий за пределами
+   этой лицензии.
