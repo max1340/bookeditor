@@ -8484,8 +8484,9 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             # Путь прошлого сохранения может указывать на оригинал или папку библиотеки.
             previous = Path(item.get("save_target") or adjacent)
             reuse = (self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB
-                     and previous.parent == src.parent and previous.suffix.lower() == ext
-                     and previous != src and item.get("save_mode") not in ("library", "overwrite"))
+                     and previous.suffix.lower() == ext and item.get("save_mode") not in ("library", "overwrite")
+                     and previous.parent.resolve() == src.parent.resolve()
+                     and previous.resolve() != src.resolve())
             target = previous if reuse else adjacent
             if target.resolve() == src.resolve() or (target.exists() and src.exists() and target.samefile(src)):
                 raise ValueError("Sidecar aliases source")

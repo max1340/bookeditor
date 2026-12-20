@@ -19,6 +19,21 @@ def book(studio, tmp_path):
     return _process(studio, src)
 
 
+def test_sidecar_keeps_custom_name_for_equivalent_directory(studio, tmp_path):
+    iid, item = book(studio, tmp_path)
+    src = Path(item["path"])
+    before = src.read_bytes()
+    # Две записи одного каталога, как RUNNER~1 и длинное имя профиля на Windows.
+    alias = tmp_path / "nested"
+    alias.mkdir()
+    item["save_target"] = str(alias / ".." / "out.fb2")
+    item["save_mode"] = "sidecar"
+    result = studio.save_item_edits(iid, None, "sidecar")
+    assert result["ok"], result
+    assert (tmp_path / "out.fb2").is_file()
+    assert src.read_bytes() == before
+
+
 def test_sidecar_after_overwrite_preserves_original(studio, tmp_path):
     iid, item = book(studio, tmp_path)
     src = Path(item["path"])
