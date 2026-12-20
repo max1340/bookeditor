@@ -25,8 +25,8 @@ _CATALOG: dict[str, tuple[str, str]] = {
     ),
     "empty_file": ("Файл пустой — в нём нет текста.", "Выберите другой файл."),
     "empty_content": ("В файле не нашлось текста книги.", "Проверьте, что файл не пустой и не повреждён."),
-    "is_directory": ("Указана папка, а не файл.", "Используйте кнопку «Папка…», чтобы добавить все книги из неё."),
-    "locked": ("Нет доступа к файлу.", "Закройте программу, которая его использует, и попробуйте ещё раз."),
+    "is_directory": ("Это папка, а не файл.", "Используйте кнопку «Папка…», чтобы добавить все книги из неё."),
+    "locked": ("Файл занят или к нему нет доступа.", "Закройте программу, которая его использует, и попробуйте ещё раз."),
     "unreadable": ("Файл не найден или недоступен.", "Возможно, его переместили или удалили."),
     "not_found": ("Файл не найден.", "Возможно, его переместили или удалили."),
     "too_large": ("Файл слишком большой для обработки.", "Разделите книгу на части или выберите другой файл."),
@@ -37,13 +37,13 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "load_failed": ("Не удалось открыть книгу.", "Подробности записаны в журнал."),
     "duplicate_in_queue": ("Эта книга уже в очереди.", ""),
     "duplicate_in_library": ("Эта книга уже есть в библиотеке.", "Откройте её из библиотеки."),
-    "unexpected_error": ("При добавлении книги что-то пошло не так.", "Подробности записаны в журнал."),
+    "unexpected_error": ("Не удалось добавить книгу.", "Подробности записаны в журнал."),
     "scan_depth_limit": ("Папка слишком глубоко вложена — часть файлов пропущена.", "Выберите папку поближе к книгам."),
     "library_index_unavailable": (
         "Не удалось сверить книгу с библиотекой.",
         "Дубликаты не проверены, книга добавлена в очередь.",
     ),
-    "invalid_path": ("Некорректный путь к папке.", "Выберите папку заново."),
+    "invalid_path": ("Неверный путь к папке.", "Выберите папку заново."),
     "permission_denied": ("Нет доступа к папке.", "Выберите другую папку или проверьте права доступа."),
     "not_directory": ("Это не папка.", "Выберите папку, а не файл."),
     # --- обработка и сохранение ---
@@ -61,7 +61,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Подождите несколько секунд — оно переподключается. Если не помогло, перезапустите программу.",
     ),
     "request_failed": ("Приложение не смогло выполнить действие.", "Подробности записаны в журнал."),
-    "internal": ("Что-то пошло не так внутри приложения.", "Подробности записаны в журнал."),
+    "internal": ("Внутренняя ошибка приложения.", "Подробности записаны в журнал. Если повторяется, перезапустите программу."),
     # --- ИИ / провайдеры ---
     "ai_auth": ("Неверный API-ключ или нет доступа к модели.", "Проверьте ключ в Настройках → Подключение."),
     "ai_payment": ("На балансе провайдера недостаточно средств для этой модели.", "Пополните баланс или выберите другую модель."),
@@ -103,7 +103,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "update_check_failed": ("Не удалось проверить обновления.", "Проверьте интернет и повторите."),
     "update_no_asset": ("Для этой версии нет подходящего установщика.", "Скачайте обновление со страницы релиза."),
     "update_download_failed": ("Не удалось скачать обновление.", "Проверьте интернет и нажмите «Повторить»."),
-    "update_checksum_missing": ("Не удалось получить SHA-256 обновления.", "Повторите загрузку позже."),
+    "update_checksum_missing": ("Не удалось получить контрольную сумму обновления.", "Повторите загрузку позже."),
     "update_checksum_mismatch": (
         "Контрольная сумма скачанного файла не совпала.",
         "Файл удалён. Нажмите «Повторить» — он скачается заново.",
@@ -118,18 +118,18 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Дождитесь окончания обработки или сохраните правки книги и повторите установку.",
     ),
     "update_wrong_mode": (
-        "Этот установщик предназначен для установленной версии.",
-        "Для портативной сборки скачайте архив win64.zip.",
+        "Этот установщик подходит только для обычной (установленной) версии программы.",
+        "Для портативной версии скачайте архив win64.zip.",
     ),
     "update_cancelled": ("Загрузка обновления отменена.", ""),
     # --- хосты (эндпоинты) OpenRouter ---
     "openrouter_bad_model_id": (
-        "Некорректный id модели OpenRouter.",
-        "Укажите модель в формате author/slug, например deepseek/deepseek-chat.",
+        "Неверный идентификатор модели OpenRouter.",
+        "Укажите его в формате автор/модель, например deepseek/deepseek-chat.",
     ),
     "openrouter_model_not_found": (
-        "Модель не найдена в OpenRouter.",
-        "Проверьте id модели или выберите другую в Настройках.",
+        "Такой модели нет в OpenRouter.",
+        "Проверьте идентификатор модели или выберите другую в Настройках.",
     ),
     "openrouter_auth": (
         "OpenRouter отклонил запрос: ключ неверный или нет доступа.",
@@ -141,7 +141,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     ),
     "openrouter_unreachable": ("Нет связи с OpenRouter.", "Проверьте интернет и повторите попытку."),
     "openrouter_endpoints_failed": (
-        "Не удалось получить список хостов модели OpenRouter.",
+        "Не удалось получить список провайдеров этой модели в OpenRouter.",
         "Повторите попытку позже или выберите другую модель.",
     ),
 }
@@ -156,7 +156,7 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     "empty_file": ("The file is empty — it contains no text.", "Choose another file."),
     "empty_content": ("No book text was found in the file.", "Make sure the file is not empty or corrupted."),
     "is_directory": ("A folder was provided instead of a file.", "Use the “Folder…” button to add all books from it."),
-    "locked": ("Cannot access the file.", "Close the program using it and try again."),
+    "locked": ("The file is in use or cannot be accessed.","Close the program using it and try again."),
     "unreadable": ("File not found or inaccessible.", "It may have been moved or deleted."),
     "not_found": ("File not found.", "It may have been moved or deleted."),
     "too_large": ("The file is too large to process.", "Split the book into parts or choose another file."),
@@ -167,7 +167,7 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     "load_failed": ("Could not open the book.", "Details have been written to the log."),
     "duplicate_in_queue": ("This book is already in the queue.", ""),
     "duplicate_in_library": ("This book is already in your library.", "Open it from the library."),
-    "unexpected_error": ("Something went wrong while adding the book.", "Details have been written to the log."),
+    "unexpected_error": ("Could not add the book.", "Details have been written to the log."),
     "scan_depth_limit": ("Folder is nested too deeply — some files were skipped.", "Choose a folder closer to the books."),
     "library_index_unavailable": (
         "Could not check the book against the library.",
@@ -191,7 +191,7 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
         "Wait a few seconds while it reconnects. If that fails, restart the app.",
     ),
     "request_failed": ("The app could not complete the action.", "Details have been written to the log."),
-    "internal": ("Something went wrong inside the app.", "Details have been written to the log."),
+    "internal": ("Internal app error.", "Details have been written to the log. If it keeps happening, restart the app."),
     # --- AI / providers ---
     "ai_auth": ("Invalid API key or no access to the model.", "Check your key in Settings → Connection."),
     "ai_payment": ("Insufficient provider balance for this model.", "Top up your balance or choose another model."),
@@ -233,7 +233,7 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     "update_check_failed": ("Could not check for updates.", "Check your internet connection and try again."),
     "update_no_asset": ("No compatible installer found for this version.", "Download the update from the release page."),
     "update_download_failed": ("Could not download the update.", "Check your internet connection and click Retry."),
-    "update_checksum_missing": ("Update checksum unavailable.", "Try downloading again later."),
+    "update_checksum_missing": ("Could not get the update checksum.", "Try downloading again later."),
     "update_checksum_mismatch": (
         "Downloaded file checksum did not match.",
         "The file was deleted. Click Retry to download it again.",
@@ -271,7 +271,7 @@ _CATALOG_EN: dict[str, tuple[str, str]] = {
     ),
     "openrouter_unreachable": ("Cannot reach OpenRouter.", "Check your internet connection and try again."),
     "openrouter_endpoints_failed": (
-        "Could not fetch host list for the OpenRouter model.",
+        "Could not load the list of providers for this OpenRouter model.",
         "Try again later or choose another model.",
     ),
 }

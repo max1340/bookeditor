@@ -2376,7 +2376,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     attempt=attempt,
                     max_attempts=attempts_n,
                     detail=(
-                        f"Ответ ИИ оборван или некорректный JSON ({type(e).__name__}), "
+                        f"Ответ ИИ неполный или не в формате JSON, "
                         f"повтор ({attempt}/{attempts_n})…"
                     ),
                     finish_reason=finish_reason,
@@ -2798,7 +2798,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 try:
                     idxs = [int(i) for i in (data.get("heading_indices") or [])]
                 except (TypeError, ValueError):
-                    self.warn("Модель вернула некорректные heading_indices — батч пропущен")
+                    self.warn("ИИ вернул неверный список заголовков — эта порция пропущена")
                     continue
                 for i in idxs:
                     if 0 <= i < len(batch):

@@ -851,7 +851,7 @@ const EN = {
   "set.orRateCache": "cache ${rate}",
   "set.orAutoOpt": "Auto (OpenRouter choice)",
   "set.orLoadingOpt": "Loading providers…",
-  "set.orLoadErr": "Could not load providers — using Auto",
+  "set.orLoadErr": "Could not load the provider list — using Auto",
   "set.orLoadFail": "Could not load provider list",
   "set.orSaveFail": "Could not save provider choice",
   "set.modelSelectOrLoad": "— select or load a model —",
@@ -1180,7 +1180,7 @@ const EN = {
   "api.offline": "Lost connection to the app. Please try again.",
   "api.uploadTimeout": "Request timed out: files failed to upload. Please try again.",
   "api.uploadOffline": "Lost connection to the app. Please try again.",
-  "api.linkBlocked": "Link is not allowed",
+  "api.linkBlocked": "This link cannot be opened from the app",
 
   // --- Settings Extras ---
   "set.connChecking": "Checking and loading models…",
@@ -1611,7 +1611,7 @@ const EN = {
   "bres.reason.pending_review": "disputed edits left: {n}",
   "bres.reason.not_ready": "the book is not processed",
   "bres.reason.processing": "the book is being processed",
-  "bres.reason.ai_failed": "AI disconnected during processing — confirm to save",
+  "bres.reason.ai_failed": "AI stopped responding during processing — confirm to save",
   "bres.reason.ai_partial": "proofreading was only partial — confirm to save",
   "bres.reason.needs_metadata": "the book data must be confirmed",
   "bres.reason.accept_failed": "could not accept the edits",

@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import logging
 import bisect
 import hashlib
 import io
@@ -45,6 +46,8 @@ from . import palmdoc
 from .fb2_to_xhtml import fb2_to_package
 from .kf8_index import CNCX, NULL_INDEX, TagDef, align4, build_index, parse_index
 from .package import EPUB_NS, XHTML_NS, Chapter, EbookPackage, ExportResult, TocEntry, relative_href
+
+_log = logging.getLogger(__name__)
 
 RECORD_SIZE = 4096            # байт несжатого текста в одной текстовой записи
 CHUNK_SIZE = 8192             # желаемый размер фрагмента (как у Calibre и kindlegen)
@@ -861,7 +864,10 @@ def build_azw3(pkg: EbookPackage, target: Path | str) -> ExportResult:
     try:
         book = build_kf8(pkg)
     except Exception as exc:
-        return ExportResult(False, None, 0, f"Не удалось собрать AZW3: {exc}", warnings=tuple(pkg.warnings))
+        _log.warning("Сборка AZW3 не удалась: %s: %s", type(exc).__name__, exc)
+        reason = str(exc) if isinstance(exc, ValueError) and "нет текста" in str(exc) else ""
+        message = f"Не удалось собрать AZW3: {reason}." if reason else "Не удалось собрать AZW3. Подробности записаны в журнал."
+        return ExportResult(False, None, 0, message, warnings=tuple(pkg.warnings))
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = new_part(target)
     try:
@@ -869,8 +875,9 @@ def build_azw3(pkg: EbookPackage, target: Path | str) -> ExportResult:
         replace_with_retry(tmp, target, track=False)  # target здесь — .part конвертера, не итоговый файл
     except Exception as exc:
         discard_part(tmp)
-        return ExportResult(False, None, 0, f"Не удалось записать AZW3: {exc}", warnings=tuple(book.warnings),
-                            error_kind=diskspace.error_kind(exc))
+        _log.warning("Запись AZW3 не удалась: %s: %s", type(exc).__name__, exc)
+        return ExportResult(False, None, 0, "Не удалось записать AZW3. Проверьте свободное место и доступ к папке.",
+                            warnings=tuple(book.warnings), error_kind=diskspace.error_kind(exc))
     return ExportResult(True, target, len(book.data), "AZW3 собран", warnings=tuple(book.warnings))
 
 
@@ -889,7 +896,10 @@ def export_azw3(
     try:
         pkg = fb2_to_package(source, fallback_title=fallback_title, modified=modified)
     except Exception as exc:
-        return ExportResult(False, None, 0, f"Не удалось подготовить книгу для AZW3: {exc}")
+        _log.warning("Подготовка книги для AZW3 не удалась: %s: %s", type(exc).__name__, exc)
+        reason = str(exc) if isinstance(exc, ValueError) else ""
+        message = f"Не удалось подготовить книгу для AZW3: {reason}." if reason else "Не удалось подготовить книгу для AZW3. Подробности записаны в журнал."
+        return ExportResult(False, None, 0, message)
     res = build_azw3(pkg, target)
     if not res.ok:
         return res

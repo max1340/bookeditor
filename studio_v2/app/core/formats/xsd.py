@@ -1310,7 +1310,7 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
         xml_text = xml_data if isinstance(xml_data, str) else ""
         return Fb2SaveResult(
             ok=False, valid=False, path=None, target_path=target, errors=errors,
-            xml_text=xml_text, message="Не удалось проверить структуру книги по XSD.",
+            xml_text=xml_text, message="Не удалось проверить структуру книги. Файл не сохранён.",
         )
 
     empty_content = "empty_content" in errors
@@ -1323,7 +1323,7 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
                 ok=False, valid=True, path=None, target_path=target, errors=(str(exc),),
                 fixed=fixed, xml_text=xml_text, actions=actions,
                 empty_content=empty_content,
-                message="Не удалось записать файл книги.",
+                message="Не удалось записать файл книги. Проверьте свободное место и доступ к папке.",
                 error_kind=diskspace.error_kind(exc),
             )
         return Fb2SaveResult(
@@ -1352,7 +1352,7 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
         return Fb2SaveResult(
             ok=False, valid=False, path=None, target_path=target, errors=errors + (str(exc),),
             fixed=fixed, xml_text=xml_text, actions=actions, empty_content=empty_content,
-            message="Документ не прошёл проверку структуры, а черновик не удалось сохранить.",
+            message="Структура книги нарушена, и черновик сохранить не удалось. Проверьте свободное место и доступ к папке.",
             error_kind=diskspace.error_kind(exc),
         )
     return Fb2SaveResult(
@@ -1360,7 +1360,7 @@ def write_fb2_file(xml_data, target_path: Path, *, fallback_title: str = "") -> 
         errors=errors, fixed=fixed, xml_text=xml_text, actions=actions,
         empty_content=empty_content,
         message=(
-            "Автоматически исправить структуру книги не удалось. Исходный файл не перезаписан; "
-            f"черновик и подробный отчёт сохранены рядом: {invalid_path.name}."
+            "Автоматически исправить структуру книги не удалось. Исходный файл не изменён. "
+            f"Черновик и отчёт об ошибках сохранены рядом: {invalid_path.name}."
         ),
     )

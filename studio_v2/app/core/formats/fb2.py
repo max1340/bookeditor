@@ -134,10 +134,10 @@ def _parse_fb2_root(raw: bytes, *, log=None) -> tuple[etree._ElementTree, str]:
     parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
     root = etree.parse(io.BytesIO(text.encode("utf-8")), parser).getroot()
     if root is None:
-        raise ValueError("Документ не распознан как XML (recover не помог)")
+        raise ValueError("Документ не читается как XML — файл повреждён")
     root_name = local_name(root.tag)
     if root_name != "FictionBook":
-        raise ValueError(f"Файл не является книгой FB2 (корневой элемент {root_name})")
+        raise ValueError(f"Это не книга FB2: корневой элемент файла — {root_name}")
     return root.getroottree(), enc
 
 
@@ -1055,7 +1055,7 @@ class FB2RepairEngine:
             try:
                 idxs = [int(i) for i in (data.get("heading_indices") or [])]
             except (TypeError, ValueError):
-                self.warn("Модель вернула некорректные heading_indices — батч пропущен")
+                self.warn("ИИ вернул неверный список заголовков — эта порция пропущена")
                 continue
 
             batch_confirmed = []
@@ -1232,7 +1232,7 @@ class FB2RepairEngine:
             try:
                 idxs = [int(i) for i in (data.get("merge_pairs") or [])]
             except (TypeError, ValueError):
-                self.warn("Модель вернула некорректные merge_pairs — батч пропущен")
+                self.warn("ИИ вернул неверный список склеек абзацев — эта порция пропущена")
                 continue
 
             batch_global = []
@@ -1468,7 +1468,7 @@ class FB2RepairEngine:
                     stats["backup_path"] = str(bak)
                     out_path = path
                 else:
-                    self.warn("Не-FB2 источник нельзя перезаписать — сохраняю рядом как .fb2")
+                    self.warn("Исходный файл не FB2 и не перезаписывается — результат сохранён рядом как .fb2")
                     out_path = path.with_name(f"{stem}_fixed.fb2")
             else:
                 out_path = path.with_name(f"{stem}_fixed.fb2")
@@ -1707,7 +1707,7 @@ def _epub_to_fb2(raw: bytes) -> tuple[str | None, str | None, list[etree._Elemen
     try:
         check_epub_drm(zf)
     except NativeEpubError as exc:
-        raise ValueError("EPUB защищён DRM (META-INF/encryption.xml)") from exc
+        raise ValueError("EPUB защищён от копирования (DRM)") from exc
 
     def read(name: str) -> bytes:
         return zf.read(name)
@@ -1786,7 +1786,7 @@ def _docx_to_fb2(raw: bytes) -> tuple[str | None, str | None, list[etree._Elemen
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile as exc:
-        raise ValueError(f"Повреждённый DOCX-файл: {exc}") from exc
+        raise ValueError(f"Повреждённый DOCX-файл (архив ZIP не читается): {exc}") from exc
     except (RuntimeError, OSError) as exc:
         raise ValueError(f"Не удалось открыть DOCX-файл: {exc}") from exc
     names = zf.namelist()
@@ -2411,7 +2411,7 @@ def _epub_to_fb2_v2(
             zf.close()
             zf = zipfile.ZipFile(io.BytesIO(raw), metadata_encoding="utf-8")
     except (zipfile.BadZipFile, OSError) as exc:
-        raise ValueError(f"Повреждённый архив EPUB: {exc}") from exc
+        raise ValueError(f"Повреждённый архив EPUB (ZIP не читается): {exc}") from exc
 
     check_archive_size(zf)
     names = [n for n in zf.namelist() if not is_unsafe_name(n)]
@@ -2423,7 +2423,7 @@ def _epub_to_fb2_v2(
     try:
         check_epub_drm(zf, names_lower=lower_map)
     except NativeEpubError as exc:
-        raise ValueError("EPUB защищён DRM (META-INF/encryption.xml)") from exc
+        raise ValueError("EPUB защищён от копирования (DRM)") from exc
 
     def read_zip(name: str) -> bytes:
         return zf.read(name)
@@ -2655,7 +2655,7 @@ def _epub_to_fb2_v2(
         sections.extend(list(tmp_wrap))
 
     if not sections:
-        raise ValueError("EPUB не содержит текстового содержимого (пустая книга)")
+        raise ValueError("В EPUB нет текста — книга пустая")
 
     # Сборка <FictionBook> в порядке строгой схемы FB2 2.0
     fb2 = etree.Element("FictionBook", nsmap={None: NS_FB2, "l": NS_XLINK})
@@ -3412,10 +3412,10 @@ class FB2Document(BookDocument):
         parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
         root = etree.parse(io.BytesIO(str(xml_text).encode("utf-8")), parser).getroot()
         if root is None:
-            raise ValueError("Документ не распознан как XML (recover не помог)")
+            raise ValueError("Документ не читается как XML — файл повреждён")
         root_name = local_name(root.tag)
         if root_name != "FictionBook":
-            raise ValueError(f"Файл не является книгой FB2 (корневой элемент {root_name})")
+            raise ValueError(f"Это не книга FB2: корневой элемент файла — {root_name}")
         return cls(Path(path), str(xml_text), root, enc)
 
     @property

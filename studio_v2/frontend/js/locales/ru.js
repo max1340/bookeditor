@@ -857,7 +857,7 @@ const RU = {
   "set.orRateCache": "кэш ${rate}",
   "set.orAutoOpt": "Авто (выбор OpenRouter)",
   "set.orLoadingOpt": "Загружаю провайдеров…",
-  "set.orLoadErr": "Не удалось загрузить провайдеров — выбран «Авто»",
+  "set.orLoadErr": "Не удалось загрузить список провайдеров — выбран «Авто»",
   "set.orLoadFail": "Не удалось загрузить список провайдеров",
   "set.orSaveFail": "Не удалось сохранить выбор провайдера",
   "set.modelSelectOrLoad": "— выберите или загрузите модель —",
@@ -1186,7 +1186,7 @@ const RU = {
   "api.offline": "Нет связи с приложением. Попробуйте ещё раз.",
   "api.uploadTimeout": "Время ожидания истекло: файлы не загрузились. Попробуйте ещё раз.",
   "api.uploadOffline": "Нет связи с приложением. Попробуйте ещё раз.",
-  "api.linkBlocked": "Ссылка не разрешена",
+  "api.linkBlocked": "Эту ссылку нельзя открыть из приложения",
 
   // --- Settings Extras ---
   "set.connChecking": "Проверка и загрузка моделей…",
@@ -1619,7 +1619,7 @@ const RU = {
   "bres.reason.pending_review": "остались спорные правки: {n}",
   "bres.reason.not_ready": "книга не обработана",
   "bres.reason.processing": "книга обрабатывается",
-  "bres.reason.ai_failed": "ИИ отключился при обработке — подтвердите сохранение",
+  "bres.reason.ai_failed": "ИИ перестал отвечать во время обработки — подтвердите сохранение",
   "bres.reason.ai_partial": "вычитка выполнена частично — подтвердите сохранение",
   "bres.reason.needs_metadata": "нужно подтвердить данные книги",
   "bres.reason.accept_failed": "не удалось принять правки",

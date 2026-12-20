@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import zipfile
@@ -25,7 +26,9 @@ from .package import (
     chapter_document,
 )
 
-OPF_NS = "http://www.idpf.org/2007/opf"
+_log = logging.getLogger(__name__)
+
+OPF_NS ="http://www.idpf.org/2007/opf"
 NCX_NS = "http://www.daisy.org/z3986/2005/ncx/"
 DC_NS = "http://purl.org/dc/elements/1.1/"
 CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
@@ -247,8 +250,9 @@ def build_epub(pkg: EbookPackage, target: Path | str) -> ExportResult:
         replace_with_retry(tmp, target, track=False)  # target здесь — .part конвертера, не итоговый файл
     except Exception as exc:
         discard_part(tmp)
-        return ExportResult(False, None, 0, f"Не удалось записать EPUB: {exc}", warnings=tuple(pkg.warnings),
-                            error_kind=diskspace.error_kind(exc))
+        _log.warning("Запись EPUB не удалась: %s: %s", type(exc).__name__, exc)
+        return ExportResult(False, None, 0, "Не удалось записать EPUB. Проверьте свободное место и доступ к папке.",
+                            warnings=tuple(pkg.warnings), error_kind=diskspace.error_kind(exc))
     size = target.stat().st_size
     return ExportResult(True, target, size, "EPUB собран", warnings=tuple(pkg.warnings))
 
@@ -268,7 +272,10 @@ def export_epub(
     try:
         pkg = fb2_to_package(source, fallback_title=fallback_title, modified=modified)
     except Exception as exc:
-        return ExportResult(False, None, 0, f"Не удалось подготовить книгу для EPUB: {exc}")
+        _log.warning("Подготовка книги для EPUB не удалась: %s: %s", type(exc).__name__, exc)
+        reason = str(exc) if isinstance(exc, ValueError) else ""
+        message = f"Не удалось подготовить книгу для EPUB: {reason}." if reason else "Не удалось подготовить книгу для EPUB. Подробности записаны в журнал."
+        return ExportResult(False, None, 0, message)
     res = build_epub(pkg, target)
     if not res.ok:
         return res

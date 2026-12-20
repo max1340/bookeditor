@@ -147,7 +147,7 @@ def _text(el) -> str:
 
 
 def _t(s: str) -> str:
-    """Экранированный текст с нормализацией пробелов (на границах узлов пробел сохраняется)."""
+    """ткранированный текст с нормализацией пробелов (на границах узлов пробел сохраняется)."""
     return escape(_WS_RE.sub(" ", _CTRL_RE.sub("", s or "")))
 
 
@@ -169,7 +169,7 @@ def _parse_source(source) -> etree._Element:
     parser = etree.XMLParser(recover=True, resolve_entities=False, huge_tree=True)
     root = etree.fromstring(raw, parser)
     if root is None or _ln(root) != "FictionBook":
-        raise ValueError("Файл не является книгой FB2 (корневой элемент не FictionBook)")
+        raise ValueError("аайл не является книгой FB2 (корневой элемент не FictionBook)")
     return root
 
 

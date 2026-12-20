@@ -342,7 +342,7 @@ def ensure_revert_backup(backup_path: Path, pre_bytes: bytes) -> dict:
     try:
         pre_root = xsd._parse_xml_bytes(pre_bytes)
     except Exception as exc:
-        res["message"] = f"Не удалось разобрать книгу для копии: {exc}"
+        res["message"] = "Не удалось прочитать книгу, чтобы сделать резервную копию. Файл не изменён."
         return res
     data = pre_bytes
     if backup_path.is_file():
@@ -368,7 +368,7 @@ def ensure_revert_backup(backup_path: Path, pre_bytes: bytes) -> dict:
     try:
         _atomic_copy_bytes(backup_path, data)
     except OSError as exc:
-        res["message"] = f"Не удалось сохранить копию: {exc}"
+        res["message"] = "Не удалось сохранить резервную копию. Проверьте свободное место и доступ к папке. Файл не изменён."
         return res
     res.update(ok=True, sha256=hashlib.sha256(data).hexdigest())
     return res
@@ -399,21 +399,21 @@ def write_metadata_only(
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        res["message"] = f"Не удалось прочитать файл книги: {exc}"
+        res["message"] = "Не удалось прочитать файл книги. Возможно, его переместили или он занят другой программой."
         return res
     res["sha256_before"] = hashlib.sha256(raw).hexdigest()
     try:
         root = xsd._parse_xml_bytes(raw)
     except Exception as exc:
-        res["message"] = f"Файл не разобран как XML: {exc}"
+        res["message"] = "Файл повреждён: структуру книги не удалось прочитать. Данные в файл не записаны."
         return res
     try:
         before_errors = xsd._schema_errors(root)
     except Exception as exc:
-        res["message"] = f"Не удалось выполнить XSD-проверку: {exc}"
+        res["message"] = "Не удалось проверить структуру книги. Данные в файл не записаны."
         return res
     if before_errors:
-        res["message"] = "Книга не проходит XSD FictionBook, метаданные в файл не записаны"
+        res["message"] = "Структура книги не соответствует формату FB2. Данные в файл не записаны."
         return res
     digest_before = _content_digest(root)
     try:
@@ -429,7 +429,7 @@ def write_metadata_only(
         res["message"] = str(exc)
         return res
     if not changed:
-        res.update(ok=True, message="Метаданные в файле уже совпадают", sha256_after=res["sha256_before"])
+        res.update(ok=True, message="Данные книги в файле уже совпадают", sha256_after=res["sha256_before"])
         return res
 
     out_bytes = etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
@@ -437,28 +437,28 @@ def write_metadata_only(
         check_root = xsd._parse_xml_bytes(out_bytes)
         after_errors = xsd._schema_errors(check_root)
     except Exception as exc:
-        res["message"] = f"Результат не прошёл проверку: {exc}"
+        res["message"] = "Не удалось проверить результат правки. Файл не изменён."
         return res
     if after_errors:
-        res["message"] = "После правки метаданных книга не проходит XSD, файл не изменён"
+        res["message"] = "После правки книга не соответствует формату FB2. Файл не изменён."
         return res
     if _content_digest(check_root) != digest_before:
-        res["message"] = "Содержимое книги изменилось при сериализации, файл не изменён"
+        res["message"] = "При записи изменился бы текст книги. Файл не изменён."
         return res
 
     # Копия для отката: первый оригинал, но с содержимым, актуальным для этой записи
     # (после повторной обработки старая копия вернула бы старый текст книги).
     bk = ensure_revert_backup(Path(backup_path), raw)
     if not bk["ok"]:
-        res["message"] = bk["message"] or "Не удалось сохранить копию файла"
+        res["message"] = bk["message"] or "Не удалось сохранить резервную копию. Файл не изменён."
         return res
     try:
         xsd._atomic_write_bytes(path, out_bytes, crash_before="passport.after_backup",
                                 crash_after="passport.after_file")
     except OSError as exc:
-        res["message"] = f"Не удалось записать файл: {exc}"
+        res["message"] = "Не удалось записать файл. Закройте его в других программах и проверьте доступ к папке."
         return res
-    res.update(ok=True, changed=True, message="Метаданные записаны в файл", sha256_after=hashlib.sha256(out_bytes).hexdigest())
+    res.update(ok=True, changed=True, message="Данные книги записаны в файл", sha256_after=hashlib.sha256(out_bytes).hexdigest())
     res["backup_original"] = bk["original"]
     return res
 
@@ -480,23 +480,23 @@ def restore_title_info_from(path: Path, donor_path: Path) -> tuple[bool, str]:
         root = xsd._parse_xml_bytes(raw)
         donor = xsd._parse_xml_bytes(donor_path.read_bytes())
     except Exception:
-        return False, "Не удалось прочитать файл книги или копию"
+        return False, "Не удалось прочитать файл книги или его резервную копию"
     try:
         if xsd._schema_errors(root):
-            return False, "Книга не проходит XSD FictionBook, метаданные в файле не изменены"
+            return False, "Структура книги не соответствует формату FB2. Данные в файле не изменены."
         digest = _content_digest(root)
         if not transplant_title_info(root, donor):
-            return True, "Метаданные в файле уже исходные"
+            return True, "Данные книги в файле уже исходные"
         out = etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
         check = xsd._parse_xml_bytes(out)
         if xsd._schema_errors(check) or _content_digest(check) != digest:
-            return False, "Не удалось вернуть метаданные без изменения книги, файл не изменён"
+            return False, "Вернуть исходные данные без изменения текста книги не удалось. Файл не изменён."
         xsd._atomic_write_bytes(path, out)
-    except OSError as exc:
-        return False, f"Не удалось вернуть файл: {exc}"
+    except OSError:
+        return False, "Не удалось записать файл. Закройте его в других программах и проверьте доступ к папке."
     except Exception:
-        return False, "Не удалось вернуть метаданные в файле"
-    return True, "В файл возвращены исходные метаданные, текст книги не изменён"
+        return False, "Не удалось вернуть исходные данные книги в файле"
+    return True, "В файл возвращены исходные данные книги, текст не изменён"
 
 
 def restore_from_backup(path: Path, backup_path: Path, *, expect_sha256: str,
@@ -511,10 +511,10 @@ def restore_from_backup(path: Path, backup_path: Path, *, expect_sha256: str,
         return False, "Резервная копия файла не найдена"
     try:
         if file_sha256(path) != expect_sha256:
-            return False, "Файл изменён после исправления, в нём оставлены новые метаданные"
+            return False, "Файл был изменён после исправления, поэтому новые данные в нём оставлены"
         if require_same_content and not _same_content(path, backup_path):
-            return False, "Текст книги менялся после копии, побайтовый откат не выполнен"
+            return False, "Текст книги изменился после создания копии. Откат остановлен, чтобы не потерять правки"
         xsd._atomic_write_bytes(path, backup_path.read_bytes())
-    except OSError as exc:
-        return False, f"Не удалось вернуть файл: {exc}"
+    except OSError:
+        return False, "Не удалось вернуть файл. Закройте его в других программах и проверьте доступ к папке."
     return True, "Файл возвращён к исходному"
