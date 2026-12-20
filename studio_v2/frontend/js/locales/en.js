@@ -1502,6 +1502,7 @@ const EN = {
   "sidebar.saveAllSkipped": "Saved: {saved}. Need review: {skipped} — open these books and save them one by one",
   "sidebar.saveAllFailed": "Could not save books: {n}",
   "sidebar.saveAllNothing": "No books ready to save",
+  "rvm.resume": "Resume review · {n}",
   "rvm.btn": "Review edits · {n}",
   "rvm.btnTitle": "Review mode: disputed edits across queued books, one at a time, with A / R / S keys",
   "rvm.title": "Review mode",

@@ -678,3 +678,30 @@ def test_frontend_contract_single_save_button():
         for key in ("rev.saveBook", "rev.pendingAccept", "rev.pendingReject", "rev.pendingCancel",
                     "sidebar.saveAllReady", "rev.passportTitle"):
             assert f'"{key}"' in text
+
+def test_resume_library_review_after_restart(tmp_path, books_dir, bridge):
+    entries = []
+    for name in ("one", "two"):
+        src = tmp_path / f"{name}.fb2"
+        src.write_text(_fb2(title=name), encoding="utf-8")
+        iid, item = _process(bridge, src)
+        entries.append(item["library_id"])
+        item["edits"].extend([_pending_card("first"), _pending_card("second")])
+        item.setdefault("_applied_decisions", {}).update(first="pending", second="pending")
+        bridge._bump_edits_version(item)
+        assert bridge.accept_edits_batch(iid, ["first"], "rejected")["ok"]
+    bridge.flush_background_writes()
+    again = _bridge(tmp_path, books_dir)
+    assert all(again._library.get_entry(e)["pending_review_count"] == 1 for e in entries)
+    resumed = again.resume_library_review(entries + ["missing"])
+    assert resumed["failed"] == 1
+    assert len(resumed["queue"]) == len(resumed["item_ids"]) == 2
+    assert again.resume_library_review(entries)["queue"] == resumed["queue"]
+    for iid in resumed["item_ids"]:
+        assert [e["id"] for e in again.review_stream_edits(iid)["edits"]] == ["second"]
+        assert again.accept_edits_batch(iid, ["second"], "rejected")["ok"]
+    saved = again.finalize_all_ready()
+    assert saved["saved"] == 2
+    assert saved["preview"]["saved_current"] and not saved["preview"]["unsaved"]
+    assert not again.resume_library_review(entries)["item_ids"]
+    again.flush_background_writes()

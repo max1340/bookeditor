@@ -23,7 +23,7 @@ import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, 
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
 import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
 import { initBatchReview } from "./batchreview.js";
-import { initReviewMode, syncReviewModeButton } from "./reviewmode.js";
+import { initReviewMode, openReviewMode, syncReviewModeButton } from "./reviewmode.js";
 import { closeMetaFixModal, countSuspectBooks, entryHasMetaFix, initMetaFixUi, openMetaFixModal, rerenderMetaFixIfOpen, revertMetaFix, startMetaFixTab, stopMetaFixPoll } from "./metafix.js";
 import { closeAuthorsModal, initAuthorsUi, loadAuthorsTab, openAuthorsModal, rerenderAuthorsIfOpen, stopAuthorsPoll, syncAuthorsButton } from "./authors.js";
 import { initIntegrityUi, openIntegrityTab, rerenderIntegrityIfOpen, stopIntegrityPoll } from "./integrity.js";
@@ -852,7 +852,18 @@ function syncAuthorDatalist(items) {
   dl.innerHTML = sorted.slice(0, 200).map((name) => `<option value="${escapeHtml(name)}"></option>`).join("");
 }
 
+function libraryReviewEntries() {
+  return (state.library || []).filter(e => e.status === "done" && !e.is_processing
+    && !e.has_checkpoint && !state.pendingLibRemove.has(e.id) && Number(e.pending_review_count) > 0);
+}
+
 export function renderLibraryShelf() {
+  const resume = $("btn-lib-review");
+  if (resume) {
+    const n = libraryReviewEntries().reduce((sum, e) => sum + Number(e.pending_review_count), 0);
+    resume.classList.toggle("hidden", !n);
+    resume.textContent = t("rvm.resume", { n });
+  }
   // Книги, ожидающие окончания тоста «Отменить», на полке не показываем
   const all = Array.isArray(state.library) ? state.library : [];
   const items = all.filter((x) => !state.pendingLibRemove.has(x.id));
@@ -1283,7 +1294,7 @@ export function syncActiveBookHeader() {
   );
   const canSave = Boolean(activeQ && (activeQ.status === "done" || hasChanges));
   const saveBtn = $("btn-save-book");
-  const unsaved = Boolean(pv && pv.unsaved);
+  const unsaved = Boolean(pv && (pv.unsaved || state.xmlUserEdited));
   let pendingCount = 0;
   if (pv && Array.isArray(pv.edits)) {
     for (const c of pv.edits) {
@@ -1299,7 +1310,7 @@ export function syncActiveBookHeader() {
   const finalized = Boolean(pv && pv.finalized);
   const savedState = Boolean(pv && canSave && finalized && pv.saved_current && !unsaved && pendingCount === 0);
   saveBtn.classList.remove("hidden");
-  saveBtn.disabled = !canSave || !activeQ || isActiveBookProcessing();
+  saveBtn.disabled = savedState || !canSave || !activeQ || isActiveBookProcessing();
   saveBtn.setAttribute("aria-disabled", String(saveBtn.disabled));
   saveBtn.classList.toggle("btn-primary", !savedState);
   saveBtn.classList.toggle("btn-secondary", savedState);
@@ -3466,6 +3477,43 @@ export function bindEvents() {
     },
   });
   // «Режим проверки»: полноэкранный поток спорных правок (reviewmode.js).
+  const resume = $("btn-lib-review");
+  resume?.addEventListener("click", async () => {
+    if (!api() || resume.disabled) return;
+    resume.disabled = true;
+    const ids = libraryReviewEntries().map(e => e.id);
+    try {
+      if (state.activeId && !(await flushXmlBeforeSave(state.activeId))) return;
+      const res = await api().resume_library_review(ids);
+      if (!res?.ok) {
+        showToast(res?.message || t("lib.openFail"), "warn");
+        return;
+      }
+      if (res.failed) showToast(t("rvm.loadFailed", { n: res.failed }), "warn");
+      if (!res.item_ids.length) {
+        if (!res.failed) showToast(t("rvm.nothing"), "info");
+        await refreshLibraryQuiet();
+        return;
+      }
+      state.queue = res.queue;
+      state.activeId = res.active_id;
+      state.libraryOpen = false;
+      state.workspaceForceReview = true;
+      state.lastRunResult = null;
+      state.collapsedChapters.clear();
+      state.editsVisibleLimit = 50;
+      renderQueue();
+      switchTab("edits");
+      updateWorkspaceVisibility();
+      updateRunButtonLabel();
+      const selected = new Set(res.item_ids);
+      await openReviewMode(state.queue.filter(q => selected.has(q.id)));
+    } catch {
+      showToast(t("lib.openFail"), "warn");
+    } finally {
+      resume.disabled = false;
+    }
+  });
   initReviewMode({
     toast: showToast,
     renderQueue,
@@ -3593,6 +3641,7 @@ export function bindEvents() {
   });
   xmlEd.addEventListener("input", () => {
     state.xmlUserEdited = true;
+    syncActiveBookHeader();
     syncXmlHighlight();
     if (state.xmlDebounce) clearTimeout(state.xmlDebounce);
     state.xmlDebounce = setTimeout(async () => {

@@ -6994,7 +6994,37 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     return msg_catalog.user_error("open_file_failed", detail=str(exc))
         return {"ok": False, "message": i18n.tr("state.book_file_missing", self._lang())}
 
-    def open_from_library(self, entry_id: str, review_only: bool = False) -> dict:
+    def resume_library_review(self, entry_ids: list[str]) -> dict:
+        """Добавить в очередь книги с нерешёнными правками, сохранив уже открытые сессии."""
+        if self._running:
+            return {"ok": False, "message": i18n.tr("state.wait_processing_finish", self._lang())}
+        ids = []
+        failed = 0
+        for eid in dict.fromkeys(entry_ids):
+            try:
+                opened = self.open_from_library(eid, review_only=True, stream_only=True)
+            except Exception:
+                _log.exception("Не удалось открыть книгу для проверки")
+                failed += 1
+                continue
+            if not opened.get("ok"):
+                failed += 1
+                continue
+            item = self._items_by_id[opened["id"]]
+            if item.get("status") != "done" or not self._get_decision_counts(item)["pending"]:
+                if opened.get("created"):
+                    self._items_by_id.pop(item["id"], None)
+                continue
+            with self._queue_lock:
+                if item.pop("_detached_review", False):
+                    self._queue.append(item)
+            ids.append(item["id"])
+        if ids:
+            self._active_id = ids[0]
+        return {"ok": True, "queue": self._serialize_queue(), "active_id": self._active_id,
+                "item_ids": ids, "failed": failed}
+
+    def open_from_library(self, entry_id: str, review_only: bool = False, *, stream_only: bool = False) -> dict:
         if self._running and not review_only:
             return {"ok": False, "message": i18n.tr("state.wait_processing_finish", self._lang())}
         entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
@@ -7014,6 +7044,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         if existing is not None:
             if review_only and self._is_item_in_current_run(existing["id"]):
                 return {"ok": False, "message": i18n.tr("state.book_busy_return", self._lang())}
+            if stream_only:
+                return {"ok": True, "id": existing["id"]}
             if not review_only:
                 self._active_id = existing["id"]
             pv_payload = self._build_preview_payload(existing)
@@ -7306,6 +7338,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         else:
             self._queue.append(item)
             self._active_id = item_id
+        if stream_only:
+            return {"ok": True, "id": item_id, "created": True}
         pv_payload = self._build_preview_payload(item)
         return {
             "ok": True,

@@ -383,6 +383,7 @@ const httpFacade = {
   retry_item_save: (item_id) => post(`/api/items/${encodeURIComponent(item_id)}/retry-save`, {}),
   finalize_item: (item_id, pending_action, save_mode) => post(`/api/items/${encodeURIComponent(item_id)}/finalize`, { pending_action: pending_action || "", save_mode: save_mode || "" }),
   resolve_pending_edits: (item_id, action) => post(`/api/items/${encodeURIComponent(item_id)}/edits/resolve-pending`, { action: action || "" }),
+  resume_library_review: (entry_ids) => post("/api/library/resume-review", { entry_ids }),
   finalize_all_ready: (save_mode) => post("/api/library/finalize-all", { save_mode: save_mode || "" }),
   batch_review_plan: (item_ids) => post("/api/queue/batch-review/plan", { item_ids: item_ids || null }),
   batch_review_run: (item_ids, save, confirm_risky_ids, save_mode) => post("/api/queue/batch-review/run", {

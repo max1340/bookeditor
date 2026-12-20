@@ -264,6 +264,12 @@ function serial(fn) {
   return chain;
 }
 
+function syncDecisionResult(id, res) {
+  if (Array.isArray(res.library)) state.library = res.library;
+  const item = queueItem(id);
+  if (item && res.updated) item.unsaved = true;
+}
+
 function decide(kind, ids) {
   return serial(() => decideNow(kind, ids));
 }
@@ -284,6 +290,7 @@ async function decideNow(kind, ids) {
         hooks.toast((res && res.message) || t("rev.saveShortFail"), "warn");
         return;
       }
+      syncDecisionResult(book.id, res);
       flow.applyFlow(sess, book.id, target, kind, res.prev_decisions);
     } catch (_e) {
       hooks.toast(t("rev.saveShortFail"), "warn");
@@ -314,6 +321,7 @@ async function undoNow() {
         hooks.toast((res && res.message) || t("rev.saveShortFail"), "warn");
         return;
       }
+      syncDecisionResult(entry.bookId, res);
     }
     flow.popUndo(sess);
   } catch (_e) {
@@ -399,9 +407,9 @@ async function loadBooks(items) {
   if (!cancelled && failed) hooks.toast(t("rvm.loadFailed", { n: failed }), "warn");
 }
 
-export async function openReviewMode() {
+export async function openReviewMode(queue = state.queue) {
   if (root || closing || !api() || !api().review_stream_edits) return;
-  const items = (state.queue || []).filter(flow.isReviewableBook);
+  const items = (queue || []).filter(flow.isReviewableBook);
   if (!items.length) { hooks.toast(t("rvm.nothing"), "info"); return; }
   const feed = $("edits-feed");
   const ql = $("queue-list");

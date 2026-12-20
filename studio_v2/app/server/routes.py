@@ -327,6 +327,12 @@ def _resolve_pending(service, p, body, q):
     return service.resolve_pending_edits(p["item_id"], str(b.get("action") or ""))
 
 
+@route("POST", r"/api/library/resume-review")
+def _resume_review(service, p, body, q):
+    ids = _body_dict(body).get("entry_ids")
+    return service.resume_library_review([x for x in ids if isinstance(x, str) and x] if isinstance(ids, list) else [])
+
+
 @route("POST", r"/api/library/finalize-all")
 def _finalize_all(service, p, body, q):
     b = _body_dict(body)
