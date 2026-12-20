@@ -2501,17 +2501,42 @@
 }
 
 .proc-live-cost {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--ink);
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  margin-left: 6px;
+  margin-inline-start: auto;
+  flex: none;
+  text-align: right;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
   white-space: nowrap;
+}
+.request-row { cursor: default; }
+.request-control {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 48%;
+  min-width: 0;
+}
+.request-control input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+.request-control input[type="range"]:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.modal-settings-card .request-control .input.set-num {
+  width: 78px;
+  padding: 0 10px;
+}
+.request-control .set-num::placeholder { color: var(--ink-2); }
+@media (max-width: 600px) {
+  .request-row { flex-direction: column; align-items: stretch; gap: var(--sp-1); }
+  .request-control { width: 100%; }
 }
 
 @media (max-width: 640px) {

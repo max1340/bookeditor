@@ -1252,7 +1252,12 @@ class FrontendV24ContractTests(unittest.TestCase):
             'id="set-char-budget"',
             'id="set-concurrency"',
             'id="parallel-books-seg"',  # «умная очередь»: Авто/1/2/3 книг в сайдбаре (одна настройка, без дубля)
-            '<option value="0" data-i18n="set.autoPlaceholder">',
+            'type="range" id="set-concurrency-range"',
+            'min="0" max="16" step="1"',
+            'min="20" max="600" step="10"',
+            'min="0" max="120" step="5"',
+            'min="0" max="20000" step="1000"',
+            'data-i18n-placeholder="set.autoPlaceholder"',
             'min="0" max="120"',
             'min="0" max="20000"',
             "Бюджет символов",

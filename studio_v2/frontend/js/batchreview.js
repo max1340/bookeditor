@@ -71,6 +71,8 @@ function resultHtml(res) {
     t("bres.resAccepted", { n: res.accepted || 0 }),
     t("bres.resSaved", { n: res.saved || 0 }),
   ];
+  const conflicts = (res.books || []).filter(b => b.native_skipped_count > 0);
+  if (conflicts.length) head.push(t("rev.nativeSummary") + " " + conflicts.map(b => b.title).join(", "));
   if (res.needs_review) head.push(t("bres.resReview", { n: res.needs_review }));
   if (res.needs_confirm) head.push(t("bres.resConfirm", { n: res.needs_confirm }));
   if (res.failed) head.push(t("bres.resFailed", { n: res.failed }));

@@ -3253,7 +3253,9 @@ export function bindEvents() {
       } else {
         refreshLibraryQuiet();
       }
-      showToast(res.message || t("rev.savedShort"), "ok", {
+      const hasConflicts = res.native_skipped?.length > 0;
+      const savedMessage = res.message || t("rev.savedShort");
+      showToast(hasConflicts ? savedMessage + "\n" + t("rev.nativeSummary") : savedMessage, hasConflicts ? "warn" : "ok", {
         label: t("rev.openFolder"),
         onClick: () => api() && api().open_item_folder(idNow),
       });
@@ -3392,6 +3394,10 @@ export function bindEvents() {
       renderLibraryShelf();
     }
     const saved = Number(res.saved || 0);
+    const conflicts = (res.results || []).filter(r => r.native_skipped_count > 0);
+    if (conflicts.length) {
+      showToast([t("rev.nativeSummary"), ...conflicts.map(r => r.title)].join("\n"), "warn");
+    }
     const passports = Array.isArray(res.needs_passport) ? res.needs_passport : [];
     // спорные правки текста по-прежнему сохраняются только по одной
     const skipped = Math.max(0, Number(res.needs_review || 0) - passports.length);

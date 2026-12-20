@@ -726,16 +726,18 @@ export const KIND_LABELS = {
 
 export function updateEditFilterCounts(cards) {
   const list = cards || [];
-  const counts = { all: list.length, review: 0 };
+  const counts = { all: list.length, review: 0, epubSkipped: 0 };
   let acceptAllN = 0;
   let unacceptedConf = 0;
   for (const c of list) {
     const k = c.kind || "edit";
     counts[k] = (counts[k] || 0) + 1;
     if (c.decision === "pending") counts.review += 1;
+    if (c.native_skipped) counts.epubSkipped += 1;
     if (c.decision !== "accepted" && c.revertible !== false) acceptAllN += 1;
     if (c.confidence === "confident" && c.decision !== "accepted" && c.revertible !== false) unacceptedConf += 1;
   }
+  if (state.editFilter === "epubSkipped" && !counts.epubSkipped) state.editFilter = "all";
   const revPill = $("pill-filter-review");
   if (revPill) {
     revPill.classList.toggle("hidden", counts.review === 0);
@@ -744,6 +746,7 @@ export function updateEditFilterCounts(cards) {
   }
   document.querySelectorAll("#edit-filters .filter-pill").forEach((pill) => {
     const kind = pill.dataset.kind;
+    pill.classList.toggle("is-active", kind === (state.editFilter || "all"));
     pill.setAttribute("aria-pressed", String(kind === (state.editFilter || "all")));
     const cnt = counts[kind] || 0;
     const badge = pill.querySelector(".fp-cnt");
@@ -1105,7 +1108,9 @@ export async function handleAcceptAll() {
 // ---- OTA ----------------------------------------------------------------
 
 function matchesReviewFilter(c, fKind, q) {
-  if (fKind === "review") {
+  if (fKind === "epubSkipped") {
+    if (!c.native_skipped) return false;
+  } else if (fKind === "review") {
     if (c.decision !== "pending") return false;
   } else if (fKind !== "all" && c.kind !== fKind) {
     return false;
@@ -1178,7 +1183,9 @@ export function renderEditCardHtml(c) {
   const reasonTxt = (c.native_skipped && c.native_skipped.reason_text) || c.reason || c.summary || t("rev.kindEdit");
 
   let actionsHtml = "";
-  if (isRejected) {
+  if (c.native_skipped) {
+    actionsHtml = "";
+  } else if (isRejected) {
     actionsHtml = `<button class="decision-btn is-accept" data-decision="accepted" data-edit-id="${escapeHtml(c.id || "")}" type="button" ${disabledAttr}><span>${escapeHtml(t("rev.revert"))}</span></button>`;
   } else if (isPending) {
     actionsHtml = `
@@ -1191,7 +1198,7 @@ export function renderEditCardHtml(c) {
   const statusBadge = isPending
     ? `<span class="edit-review-pill">${escapeHtml(t("rev.pending"))}</span>`
     : isRejected
-    ? `<span class="edit-rejected-pill">${escapeHtml(t("rev.rejected"))}</span>`
+    ? `<span class="edit-rejected-pill">${escapeHtml(t(c.native_skipped ? "rev.nativeSkippedTitle" : "rev.rejected"))}</span>`
     : "";
 
   const stateCls = isRejected ? "is-rejected" : isPending ? "is-review" : "";

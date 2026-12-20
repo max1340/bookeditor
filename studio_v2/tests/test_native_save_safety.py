@@ -173,8 +173,9 @@ def test_protected_edit_stays_available_for_correction(bridge, epub):
     modified = item["editor_xml"].replace("ушёл1", "ушёл2")
     assert modified != item["editor_xml"]
     result = bridge.save_item_edits(iid, modified)
-    assert not result["ok"] and item["_unsaved"]
-    assert "ушёл2" in item["editor_xml"]
+    assert result["ok"] and not item["_unsaved"]
+    assert "ушёл1" in item["editor_xml"]
+    assert any(c.get("native_skipped") and "ушёл2" in c["after"] for c in item["edits"])
 
 
 def test_skipped_link_typography_cannot_be_accepted(bridge, epub):

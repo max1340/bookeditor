@@ -179,12 +179,33 @@ export function sanitizeBatchCharBudget(value) {
   return Math.max(1000, Math.min(20000, Math.round(n)));
 }
 
-// Параллельность запросов: 0 = Авто, иначе 1 / 2 / 4 (промежуточные значения округляются вверх).
+// Параллельность запросов: 0 = Авто, иначе 1…16.
 export function sanitizeAiConcurrency(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  const r = Math.round(n);
-  return r <= 1 ? 1 : (r === 2 ? 2 : 4);
+  return Math.max(1, Math.min(16, Math.round(n)));
+}
+
+function syncRequestControl(id, sanitize) {
+  const field = $(id);
+  const slider = $(id + "-range");
+  if (!field || !slider) return;
+  function display(value) {
+    field.value = value || "";
+    slider.value = value;
+    slider.setAttribute("aria-valuetext", value ? String(value) : t("set.autoPlaceholder"));
+  }
+  slider.oninput = () => {
+    field.value = slider.value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    display(Number(slider.value));
+  };
+  field.oninput = () => {
+    slider.value = sanitize(field.value);
+    slider.removeAttribute("aria-valuetext");
+  };
+  field.onchange = () => display(sanitize(field.value));
+  display(sanitize(field.value));
 }
 
 // Параллельность книг: 0 = Авто (free-модели — по одной), иначе 1…3.
@@ -1424,6 +1445,10 @@ export function populateSettingsModal() {
   if ($("set-batch")) $("set-batch").value = String(sanitizeBatchSize(s.batch_size));
   if ($("set-char-budget")) $("set-char-budget").value = String(sanitizeBatchCharBudget(s.batch_char_budget));
   if ($("set-concurrency")) $("set-concurrency").value = String(sanitizeAiConcurrency(s.ai_concurrency));
+  syncRequestControl("set-timeout", v => Math.min(600, Math.max(15, Math.round(Number(v) || 120))));
+  syncRequestControl("set-batch", sanitizeBatchSize);
+  syncRequestControl("set-char-budget", sanitizeBatchCharBudget);
+  syncRequestControl("set-concurrency", sanitizeAiConcurrency);
   $("set-autoconnect").checked = Boolean(s.auto_connect !== false);
   $("set-fast-nothink").checked = Boolean(s.fast_no_think !== false);
   $("set-verify-review").checked = Boolean(s.verify_review_edits !== false);

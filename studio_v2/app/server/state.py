@@ -778,8 +778,23 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             ))
         return [c for c in maudit.find_library_format_conflicts(inputs) if c.has_conflict]
 
-    def _list_library(self) -> list[dict]:
-        entries = self._library.list_entries(checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
+    def _list_library(self, *, reuse_checkpoints: bool = False) -> list[dict]:
+        # Review decisions cannot change processing checkpoints. Reuse the last
+        # shelf snapshot only for these responses, never for resume or refresh.
+        cached = getattr(self, "_shelf_checkpoints", None) if reuse_checkpoints else None
+        if cached is not None:
+            lookup = cached.get
+        else:
+            snapshot = {}
+
+            def lookup(path):
+                pct = bc.get_proofread_checkpoint_pct(path)
+                snapshot[path] = pct
+                return pct
+
+        entries = self._library.list_entries(checkpoint_pct_fn=lookup)
+        if cached is None:
+            self._shelf_checkpoints = snapshot
         try:
             ledger_costs = usage_ledger.costs_by_book(self._ledger.read_events())
         except Exception:
@@ -3794,6 +3809,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         item["edits"].append({
             "id": f"ed_{len(item['edits']) + 1}",
             "kind": "manual",
+            "native_ref": p_info.get("native_ref", ""),
             "summary": "Ручная правка абзаца в книге",
             "before": old_txt,
             "after": clean_new,
@@ -7350,6 +7366,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             ),
             "stats": sess_stats,
         }
+        self._preflight_native_cards(item)
         self._items_by_id[item_id] = item
         if review_only:
             item["_detached_review"] = True
@@ -7858,9 +7875,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                         work_p.unlink(missing_ok=True)
                 except OSError:
                     pass
-            skipped_list = getattr(save_result, "_native_skipped", None) or []
-            if skipped_list:
-                self._apply_native_skipped_to_item(item, skipped_list)
             out = self._commit_saved_item(item, save_result, target, xml_text)
             out["queue"] = self._serialize_queue()
             out["active_id"] = self._active_id
@@ -8105,7 +8119,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     out = self._save_item_edits_locked(item, iid, None)
                 if out.get("ok"):
                     saved += 1
-                    results.append({**row, "ok": True, "path": str(out.get("path") or "")})
+                    results.append({**row, "ok": True, "path": str(out.get("path") or ""),
+                                    "native_skipped_count": len(out.get("native_skipped") or [])})
                 else:
                     results.append({**row, "ok": False, "code": "save_failed",
                                     "message": str(out.get("message") or ""),
@@ -8281,6 +8296,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                         row.update(ok=False, code="save_failed")
                     elif r.get("ok"):
                         row["saved"] = True
+                        row["native_skipped_count"] = r.get("native_skipped_count", 0)
                     else:
                         row.update(ok=False, code=str(r.get("code") or "save_failed"),
                                    **({"reason": r["reason"]} if r.get("reason") else {}))
@@ -8422,7 +8438,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             save_result, _native = fmt_output.write_native_book(
                 xml_data, target, baseline=baseline, work_path=self._item_work_path(item),
                 fallback_title=fallback_title, lang=self._lang(),
-                expected_target_sha=expected_target_sha, allow_skipped=bool(item.get("export_failed")),
+                expected_target_sha=expected_target_sha, allow_skipped=True,
             )
             if _native.skipped:
                 save_result._native_skipped = [
@@ -8514,17 +8530,75 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         out["reason_text"] = i18n.tr(key, lang)
         return out
 
+    def _preflight_native_cards(self, item: dict) -> None:
+        """Проверка до показа ревью. Чтение архива не выполняется на каждом клике."""
+        if self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
+            return
+        pending = [c for c in item.get("edits") or [] if c.get("decision") == "pending"
+                   and c.get("native_ref") and not c.get("native_skipped")]
+        if not pending:
+            return
+        from app.core.formats.epub_native import EpubArchive, parse_opf
+        from app.core.formats.epub_native.reconcile import review_blocks
+        from app.core.formats.epub_native.xhtml import plan_patch
+
+        baseline = self._native_baseline_path(item)
+        if not baseline:
+            return  # Полная проверка эталона при сохранении остаётся обязательной.
+        try:
+            with EpubArchive.open(baseline) as arch:
+                blocks = review_blocks(arch, parse_opf(arch), {c["native_ref"] for c in pending})
+        except Exception as exc:
+            _log.warning("EPUB review preflight: %s", type(exc).__name__)
+            return
+        conflicts = []
+        for card in pending:
+            block = blocks.get(card["native_ref"])
+            if block is None:
+                continue
+            before, after = card.get("before"), card.get("after")
+            src, dst = card.get("span_before"), card.get("span_after")
+            if not before or not after:
+                continue
+            # Предыдущие исправления могли уже изменить этот абзац. Не
+            # приписываем карточке конфликт, существовавший до неё.
+            if before != block.text and not plan_patch(block, before).ok:
+                if not src or not dst or block.text.count(src) != 1:
+                    continue
+                before, after = block.text, block.text.replace(src, dst, 1)
+            plan = plan_patch(block, after)
+            if plan.ok:
+                continue
+            skip = self._format_native_skip_item(dict(
+                ref=card["native_ref"], chapter=card.get("chapter"), reason=plan.reason,
+                before=plan.retained, after=after, card_id=card["id"],
+            ), self._lang())
+            if plan.retained != before:
+                self._set_native_card_text(card, before, plan.retained)
+            conflicts.append(skip)
+        if conflicts:
+            self._apply_native_skipped_to_item(item, conflicts)
+            item.setdefault("stats", {}).setdefault("native_skipped", []).extend(conflicts)
+
+    @staticmethod
+    def _set_native_card_text(card: dict, before: str, after: str) -> None:
+        left, right = bc.render_inline_word_diff(before, after)
+        card.update(before=before, after=after, span_before=before, span_after=after,
+                    before_html=left, after_html=right, sentence_before="", sentence_after="",
+                    sentence_before_html="", sentence_after_html="", search_text=after[:55])
+
     def _apply_native_skipped_to_item(self, item: dict, skipped: list[dict]) -> int:
         if not skipped:
             return 0
         lang = self._lang()
         formatted = [self._format_native_skip_item(s, lang) for s in skipped if isinstance(s, dict)]
-        by_ref = {str(s.get("ref") or ""): s for s in formatted if s.get("ref")}
+        by_card = {s["card_id"]: s for s in formatted if s.get("card_id")}
+        by_ref = {s["ref"]: s for s in formatted if s.get("ref") and not s.get("card_id")}
         by_index = {s["p_idx"]: s for s in formatted if s.get("p_idx") is not None}
         changed = 0
         with self._edits_lock:
             for card in item.get("edits") or []:
-                skip = None
+                skip = by_card.get(card.get("id"))
                 cref = str(card.get("native_ref") or "")
                 if cref and cref in by_ref:
                     skip = by_ref[cref]
@@ -8536,6 +8610,22 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 if skip is None and not cref and card.get("p_idx") is not None:
                     skip = by_index.get(card.get("p_idx"))
                 if skip and card.get("decision") in ("accepted", "pending"):
+                    kept, requested = skip.get("before"), skip.get("after")
+                    if kept and requested and skip["reason"] in ("protected", "crosses_markup"):
+                        # Соседние карточки с тем же ref остаются доступными.
+                        if card.get("after") == kept:
+                            continue
+                        if not skip.get("card_id"):
+                            src, dst = card.get("span_before"), card.get("span_after")
+                            if src and dst and src != dst:
+                                if kept.count(dst) == requested.count(dst) and kept.count(src) == requested.count(src):
+                                    continue
+                            if card.get("after") == requested:
+                                if card.get("before") and card["before"] != kept and (not src or src == card["before"]):
+                                    self._set_native_card_text(card, card["before"], kept)
+                                    continue
+                            elif not (dst and requested.count(dst) > kept.count(dst)):
+                                continue
                     reason_text = str(skip.get("reason_text") or i18n.tr("epub.native.skipped_summary", lang, n=1))
                     card.update(
                         decision="rejected",
@@ -8546,6 +8636,26 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     )
                     item.setdefault("_applied_decisions", {})[card["id"]] = "rejected"
                     changed += 1
+            # Ручные изменения и частично перенесённые карточки тоже видны в истории.
+            def skip_key(record):
+                return (record.get("ref"), record.get("before"), record.get("after"), record.get("card_id"))
+
+            recorded = {skip_key(c["native_skipped"]) for c in item.get("edits") or []
+                        if isinstance(c.get("native_skipped"), dict)}
+            for skip in formatted:
+                if not skip.get("after") or not skip.get("before") or skip_key(skip) in recorded:
+                    continue
+                recorded.add(skip_key(skip))
+                reason = skip["reason_text"]
+                card = self._make_edit_card(dict(
+                    kind="edit", native_ref=skip.get("ref"), chapter=skip.get("chapter"),
+                    decision="rejected", reason=reason, summary=reason,
+                ), "skip_" + uuid.uuid4().hex, lang=lang)
+                card["native_skipped"] = skip
+                self._set_native_card_text(card, skip["before"], skip["after"])
+                item.setdefault("edits", []).append(card)
+                item.setdefault("_applied_decisions", {})[card["id"]] = "rejected"
+                changed += 1
             if changed:
                 self._bump_edits_version(item)
         return changed
@@ -8622,6 +8732,10 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         src = Path(item["path"])
         saved_target = save_result.path or target
         saved_xml = save_result.xml_text or full_xml
+        conflicts = getattr(save_result, "_native_skipped", None) or []
+        if conflicts:
+            self._apply_native_skipped_to_item(item, conflicts)
+            item.setdefault("stats", {})["native_skipped"] = conflicts
         if item.get("status") != "stopped" and self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB:
             bc.clear_proofread_checkpoint(src, pipeline_mode=self._item_pipeline_mode(item))
         self._invalidate_checkpoint_cache(item)
@@ -8683,6 +8797,10 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             "xsd_valid": True,
             "xsd_fixed": bool(save_result.fixed),
         }
+        skipped = (item.get("stats") or {}).get("native_skipped")
+        if skipped:
+            out["native_skipped"] = skipped
+            out["message"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped))
         if lib_list is not None:
             out["library"] = lib_list
         return out
@@ -10309,7 +10427,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         ai_arbiter_enabled = bool(opts.get("ai_arbiter_enabled", self._settings.get("ai_arbiter_enabled", True)))
         # 0 = Авто («умная очередь» сама подбирает под тариф), иначе явный выбор пользователя.
         try:
-            ai_concurrency = max(0, min(4, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 0)) or 0)))
+            ai_concurrency = max(0, min(16, int(opts.get("ai_concurrency", self._settings.get("ai_concurrency", 0)) or 0)))
         except (TypeError, ValueError):
             ai_concurrency = 0
         try:
@@ -10928,10 +11046,12 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                             if stats.get("fixed_path")
                             else (stats.get("error") or item["status_label"])
                         )
-                    if st_val == "done" and stats.get("native_skipped"):
-                        skipped = stats["native_skipped"]
-                        item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped))
-                        self._apply_native_skipped_to_item(item, skipped)
+                    if st_val == "done":
+                        self._apply_native_skipped_to_item(item, stats.get("native_skipped") or [])
+                        self._preflight_native_cards(item)
+                        if stats.get("native_skipped"):
+                            item["stage_detail"] += " · " + i18n.tr(
+                                "epub.native.skipped_summary", self._lang(), n=len(stats["native_skipped"]))
                     if stats.get("error_detail"):
                         item["error_detail"] = diag.mask_secrets(str(stats.get("error_detail") or ""))
 

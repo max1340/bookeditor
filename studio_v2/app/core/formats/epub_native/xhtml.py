@@ -353,14 +353,38 @@ def extract_blocks(doc: str) -> list[Block]:
 class PatchPlan:
     patches: list[tuple[int, int, str]] = field(default_factory=list)
     reason: str = ""
+    retained: str | None = None
 
     @property
     def ok(self) -> bool:
         return not self.reason
 
 
+def _changes(old: str, new: str, start: int, end: int, new_end: int):
+    """Фиксируем общие границы слов, чтобы совпадение букв не склеило соседние замены."""
+    left, right = old[start:end], new[start:new_end]
+    if max(len(left), len(right)) <= 16384:
+        a, b = re.split(r"(\s+)", left), re.split(r"(\s+)", right)
+        if (len(a) > 1 and a[1::2] == b[1::2]
+                and sum(x != y for x, y in zip(a, b)) > 1):
+            i = j = start
+            for x, y in zip(a, b):
+                if x != y:
+                    matcher = difflib.SequenceMatcher(None, x, y, autojunk=max(len(x), len(y)) > 1024)
+                    for tag, u, v, w, z in matcher.get_opcodes():
+                        if tag != "equal":
+                            yield tag, u + i, v + i, w + j, z + j
+                i += len(x)
+                j += len(y)
+            return
+    matcher = difflib.SequenceMatcher(None, left, right, autojunk=max(end, new_end) - start > 1024)
+    for tag, u, v, w, z in matcher.get_opcodes():
+        if tag != "equal":
+            yield tag, u + start, v + start, w + start, z + start
+
+
 def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> PatchPlan:
-    """Превращает новый плоский текст блока в правки сырой строки; всё-или-ничего."""
+    """Планирует независимые замены. При конфликте retained содержит безопасный текст."""
     old = block.text
     if new_text == old:
         return PatchPlan()
@@ -373,20 +397,47 @@ def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> Patch
         while end > start and new_end > start and old[end - 1] == new_text[new_end - 1]:
             end -= 1
             new_end -= 1
-    sm = difflib.SequenceMatcher(None, old[start:end], new_text[start:new_end],
-                                 autojunk=max(end, new_end) - start > 1024)
-    patches: list[tuple[int, int, str]] = []
-    cs = block.chars
+    groups = []
+    for op in _changes(old, new_text, start, end, new_end):
+        # Не оставляем полуслово, если одна замена распалась на несколько операций.
+        if groups:
+            gap = old[groups[-1][-1][2]:op[1]]
+            if gap and gap.isalnum():
+                groups[-1].append(op)
+                continue
+        groups.append([op])
+
+    patches = []
+    rejected = []
+    chars = block.chars
+    for group in groups:
+        part = _plan_group(block, chars, new_text, encoding, group)
+        if part.ok:
+            patches.extend(part.patches)
+        else:
+            rejected.append((group[0][3], group[-1][4],
+                             old[group[0][1]:group[-1][2]], part.reason))
+    if not rejected:
+        return PatchPlan(patches)
+    parts = []
+    cursor = 0
+    for left, right, original, _ in rejected:
+        parts.extend((new_text[cursor:left], original))
+        cursor = right
+    parts.append(new_text[cursor:])
+    return PatchPlan(patches, rejected[0][3], "".join(parts))
+
+
+def _plan_group(block: Block, cs: list[CharRef], new_text: str, encoding: str, group: list) -> PatchPlan:
+    old = block.text
+    patches = []
 
     def cuts_entity(i: int) -> bool:
         """Граница перед символом ``i`` проходит внутри сущности, раскрытой в несколько символов."""
         return (0 < i < len(cs) and cs[i - 1].slot is not None
                 and (cs[i - 1].rs, cs[i - 1].re) == (cs[i].rs, cs[i].re) and cs[i].re - cs[i].rs > 1)
 
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            continue
-        i1, i2, j1, j2 = i1 + start, i2 + start, j1 + start, j2 + start
+    for tag, i1, i2, j1, j2 in group:
         if cuts_entity(i1) or cuts_entity(i2):
             return PatchPlan(reason="crosses_markup")
         new_seg = new_text[j1:j2]
@@ -398,10 +449,30 @@ def plan_patch(block: Block, new_text: str, *, encoding: str = "utf-8") -> Patch
             continue
         repl = encode_text(new_seg, encoding)
         if i2 > i1:  # замена или удаление: все символы в одном изменяемом слоте
+            # A diff can delete the first dots in <i>morning.</i>....
+            # Shift an equivalent deletion to the right, preserving the styled
+            # period. Never shift through a link, note, or partial entity.
+            if (tag == "delete" and old[i1:i2] == "." * (i2 - i1)
+                    and i2 < len(cs) and old[i2] == "." and new_text[j1:j1 + 1] == "."
+                    and cs[i1].slot != cs[i2 - 1].slot and cs[i1].slot is not None
+                    and not block.slots[cs[i1].slot].protected
+                    and not cuts_entity(i1 + 1) and not cuts_entity(i2 + 1)):
+                i1 += 1
+                i2 += 1
             span = cs[i1:i2]
             slot = span[0].slot
             if slot is None or any(c.slot != slot for c in span):
-                return PatchPlan(reason="crosses_markup")
+                # Однозначное соответствие символов внутри слова сохраняет
+                # положение каждого тега. Не переносим границы наугад.
+                if (len(span) != len(new_seg) or not old[i1:i2].isalpha()
+                        or not new_seg.isalpha() or any(c.slot is None for c in span)):
+                    return PatchPlan(reason="crosses_markup")
+                if any(block.slots[c.slot].protected for c in span):
+                    return PatchPlan(reason="protected")
+                if any(cuts_entity(i) for i in range(i1 + 1, i2)):
+                    return PatchPlan(reason="crosses_markup")
+                patches.extend((c.rs, c.re, encode_text(ch, encoding)) for c, ch in zip(span, new_seg))
+                continue
             if block.slots[slot].protected:
                 return PatchPlan(reason="protected")
             patches.append((span[0].rs, span[-1].re, repl))

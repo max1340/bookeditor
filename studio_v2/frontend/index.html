@@ -724,6 +724,7 @@
                 <div class="filter-pills" id="edit-filters">
                   <button class="filter-pill is-active" data-kind="all" type="button"><span data-i18n="rev.filterAll">Все</span> <span class="fp-cnt tabular">0</span></button>
                   <button id="pill-filter-review" class="filter-pill is-review-pill hidden" data-kind="review" type="button"><span data-i18n="rev.filterReview">Нужно проверить</span> <span id="review-cnt-pill" class="fp-cnt tabular">0</span></button>
+                  <button class="filter-pill is-zero" data-kind="epubSkipped" type="button"><span data-i18n="rev.filterEpubSkipped">Пропущено в EPUB</span> <span class="fp-cnt tabular">0</span></button>
                   <button class="filter-pill" data-kind="proofread" type="button"><span data-i18n="rev.filterProofread">Корректура</span> <span class="fp-cnt tabular">0</span></button>
                   <button class="filter-pill" data-kind="typography" type="button"><span data-i18n="rev.filterTypography">Типографика</span> <span class="fp-cnt tabular">0</span></button>
                   <button class="filter-pill" data-kind="heading" type="button"><span data-i18n="rev.filterHeading">Главы</span> <span class="fp-cnt tabular">0</span></button>
@@ -1301,38 +1302,45 @@
             <section class="set-sec">
               <h3 class="set-sec-title" data-i18n="set.advAiSection">Запросы к ИИ</h3>
               <div class="setting-rows">
-                <label class="setting-row">
+                <div class="setting-row request-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.timeout">Время ожидания</span>
+                    <span id="set-timeout-title" class="setting-row-title" data-i18n="set.timeout">Время ожидания, с</span>
                     <span class="setting-row-desc" data-help data-i18n="set.timeoutDesc">Сколько секунд ждать ответа на один запрос. Если ответы обрываются, поставьте 180–300.</span>
                   </div>
-                  <input id="set-timeout" class="input tabular set-num" type="number" min="15" max="600" value="120">
-                </label>
-                <label class="setting-row">
+                  <div class="request-control">
+                    <input type="range" id="set-timeout-range" aria-labelledby="set-timeout-title" min="20" max="600" step="10">
+                    <input id="set-timeout" class="input tabular set-num" type="number" aria-labelledby="set-timeout-title" min="15" max="600" value="120">
+                  </div>
+                </div>
+                <div class="setting-row request-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.batchSize">Размер порции</span>
+                    <span id="set-batch-title" class="setting-row-title" data-i18n="set.batchSize">Размер порции</span>
                     <span class="setting-row-desc" data-help data-i18n="set.batchSizeDesc">Абзацев в одном запросе. 0 значит авто: около 110 для облака и 60 для локальной модели. Вручную от 1 до 120.</span>
                   </div>
-                  <input id="set-batch" class="input tabular set-num" type="number" min="0" max="120" step="1" value="0" placeholder="Авто" data-i18n-placeholder="set.autoPlaceholder">
-                </label>
-                <label class="setting-row">
+                  <div class="request-control">
+                    <input type="range" id="set-batch-range" aria-labelledby="set-batch-title" min="0" max="120" step="5">
+                    <input id="set-batch" class="input tabular set-num" type="number" aria-labelledby="set-batch-title" min="0" max="120" step="1" value="0" placeholder="Авто" data-i18n-placeholder="set.autoPlaceholder">
+                  </div>
+                </div>
+                <div class="setting-row request-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.charBudget">Бюджет символов</span>
+                    <span id="set-char-budget-title" class="setting-row-title" data-i18n="set.charBudget">Бюджет символов</span>
                     <span class="setting-row-desc" data-help data-i18n="set.charBudgetDesc">Символов текста в одном запросе. 0 значит авто: около 8000 для облака и 3000 для локальной модели. Вручную от 1000 до 20 000.</span>
                   </div>
-                  <input id="set-char-budget" class="input tabular set-num" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто" data-i18n-placeholder="set.autoPlaceholder">
-                </label>
-                <div class="setting-row">
-                  <div class="setting-row-text">
-                    <label class="setting-row-title" for="set-concurrency" data-i18n="set.concurrency">Запросов одновременно</label>
-                    <span class="setting-row-desc" data-help data-i18n="set.concurrencyDesc">Сколько запросов к ИИ идёт сразу внутри одной книги. Авто подстраивается под тариф: бесплатным моделям по одному, платным до 8–16.</span>
+                  <div class="request-control">
+                    <input type="range" id="set-char-budget-range" aria-labelledby="set-char-budget-title" min="0" max="20000" step="1000">
+                    <input id="set-char-budget" class="input tabular set-num" type="number" aria-labelledby="set-char-budget-title" min="0" max="20000" step="1000" value="0" placeholder="Авто" data-i18n-placeholder="set.autoPlaceholder">
                   </div>
-                  <select id="set-concurrency" class="input set-select">
-                    <option value="0" data-i18n="set.autoPlaceholder">Авто</option>
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                    <option value="4">4</option>
-                  </select>
+                </div>
+                <div class="setting-row request-row">
+                  <div class="setting-row-text">
+                    <label id="set-concurrency-title" class="setting-row-title" for="set-concurrency" data-i18n="set.concurrency">Запросов одновременно</label>
+                    <span class="setting-row-desc" data-help data-i18n="set.concurrencyDesc">Предел запросов на весь запуск от 1 до 16. В режиме «Авто» платные модели начинают с 8, бесплатные и локальные с 1. Максимум для бесплатных моделей — 3, для локальных — 2.</span>
+                  </div>
+                  <div class="request-control">
+                    <input type="range" id="set-concurrency-range" aria-labelledby="set-concurrency-title" min="0" max="16" step="1">
+                    <input id="set-concurrency" class="input tabular set-num" type="number" aria-labelledby="set-concurrency-title" min="0" max="16" value="0" data-i18n-placeholder="set.autoPlaceholder">
+                  </div>
                 </div>
                 <label class="setting-row is-stack">
                   <div class="setting-row-text">

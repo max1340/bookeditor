@@ -118,7 +118,7 @@ class LibrarySyncService:
                     return
                 try:
                     self._materialize_pending_xml_decisions(item)
-                    self._sync_library_if_tracked(item)
+                    self._sync_library_if_tracked(item, return_library=False)
                 except Exception:
                     pass
             finally:
@@ -254,10 +254,9 @@ class LibrarySyncService:
             except OSError:
                 pass
 
-        ckpt_pct = bc.get_proofread_checkpoint_pct(src)
         item_pct = self._unified_item_pct(item)
         status = str(item.get("status") or "done")
-        if ckpt_pct is not None and status != "done":
+        if status != "done" and bc.get_proofread_checkpoint_pct(src) is not None:
             status = "stopped"
 
         title = str(item.get("book_title") or st.get("book_title") or "").strip() or src.stem
@@ -414,7 +413,7 @@ class LibrarySyncService:
         self._maybe_auto_merge_authors()
         return result
 
-    def _sync_library_if_tracked(self, item: dict, *, write_session: bool = True) -> list[dict] | None:
+    def _sync_library_if_tracked(self, item: dict, *, write_session: bool = True, return_library: bool = True) -> list[dict] | None:
         # Удаление и отложенная запись не могут обогнать друг друга. Отмена таймера
         # сама по себе не останавливает уже начавшуюся материализацию XML.
         with self._book_save_lock:
@@ -423,7 +422,9 @@ class LibrarySyncService:
             if not (item.get("library_id") or item.get("status") in ("done", "stopped")):
                 return None
             self._save_item_to_library(item, write_session=write_session)
-            return self._list_library()
+            if not return_library:
+                return None
+            return self._list_library(reuse_checkpoints=not write_session)
 
     def _sync_library_index_if_tracked(self, item: dict) -> list[dict] | None:
         """Синхронно обновляет только запись индекса (счётчики), без gzip-записи сессии."""

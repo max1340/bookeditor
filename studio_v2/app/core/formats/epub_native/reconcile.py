@@ -102,6 +102,21 @@ def _check_projection(section, idx: int, ordered: list[Block]):
     return by_ref, merged_left, merged_right
 
 
+def review_blocks(archive: EpubArchive, opf: OpfData, refs: set[str]) -> dict[str, Block]:
+    """Загружает только главы с ещё не применёнными предложениями."""
+    docs = {ref.partition(".")[0] for ref in refs}
+    blocks = {}
+    for idx, item in enumerate(opf.spine):
+        if str(idx) not in docs:
+            continue
+        text, _, _ = decode_document(archive.read(item.member))
+        for block in extract_blocks(text):
+            ref = make_ref(idx, block.ordinal)
+            if ref in refs and projectable(block):
+                blocks[ref] = block
+    return blocks
+
+
 def reconcile(archive: EpubArchive, opf: OpfData, root, *, fallback_title: str = "") -> ReconcileResult:
     res = ReconcileResult()
     sig = (root.get(ATTR_SIG) or "").strip()
@@ -167,8 +182,9 @@ def reconcile(archive: EpubArchive, opf: OpfData, root, *, fallback_title: str =
                 continue
             plan = plan_patch(b, new, encoding=enc)
             if not plan.ok:
-                res.skipped.append(SkippedEdit(ref, _chapter(p), plan.reason, b.text, new))
-                continue
+                # Откат в проекции заменяет только конфликтные фрагменты.
+                retained = plan.retained if plan.retained is not None else b.text
+                res.skipped.append(SkippedEdit(ref, _chapter(p), plan.reason, retained, new))
             if not plan.patches:
                 continue
             dp.patches.extend(plan.patches)

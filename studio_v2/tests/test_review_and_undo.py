@@ -72,6 +72,22 @@ def test_empty_decision_operations_do_not_mark_dirty(bridge, epub):
     assert not item.get("_unsaved")
 
 
+def test_review_click_reuses_shelf_checkpoint_status(bridge, epub, monkeypatch):
+    from app.server import state
+
+    iid, item = _process(bridge, epub, finalize=False)
+    calls = []
+    monkeypatch.setattr(state.bc, "get_proofread_checkpoint_pct", lambda path: calls.append(path))
+    bridge._list_library()
+    assert calls
+    calls.clear()
+    card = next(c for c in item["edits"] if c.get("revertible"))
+    result = bridge.accept_edits_batch(iid, [card["id"]], "rejected")
+    assert result["updated"] == 1 and result["library"]
+    assert not calls
+    bridge.flush_background_writes()
+
+
 def test_undo_after_save_marks_unsaved_and_exposes_decision_counts(bridge, epub):
     iid, item = _process(bridge, epub)
     saved = bridge.save_item_edits(iid, None)
