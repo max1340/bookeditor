@@ -152,7 +152,7 @@ function queueFormatChipHtml(it) {
   const pending = it.status !== "done" && it.status !== "running";
   const srcEpub = /\.epub$/i.test(String(it.path || it.name || ""));
   const native = fmt === "epub" && (pending
-    ? srcEpub && !(state.settings && state.settings.epub_native === false)
+    ? srcEpub
     : it.pipeline_mode === "native_epub");
   // Подпись везде одинаковая: «→ формат результата». Нативный режим виден только в подсказке.
   const label = `→ ${formatLabel(fmt)}`;

@@ -56,8 +56,6 @@ def choose_sources(candidates, output_format, choices, *, running=()):
     if prompts:
         return [], {"ok": False, "reason": "source_choices", "groups": prompts}
 
-    for item in confirmed:
-        item["_preserve_version_outputs"] = True
     for item in separate:
         item.setdefault("work_id", uuid.uuid4().hex)
     for members in groups_to_link:

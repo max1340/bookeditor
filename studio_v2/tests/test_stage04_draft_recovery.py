@@ -165,7 +165,7 @@ def test_native_passport_revert_survives_restart(tmp_path, books_dir, bridge):
 def _rerun(bridge, item_id):
     import time
 
-    res = bridge.start_processing({"use_ai": False, "save_mode": "library", "item_id": item_id})
+    res = bridge.start_processing({"use_ai": False, "item_id": item_id})
     assert res["ok"], res
     deadline = time.time() + 60
     while bridge._running and time.time() < deadline:
@@ -231,13 +231,13 @@ def test_batch_passport_finalize_in_always_mode_saves_confirmed_books_once(tmp_p
     added = b.add_paths([str(p) for p in srcs])
     ids = list(added["added_ids"])
     assert len(ids) == 2
-    b.start_processing({"use_ai": False, "save_mode": "library"})
+    b.start_processing({"use_ai": False})
     deadline = time.time() + 60
     while b._running and time.time() < deadline:
         time.sleep(0.02)
     assert all(b._items_by_id[i]["status"] == "done" for i in ids)
 
-    first = b.finalize_all_ready("library")
+    first = b.finalize_all_ready()
     assert first["saved"] == 0
     assert sorted(r["item_id"] for r in first["needs_passport"]) == sorted(ids)
 
@@ -245,7 +245,7 @@ def test_batch_passport_finalize_in_always_mode_saves_confirmed_books_once(tmp_p
     out = b.apply_queue_metadata_audit(
         [{"item_id": good, "title": "Первая книга", "author": "Хью Хауи"},
          {"item_id": bad, "title": "", "author": "Хью Хауи"}],  # пустое название — строка не применится
-        finalize=True, save_mode="library",
+        finalize=True,
     )
     assert out["applied"] == 1 and out["failed"] == 1, out["results"]
     fin = out["finalize"]
@@ -260,7 +260,7 @@ def test_batch_passport_finalize_in_always_mode_saves_confirmed_books_once(tmp_p
     b.edit_paragraph(good, 2, "Новая правка уже после сохранения книги.")
     prop = b.get_metadata_proposal(good)
     assert prop["ok"] and prop["needs_review"] is True
-    again = b.finalize_all_ready("library")
+    again = b.finalize_all_ready()
     assert good in [r["item_id"] for r in again["needs_passport"]]
     b.flush_background_writes()
 

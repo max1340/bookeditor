@@ -194,7 +194,9 @@ class BridgeMetadataReviewTests(unittest.TestCase):
     def _bridge(self):
         import web_ui as wu
 
-        return wu.WebBridge(config_path=self.tmp / "cfg.json", library_data_dir=self.tmp / "lib")
+        bridge = wu.WebBridge(config_path=self.tmp / "cfg.json", library_data_dir=self.tmp / "lib")
+        bridge._settings = bridge._store.save({"library_dir": str(self.tmp / "books")})
+        return bridge
 
     def _item(self, bridge, name="9_Zona_dremlet-spcs_me.fb2", text=None, out_name="out.fb2"):
         src = self.tmp / name
@@ -205,7 +207,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         item = bridge._items_by_id[item_id]
         item["status"] = "done"
         item["status_label"] = "Готово"
-        item["save_target"] = str(self.tmp / out_name)
+        item["save_target"] = ""  # итоговый файл создаёт «Сохранить» в библиотеке
         return item_id, item, self.tmp / out_name
 
     def _vals(self, **kw):
@@ -246,7 +248,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         item["status"] = "running"
         try:
             self.assertEqual(bridge.get_metadata_proposal(item_id)["code"], "processing")
-            self.assertEqual(bridge.confirm_metadata_and_save(item_id, token, self._vals(), "sidecar")["code"],
+            self.assertEqual(bridge.confirm_metadata_and_save(item_id, token, self._vals())["code"],
                              "processing")
         finally:
             item["status"] = "done"
@@ -256,14 +258,14 @@ class BridgeMetadataReviewTests(unittest.TestCase):
     def test_confirm_writes_title_info_only_and_reverts_byte_exact(self):
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
-        plain = bridge.save_item_edits(item_id, None, "sidecar")
+        plain = bridge.save_item_edits(item_id, None)
         self.assertTrue(plain["ok"], plain)
-        plain_bytes = out.read_bytes()
+        plain_bytes = Path(item["save_target"]).read_bytes()
         token = bridge.get_metadata_proposal(item_id)["token"]
-        res = bridge.confirm_metadata_and_save(item_id, token, self._vals(), "sidecar")
+        res = bridge.confirm_metadata_and_save(item_id, token, self._vals())
         self.assertTrue(res["ok"], res)
         self.assertTrue(res["metadata"]["file_written"])
-        data = out.read_bytes()
+        data = Path(item["save_target"]).read_bytes()
         root = etree.fromstring(data)
         self.assertEqual(xsd._schema_errors(root), [])
         info = fb2_meta.read_title_info(root)
@@ -283,15 +285,15 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         rev = bridge.revert_metadata_fix(item["library_id"])
         self.assertTrue(rev["ok"], rev)
         self.assertEqual(rev["message"], "")
-        self.assertEqual(out.read_bytes(), plain_bytes)  # байт в байт
+        self.assertEqual(Path(item["save_target"]).read_bytes(), plain_bytes)  # байт в байт
 
     def test_second_confirm_keeps_first_original(self):
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
-        bridge.save_item_edits(item_id, None, "sidecar")
-        plain_bytes = out.read_bytes()
+        bridge.save_item_edits(item_id, None)
+        plain_bytes = Path(item["save_target"]).read_bytes()
         t1 = bridge.get_metadata_proposal(item_id)["token"]
-        self.assertTrue(bridge.confirm_metadata_and_save(item_id, t1, self._vals(), "sidecar")["ok"])
+        self.assertTrue(bridge.confirm_metadata_and_save(item_id, t1, self._vals())["ok"])
         # подтверждённый паспорт: кэш предложения сброшен, в режиме «пока не подтверждена» окна нет
         self.assertNotIn("_meta_proposal", item)
         item.pop("_meta_review_resolved", None)
@@ -300,68 +302,68 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         p2 = bridge.get_metadata_proposal(item_id)
         self.assertTrue(p2["needs_review"], p2)
         t2 = p2["token"]
-        r2 = bridge.confirm_metadata_and_save(item_id, t2, self._vals(title="Зона дремлет. Часть 2"), "sidecar")
+        r2 = bridge.confirm_metadata_and_save(item_id, t2, self._vals(title="Зона дремлет. Часть 2"))
         self.assertTrue(r2["ok"], r2)
         fix = bridge._library.get_entry(item["library_id"])["metadata_fix"]
         self.assertEqual(fix["original"]["title"], "9_Zona_dremlet-spcs_me")
         self.assertEqual(fix["applied"]["title"], "Зона дремлет. Часть 2")
         self.assertTrue(bridge.revert_metadata_fix(item["library_id"])["ok"])
-        self.assertEqual(out.read_bytes(), plain_bytes)
+        self.assertEqual(Path(item["save_target"]).read_bytes(), plain_bytes)
 
     def test_revert_after_later_edit_keeps_edit(self):
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
-        bridge.save_item_edits(item_id, None, "sidecar")
+        bridge.save_item_edits(item_id, None)
         token = bridge.get_metadata_proposal(item_id)["token"]
-        self.assertTrue(bridge.confirm_metadata_and_save(item_id, token, self._vals(), "sidecar")["ok"])
+        self.assertTrue(bridge.confirm_metadata_and_save(item_id, token, self._vals())["ok"])
         ed = bridge.edit_paragraph(item_id, 1, "Строка, исправленная после подтверждения.")
         self.assertTrue(ed["ok"], ed)
-        self.assertTrue(bridge.save_item_edits(item_id, None, "sidecar")["ok"])
+        self.assertTrue(bridge.save_item_edits(item_id, None)["ok"])
         rev = bridge.revert_metadata_fix(item["library_id"])
         self.assertTrue(rev["ok"], rev)
-        text = out.read_text(encoding="utf-8")
+        text = Path(item["save_target"]).read_text(encoding="utf-8")
         self.assertIn("Строка, исправленная после подтверждения.", text)
         self.assertIn("9_Zona_dremlet-spcs_me", text)
 
     def test_invalid_values_and_stale_token_change_nothing(self):
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
-        bridge.save_item_edits(item_id, None, "sidecar")
-        before = out.read_bytes()
+        bridge.save_item_edits(item_id, None)
+        before = Path(item["save_target"]).read_bytes()
         editor_before = item["editor_xml"]
         token = bridge.get_metadata_proposal(item_id)["token"]
-        bad = bridge.confirm_metadata_and_save(item_id, token, self._vals(title="", series_no=5, series=""), "sidecar")
+        bad = bridge.confirm_metadata_and_save(item_id, token, self._vals(title="", series_no=5, series=""))
         self.assertEqual(bad["code"], "invalid_values")
         self.assertIn("title", bad["errors"])
-        stale = bridge.confirm_metadata_and_save(item_id, "mp_other", self._vals(), "sidecar")
+        stale = bridge.confirm_metadata_and_save(item_id, "mp_other", self._vals())
         self.assertEqual(stale["code"], "stale_proposal")
-        self.assertEqual(out.read_bytes(), before)
+        self.assertEqual(Path(item["save_target"]).read_bytes(), before)
         self.assertEqual(item["editor_xml"], editor_before)
 
     def test_write_failure_leaves_book_and_backup_untouched(self):
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
-        bridge.save_item_edits(item_id, None, "sidecar")
-        before = out.read_bytes()
+        bridge.save_item_edits(item_id, None)
+        before = Path(item["save_target"]).read_bytes()
         editor_before = item["editor_xml"]
         token = bridge.get_metadata_proposal(item_id)["token"]
-        failed = xsd.Fb2SaveResult(ok=False, valid=True, path=None, target_path=out, errors=("disk",),
+        failed = xsd.Fb2SaveResult(ok=False, valid=True, path=None, target_path=Path(item["save_target"]), errors=("disk",),
                                    message="Не удалось записать файл книги.")
         with mock.patch.object(xsd, "write_fb2_file", return_value=failed):
-            res = bridge.confirm_metadata_and_save(item_id, token, self._vals(), "sidecar")
+            res = bridge.confirm_metadata_and_save(item_id, token, self._vals())
         self.assertFalse(res["ok"])
-        self.assertEqual(out.read_bytes(), before)
+        self.assertEqual(Path(item["save_target"]).read_bytes(), before)
         self.assertEqual(item["editor_xml"], editor_before)
         self.assertFalse(bridge._meta_backup_path(item["library_id"]).exists())
         self.assertNotIn("metadata_fix", bridge._library.get_entry(item["library_id"]) or {})
 
     def test_save_without_changes_dismisses(self):
         bridge = self._bridge()
-        item_id, _item, out = self._item(bridge)
+        item_id, item, out = self._item(bridge)
         token = bridge.get_metadata_proposal(item_id)["token"]
-        res = bridge.save_item_edits(item_id, None, "sidecar", dismiss_token=token)
+        res = bridge.save_item_edits(item_id, None, dismiss_token=token)
         self.assertTrue(res["ok"])
-        self.assertIn("9_Zona_dremlet-spcs_me", out.read_text(encoding="utf-8"))
+        self.assertIn("9_Zona_dremlet-spcs_me", Path(item["save_target"]).read_text(encoding="utf-8"))
         self.assertEqual(bridge.get_metadata_proposal(item_id)["reason"], "resolved")
 
     def test_batch_books_have_separate_proposals(self):
@@ -373,7 +375,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         pb = bridge.get_metadata_proposal(b_id)
         self.assertNotEqual(pa["token"], pb["token"])
         self.assertEqual(pb["fields"]["title"]["proposed"], "Novyj vektor")
-        self.assertEqual(bridge.confirm_metadata_and_save(a_id, pb["token"], self._vals(), "sidecar")["code"],
+        self.assertEqual(bridge.confirm_metadata_and_save(a_id, pb["token"], self._vals())["code"],
                          "stale_proposal")
 
     def test_library_mode_moves_folder_to_new_passport(self):
@@ -381,12 +383,12 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         lib_root = self.tmp / "Библиотека"
         bridge._settings = bridge._store.save({"library_dir": str(lib_root)})
         item_id, item, _o = self._item(bridge)
-        first = bridge.save_item_edits(item_id, None, "library")
+        first = bridge.save_item_edits(item_id, None)
         self.assertTrue(first["ok"], first)
         path_before = Path(first["path"])
         old_author_dir = path_before.parent.parent
         token = bridge.get_metadata_proposal(item_id)["token"]
-        res = bridge.confirm_metadata_and_save(item_id, token, self._vals(), "library")
+        res = bridge.confirm_metadata_and_save(item_id, token, self._vals())
         self.assertTrue(res["ok"], res)
         new_path = Path(res["path"])
         # файл и копия исходника переехали в <Автор>/<Название>, старая мусорная папка удалена
@@ -403,7 +405,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         self.assertEqual(Path(entry["backup_path"]).parent, new_path.parent / "backup")
         self.assertTrue(entry["metadata_verified"])
         # следующее обычное сохранение попадает в ту же папку, новых папок не появляется
-        again = bridge.save_item_edits(item_id, None, "library")
+        again = bridge.save_item_edits(item_id, None)
         self.assertTrue(again["ok"], again)
         self.assertEqual(Path(again["path"]), new_path)
         self.assertEqual(sorted(p.name for p in lib_root.iterdir()), ["Иван Петров"])
@@ -430,7 +432,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         # Паспорт один: правка из библиотеки сразу в файле, в editor_xml и в окне сохранения
         bridge = self._bridge()
         item_id, item, out = self._item(bridge)
-        bridge.save_item_edits(item_id, None, "sidecar")
+        bridge.save_item_edits(item_id, None)
         stale = bridge.get_metadata_proposal(item_id)
         self.assertTrue(stale["needs_review"])
         res = bridge._apply_one_metadata_fix(item["library_id"], {"title": "Зона дремлет", "method": "clean"})
@@ -439,7 +441,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         self.assertIn("<book-title>Зона дремлет", item["editor_xml"])
         self.assertFalse(item["_unsaved"])
         self.assertNotIn("_meta_proposal", item)
-        self.assertIn("<book-title>Зона дремлет", out.read_text(encoding="utf-8"))
+        self.assertIn("<book-title>Зона дремлет", Path(item["save_target"]).read_text(encoding="utf-8"))
         entry = bridge._library.get_entry(item["library_id"])
         self.assertEqual(entry["title"], "Зона дремлет")
         self.assertTrue(entry["metadata_verified"])
@@ -452,7 +454,7 @@ class BridgeMetadataReviewTests(unittest.TestCase):
         bridge = self._bridge()
         bridge._settings = bridge._store.save({"metadata_write_to_file": True})
         item_id, item, out = self._item(bridge)
-        bridge.save_item_edits(item_id, None, "sidecar")
+        bridge.save_item_edits(item_id, None)
         bridge.edit_paragraph(item_id, 1, "Несохранённая правка абзаца.")
         bridge._save_item_to_library(item)  # запись библиотеки: unsaved
         res = bridge._apply_one_metadata_fix(item["library_id"], {"title": "Зона дремлет", "method": "clean"})

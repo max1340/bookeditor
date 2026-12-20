@@ -24,17 +24,13 @@ test("restart targets only the card through preflight and never leaks into the n
   assert.equal(env.currentRunOptions().checkpoint_action, "resume");
 });
 
-test("cancel drops both output settings without persistence", () => {
-  const state = {settings:{save_mode:"library",output_format:"fb2"},saveMode:"library",outputDraft:{output_format:"epub"}};
+test("cancel drops the output format draft without persistence", () => {
+  const state = {settings:{output_format:"fb2"},outputDraft:{output_format:"epub"}};
   const env = {state, $: id => id === "modal-settings" ? {classList:{add(){}}} : null,
     toggleSettingsModelDropdown(){}, resetSettingsConnection(){}, renderFormatControls(){}};
-  env.setSaveMode = handler("main","setSaveMode",env);
-  env.setSaveMode("overwrite",true);
-  assert.equal(state.saveMode,"library");
-  assert.equal(state.outputDraft.save_mode,"overwrite");
+  assert.equal(state.outputDraft.output_format,"epub");
   handler("settings","closeSettingsModal",env)();
   assert.equal(state.outputDraft,null);
-  assert.equal(state.saveMode,"library");
   assert.equal(state.settings.output_format,"fb2");
 });
 

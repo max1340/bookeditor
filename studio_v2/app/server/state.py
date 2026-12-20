@@ -1583,7 +1583,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         prev_key = self._settings.get("api_key")
         prev_model = str(self._settings.get("model") or "").strip()
         prev_auto_norm = bool(self._settings.get("auto_normalize_authors"))
-        prev_epub_native = bool(self._settings.get("epub_native", True))
         prev_output_fmt = str(self._settings.get("output_format") or "")
         self._settings = self._store.save(patch or {})
         if prev_use_ai and not self._settings.get("use_ai", True):
@@ -1624,10 +1623,9 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         lang = self._lang()
         if not self._connection_state.get("connected") and self._connection_state.get("kind") == "idle":
             self._connection_state["message"] = i18n.tr("state.conn_not_checked", lang)
-        new_epub_native = bool(self._settings.get("epub_native", True))
         new_output_fmt = str(self._settings.get("output_format") or "")
         queue_changed = False
-        if new_epub_native != prev_epub_native or new_output_fmt != prev_output_fmt:
+        if new_output_fmt != prev_output_fmt:
             with self._queue_lock:
                 for it in self._queue:
                     if it.get("status") != "pending":
@@ -2720,8 +2718,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 meta_view = opf_meta_view(opf, fallback_title=stem)
                 title = (opf.metadata.title or "").strip() or stem
                 author = meta_view["authors"][0] if meta_view["authors"] else ""
-                native_on = self._native_epub_enabled()
-                enc_label = i18n.tr("epub.native.label", lang) if native_on else "UTF-8 (EPUB)"
+                enc_label = i18n.tr("epub.native.label", lang)
                 return {
                     "book_title": title,
                     "book_author": author,
@@ -4949,7 +4946,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                           "book_author_display": lib_store.normalize_author_display(item.get("book_author"))})
         return {"item_id": item_id, "ok": True, "mode": "deferred"}
 
-    def apply_queue_metadata_audit(self, rows: list | None, finalize: bool = False, save_mode: str = "") -> dict:
+    def apply_queue_metadata_audit(self, rows: list | None, finalize: bool = False) -> dict:
         """«Применить выбранные» в «Паспорте пачки»: каждая строка — ``{item_id|entry_id, title, author, series, series_no}``.
 
         Применение — через ``_apply_book_metadata_locked`` (готовые книги) либо отложенно (книга ещё не
@@ -4999,7 +4996,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     v = str(r.get(key) or "")
                     if v:
                         confirmed.add(v)
-            fin = self.finalize_all_ready(save_mode, confirmed_ids=confirmed)
+            fin = self.finalize_all_ready(confirmed_ids=confirmed)
             out["finalize"] = fin
             # Ошибка в форме не даёт разрешения записать файл. Вернём строку на исправление
             # отдельно от кандидатов на запись, даже если повторная проверка отключена.
@@ -7277,7 +7274,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             "library_id": entry_id,
             **_language_fields(entry),
             "work_id": entry.get("work_id"),
-            "_preserve_version_outputs": bool(entry.get("preserve_version_outputs")),
             "path": src_s or str(load_p),
             "name": src_path_obj.name,
             "ext": str(entry.get("ext") or (src_path_obj.suffix.lstrip(".") or "FB2").upper()[:5]),
@@ -7726,9 +7722,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             return {"ok": True, "changed": True, "path": str(new_out), "format": target_fmt,
                     "library": self._list_library()}
 
-    def save_item_edits(
-        self, item_id: str, editor_xml: str | None = None, save_mode: str = "sidecar", dismiss_token: str = ""
-    ) -> dict:
+    def save_item_edits(self, item_id: str, editor_xml: str | None = None, *, dismiss_token: str = "") -> dict:
         item = self._items_by_id.get(item_id)
         if item is None:
             return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
@@ -7736,7 +7730,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         if blocked:
             return blocked
         with self._book_save_lock:
-            out = self._save_item_edits_locked(item, item_id, editor_xml, save_mode)
+            out = self._save_item_edits_locked(item, item_id, editor_xml)
             if out.get("ok") and dismiss_token:
                 prop = item.get("_meta_proposal")
                 if isinstance(prop, dict) and prop.get("token") == str(dismiss_token):
@@ -7791,15 +7785,14 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             ok, msg, root = pv.validate_fb2_xml(xml_text)
             if not ok:
                 return {"ok": False, "message": msg}
-            save_mode = str(item.get("save_mode") or self._settings.get("save_mode") or "library")
-            if save_mode != "overwrite" and item.get("save_target"):
+            if item.get("save_target"):
                 try:
                     if Path(str(item["save_target"])).resolve() == Path(str(item["path"])).resolve():
                         item["save_target"] = ""
                 except OSError:
                     pass
             try:
-                target = self._resolve_save_target(item, save_mode, root, defer_backup=True)
+                target = self._resolve_save_target(item, root, defer_backup=True)
             except (OSError, ValueError) as exc:
                 if isinstance(exc, OSError) and diskspace.error_kind(exc):
                     return self._space_error_payload(exc, str(item.get("path") or ""))
@@ -7868,7 +7861,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             if skipped_list:
                 self._apply_native_skipped_to_item(item, skipped_list)
                 item["stage_detail"] += " · " + i18n.tr("epub.native.skipped_summary", self._lang(), n=len(skipped_list))
-            out = self._commit_saved_item(item, save_result, target, xml_text, save_mode=save_mode)
+            out = self._commit_saved_item(item, save_result, target, xml_text)
             out["queue"] = self._serialize_queue()
             out["active_id"] = self._active_id
             out["format"] = fmt_built
@@ -7918,10 +7911,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             out["library"] = lib_list
         return out
 
-    def _finalize_save_mode(self, item: dict, save_mode: str = "") -> str:
-        return str(save_mode or item.get("save_mode") or self._settings.get("save_mode") or "library")
-
-    def finalize_item(self, item_id: str, pending_action: str = "", save_mode: str = "") -> dict:
+    def finalize_item(self, item_id: str, pending_action: str = "") -> dict:
         """«Сохранить книгу»: черновик записывается в итоговый файл (папка — по актуальному паспорту).
 
         Если остались спорные правки, без ``pending_action`` (``accept`` | ``reject``) ничего не
@@ -7948,7 +7938,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             if not res.get("ok"):
                 return res
         with self._book_save_lock:
-            out = self._save_item_edits_locked(item, item_id, None, self._finalize_save_mode(item, save_mode))
+            out = self._save_item_edits_locked(item, item_id, None)
         out["finalized"] = bool(out.get("ok"))
         return out
 
@@ -7964,8 +7954,8 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 continue
         return best
 
-    def _finalize_space_precheck(self, items: list[dict], entries: list[dict], seen_entries: set[str],
-                                 save_mode: str) -> dict | None:
+    def _finalize_space_precheck(self, items: list[dict], entries: list[dict],
+                                 seen_entries: set[str]) -> dict | None:
         """Оценка места для «Сохранить все готовые» до записи: ``None`` — хватает (или оценить нечего).
 
         Пакет идёт по одной книге, поэтому временные файлы считаются по самой тяжёлой, а готовые
@@ -7975,14 +7965,13 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
         plan = diskspace.SpacePlan()
 
-        def add(entry_id: str, label: str, src_dir: Path, mode: str, fmt: str, native: bool, size: int,
+        def add(entry_id: str, label: str, fmt: str, native: bool, size: int,
                 src_size: int, work: Path) -> None:
             if size <= 0:
                 return
             fmt = fmt_registry.normalize_output_format(fmt, default=fmt_registry.FB2)
-            folder = lib_root if mode == "library" else src_dir
             diskspace.plan_book_write(
-                plan, target=folder / (lib_store.sanitize_fs_name(entry_id, "book") + fmt_registry.output_ext(fmt)),
+                plan, target=lib_root / (lib_store.sanitize_fs_name(entry_id, "book") + fmt_registry.output_ext(fmt)),
                 size=size, fmt=fmt, native_epub=native and fmt == fmt_registry.EPUB,
                 target_size=max(size, src_size) if native else None,
                 work=work if (native or fmt != fmt_registry.FB2) else None,
@@ -7994,7 +7983,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             eid = self._item_entry_id(it)
             work = self._item_work_path(it)
             size = self._size_hint(work, src, work.with_name(work.stem + ".draft.fb2")) or int(it.get("size_bytes") or 0)
-            add(eid, str(it.get("name") or ""), src.parent, self._finalize_save_mode(it, save_mode),
+            add(eid, str(it.get("name") or ""),
                 self._item_output_format(it), self._item_pipeline_mode(it) == fmt_registry.PIPELINE_NATIVE_EPUB,
                 size, self._size_hint(src), work)
         for e in entries:
@@ -8005,8 +7994,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             work = self._library.work_copy_path(eid)
             draft = self._library.draft_copy_path(eid)
             size = self._size_hint(work, draft, e.get("output_path"), e.get("source_path")) or int(e.get("size_bytes") or 0)
-            src_dir = Path(str(e.get("source_path") or e.get("output_path") or lib_root)).parent
-            add(eid, str(e.get("title") or ""), src_dir, str(e.get("save_mode") or save_mode or "library"),
+            add(eid, str(e.get("title") or ""),
                 str(e.get("out_format") or ""),
                 fmt_registry.normalize_pipeline_mode(e.get("pipeline_mode")) == fmt_registry.PIPELINE_NATIVE_EPUB,
                 size, self._size_hint(e.get("source_path")), work)
@@ -8025,7 +8013,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             return "pending_review"
         return ""
 
-    def finalize_all_ready(self, save_mode: str = "", *, confirmed_ids: set[str] | None = None,
+    def finalize_all_ready(self, *, confirmed_ids: set[str] | None = None,
                            only_ids: set[str] | None = None) -> dict:
         """«Сохранить все готовые»: финализирует черновики очереди и библиотеки без спорных правок.
 
@@ -8066,7 +8054,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         if confirmed_ids is not None:
             entries = [e for e in entries if e.get("id") in confirmed]
         # До первой записи и до открытия черновиков: хватит ли места на каждом томе для всей пачки.
-        no_room = self._finalize_space_precheck([c for c, _ in candidates], entries, seen_entries, save_mode)
+        no_room = self._finalize_space_precheck([c for c, _ in candidates], entries, seen_entries)
         if no_room is not None:
             return {**no_room, "saved": 0, "skipped": 0, "failed": 0, "needs_review": 0, "needs_passport": [],
                     "results": [], "queue": self._serialize_queue(), "active_id": self._active_id}
@@ -8114,7 +8102,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     results.append({**row, "ok": False, "code": reason})
                     continue
                 with self._book_save_lock:
-                    out = self._save_item_edits_locked(item, iid, None, self._finalize_save_mode(item, save_mode))
+                    out = self._save_item_edits_locked(item, iid, None)
                 if out.get("ok"):
                     saved += 1
                     results.append({**row, "ok": True, "path": str(out.get("path") or "")})
@@ -8233,7 +8221,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         }
 
     def batch_accept_confident(self, item_ids: list[str] | None = None, *, save: bool = False,
-                               confirm_risky_ids: list[str] | None = None, save_mode: str = "") -> dict:
+                               confirm_risky_ids: list[str] | None = None) -> dict:
         """Пакетно: принять уверенные правки выбранных книг и (``save``) сохранить готовые.
 
         Спорные правки («Проверьте») не принимаются никогда: книга с ними остаётся на проверку и не
@@ -8277,7 +8265,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         out: dict = {"ok": True, "accepted": accepted_total, "saved": 0, "failed": 0,
                      "needs_passport": [], "no_space": None}
         if save and to_save:
-            fin = self.finalize_all_ready(save_mode, only_ids=to_save)
+            fin = self.finalize_all_ready(only_ids=to_save)
             if fin.get("code") in ("no_space", "volume_unavailable") or fin.get("ok") is False:
                 out["no_space"] = {k: fin.get(k) for k in ("code", "message") if fin.get(k)}
                 for row in rows:
@@ -8356,13 +8344,10 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         built = str(item.get("out_format") or "")
         return fmt_output.effective_format(built or chosen or self._settings.get("output_format"))
 
-    def _native_epub_enabled(self) -> bool:
-        return bool(self._settings.get("epub_native", True))
-
     def _item_pipeline_mode(self, item: dict, *, for_run: bool = False) -> str:
         """``native_epub`` (правки прямо в EPUB) или ``fb2_pipeline`` (через рабочий FB2).
 
-        Для нового прогона режим выбирается по источнику, формату результата и настройке;
+        Для нового прогона режим выбирается по источнику и формату результата;
         для готовой книги берётся режим, в котором она была обработана (Resume и сохранение
         не меняют контур за спиной у пользователя).
         """
@@ -8370,7 +8355,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             return fmt_registry.resolve_pipeline_mode(
                 str(item.get("path") or ""),
                 self._item_output_format(item, for_run=True),
-                native_enabled=self._native_epub_enabled(),
             )
         return fmt_registry.normalize_pipeline_mode(item.get("pipeline_mode"))
 
@@ -8476,9 +8460,9 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         if created_bak is not None:
             item["backup_path"] = str(created_bak)
 
-    def _resolve_save_target(self, item: dict, save_mode: str, root, *, pin_in_place: bool = False,
+    def _resolve_save_target(self, item: dict, root, *, pin_in_place: bool = False,
                              defer_backup: bool = False) -> Path:
-        """Куда писать книгу; в режиме библиотеки создаёт папку и копию исходника (как раньше).
+        """Куда писать книгу: папка библиотеки по паспорту; создаёт папку и копию исходника.
 
         ``pin_in_place`` (диалог метаданных): если книга уже лежит в библиотеке, путь не
         пересчитывается по новому названию/автору — файл переписывается на месте.
@@ -8487,67 +8471,34 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         """
         item.pop("_deferred_backup", None)
         src = Path(item["path"])
-        stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
         fmt = self._item_output_format(item)
         ext = fmt_registry.output_ext(fmt)
-        if save_mode == "library":
-            lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
-            entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
-            entry = self._library.get_entry(entry_id)
-            owned = None
-            if (entry and entry.get("save_mode", "library") == "library"
-                    and Path(entry.get("source_path") or "") == src):
-                owned = self._library.exclusive_output(entry_id)
-                if owned and (owned == src or not owned.is_file()
-                              or not self._library._is_strictly_within(owned.parent, lib_root)):
-                    owned = None
-            cur_title, cur_author = self._library_folder_names(
-                root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
-            )
-            book_dir, target, bak_p = lib_store.resolve_library_book_paths(
-                lib_root, author=cur_author, title=cur_title, source_path=src, ext=ext,
-                owned_output=owned, pin_in_place=pin_in_place, create=True,
-            )
-            if bool(self._settings.get("backup_source", True)):
-                original = self._native_baseline_path(item) if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else src
-                if original and defer_backup:
-                    item["_deferred_backup"] = (str(original), str(bak_p))
-                elif original:
-                    created_bak = lib_store.ensure_source_backup(original, bak_p)
-                    if created_bak is not None:
-                        item["backup_path"] = str(created_bak)
-            item["book_dir"] = str(book_dir)
-        elif item.get("_preserve_version_outputs"):
-            owned = self._library.exclusive_output(str(item.get("library_id") or ""))
-            if owned and owned != src and owned.suffix.lower() == ext and owned.is_file():
-                return owned
-            # A first save outside the library must also avoid an occupied sidecar name.
-            target = src.with_name(fmt_registry.result_name(stem, fmt))
-            for number in range(2, 10002):
-                if not os.path.lexists(target):
-                    break
-                target = src.with_name(fmt_registry.result_name(stem, fmt)).with_stem(
-                    f"{Path(fmt_registry.result_name(stem, fmt)).stem} ({number})"
-                )
-            else:
-                raise FileExistsError(target)
-        elif save_mode == "overwrite" and (
-            (fmt == fmt_registry.FB2 and src.suffix.lower() in bc.FB2_EXTS)
-            or (fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(src, fmt))
-        ):
-            target = src
-        else:
-            adjacent = src.with_name(fmt_registry.result_name(stem, fmt))
-            # Путь прошлого сохранения может указывать на оригинал или папку библиотеки.
-            previous = Path(item.get("save_target") or adjacent)
-            reuse = (self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB
-                     and previous.suffix.lower() == ext and item.get("save_mode") not in ("library", "overwrite")
-                     and previous.parent.resolve() == src.parent.resolve()
-                     and previous.resolve() != src.resolve())
-            target = previous if reuse else adjacent
-            if target.resolve() == src.resolve() or (target.exists() and src.exists() and target.samefile(src)):
-                raise ValueError("Sidecar aliases source")
-            target.parent.mkdir(parents=True, exist_ok=True)
+        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
+        entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
+        entry = self._library.get_entry(entry_id)
+        owned = None
+        if (entry and entry.get("save_mode", "library") == "library"
+                and Path(entry.get("source_path") or "") == src):
+            owned = self._library.exclusive_output(entry_id)
+            if owned and (owned == src or not owned.is_file()
+                          or not self._library._is_strictly_within(owned.parent, lib_root)):
+                owned = None
+        cur_title, cur_author = self._library_folder_names(
+            root, title=str(item.get("book_title") or ""), author=str(item.get("book_author") or ""),
+        )
+        book_dir, target, bak_p = lib_store.resolve_library_book_paths(
+            lib_root, author=cur_author, title=cur_title, source_path=src, ext=ext,
+            owned_output=owned, pin_in_place=pin_in_place, create=True,
+        )
+        if bool(self._settings.get("backup_source", True)):
+            original = self._native_baseline_path(item) if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else src
+            if original and defer_backup:
+                item["_deferred_backup"] = (str(original), str(bak_p))
+            elif original:
+                created_bak = lib_store.ensure_source_backup(original, bak_p)
+                if created_bak is not None:
+                    item["backup_path"] = str(created_bak)
+        item["book_dir"] = str(book_dir)
         return target
 
     @staticmethod
@@ -8662,7 +8613,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         return out
 
     def _commit_saved_item(self, item: dict, save_result, target: Path, full_xml: str,
-                           *, save_mode: str, library_extra: dict | None = None) -> dict:
+                           *, library_extra: dict | None = None) -> dict:
         """Общая часть успешного сохранения: состояние книги, чекпоинт, предпросмотр, библиотека."""
         src = Path(item["path"])
         saved_target = save_result.path or target
@@ -8671,7 +8622,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             bc.clear_proofread_checkpoint(src, pipeline_mode=self._item_pipeline_mode(item))
         self._invalidate_checkpoint_cache(item)
         item["save_target"] = str(saved_target)
-        item["save_mode"] = save_mode
+        item["save_mode"] = "library"
         item["book_dir"] = str(saved_target.parent)
         fmt_built = self._item_output_format(item)
         item["out_format"] = fmt_built
@@ -8691,7 +8642,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             item["stats"]["xsd_fixed"] = bool(save_result.fixed)
             item["stats"]["xsd_errors"] = []
             item["stats"]["fixed_path"] = str(saved_target)
-            item["stats"]["save_mode"] = save_mode
+            item["stats"]["save_mode"] = "library"
             item["stats"]["book_dir"] = item["book_dir"]
             item["stats"]["draft"] = False
             if fmt_built == fmt_registry.FB2:
@@ -8788,7 +8739,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         return {"output_path": str(target), "out_format": fmt, "work_path": str(work) if work else "",
                 "native": native, "derive_output": bool(work is not None and not native), "patch": patch}
 
-    def _save_item_edits_locked(self, item: dict, item_id: str, editor_xml: str | None, save_mode: str) -> dict:
+    def _save_item_edits_locked(self, item: dict, item_id: str, editor_xml: str | None) -> dict:
         gate = self._recovery_gate()
         if gate is not None:
             return gate
@@ -8813,11 +8764,13 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
-        if save_mode == "library" and item.get("save_target") and self._output_changed(item, Path(item["save_target"])):
+        # Старые записи «Рядом/Заменить»: их файл рядом с исходником больше не наш, его не проверяем.
+        legacy = str(item.get("save_mode") or "library") != "library"
+        if not legacy and item.get("save_target") and self._output_changed(item, Path(item["save_target"])):
             return {"ok": False, "code": "output_changed", "message": i18n.tr("state.output_changed", self._lang())}
-        moved = save_mode == "library" and self._relocate_before_finalize_locked(item, root)
+        moved = self._relocate_before_finalize_locked(item, root)
         try:
-            target = self._resolve_save_target(item, save_mode, root, pin_in_place=moved, defer_backup=True)
+            target = self._resolve_save_target(item, root, pin_in_place=moved, defer_backup=True)
         except (OSError, ValueError) as exc:
             if isinstance(exc, OSError) and diskspace.error_kind(exc):
                 return self._space_error_payload(exc, str(item.get("path") or ""))
@@ -8856,7 +8809,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     fingerprint = ({"output_sha256": out_f["after_sha"], "output_size": int(out_f.get("size") or 0)}
                                    if out_f else None)
                     try:
-                        result = self._commit_saved_item(item, save_result, target, full_xml, save_mode=save_mode,
+                        result = self._commit_saved_item(item, save_result, target, full_xml,
                                                          library_extra=fingerprint)
                     except OSError as exc:
                         if not diskspace.error_kind(exc):
@@ -9273,8 +9226,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         if res.get("message"):
             out["relocate_message"] = str(res["message"])
 
-    def confirm_metadata_and_save(self, item_id: str, token: str = "", values: dict | None = None,
-                                  save_mode: str = "sidecar") -> dict:
+    def confirm_metadata_and_save(self, item_id: str, token: str = "", values: dict | None = None) -> dict:
         """«Подтвердить и сохранить»: значения пользователя в title-info и обычное сохранение одной записью.
 
         Состояние книги меняется только после успешной атомарной записи файла; тело книги и binary
@@ -9288,7 +9240,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
         if blocked:
             return {**blocked, "code": "processing"}
         with self._book_save_lock:
-            return self._confirm_metadata_and_save_locked(item_id, token, values, save_mode)
+            return self._confirm_metadata_and_save_locked(item_id, token, values)
 
     def update_item_passport(self, item_id: str, values: dict | None = None) -> dict:
         """Режим «только правка» для плашки паспорта в шапке ревью (без финализации книги)."""
@@ -9397,8 +9349,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 "library": self._list_library(),
             }
 
-    def _confirm_metadata_and_save_locked(self, item_id: str, token: str = "", values: dict | None = None,
-                                          save_mode: str = "sidecar") -> dict:
+    def _confirm_metadata_and_save_locked(self, item_id: str, token: str = "", values: dict | None = None) -> dict:
             item = self._items_by_id.get(item_id)
             state = item.get("_meta_proposal") if item is not None else None
             if not isinstance(state, dict) or not token or str(token) != str(state.get("token") or ""):
@@ -9434,7 +9385,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                 return {"ok": False, "code": "content_changed",
                         "message": i18n.tr("state.meta_would_touch_text", self._lang())}
             if not changed:
-                out = self._save_item_edits_locked(item, item_id, None, save_mode)
+                out = self._save_item_edits_locked(item, item_id, None)
                 if out.get("ok"):
                     state["state"] = "confirmed"
                     item["_meta_review_resolved"] = True
@@ -9489,7 +9440,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     pass
 
             try:
-                target = self._resolve_save_target(item, save_mode, root1, pin_in_place=True, defer_backup=True)
+                target = self._resolve_save_target(item, root1, pin_in_place=True, defer_backup=True)
                 with diskspace.reserve(self._save_space_plan(item, target, full1)) as hold:
                     if hold.ok:
                         self._flush_deferred_backup(item)
@@ -9551,7 +9502,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             record["session_patched"] = True
             record["proposal_method"] = str(state.get("method") or "")
             out = self._commit_saved_item(
-                item, save_result, target, full1, save_mode=save_mode,
+                item, save_result, target, full1,
                 library_extra={"title": vals["title"], "author": new_author, "series": vals["series"],
                                "series_no": vals["series_no"], "metadata_fix": record},
             )
@@ -10256,7 +10207,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             })
         return {"ok": True, "enqueued": enqueued, "total": total_now, "queue": queue_snap}
 
-    def _run_space_precheck(self, pending: list[dict], save_mode: str, workers: int) -> dict | None:
+    def _run_space_precheck(self, pending: list[dict], workers: int) -> dict | None:
         """Место на томах до запуска обработки: результат, рабочие копии, резервы и временные файлы.
 
         Временные файлы считаются по ``workers`` самым тяжёлым книгам одновременно, готовые и
@@ -10276,24 +10227,13 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             size = src_size * expand
             eid = self._item_entry_id(it)
             work = self._library.work_copy_path(eid)
-            draft_run = save_mode == "library"
-            if draft_run:
-                need = diskspace.plan_book_write(
-                    plan, target=None, size=size, fmt=fmt, native_epub=native, force_work=True, work=work,
-                    baseline=self._library.baseline_path(eid) if native else None, baseline_size=src_size,
-                    label=src.name,
-                )
-                if native:
-                    need.add(work, src_size, temp=True)  # пробная сборка EPUB при черновике
-                continue
-            target = src.parent / (lib_store.sanitize_fs_name(eid, "book") + fmt_registry.output_ext(fmt))
-            bak = src.with_name(src.name + ".bak") if save_mode == "overwrite" else None
-            diskspace.plan_book_write(
-                plan, target=target, size=size, fmt=fmt, native_epub=native,
-                target_size=max(src_size, size) if native else None,
-                work=work if (native or fmt != fmt_registry.FB2) else None,
-                backup=bak, backup_size=src_size if bak else 0, label=src.name,
+            need = diskspace.plan_book_write(
+                plan, target=None, size=size, fmt=fmt, native_epub=native, force_work=True, work=work,
+                baseline=self._library.baseline_path(eid) if native else None, baseline_size=src_size,
+                label=src.name,
             )
+            if native:
+                need.add(work, src_size, temp=True)  # пробная сборка EPUB при черновике
         verdict = diskspace.check(plan, workers=workers)
         if verdict.status == "not_enough":
             return diskspace.verdict_payload(verdict, self._lang())
@@ -10332,8 +10272,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
 
         opts = options or {}
         use_ai = bool(opts.get("use_ai", self._settings.get("use_ai", True))) and (not force_lxml)
-        raw_save_mode = str(opts.get("save_mode", self._settings.get("save_mode", "library")) or "library").strip().lower()
-        save_mode = raw_save_mode if raw_save_mode in ("library", "sidecar", "overwrite") else "library"
         library_dir = opts.get("library_dir", self._settings.get("library_dir"))
         backup_source = bool(opts.get("backup_source", self._settings.get("backup_source", True)))
         flags = {
@@ -10411,7 +10349,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             )
             if ai_active and run_plan.limited:
                 pending = self._smart_order(pending)
-            no_room = self._run_space_precheck(pending, save_mode, max_parallel_books)
+            no_room = self._run_space_precheck(pending, max_parallel_books)
             if no_room is not None:
                 return no_room  # обработка не запускалась: очередь, чекпоинты и файлы не тронуты
             self._run_regulator = regulator
@@ -10803,8 +10741,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                         engine.attach_run_regulator(regulator)
                     # «Библиотека»: обработка даёт черновик в служебной папке приложения, а в
                     # «Документы\FB2 Repair Library» книга попадает только по «Сохранить книгу».
-                    draft_run = save_mode == "library"
-                    prior_output = self._prior_final_output(item) if draft_run else ""
+                    prior_output = self._prior_final_output(item)
                     try:
                         source = Path(item["path"])
                         source_hash = (durable.sha256_file(source) if source.is_file()
@@ -10815,7 +10752,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                             base_url=base_url,
                             api_key=api_key,
                             model=model,
-                            save_mode=save_mode,
                             timeout=timeout,
                             batch_size=batch_size,
                             fast_no_think=fast_no_think,
@@ -10837,8 +10773,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                             output_format=self._item_output_format(item, for_run=True),
                             work_dir=str(self._library.work_dir),
                             pipeline_mode=self._item_pipeline_mode(item, for_run=True),
-                            write_output=not draft_run,
-                            preserve_version_outputs=bool(item.get("_preserve_version_outputs")),
+                            write_output=False,
                             **flags,
                         )
                         if source_hash:
@@ -10861,7 +10796,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
 
                     stats.setdefault("elapsed_sec", round(max(0.0, time.monotonic() - self._run_started_at), 1))
                     stats.setdefault("finished_at", time.time())
-                    stats.setdefault("save_mode", save_mode)
+                    stats.setdefault("save_mode", "library")
                     stats.setdefault("fast_no_think", bool(fast_no_think))
                     if stats.get("used_ai"):
                         stats.setdefault("ai_provider_id", provider_id)
@@ -10887,7 +10822,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                     item["ai_provider_id"] = str(stats.get("ai_provider_id") or "")
                     item["proofread_mode"] = str(stats.get("proofread_mode") or "")
                     item["fast_no_think"] = bool(stats.get("fast_no_think", fast_no_think))
-                    item["save_mode"] = str(stats.get("save_mode") or save_mode)
+                    item["save_mode"] = str(stats.get("save_mode") or "library")
                     item["elapsed_sec"] = float(stats.get("elapsed_sec") or 0.0)
                     item["finished_at"] = float(stats.get("finished_at") or time.time())
                     if stats.get("encoding_in"):
@@ -11065,7 +11000,6 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                                 self._save_item_to_library(
                                     item, extra_fields=fingerprint,
                                     model=str(stats.get("ai_model_used") or model or ""),
-                                    save_mode=save_mode,
                                 )
                         except Exception as exc:
                             msg = diag.mask_secrets(str(exc))

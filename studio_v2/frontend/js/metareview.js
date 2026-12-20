@@ -34,7 +34,6 @@ const view = {
   itemId: "",
   data: null,
   mode: "save", // "save" | "edit"
-  saveMode: "",
   resolve: null,
   busy: false,
   noAsk: false,
@@ -247,7 +246,6 @@ export function openMetaReview(itemId, data, opts) {
   view.itemId = String(itemId || "");
   view.data = data || {};
   view.mode = (opts && opts.mode) === "edit" ? "edit" : "save";
-  view.saveMode = (opts && opts.saveMode) || "";
   view.prevMode = view.data.setting === "always" ? "always" : "unverified";
   view.noAsk = false;
   setBusy(false);
@@ -284,7 +282,7 @@ async function confirmSave() {
     if (view.mode === "edit") {
       res = await api().update_item_passport(view.itemId, payload);
     } else {
-      res = await api().confirm_metadata_and_save(view.itemId, view.data.token, payload, view.saveMode);
+      res = await api().confirm_metadata_and_save(view.itemId, view.data.token, payload);
     }
   } catch (_e) {
     res = null;

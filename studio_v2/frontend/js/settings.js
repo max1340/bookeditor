@@ -3,14 +3,14 @@
 
 import { $, state } from "./state.js";
 import { t, getLang } from "./i18n.js";
-import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatSaveModeRu, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
+import { escapeHtml, formatCostUsdShort, formatDurationHuman, formatLibDate, formatPriceRateRu, formatProofreadModeRu, formatRateNumber, formatShortModelName, formatSpacedInt, formatTokensCompact, normalizeAuthorDisplay } from "./utils.js";
 import { api } from "./api.js";
 import { withSourceChoices } from "./sourcechoices.js";
-import { renderFormatControls, defaultFormat, formatLabel, sidecarSuffix } from "./formats.js";
+import { renderFormatControls, defaultFormat, formatLabel } from "./formats.js";
 import { TERMS } from "./messages.js";
 import { icon } from "./icons.js";
 import { renderSettingsUpdateBlock } from "./updater.js";
-import { flushXmlBeforeSave, setSaveMode, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
+import { flushXmlBeforeSave, showToast, syncTaskControlsUI, updateLibraryDirLabels } from "./main.js";
 import { renderQueue } from "./review.js";
 import { pickProviderTag } from "./provider_utils.js";
 import { MAX_IDS_PER_PROVIDER, MAX_MODEL_ID_LEN, applyModelPrefs, getProviderPrefs, isEmptyProviderPrefs, prefsWithPinned, sanitizeProviderPrefs, validateCustomModelId } from "./model_prefs.js";
@@ -1241,25 +1241,33 @@ export function syncCustomDictHiddenField() {
   }
 }
 
-export function renderCustomDictTags() {
+function dictRowHtml(word, attr, value, ariaLabel) {
+  return `<li class="dict-row"><span class="dict-word">${escapeHtml(word)}</span><button class="dict-rm" type="button" ${attr}="${escapeHtml(String(value))}" aria-label="${escapeHtml(ariaLabel)}">${icon("close", "xs")}</button></li>`;
+}
+
+// После удаления строки фокус уходит на кнопку удаления соседней строки или на запасной элемент.
+function refocusDictList(box, index, fallbackId) {
+  const btns = box ? box.querySelectorAll(".dict-rm") : [];
+  const target = btns.length ? btns[Math.min(index, btns.length - 1)] : $(fallbackId);
+  if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+}
+
+export function renderCustomDictTags(opts = {}) {
   const box = $("set-custom-dict-tags");
   const clrBtn = $("btn-dict-custom-clear");
+  const cntEl = $("set-custom-dict-count");
   const terms = Array.isArray(state.settingsCustomDictTerms) ? state.settingsCustomDictTerms : [];
   syncCustomDictHiddenField();
   if (clrBtn) clrBtn.classList.toggle("hidden", terms.length === 0);
+  if (cntEl) cntEl.textContent = terms.length ? String(terms.length) : "";
   if (!box) return;
   if (!terms.length) {
-    box.innerHTML = `<span class="field-hint">${escapeHtml(t("set.dictEmpty"))}</span>`;
-    return;
+    box.innerHTML = `<p class="dict-empty">${escapeHtml(t("set.dictEmpty"))}</p>`;
+  } else {
+    box.innerHTML = `<ul class="dict-list">${terms.map((w, idx) => dictRowHtml(w, "data-dict-rm", idx, t("set.dictRmAria", { word: w }))).join("")}</ul>`;
   }
-  box.innerHTML = terms.map((w, idx) => `
-    <span class="dict-tag">
-      <span>${escapeHtml(w)}</span>
-      <button class="dict-tag-rm" type="button" data-dict-rm="${idx}" aria-label="${escapeHtml(t("set.dictRmAria", { word: w }))}" title="${escapeHtml(t("set.dictRmTitle"))}">${icon("close", "xs")}</button>
-    </span>
-  `).join("");
+  if (Number.isInteger(opts.focusIndex)) refocusDictList(box, opts.focusIndex, "set-dict-add-input");
 }
-
 export function addCustomDictTerms(rawStr) {
   const pieces = String(rawStr || "").split(/[,;\n\r]+/).map((s) => s.trim()).filter(Boolean);
   if (!pieces.length) return;
@@ -1279,7 +1287,7 @@ export function addCustomDictTerms(rawStr) {
   if (!added && pieces.length) showToast(t("set.dictDupToast"), "info");
 }
 
-export function renderAutoDictPills() {
+export function renderAutoDictList(opts = {}) {
   const autoBox = $("set-dict-auto");
   const cntEl = $("set-dict-auto-count");
   const resetBtn = $("btn-dict-auto-reset");
@@ -1294,28 +1302,26 @@ export function renderAutoDictPills() {
       dedup.push(clean);
     }
   }
+  const collator = new Intl.Collator(getLang());
+  dedup.sort((a, b) => collator.compare(a, b));
   const q = String(state.settingsDictAutoQuery || "").trim().toLowerCase();
   const filtered = q ? dedup.filter((n) => n.toLowerCase().includes(q)) : dedup;
-  if (cntEl) cntEl.textContent = q ? `${filtered.length}/${dedup.length}` : String(dedup.length);
+  if (cntEl) {
+    cntEl.textContent = !dedup.length ? "" : q ? t("set.dictCountOf", { n: filtered.length, total: dedup.length }) : String(dedup.length);
+  }
   if (resetBtn) resetBtn.classList.toggle("hidden", !q);
   if (!autoBox) return;
   if (!dedup.length) {
-    autoBox.innerHTML = `<span class="field-hint">${escapeHtml(t("set.dictAutoHint"))}</span>`;
-    return;
+    autoBox.innerHTML = `<p class="dict-empty">${escapeHtml(t("set.dictAutoHint"))}</p>`;
+  } else if (!filtered.length) {
+    autoBox.innerHTML = `<p class="dict-empty">${escapeHtml(t("set.dictAutoNoMatch"))}</p>`;
+  } else {
+    autoBox.innerHTML = `<ul class="dict-list">${filtered.map((n) => dictRowHtml(n, "data-auto-rm", n, t("set.dictAutoRmAria", { term: n }))).join("")}</ul>`;
   }
-  if (!filtered.length) {
-    autoBox.innerHTML = `<span class="field-hint">${escapeHtml(t("set.dictAutoNoMatch"))}</span>`;
-    return;
-  }
-  autoBox.innerHTML = filtered
-    .map((n) => `<span class="dict-pill dict-pill-auto" title="${escapeHtml(t("set.dictAutoTip"))}">
-      <span class="dict-pill-text">${escapeHtml(n)}</span>
-      <button class="dict-pill-rm" type="button" data-auto-rm="${escapeHtml(n)}" aria-label="${escapeHtml(t("set.dictAutoRmAria", { term: n }))}" title="${escapeHtml(t("set.dictAutoRmTitle"))}">${icon("close", "xs")}</button>
-    </span>`)
-    .join("");
+  if (Number.isInteger(opts.focusIndex)) refocusDictList(autoBox, opts.focusIndex, "set-dict-auto-search");
 }
 
-export async function excludeAutoDictTerm(term) {
+export async function excludeAutoDictTerm(term, focusIndex) {
   const clean = String(term || "").trim();
   if (!clean) return;
   if (!api() || !api().exclude_book_auto_term) return;
@@ -1337,7 +1343,7 @@ export async function excludeAutoDictTerm(term) {
     state.settingsCustomDictTerms = res.custom_terms.map((x) => String(x || "").trim()).filter(Boolean);
     renderCustomDictTags();
   }
-  renderAutoDictPills();
+  renderAutoDictList({ focusIndex });
 }
 
 export function selectSettingsProvider(pid, flushPrev = true) {
@@ -1429,10 +1435,8 @@ export function populateSettingsModal() {
   renderSettingsUpdateBlock();
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
   if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
-  if ($("set-epub-native")) $("set-epub-native").checked = s.epub_native !== false;
   if ($("set-notify-finish")) $("set-notify-finish").checked = s.notify_on_finish !== false;
   if ($("set-notify-sound")) $("set-notify-sound").checked = Boolean(s.notify_sound);
-  setSaveMode(state.saveMode || s.save_mode || "library", false);
 
   selectSettingsProvider(activePid, false);
 
@@ -1441,7 +1445,7 @@ export function populateSettingsModal() {
   state.settingsDictAutoQuery = "";
   if ($("set-dict-auto-search")) $("set-dict-auto-search").value = "";
   renderCustomDictTags();
-  renderAutoDictPills();
+  renderAutoDictList();
 }
 
 export async function refreshSettingsDictionary() {
@@ -1451,7 +1455,7 @@ export async function refreshSettingsDictionary() {
     if (!res || !res.ok) return;
     state.settingsDictAutoNames = Array.isArray(res.auto_names) ? res.auto_names : [];
     state.settingsDictExcludedTerms = Array.isArray(res.excluded_auto_terms) ? res.excluded_auto_terms : [];
-    renderAutoDictPills();
+    renderAutoDictList();
     if (Array.isArray(res.custom_terms)) {
       state.settingsCustomDictTerms = res.custom_terms.map((x) => String(x || "").trim()).filter(Boolean);
       renderCustomDictTags();
@@ -1507,7 +1511,7 @@ export function openSettingsModal(tabId = "providers") {
   }
   toggleModelSwitcher(false);
   toggleSettingsModelDropdown(false);
-  state.outputDraft = { save_mode: state.saveMode, output_format: defaultFormat() };
+  state.outputDraft = { output_format: defaultFormat() };
   renderFormatControls();
   populateSettingsModal();
   setSettingsTab(typeof tabId === "string" ? tabId : "providers");
@@ -1518,7 +1522,6 @@ export function openSettingsModal(tabId = "providers") {
 export function closeSettingsModal() {
   state.outputDraft = null;
   renderFormatControls();
-  setSaveMode(state.settings.save_mode || state.saveMode);
   toggleSettingsModelDropdown(false);
   $("modal-settings").classList.add("hidden");
   resetSettingsConnection();
@@ -1581,7 +1584,6 @@ export function buildBookStatsFromLibraryEntry(e) {
     model: e.model || (e.ai_usage && e.ai_usage.model) || "",
     proofread_mode: e.proofread_mode || "",
     fast_no_think: e.fast_no_think !== false,
-    save_mode: e.save_mode || "",
     ai_usage: e.ai_usage || null,
     totals: e.totals || {},
     edits_total: totEd,
@@ -1616,7 +1618,6 @@ export function getActiveBookStats() {
       model: r.model || (r.aiUsage && r.aiUsage.model) || "",
       proofread_mode: "",
       fast_no_think: true,
-      save_mode: (state.settings && state.settings.save_mode) || "",
       ai_usage: r.aiUsage || null,
       totals: r.totals || {},
       edits_total: Number(r.editsTotal || 0),
@@ -1698,11 +1699,8 @@ export function renderBookStatsModal(s) {
   if (s.used_ai) {
     runRows.push([t("bstat.rowReasoning"), s.fast_no_think ? t("bstat.reasoningOff") : t("bstat.reasoningOn")]);
   }
-  if (s.save_mode) {
-    runRows.push([t("bstat.rowSave"), formatSaveModeRu(s.save_mode, sidecarSuffix(s.out_format || defaultFormat()))]);
-    if (s.out_format || (state.outputFormats || []).length > 1) {
-      runRows.push([t("bstat.rowFormat"), formatLabel(s.out_format || defaultFormat())]);
-    }
+  if (s.out_format || (state.outputFormats || []).length > 1) {
+    runRows.push([t("bstat.rowFormat"), formatLabel(s.out_format || defaultFormat())]);
   }
   $("bstat-run-kv").innerHTML = runRows.map(([k, v]) => `
     <div class="bstat-kv-row">
@@ -1982,7 +1980,6 @@ export async function saveSettingsFromModal() {
       $("set-meta-review") ? $("set-meta-review").value : state.settings.metadata_review_on_save
     ),
     backup_source: $("set-backup-source") ? $("set-backup-source").checked : true,
-    epub_native: $("set-epub-native") ? $("set-epub-native").checked : true,
     notify_on_finish: $("set-notify-finish") ? $("set-notify-finish").checked : true,
     notify_sound: $("set-notify-sound") ? $("set-notify-sound").checked : false,
     ...state.outputDraft,
@@ -2032,7 +2029,7 @@ export function rerenderSettingsIfOpen() {
     renderSettingsModelOptions();
     renderOpenRouterProviderBlock();
     renderCustomDictTags();
-    renderAutoDictPills();
+    renderAutoDictList();
     renderSettingsUpdateBlock();
     renderSettingsConnection();
     const keyHelpPop = $("key-help-pop");
@@ -2073,7 +2070,6 @@ export function currentRunOptions() {
     batch_char_budget: sanitizeBatchCharBudget(state.settings.batch_char_budget),
     ai_concurrency: sanitizeAiConcurrency(state.settings.ai_concurrency),
     max_parallel_books: sanitizeParallelBooks(state.settings.max_parallel_books),
-    save_mode: state.saveMode,
   };
 }
 

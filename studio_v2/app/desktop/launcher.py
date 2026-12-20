@@ -209,7 +209,11 @@ def _run_self_test(report_path: str | None = None) -> int:
             tmp_dir = Path(tmp)
             cfg_path = tmp_dir / "settings.json"
             bridge = StudioService(config_path=cfg_path)
-            st = bridge.save_settings({"api_key": "test-key", "timeout": 150, "batch_size": 20})
+            # Библиотека — во временной папке: self-test не должен писать в настоящие «Документы».
+            st = bridge.save_settings({
+                "api_key": "test-key", "timeout": 150, "batch_size": 20,
+                "library_dir": str(tmp_dir / "books"),
+            })
             assert st["settings"]["timeout"] == 150 and st["settings"]["batch_size"] == 20
             assert json.loads(cfg_path.read_text(encoding="utf-8"))["api_key"] == "test-key"
             checks.append("settings_persist_ok")
@@ -237,7 +241,7 @@ def _run_self_test(report_path: str | None = None) -> int:
             assert pf["ready"] is False and pf["reason"] == "no_model"
             checks.append("preflight_ok")
 
-            bridge.start_processing({"use_ai": False, "save_mode": "sidecar"}, force_lxml=True)
+            bridge.start_processing({"use_ai": False}, force_lxml=True)
             t_end = time.monotonic() + 15.0
             events = []
             done = False

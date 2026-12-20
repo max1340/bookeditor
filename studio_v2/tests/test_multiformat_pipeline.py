@@ -16,7 +16,7 @@ if str(STUDIO_DIR) not in sys.path:
 
 from app.core.formats import output as fmt_output  # noqa: E402
 from app.core.formats import xsd  # noqa: E402
-from app.core.formats.export.epub import export_epub, validate_epub  # noqa: E402
+from app.core.formats.export.epub import validate_epub  # noqa: E402
 from app.core.formats.export.package import ExportResult  # noqa: E402
 from app.core.pipeline import engine as bc  # noqa: E402
 
@@ -38,7 +38,7 @@ NO_AI = dict(
 
 
 def _run(src: Path, tmp: Path, **kw):
-    kw.setdefault("save_mode", "sidecar")
+    kw.setdefault("library_dir", tmp / "lib")
     kw.setdefault("work_dir", tmp / "work")
     kw.setdefault("checkpoint_dir", tmp / "ckpt")
     events: list[dict] = []
@@ -67,17 +67,18 @@ def _opf_title(epub: Path) -> str:
 def test_engine_default_stays_fb2(book, tmp_path):
     stats, _ = _run(book, tmp_path)
     assert stats["status"] == "done", stats
-    assert Path(stats["fixed_path"]).name == "Зона_fixed.fb2"
+    out = Path(stats["fixed_path"])
+    assert out.name == "Зона дремлет_fixed.fb2" and (tmp_path / "lib") in out.parents
     assert stats["out_format"] == "fb2"
     assert stats["work_path"] == ""
     assert not (tmp_path / "work").exists()
 
 
-def test_engine_sidecar_epub(book, tmp_path):
+def test_engine_library_epub_with_work_copy(book, tmp_path):
     stats, _ = _run(book, tmp_path, output_format="epub")
     assert stats["status"] == "done", stats
     out = Path(stats["fixed_path"])
-    assert out.name == "Зона_fixed.epub" and out.is_file()
+    assert out.name == "Зона дремлет_fixed.epub" and out.is_file() and (tmp_path / "lib") in out.parents
     assert validate_epub(out).ok
     work = Path(stats["work_path"])
     assert work.is_file() and work.parent == tmp_path / "work"
@@ -90,30 +91,12 @@ def test_engine_sidecar_epub(book, tmp_path):
 
 def test_engine_library_mode_epub(book, tmp_path):
     lib = tmp_path / "lib"
-    stats, _ = _run(book, tmp_path, output_format="epub", save_mode="library", library_dir=lib)
+    stats, _ = _run(book, tmp_path, output_format="epub", library_dir=lib)
     assert stats["status"] == "done", stats
     out = Path(stats["fixed_path"])
     assert out.suffix == ".epub" and lib in out.parents
     assert out.parent.name == "Зона дремлет"
     assert Path(stats["backup_path"]).is_file()
-
-
-def test_engine_overwrite_fb2_source_with_epub_goes_beside(book, tmp_path):
-    stats, events = _run(book, tmp_path, output_format="epub", save_mode="overwrite")
-    assert stats["status"] == "done", stats
-    assert Path(stats["fixed_path"]).name == "Зона_fixed.epub"
-    assert book.read_text(encoding="utf-8") == FB2_TEXT
-    assert not (tmp_path / "Зона.fb2.bak").exists()
-
-
-def test_engine_overwrite_epub_source_replaces_it(book, tmp_path):
-    epub_src = tmp_path / "Книга.epub"
-    assert export_epub(book, epub_src).ok
-    stats, _ = _run(epub_src, tmp_path, output_format="epub", save_mode="overwrite")
-    assert stats["status"] == "done", stats
-    assert Path(stats["fixed_path"]) == epub_src
-    assert (tmp_path / "Книга.epub.bak").is_file()
-    assert validate_epub(epub_src).ok
 
 
 def test_engine_unavailable_format_falls_back_to_fb2(book, tmp_path, monkeypatch):
@@ -134,8 +117,8 @@ def test_engine_export_failure_keeps_work_copy(book, tmp_path, monkeypatch):
     assert stats["status"] == "error"
     assert stats["fixed_path"] is None
     assert Path(stats["work_path"]).is_file()  # проверенный FB2 сохранён
-    assert not (tmp_path / "Зона_fixed.epub").exists()
-    assert not list(tmp_path.glob("*.part*"))
+    assert not list((tmp_path / "lib").rglob("*.epub"))
+    assert not list(tmp_path.rglob("*.part*"))
 
 
 # --- write_book / convert_file --------------------------------------------------------
@@ -179,19 +162,38 @@ def test_available_formats(monkeypatch):
 def bridge(tmp_path):
     import web_ui as wu
 
-    return wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+    b = wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+    b._settings = b._store.save({"library_dir": str(tmp_path / "books"), "metadata_review_on_save": "off"})
+    return b
+
+
+def _process_item(bridge, src: Path):
+    """Реальная обработка без ИИ: книга остаётся черновиком, в библиотеку она попадает при сохранении."""
+    import time
+
+    added = bridge.add_paths([str(src)])
+    item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
+    res = bridge.start_processing({"use_ai": False, "item_id": item_id})
+    assert res["ok"], res
+    deadline = time.time() + 60
+    while bridge._running and time.time() < deadline:
+        time.sleep(0.02)
+    assert not bridge._running
+    item = bridge._items_by_id[item_id]
+    assert item["status"] == "done", item.get("error_detail")
+    return item_id, item
 
 
 def _queue_done(bridge, tmp_path, name="Зона.fb2"):
     src = tmp_path / name
     src.write_text(FB2_TEXT, encoding="utf-8")
-    added = bridge.add_paths([str(src)])
-    item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
-    item = bridge._items_by_id[item_id]
-    item["status"] = "done"
-    item["status_label"] = "Готово"
-    item["save_target"] = str(src.with_name(f"{src.stem}_fixed.fb2"))  # как после обработки
+    item_id, item = _process_item(bridge, src)
     return item_id, item, src
+
+
+def _out(bridge, item) -> Path:
+    """Файл книги в библиотеке (после сохранения)."""
+    return Path(bridge._library.get_entry(item["library_id"])["output_path"])
 
 
 def _set_format(bridge, fmt, **extra):
@@ -201,10 +203,10 @@ def _set_format(bridge, fmt, **extra):
 def test_service_save_in_default_epub(bridge, tmp_path):
     _set_format(bridge, "epub")
     item_id, item, src = _queue_done(bridge, tmp_path)
-    res = bridge.save_item_edits(item_id, None, "sidecar")
+    res = bridge.save_item_edits(item_id, None)
     assert res["ok"], res
-    out = tmp_path / "Зона_fixed.epub"
-    assert Path(res["path"]) == out and validate_epub(out).ok
+    out = Path(res["path"])
+    assert out.suffix == ".epub" and (tmp_path / "books") in out.parents and validate_epub(out).ok
     entry = bridge._library.get_entry(item["library_id"])
     assert entry["out_format"] == "epub"
     assert Path(entry["work_path"]).is_file()
@@ -219,7 +221,7 @@ def test_service_item_choice_overrides_default(bridge, tmp_path):
     r = bridge.set_item_output_format(item_id, "epub")
     assert r["ok"] and r["changed"] == [item_id]
     assert next(q for q in r["queue"] if q["id"] == item_id)["output_format"] == "epub"
-    res = bridge.save_item_edits(item_id, None, "sidecar")
+    res = bridge.save_item_edits(item_id, None)
     assert res["ok"] and Path(res["path"]).suffix == ".epub"
     # сброс на «как в настройках»
     assert bridge.set_item_output_format(item_id, "")["ok"]
@@ -250,14 +252,14 @@ def test_service_queue_format_skips_running_items(bridge, tmp_path):
 
 def test_service_convert_library_entry_roundtrip(bridge, tmp_path):
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
-    fb2_out = tmp_path / "Зона_fixed.fb2"
-    assert fb2_out.is_file()
+    fb2_out = _out(bridge, item)
+    assert fb2_out.is_file() and fb2_out.suffix == ".fb2"
 
     r = bridge.convert_library_entry(eid, "epub")
     assert r["ok"] and r["changed"], r
-    epub = tmp_path / "Зона_fixed.epub"
+    epub = fb2_out.with_suffix(".epub")
     assert epub.is_file() and validate_epub(epub).ok
     assert not fb2_out.exists()  # прежний результат убран
     entry = bridge._library.get_entry(eid)
@@ -278,7 +280,7 @@ def test_service_convert_library_entry_roundtrip(bridge, tmp_path):
 
 def test_service_convert_guards(bridge, tmp_path, monkeypatch):
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
     assert bridge.convert_library_entry(eid, "mobi")["code"] == "bad_format"
     monkeypatch.delitem(fmt_output._EXPORTERS, "azw3", raising=False)   # формат известен, но писатель выключен
@@ -288,10 +290,13 @@ def test_service_convert_guards(bridge, tmp_path, monkeypatch):
 
 
 def test_service_convert_never_deletes_source(bridge, tmp_path):
-    """В режиме «Заменить» результат совпадает с исходником: конвертация его не удаляет."""
+    """Старая запись «Заменить»: результат совпадает с исходником, конвертация его не удаляет."""
     item_id, item, src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "overwrite")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
+    entry = bridge._library.get_entry(eid)
+    entry["output_path"] = str(src)  # запись, созданная прежним режимом
+    bridge._library.upsert_entry(entry)
     assert bridge._library.get_entry(eid)["output_path"] == str(src)
     assert bridge.convert_library_entry(eid, "epub")["ok"]
     assert src.is_file()
@@ -300,19 +305,20 @@ def test_service_convert_never_deletes_source(bridge, tmp_path):
 def test_service_remove_entry_deletes_work_copy(bridge, tmp_path):
     _set_format(bridge, "epub")
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
     work = bridge._library.work_copy_path(eid)
+    out = _out(bridge, item)
     assert work.is_file()
     assert bridge.remove_library_entry(eid)["ok"]
     assert not work.exists()
-    assert (tmp_path / "Зона_fixed.epub").is_file()  # файл пользователя не трогаем
+    assert out.is_file()  # файл пользователя не трогаем
 
 
 def test_service_clear_library_deletes_work_copies(bridge, tmp_path):
     _set_format(bridge, "epub")
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     work = bridge._library.work_copy_path(item["library_id"])
     assert work.is_file()
     bridge._library.clear_library()
@@ -322,14 +328,15 @@ def test_service_clear_library_deletes_work_copies(bridge, tmp_path):
 def test_service_metadata_edit_rewrites_epub_via_work_copy(bridge, tmp_path):
     _set_format(bridge, "epub", metadata_write_to_file=True)
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
-    epub = tmp_path / "Зона_fixed.epub"
+    epub = _out(bridge, item)
     assert _opf_title(epub) == "Зона дремлет"
     res = bridge.edit_library_book_metadata(
         eid, {"title": "Новое название", "author": "Иван Петров", "series": "", "series_no": ""}
     )
     assert res["ok"], res
+    epub = _out(bridge, item)  # папка книги следует за названием
     assert validate_epub(epub).ok
     assert _opf_title(epub) == "Новое название"
     work_root = etree.fromstring(Path(bridge._library.get_entry(eid)["work_path"]).read_bytes())
@@ -337,27 +344,29 @@ def test_service_metadata_edit_rewrites_epub_via_work_copy(bridge, tmp_path):
 
     rev = bridge.revert_metadata_fix(eid)
     assert rev["ok"] and rev["message"] == "", rev
+    epub = _out(bridge, item)
     assert _opf_title(epub) == "Зона дремлет"
 
 
 def test_service_metadata_edit_without_work_copy_is_not_written(bridge, tmp_path):
     _set_format(bridge, "epub", metadata_write_to_file=True)
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
+    epub = _out(bridge, item)
     bridge._library.work_copy_path(eid).unlink()
-    before = (tmp_path / "Зона_fixed.epub").read_bytes()
+    before = epub.read_bytes()
     res = bridge.edit_library_book_metadata(
         eid, {"title": "Другое", "author": "Иван Петров", "series": "", "series_no": ""}
     )
     assert res["ok"]
-    assert (tmp_path / "Зона_fixed.epub").read_bytes() == before  # файл не тронут
+    assert _out(bridge, item).read_bytes() == before  # файл не тронут
 
 
 def test_service_open_from_library_uses_work_copy(bridge, tmp_path):
     _set_format(bridge, "epub")
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
     bridge.remove_item(item_id)
     res = bridge.open_from_library(eid, review_only=True)
@@ -397,7 +406,7 @@ def _prepare_failed_export_item(bridge, tmp_path, monkeypatch, fmt="epub"):
         return ExportResult(ok=False, message="Сломали экспорт", errors=("err1",))
 
     monkeypatch.setitem(fmt_output._EXPORTERS, fmt, boom)
-    stats, _ = _run(src, tmp_path, output_format=fmt, work_dir=bridge._library.work_dir)
+    stats, _ = _run(src, tmp_path, output_format=fmt, work_dir=bridge._library.work_dir, library_dir=tmp_path / "books")
     assert stats["status"] == "error" and stats["export_failed"] is True
     item["stats"] = stats
     item["status"] = "error"
@@ -405,7 +414,6 @@ def _prepare_failed_export_item(bridge, tmp_path, monkeypatch, fmt="epub"):
     item["stage_detail"] = stats["error"]
     item["work_path"] = stats["work_path"]
     item["export_failed"] = True
-    item["save_mode"] = "sidecar"
     return item_id, item, src
 
 
@@ -425,8 +433,8 @@ def test_service_retry_item_save_after_export_failure(bridge, tmp_path, monkeypa
     monkeypatch.undo()
     ok_res = bridge.retry_item_save(item_id)
     assert ok_res["ok"], ok_res
-    out = tmp_path / "Зона_fixed.epub"
-    assert Path(ok_res["path"]) == out and validate_epub(out).ok
+    out = Path(ok_res["path"])
+    assert out.suffix == ".epub" and (tmp_path / "books") in out.parents and validate_epub(out).ok
     assert item["status"] == "done" and item["export_failed"] is False
     assert next(q for q in ok_res["queue"] if q["id"] == item_id)["can_retry_save"] is False
     entry = bridge._library.get_entry(item["library_id"])
@@ -443,8 +451,8 @@ def test_service_retry_item_save_after_switching_format(bridge, tmp_path, monkey
     assert bridge.set_item_output_format(item_id, "fb2")["ok"]
     ok_res = bridge.retry_item_save(item_id)
     assert ok_res["ok"], ok_res
-    out = tmp_path / "Зона_fixed.fb2"
-    assert Path(ok_res["path"]) == out and out.is_file()
+    out = Path(ok_res["path"])
+    assert out.suffix == ".fb2" and out.is_file() and (tmp_path / "books") in out.parents
     assert xsd._schema_errors(etree.fromstring(out.read_bytes())) == []
     assert item["status"] == "done"
     assert not work_p.exists()  # при сохранении в FB2 лишняя рабочая копия убирается
@@ -468,4 +476,4 @@ def test_retry_save_route_dispatch(bridge, tmp_path, monkeypatch):
     monkeypatch.undo()
     status, payload = routes.dispatch(bridge, "POST", f"/api/items/{item_id}/retry-save")
     assert status == 200 and payload["ok"] is True
-    assert (tmp_path / "Зона_fixed.epub").is_file()
+    assert list((tmp_path / "books").rglob("*.epub"))

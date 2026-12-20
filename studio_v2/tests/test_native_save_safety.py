@@ -7,7 +7,9 @@ import pytest
 from app.core.formats import output
 from app.core.formats._staging import win_long_path
 from app.core.formats.epub_native import write_native_epub
-from test_epub_native_pipeline import _process, _run, bc, bridge, epub, make_epub
+from app.core.formats.epub_native.document import backup_original, find_baseline
+from app.core.formats.epub_native.archive import file_sha256
+from test_epub_native_pipeline import _lib_target, _process, _run, bc, bridge, epub, make_epub
 
 
 def test_existing_part_is_never_removed(epub, tmp_path):
@@ -20,8 +22,7 @@ def test_existing_part_is_never_removed(epub, tmp_path):
 
 def test_locked_target_retry_keeps_epub(bridge, epub, monkeypatch):
     bridge._settings["output_format"] = "fb2"
-    target = epub.with_name(epub.stem + "_fixed.epub")
-    target.write_bytes(b"old")
+    target = _lib_target(bridge)
     replace = os.replace
 
     def locked(src, dst):
@@ -29,47 +30,66 @@ def test_locked_target_retry_keeps_epub(bridge, epub, monkeypatch):
             raise PermissionError("busy")
         replace(src, dst)
 
+    iid, item = _process(bridge, epub, finalize=False)
     with monkeypatch.context() as m:
         m.setattr(os, "replace", locked)
-        iid, item = _process(bridge, epub)
-    assert item["export_failed"] and target.read_bytes() == b"old"
-    result = bridge.retry_item_save(iid)
-    assert result["ok"] and result["format"] == "epub"
-    assert zipfile.is_zipfile(target) and Path(item["work_path"]).exists()
+        failed = bridge.finalize_item(iid)
+    assert not failed["ok"] and not target.exists()
+    result = bridge.finalize_item(iid)                  # повтор, когда файл свободен
+    assert result["ok"]
+    saved = Path(result["path"])   # после неудачной попытки папка книги занята: файл ложится в соседнюю
+    assert saved.suffix == ".epub" and zipfile.is_zipfile(saved) and Path(item["work_path"]).exists()
+    assert not target.exists()
     bridge.remove_item(iid)
     assert bridge.open_from_library(item["library_id"])["ok"]
 
 
-def test_first_overwrite_preserves_old_backup(epub, tmp_path):
+def test_backup_original_never_overwrites_old_bak(epub):
     bak = Path(str(epub) + ".bak")
     bak.write_bytes(b"other")
     old = epub.read_bytes()
-    stats, _ = _run(epub, tmp_path, save_mode="overwrite")
-    assert stats["status"] == "done"
+    sha = file_sha256(epub)
+    made = backup_original(epub, sha)
     assert bak.read_bytes() == b"other"
-    assert Path(stats["backup_path"]).read_bytes() == old
+    assert made != bak and made.read_bytes() == old
+    assert backup_original(epub, sha) == made          # повторный вызов находит уже снятую копию
+    assert find_baseline([bak, made], sha) == made
+    epub.write_bytes(b"changed")
+    with pytest.raises(OSError):
+        backup_original(epub, sha)                      # исходник подменили: копию не делаем
 
 
 def test_library_backup_never_authorizes_replacing_new_source(bridge, epub):
-    iid, _ = _process(bridge, epub, save_mode="library")
+    iid, item = _process(bridge, epub)
     make_epub(epub, ch1="<html><body><p>Другая книга</p></body></html>")
     replaced = epub.read_bytes()
-    assert not bridge.save_item_edits(iid, None, "overwrite")["ok"]
-    assert epub.read_bytes() == replaced
+    bridge.save_item_edits(iid, None)
+    assert epub.read_bytes() == replaced               # сохранение в библиотеку исходник не трогает
+    assert not Path(str(epub) + ".bak").exists()
+    saved = _lib_target(bridge)
+    assert "Другая книга" not in zipfile.ZipFile(saved).read("OEBPS/text/ch1.xhtml").decode("utf-8")
 
 
 def test_passport_cannot_authorize_overwrite_of_substituted_epub(bridge, epub):
     original = epub.read_bytes()
-    iid, item = _process(bridge, epub, save_mode="overwrite")
+    iid, item = _process(bridge, epub)
     eid = item["library_id"]
-    trusted = item["native_overwrite_sha256"]
+    # запись, оставшаяся от прежнего режима «Заменить»: результат совпадает с исходником, рядом .bak
+    trusted = file_sha256(epub)
+    Path(str(epub) + ".bak").write_bytes(original)
+    entry = bridge._library.get_entry(eid)
+    entry["output_path"] = str(epub)
+    entry["native_overwrite_sha256"] = trusted
+    bridge._library.upsert_entry(entry)
+    item["native_overwrite_sha256"] = trusted
+    item["save_target"] = str(epub)
     make_epub(epub, ch1="<html><body><p>Чужая книга</p></body></html>")
     foreign = epub.read_bytes()
     res = bridge.edit_library_book_metadata(eid, {"title": "Новый паспорт"})
     assert res["ok"] and not res["file_written"] and res["message"]
     assert item["native_overwrite_sha256"] == trusted
     assert bridge._library.get_entry(eid)["native_overwrite_sha256"] == trusted
-    assert not bridge.save_item_edits(iid, None, "overwrite")["ok"]
+    bridge.save_item_edits(iid, None)
     assert epub.read_bytes() == foreign
     assert Path(str(epub) + ".bak").read_bytes() == original
 
@@ -77,42 +97,27 @@ def test_passport_cannot_authorize_overwrite_of_substituted_epub(bridge, epub):
 @pytest.mark.parametrize("substitute", [False, True])
 def test_final_replace_rechecks_sha_on_retry(bridge, epub, monkeypatch, substitute):
     iid, item = _process(bridge, epub)
+    target = Path(item["save_target"])
     real_replace = os.replace
     attempts = []
 
     def busy_once(src, dst):
-        if win_long_path(dst) == win_long_path(epub):
+        if win_long_path(dst) == win_long_path(target):
             attempts.append(dst)
             if len(attempts) == 1:
                 if substitute:
-                    epub.write_bytes(b"foreign")
+                    target.write_bytes(b"foreign")
                 raise PermissionError("busy")
         return real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", busy_once)
-    res = bridge.save_item_edits(iid, None, "overwrite")
+    res = bridge.save_item_edits(iid, None)
     if substitute:
         assert not res["ok"] and len(attempts) == 1
-        assert epub.read_bytes() == b"foreign"
-        assert not item.get("native_overwrite_sha256")
+        assert target.read_bytes() == b"foreign"
     else:
         assert res["ok"] and len(attempts) == 2
-        assert zipfile.is_zipfile(epub)
-
-
-def test_overwrite_reopen_switch_modes(bridge, epub):
-    original = epub.read_bytes()
-    iid, item = _process(bridge, epub, save_mode="overwrite")
-    bridge.remove_item(iid)
-    opened = bridge.open_from_library(item["library_id"])
-    iid = opened["review_item"]["id"]
-    assert bridge.save_item_edits(iid, None, "overwrite")["ok"]
-    saved = epub.read_bytes()
-    adjacent = bridge.save_item_edits(iid, None, "sidecar")
-    assert adjacent["ok"] and Path(adjacent["path"]) != epub
-    assert bridge.save_item_edits(iid, None, "library")["ok"]
-    assert epub.read_bytes() == saved
-    assert Path(str(epub) + ".bak").read_bytes() == original
+        assert zipfile.is_zipfile(target)
 
 
 def test_stop_and_reopen_preserves_native_checkpoint(bridge, epub, monkeypatch):
@@ -122,14 +127,14 @@ def test_stop_and_reopen_preserves_native_checkpoint(bridge, epub, monkeypatch):
     # Checkpoints are shared by content hash, even across different tmp_path fixtures.
     with zipfile.ZipFile(epub, "a") as archive:
         archive.comment = b"stop-and-reopen"
-    iid, item = _process(bridge, epub, checkpoint_action="restart")
+    iid, item = _process(bridge, epub, finalize=False, checkpoint_action="restart")
     assert item["status"] == "stopped"
     bridge.remove_item(iid)
     opened = bridge.open_from_library(item["library_id"])
     assert opened["open_mode"] == "resume" and 'n:ref=' in opened["preview"]["editor_xml"]
     assert opened["review_item"]["out_format"] == "epub"
     assert bc.has_proofread_checkpoint(epub)
-    result = bridge.save_item_edits(opened["review_item"]["id"], None, "sidecar")
+    result = bridge.save_item_edits(opened["review_item"]["id"], None)
     assert result["ok"] and zipfile.is_zipfile(result["path"])
     assert bc.has_proofread_checkpoint(epub)
 
@@ -151,7 +156,7 @@ def test_work_write_error_does_not_publish(bridge, epub, monkeypatch):
     old = target.read_bytes()
     monkeypatch.setattr(output, "save_projection", lambda *a: False)
     modified = item["editor_xml"].replace("Обычный абзац.", "Новый текст.")
-    assert not bridge.save_item_edits(iid, modified, "sidecar")["ok"]
+    assert not bridge.save_item_edits(iid, modified)["ok"]
     assert item["_unsaved"] and target.read_bytes() == old
 
 
@@ -159,7 +164,7 @@ def test_protected_edit_stays_available_for_correction(bridge, epub):
     iid, item = _process(bridge, epub)
     modified = item["editor_xml"].replace("ушёл1", "ушёл2")
     assert modified != item["editor_xml"]
-    result = bridge.save_item_edits(iid, modified, "sidecar")
+    result = bridge.save_item_edits(iid, modified)
     assert not result["ok"] and item["_unsaved"]
     assert "ушёл2" in item["editor_xml"]
 
@@ -184,7 +189,7 @@ def test_skipped_link_typography_cannot_be_accepted(bridge, epub):
 
 def test_reopen_preserves_comparison_and_size(bridge, epub):
     iid, item = _process(bridge, epub)
-    saved = bridge.save_item_edits(iid, None, "sidecar")
+    saved = bridge.save_item_edits(iid, None)
     assert saved["ok"] and saved["preview"]["compare_changed"] > 0
     bridge.remove_item(iid)
     reopened = bridge.open_from_library(item["library_id"])
@@ -212,9 +217,10 @@ def test_locked_target_preserves_old_epub_and_confirmed_work_and_allows_retry_af
     src = make_epub(tmp_path / "lock_test.epub")
 
     svc = StudioService()
-    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
-    iid, item = _process(svc, src, save_mode="sidecar")
+    svc.save_settings({"library_dir": str(lib_dir), "metadata_review_on_save": "off", "output_format": "epub"})
+    iid, item = _process(svc, src)
     target = Path(item["save_target"])
+    assert lib_dir in target.parents
     work = Path(item["work_path"])
     draft = output.draft_projection_path(work)
     old_epub = target.read_bytes()
@@ -231,7 +237,7 @@ def test_locked_target_preserves_old_epub_and_confirmed_work_and_allows_retry_af
         return real_replace(src_p, dst_p, *a, **kw)
 
     monkeypatch.setattr(output.os, "replace", fail_target_replace)
-    res_fail = svc.save_item_edits(iid, modified, "sidecar")
+    res_fail = svc.save_item_edits(iid, modified)
     assert res_fail["ok"] is False
     assert target.read_bytes() == old_epub
     assert work.read_text(encoding="utf-8") == old_work
@@ -241,7 +247,7 @@ def test_locked_target_preserves_old_epub_and_confirmed_work_and_allows_retry_af
     # Имитация перезапуска + Retry без повторного ИИ
     monkeypatch.setattr(output.os, "replace", real_replace)
     svc2 = StudioService()
-    svc2.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    svc2.save_settings({"library_dir": str(lib_dir), "metadata_review_on_save": "off", "output_format": "epub"})
     reopened = svc2.open_from_library(item["library_id"])
     assert reopened["ok"] is True
     rid = reopened["active_id"]
@@ -266,8 +272,8 @@ def test_crash_between_target_replace_and_work_promote_recovers_draft_on_reopen(
     src = make_epub(tmp_path / "crash_between.epub")
 
     svc = StudioService()
-    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
-    iid, item = _process(svc, src, save_mode="sidecar")
+    svc.save_settings({"library_dir": str(lib_dir), "metadata_review_on_save": "off", "output_format": "epub"})
+    iid, item = _process(svc, src)
     target = Path(item["save_target"])
     work = Path(item["work_path"])
     draft = output.draft_projection_path(work)
@@ -282,7 +288,7 @@ def test_crash_between_target_replace_and_work_promote_recovers_draft_on_reopen(
         return real_replace(src_p, dst_p, *a, **kw)
 
     monkeypatch.setattr(output.os, "replace", fail_work_promote)
-    res = svc.save_item_edits(iid, modified, "sidecar")
+    res = svc.save_item_edits(iid, modified)
     assert res["ok"] is True
     assert "После падения." in zipfile.ZipFile(target).read("OEBPS/text/ch2.xhtml").decode("utf-8")
     assert work.read_text(encoding="utf-8") == old_work
@@ -291,7 +297,7 @@ def test_crash_between_target_replace_and_work_promote_recovers_draft_on_reopen(
     # Перезапуск и открытие с полки: берёт свежую проекцию из .draft.fb2
     monkeypatch.setattr(output.os, "replace", real_replace)
     svc2 = StudioService()
-    svc2.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    svc2.save_settings({"library_dir": str(lib_dir), "metadata_review_on_save": "off", "output_format": "epub"})
     reopened = svc2.open_from_library(item["library_id"])
     assert reopened["ok"] is True
     assert "После падения." in svc2._items_by_id[reopened["active_id"]]["editor_xml"]
@@ -313,8 +319,9 @@ def test_concurrent_audit_read_and_epub_replace(bridge, epub):
     import threading
     from app.core import metadata_audit
 
-    iid, item = _process(bridge, epub, save_mode="overwrite")
+    iid, item = _process(bridge, epub)
     eid = item["library_id"]
+    target = Path(item["save_target"])
     stop = threading.Event()
     started = threading.Event()
     reads = []
@@ -324,7 +331,7 @@ def test_concurrent_audit_read_and_epub_replace(bridge, epub):
         started.set()
         while not stop.is_set():
             try:
-                head = metadata_audit.read_book_head(epub)
+                head = metadata_audit.read_book_head(target)
                 reads.append(head)
             except Exception as exc:
                 errors.append(exc)
@@ -337,9 +344,9 @@ def test_concurrent_audit_read_and_epub_replace(bridge, epub):
         assert "Обычный абзац." in base_xml
         for n in range(15):
             xml_n = base_xml.replace("Обычный абзац.", f"Прогон {n}.")
-            res = bridge.save_item_edits(iid, xml_n, "overwrite")
+            res = bridge.save_item_edits(iid, xml_n)
             assert res["ok"], f"save #{n} failed: {res}"
-            meta_res = bridge.edit_library_book_metadata(eid, {"title": f"Книга {n}"})
+            meta_res = bridge.edit_library_book_metadata(eid, {"title": "Тестовая книга", "series": f"Серия {n}"})
             assert meta_res["ok"] and meta_res["file_written"], f"meta #{n} failed: {meta_res}"
     finally:
         stop.set()
@@ -347,10 +354,10 @@ def test_concurrent_audit_read_and_epub_replace(bridge, epub):
 
     assert not errors, errors
     assert reads and all(r["fmt"] == "epub" and r["text_head"] for r in reads)
-    with zipfile.ZipFile(epub, "r") as archive:
+    with zipfile.ZipFile(target, "r") as archive:
         assert "Прогон 14." in archive.read("OEBPS/text/ch2.xhtml").decode("utf-8")
-        assert any("Книга 14" in archive.read(n).decode("utf-8") for n in archive.namelist() if n.endswith(".opf"))
+        assert any("Серия 14" in archive.read(n).decode("utf-8") for n in archive.namelist() if n.endswith(".opf"))
     # Ни один дескриптор не утёк: файл можно сразу переименовать и вернуть обратно.
-    probe = epub.with_name("probe_unlocked.epub")
-    os.replace(epub, probe)
-    os.replace(probe, epub)
+    probe = target.with_name("probe_unlocked.epub")
+    os.replace(target, probe)
+    os.replace(probe, target)

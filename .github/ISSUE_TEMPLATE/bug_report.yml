@@ -60,16 +60,6 @@ body:
       label: Провайдер и модель ИИ
       description: Если ИИ не участвовал, напишите «без ИИ»
       placeholder: "OpenRouter, deepseek/deepseek-chat / LM Studio, qwen3-14b / без ИИ"
-  - type: dropdown
-    id: save_mode
-    attributes:
-      label: Режим сохранения
-      description: «Настройки → Файлы → Куда сохранять»
-      options:
-        - Библиотека
-        - Рядом
-        - Заменить
-        - Не знаю
   - type: textarea
     id: log
     attributes:

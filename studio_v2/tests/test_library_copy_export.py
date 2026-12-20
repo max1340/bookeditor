@@ -58,7 +58,7 @@ def test_final_native_epub_after_edit_preserves_book_and_library(service, tmp_pa
     iid, item = _process(service, src)
     eid = item["library_id"]
     item["editor_xml"] = item["editor_xml"].replace("Обычный абзац.", "Сохранённая правка.")
-    saved = service.save_item_edits(iid, None, "sidecar")
+    saved = service.save_item_edits(iid, None)
     assert saved["ok"], saved
     service.flush_background_writes()
     assert service.convert_library_entry(eid, "fb2")["code"] == "native_epub"

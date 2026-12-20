@@ -32,7 +32,7 @@ NATIVE = fmt_registry.PIPELINE_NATIVE_EPUB
 
 
 def _run(src: Path, tmp: Path, **kw):
-    kw.setdefault("save_mode", "sidecar")
+    kw.setdefault("library_dir", tmp / "lib")
     kw.setdefault("work_dir", tmp / "work")
     kw.setdefault("checkpoint_dir", tmp / "ckpt")
     kw.setdefault("pipeline_mode", NATIVE)
@@ -60,7 +60,6 @@ def test_resolve_pipeline_mode_only_native_for_epub_without_fb2_choice():
     r = fmt_registry.resolve_pipeline_mode
     assert r("a.epub", "epub") == NATIVE
     assert r("a.epub", "fb2") == fmt_registry.PIPELINE_FB2
-    assert r("a.epub", "epub", native_enabled=False) == fmt_registry.PIPELINE_FB2
     assert r("a.fb2", "epub") == fmt_registry.PIPELINE_FB2
     assert r("a.fb2", "fb2", forced=NATIVE) == fmt_registry.PIPELINE_FB2
 
@@ -86,7 +85,7 @@ def test_native_run_keeps_archive_and_fixes_typography(epub, tmp_path):
     assert stats["pipeline_mode"] == NATIVE
     assert stats["converted_from"] is None
     out = Path(stats["fixed_path"])
-    assert out.name == "Книга_fixed.epub"
+    assert out.name == "Тестовая книга_fixed.epub" and (tmp_path / "lib") in out.parents
     src, res = _members(epub), _members(out)
     assert list(res) == list(src)                      # порядок и состав архива те же
     assert next(iter(res)) == "mimetype"
@@ -111,24 +110,17 @@ def test_native_stage_policy(epub, tmp_path):
     assert stats["headings_found"] == 0
 
 
-def test_native_source_untouched_in_sidecar_mode(epub, tmp_path):
+def test_native_source_untouched_in_library_mode(epub, tmp_path):
     before = epub.read_bytes()
-    _run(epub, tmp_path)
-    assert epub.read_bytes() == before
-
-
-def test_native_overwrite_makes_bak_and_keeps_baseline(epub, tmp_path):
-    original = epub.read_bytes()
-    stats, _ = _run(epub, tmp_path, save_mode="overwrite")
+    stats, _ = _run(epub, tmp_path)
     assert stats["status"] == "done", stats.get("error_detail")
-    bak = Path(stats["backup_path"])
-    assert bak.read_bytes() == original
-    assert epub.read_bytes() != original
-    assert zipfile.ZipFile(epub).testzip() is None
+    assert epub.read_bytes() == before
+    assert not Path(str(epub) + ".bak").exists()
+    assert Path(stats["fixed_path"]) != epub
 
 
 def test_native_library_mode_backs_up_source(epub, tmp_path):
-    stats, _ = _run(epub, tmp_path, save_mode="library", library_dir=tmp_path / "lib", backup_source=True)
+    stats, _ = _run(epub, tmp_path, backup_source=True)
     assert stats["status"] == "done", stats.get("error_detail")
     assert Path(stats["backup_path"]).is_file()
     assert Path(stats["fixed_path"]).suffix == ".epub"
@@ -174,7 +166,7 @@ def _interrupted_run(src: Path, tmp: Path):
 
     eng.fix_typography_pass = stop
     stats = eng.process_file(
-        src, **NO_AI, save_mode="sidecar", work_dir=tmp / "work", checkpoint_dir=tmp / "ckpt",
+        src, **NO_AI, library_dir=tmp / "lib", work_dir=tmp / "work", checkpoint_dir=tmp / "ckpt",
         pipeline_mode=NATIVE, output_format="epub",
     )
     assert stats["status"] == "stopped"
@@ -220,24 +212,36 @@ def bridge(tmp_path):
 
     b = wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
     # Нативный EPUB → EPUB включается глобальным форматом очереди EPUB (EPUB-вход следует ему).
-    b._settings = b._store.save({"output_format": "epub"})
+    b._settings = b._store.save(
+        {"output_format": "epub", "library_dir": str(tmp_path / "books"), "metadata_review_on_save": "off"}
+    )
     return b
 
 
-def _process(bridge, src: Path, fmt: str | None = "epub", **opts):
-    """fmt — формат книги, выбранный вручную для EPUB-входа (None — следовать формату очереди)."""
+def _lib_target(bridge) -> Path:
+    """Куда библиотека кладёт тестовую книгу: Автор / Название / Название_fixed.epub."""
+    return Path(bridge._settings["library_dir"]) / "Иван Петров" / "Тестовая книга" / "Тестовая книга_fixed.epub"
+
+
+def _process(bridge, src: Path, fmt: str | None = "epub", finalize: bool = True, **opts):
+    """fmt — формат книги, выбранный вручную для EPUB-входа (None — следовать формату очереди).
+
+    После обработки остаётся черновик; ``finalize`` записывает книгу в библиотеку."""
     import time
 
     added = bridge.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
     if fmt and src.suffix.lower() == ".epub":
         bridge.set_item_output_format(item_id, fmt)
-    res = bridge.start_processing({"use_ai": False, "save_mode": "sidecar", "item_id": item_id, **opts})
+    res = bridge.start_processing({"use_ai": False, "item_id": item_id, **opts})
     assert res["ok"], res
     deadline = time.time() + 60
     while bridge._running and time.time() < deadline:
         time.sleep(0.02)
     assert not bridge._running
+    if finalize:
+        done = bridge.finalize_item(item_id)
+        assert done.get("ok"), done
     return item_id, bridge._items_by_id[item_id]
 
 
@@ -251,13 +255,6 @@ def test_service_epub_defaults_to_native_and_reports_mode(bridge, epub):
     entry = bridge._library.get_entry(item["library_id"])
     assert entry["pipeline_mode"] == NATIVE and len(entry["native_sha256"]) == 64
     assert entry["saved_current"] is True and Path(entry["output_path"]).suffix == ".epub"
-
-
-def test_service_setting_off_goes_through_fb2(bridge, epub):
-    bridge._settings = bridge._store.save({"epub_native": False})
-    item_id, item = _process(bridge, epub)
-    assert item["status"] == "done", item.get("error_detail")
-    assert item["pipeline_mode"] == "fb2_pipeline"
 
 
 def test_service_explicit_fb2_choice_converts(bridge, epub):
@@ -302,9 +299,7 @@ def test_queue_format_follows_global_change_after_adding(bridge, epub):
     bridge.save_settings({"output_format": "epub"})
     iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
     assert _row(bridge, iid)["pipeline_mode"] == NATIVE
-    bridge.save_settings({"output_format": "epub", "epub_native": False})
-    assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
-    bridge.save_settings({"output_format": "epub", "epub_native": True})
+    bridge.save_settings({"output_format": "epub"})
     assert _row(bridge, iid)["pipeline_mode"] == NATIVE
     bridge.save_settings({"output_format": "fb2"})
     assert _row(bridge, iid)["pipeline_mode"] == "fb2_pipeline"
@@ -330,9 +325,10 @@ def test_service_edit_in_review_is_written_into_chapter_and_source_is_kept(bridg
     editor = item["editor_xml"]
     assert "Конец &amp; начало." in editor and 'ref="0.1"' in editor
     item["editor_xml"] = editor.replace("Обычный абзац.", "Обычный правленый абзац.")
-    res = bridge.save_item_edits(item_id, None, "sidecar")
+    res = bridge.save_item_edits(item_id, None)
     assert res["ok"], res
     out = Path(res["path"])
+    assert (Path(bridge._settings["library_dir"])) in out.parents
     ch2 = zipfile.ZipFile(out).read("OEBPS/text/ch2.xhtml").decode("utf-8")
     assert "<p>Обычный правленый абзац.</p>" in ch2 and "<h1>Глава вторая</h1>" in ch2
     assert epub.read_bytes() == before
@@ -341,7 +337,7 @@ def test_service_edit_in_review_is_written_into_chapter_and_source_is_kept(bridg
 
 
 def test_service_reopen_from_library_and_save_uses_baseline(bridge, epub):
-    item_id, item = _process(bridge, epub, save_mode="library")
+    item_id, item = _process(bridge, epub)
     lib_id = item["library_id"]
     bridge.remove_item(item_id)
     opened = bridge.open_from_library(lib_id, review_only=True)
@@ -350,7 +346,7 @@ def test_service_reopen_from_library_and_save_uses_baseline(bridge, epub):
     assert new_item["pipeline_mode"] == NATIVE and len(new_item["native_sha256"]) == 64
     new_item["editor_xml"] = new_item["editor_xml"].replace("Обычный абзац.", "Снова правка.")
     new_item["_unsaved"] = True
-    res = bridge.save_item_edits(new_item["id"], None, "library")
+    res = bridge.save_item_edits(new_item["id"], None)
     assert res["ok"], res
     assert "<p>Снова правка.</p>" in zipfile.ZipFile(res["path"]).read("OEBPS/text/ch2.xhtml").decode("utf-8")
 
@@ -359,9 +355,13 @@ def test_service_missing_baseline_is_a_calm_error_and_output_is_untouched(bridge
     item_id, item = _process(bridge, epub)
     out = Path(item["save_target"])
     before = out.read_bytes()
+    # эталон исходника ищется среди копии в библиотеке, исходника и служебной копии приложения
     epub.unlink()
+    for cand in (item.get("backup_path"), bridge._library.baseline_path(item["library_id"])):
+        if cand and Path(cand).exists():
+            Path(cand).unlink()
     item["editor_xml"] = item["editor_xml"].replace("Обычный абзац.", "Правка без основы.")
-    res = bridge.save_item_edits(item_id, None, "sidecar")
+    res = bridge.save_item_edits(item_id, None)
     assert res["ok"] is False and "исходн" in res["message"].lower()
     assert out.read_bytes() == before
 
@@ -377,28 +377,20 @@ def test_service_native_book_blocks_conversion_but_writes_metadata_to_opf(bridge
     assert target == Path(entry["output_path"]) and export_to is None and not blocked
 
 
-def test_settings_roundtrip_keeps_epub_native_flag(bridge):
-    assert bridge._settings.get("epub_native") is True
+def test_old_epub_native_false_is_ignored_and_epub_stays_native(bridge, epub):
+    """Старая настройка epub_native=False отбрасывается: EPUB → EPUB идёт нативно."""
     bridge._settings = bridge._store.save({"epub_native": False})
-    assert bridge._store.load().get("epub_native") is False
-
-
-def test_service_overwrite_from_review_keeps_original_in_bak(bridge, epub):
-    original = epub.read_bytes()
-    item_id, item = _process(bridge, epub)               # обработано «рядом»
-    item["editor_xml"] = item["editor_xml"].replace("Обычный абзац.", "Первая правка.")
-    res = bridge.save_item_edits(item_id, None, "overwrite")
-    assert res["ok"], res
-    assert Path(str(epub) + ".bak").read_bytes() == original
-    item["editor_xml"] = item["editor_xml"].replace("Первая правка.", "Вторая правка.")
-    res = bridge.save_item_edits(item_id, None, "overwrite")   # основа всё ещё находится
-    assert res["ok"], res
-    with zipfile.ZipFile(epub) as archive:
-        assert "<p>Вторая правка.</p>" in archive.read("OEBPS/text/ch2.xhtml").decode("utf-8")
+    assert "epub_native" not in bridge._store.load()
+    assert "epub_native" not in bridge._settings
+    iid = bridge.add_paths([str(epub)])["queue"][0]["id"]
+    assert _row(bridge, iid)["pipeline_mode"] == NATIVE
+    item_id, item = _process(bridge, epub, fmt=None)
+    assert item["status"] == "done", item.get("error_detail")
+    assert item["pipeline_mode"] == NATIVE
 
 
 def test_service_native_entry_without_work_copy_is_not_opened_as_fb2(bridge, epub):
-    item_id, item = _process(bridge, epub, save_mode="library")
+    item_id, item = _process(bridge, epub)
     lib_id = item["library_id"]
     # Этап 2: после обработки в «Библиотеку» у книги черновик проекции (.draft.fb2), а не work/<id>.fb2
     bridge._library._remove_work_copy(lib_id)
@@ -422,7 +414,7 @@ def test_archive_with_duplicate_members_falls_back_to_conversion(tmp_path):
 
 def test_service_stopped_native_entry_opens_from_source_without_work_copy(bridge, epub):
     """Остановленная на вычитке нативная книга: рабочей копии ещё нет, но открыть её для продолжения можно."""
-    item_id, item = _process(bridge, epub, save_mode="library")
+    item_id, item = _process(bridge, epub)
     lib_id = item["library_id"]
     bridge._library._remove_work_copy(lib_id)  # и work/<id>.fb2, и черновик .draft.fb2 (этап 2)
     entry = bridge._library.get_entry(lib_id)
@@ -436,12 +428,12 @@ def test_service_stopped_native_entry_opens_from_source_without_work_copy(bridge
 
 
 def test_service_metadata_dialog_writes_title_author_and_series_into_opf(bridge, epub):
-    item_id, item = _process(bridge, epub)
-    prop = bridge.get_metadata_proposal(item_id)
+    item_id, item = _process(bridge, epub, finalize=False)
+    prop = bridge.get_metadata_proposal(item_id, force=True)
     assert prop.get("ok"), prop
-    token = (item.get("_meta_proposal") or {}).get("token") or prop.get("token")
+    token = item["_meta_proposal"]["token"]
     values = {"title": "Новое название", "author": "Пётр Сидоров", "series": "Моя серия", "series_no": "4"}
-    res = bridge.confirm_metadata_and_save(item_id, token, values, "sidecar")
+    res = bridge.confirm_metadata_and_save(item_id, token, values)
     assert res["ok"], res
     with zipfile.ZipFile(res["path"]) as z:
         opf = z.read("OEBPS/content.opf").decode("utf-8")

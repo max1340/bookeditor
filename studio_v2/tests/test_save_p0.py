@@ -19,39 +19,10 @@ def book(studio, tmp_path):
     return _process(studio, src)
 
 
-def test_sidecar_keeps_custom_name_for_equivalent_directory(studio, tmp_path):
-    iid, item = book(studio, tmp_path)
-    src = Path(item["path"])
-    before = src.read_bytes()
-    # Две записи одного каталога, как RUNNER~1 и длинное имя профиля на Windows.
-    alias = tmp_path / "nested"
-    alias.mkdir()
-    item["save_target"] = str(alias / ".." / "out.fb2")
-    item["save_mode"] = "sidecar"
-    result = studio.save_item_edits(iid, None, "sidecar")
-    assert result["ok"], result
-    assert (tmp_path / "out.fb2").is_file()
-    assert src.read_bytes() == before
-
-
-def test_sidecar_after_overwrite_preserves_original(studio, tmp_path):
-    iid, item = book(studio, tmp_path)
-    src = Path(item["path"])
-    assert studio.finalize_item(iid, save_mode="overwrite")["ok"]
-    before = src.read_bytes()
-    xml = item["editor_xml"].replace("номер", "SIDECARONLY")
-    result = studio.save_item_edits(iid, xml, "sidecar")
-    assert result["ok"], result
-    assert Path(result["path"]) == tmp_path / "sample_fixed.fb2"
-    assert b"SIDECARONLY" in Path(result["path"]).read_bytes()
-    assert src.read_bytes() == before
-
-
-@pytest.mark.parametrize("mode", ["overwrite", "library", "sidecar"])
 @pytest.mark.parametrize("same_size", [True, False])
-def test_external_change_survives_resave(studio, tmp_path, mode, same_size):
+def test_external_change_survives_resave(studio, tmp_path, same_size):
     iid, item = book(studio, tmp_path)
-    first = studio.finalize_item(iid, save_mode=mode)
+    first = studio.finalize_item(iid)
     assert first["ok"], first
     target = Path(first["path"])
     original = target.read_bytes()
@@ -59,11 +30,11 @@ def test_external_change_survives_resave(studio, tmp_path, mode, same_size):
     assert original != changed
     target.write_bytes(changed)
     assert studio.live_edit_xml(iid, item["editor_xml"].replace("номер", "TESTCHANGE"))["ok"]
-    result = studio.finalize_item(iid, save_mode=mode)
+    result = studio.finalize_item(iid)
     assert not result["ok"] and result["code"] == "output_changed", result
     assert target.read_bytes() == changed
     target.write_bytes(original)
-    assert studio.finalize_item(iid, save_mode=mode)["ok"]
+    assert studio.finalize_item(iid)["ok"]
     assert b"TESTCHANGE" in target.read_bytes()
 
 
@@ -111,11 +82,13 @@ def test_failed_session_is_dirty_until_retry(studio, tmp_path, monkeypatch):
     assert "TESTCHANGE" in again._items_by_id[opened["active_id"]]["editor_xml"]
 
 
-def test_first_overwrite_checks_source_after_processing(studio, tmp_path):
+def test_source_changed_after_processing_is_not_touched_by_library_save(studio, tmp_path):
     iid, item = book(studio, tmp_path)
     source = Path(item["path"])
     external = _fb2("EXTERNAL").encode()
     source.write_bytes(external)
-    result = studio.finalize_item(iid, save_mode="overwrite")
-    assert not result["ok"] and result["code"] == "output_changed"
+    result = studio.finalize_item(iid)
+    assert result["ok"], result
+    backup = Path(result["path"]).parent / "backup" / source.name
+    assert backup.read_bytes() == external  # копия берётся с того, что лежит на диске при первом сохранении
     assert source.read_bytes() == external

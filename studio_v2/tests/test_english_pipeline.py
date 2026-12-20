@@ -76,7 +76,7 @@ def test_english_guard_and_resume(tmp_path, monkeypatch, fmt, mode, change_profi
     checkpoint_dir.mkdir()
     options = dict(
         output_format=fmt, pipeline_mode=mode, work_dir=tmp_path / "work",
-        checkpoint_dir=checkpoint_dir, save_mode="sidecar",
+        checkpoint_dir=checkpoint_dir, library_dir=tmp_path / "lib",
         use_ai=True, ai_metadata=False, ai_ocr=False, ai_headings=False,
         ai_proofread=True, model="gpt-4o-mini", api_key="test-key",
         proofread_mode="full", batch_size=2, ai_arbiter_enabled=False,

@@ -449,7 +449,7 @@ class BridgeFeatureTests(unittest.TestCase):
         res = self.bridge.edit_paragraph(item_id, 0, "Правка вручную для проверки флага.")
         self.assertTrue(res["ok"])
         self.assertTrue(self.bridge.select_item(item_id)["unsaved"])
-        save = self.bridge.save_item_edits(item_id, None, "sidecar")
+        save = self.bridge.save_item_edits(item_id, None)
         self.assertTrue(save["ok"])
         self.assertFalse(save["preview"]["unsaved"])
         self.assertFalse(self.bridge.select_item(item_id)["unsaved"])
@@ -459,21 +459,21 @@ class BridgeFeatureTests(unittest.TestCase):
         item_id = add["active_id"]
         edit = self.bridge.edit_paragraph(item_id, 0, "Правка, которой нет в скрытом редакторе XML.")
         self.assertTrue(edit["ok"])
-        save = self.bridge.save_item_edits(item_id, "", "sidecar")
+        save = self.bridge.save_item_edits(item_id, "")
         self.assertTrue(save["ok"], save.get("message"))
         self.assertIn("Правка, которой нет", Path(save["path"]).read_text(encoding="utf-8"))
         self.assertFalse(save["preview"]["unsaved"])
-        save_ws = self.bridge.save_item_edits(item_id, "   \n  ", "sidecar")
+        save_ws = self.bridge.save_item_edits(item_id, "   \n  ")
         self.assertTrue(save_ws["ok"], save_ws.get("message"))
 
     def test_invalid_xml_save_does_not_corrupt_item(self):
         add = self.bridge.add_paths([str(self.src)])
         item_id = add["active_id"]
         before_xml = self.bridge.select_item(item_id)["editor_xml"]
-        bad = self.bridge.save_item_edits(item_id, "<broken", "sidecar")
+        bad = self.bridge.save_item_edits(item_id, "<broken")
         self.assertFalse(bad["ok"])
         self.assertEqual(self.bridge.select_item(item_id)["editor_xml"], before_xml)
-        ok = self.bridge.save_item_edits(item_id, None, "sidecar")
+        ok = self.bridge.save_item_edits(item_id, None)
         self.assertTrue(ok["ok"], ok.get("message"))
         self.assertTrue(Path(ok["path"]).is_file())
 
@@ -490,7 +490,7 @@ class BridgeFeatureTests(unittest.TestCase):
         js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((assets / "js").glob("*.js")))
         html = (assets / "index.html").read_text(encoding="utf-8")
         css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((assets / "css").glob("*.css")))
-        self.assertIn("save_item_edits(idNow, null, state.saveMode)", js)
+        self.assertIn("save_item_edits(idNow, null)", js)
         self.assertIn("xmlUserEdited", js)
         self.assertIn("sidebar-run-actions", html)
         self.assertIn(".sidebar-footer", css)

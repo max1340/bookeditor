@@ -49,7 +49,7 @@ class BookLanguageTests(unittest.TestCase):
         self.item["status"] = "done"
         self.item["save_target"] = str(self.path / "result.fb2")
         self.choose("ru")
-        result = self.service.save_item_edits(self.row["id"], None, "sidecar")
+        result = self.service.save_item_edits(self.row["id"], None)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["preview"]["passport"]["language_profile"], "ru")
         self.choose("generic")

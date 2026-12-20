@@ -196,7 +196,7 @@ def test_service_library_edit_writes_opf_session_and_moves_folder(bridge, tmp_pa
     lib_root = tmp_path / "Библиотека"
     bridge._settings = bridge._store.save({"library_dir": str(lib_root)})
     src = make_epub(tmp_path / "11_Novyj_vektor.epub", opf=_opf(title="11_Novyj_vektor", creator="Велес"))
-    item_id, item = _process(bridge, src, save_mode="library")
+    item_id, item = _process(bridge, src)
     lib_id = item["library_id"]
     # Этап 2: обработка даёт черновик, в папку библиотеки книга попадает по «Сохранить книгу»
     assert bridge.finalize_item(item_id)["ok"]
@@ -233,7 +233,7 @@ def test_service_library_edit_writes_opf_session_and_moves_folder(bridge, tmp_pa
     # обычное сохранение после правки собирает EPUB из исходника в ту же папку с тем же паспортом
     item["editor_xml"] = item["editor_xml"].replace("Обычный абзац.", "Правка после паспорта.")
     item["_unsaved"] = True
-    saved = bridge.save_item_edits(item_id, None, "library")
+    saved = bridge.save_item_edits(item_id, None)
     assert saved["ok"], saved
     assert Path(saved["path"]) == new_out
     md2 = _meta(new_out)

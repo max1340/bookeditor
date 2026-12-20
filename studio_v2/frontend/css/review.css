@@ -1847,30 +1847,3 @@ h4.book-h { font-size: var(--text-base); }
   border: 1px solid var(--border);
   background: var(--bg-app);
 }
-.dict-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.dict-auto-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.dict-pill {
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  color: var(--ink-2);
-}
-.dict-textarea {
-  height: auto;
-  min-height: 58px;
-  padding: 8px 11px;
-  resize: vertical;
-  line-height: 1.45;
-}
-

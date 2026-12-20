@@ -34,16 +34,12 @@ def test_normalize_output_format_garbage_falls_back():
     assert reg.normalize_output_format(42) == "fb2"
 
 
-def test_source_format_and_overwrite_rule():
+def test_source_format_of():
     assert reg.source_format_of("a/b/книга.FB2") == "fb2"
     assert reg.source_format_of("книга.epub") == "epub"
     assert reg.source_format_of("книга.fb2.zip") == ""
     assert reg.source_format_of("книга.docx") == ""
-    assert reg.can_overwrite_source("книга.fb2", "fb2")
-    assert reg.can_overwrite_source("книга.epub", "epub")
-    assert not reg.can_overwrite_source("книга.epub", "azw3")
-    assert not reg.can_overwrite_source("книга.fb2.zip", "fb2")
-    assert not reg.can_overwrite_source("книга.txt", "epub")
+    assert reg.source_format_of("книга.txt") == ""
 
 
 def test_result_name():
@@ -78,11 +74,11 @@ def test_settings_roundtrip_in_memory():
 
 def test_job_config_carries_output_format():
     assert JobConfig().output_format == "fb2"
-    cfg = JobConfig.from_dict({"output_format": "epub", "save_mode": "sidecar"})
+    cfg = JobConfig.from_dict({"output_format": "epub"})
     assert cfg.output_format == "epub"
     assert cfg.to_dict()["output_format"] == "epub"
     # Старый словарь без поля читается как fb2
-    assert JobConfig.from_dict({"save_mode": "library"}).output_format == "fb2"
+    assert JobConfig.from_dict({}).output_format == "fb2"
 
 
 def test_library_paths_default_ext_unchanged(tmp_path):

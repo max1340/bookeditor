@@ -17,7 +17,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.21.6"
+APP_VERSION = "2.22.0"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -29,7 +29,8 @@ SERVER_PRESETS = (
     {"label": "Ollama", "port": ":11434", "url": "http://127.0.0.1:11434/v1"},
 )
 
-CURRENT_SETTINGS_VERSION = 3
+# v4: режимы сохранения «Рядом/Заменить» и настройка epub_native удалены, их значения игнорируются.
+CURRENT_SETTINGS_VERSION = 4
 
 # Когда показывать окно «Данные книги» по кнопке «Сохранить»:
 # "unverified" — пока паспорт книги не подтверждён пользователем (1 раз на книгу, по умолчанию);
@@ -64,11 +65,8 @@ DEFAULT_SETTINGS_V2 = {
     "ai_concurrency": 0,      # 0 = авто по провайдеру; иначе 0…16
     "max_parallel_books": 0,  # 0 = авто (free/локальная — 1, платная — до 2); иначе 1…3 книг одновременно
     "custom_dictionary": [],
-    "save_mode": "library",
     # Формат готовых книг по умолчанию: "fb2" | "epub" | "azw3" (у каждой книги можно переопределить).
     "output_format": fmt_registry.DEFAULT_OUTPUT_FORMAT,
-    # EPUB → EPUB без пересборки через FB2: правки вносятся прямо в исходный архив.
-    "epub_native": True,
     "library_dir": str(lib_store.get_default_library_output_dir()),
     "backup_source": True,
     "check_updates_on_start": True,
@@ -264,13 +262,8 @@ class SettingsStoreV2:
             out["proofread_mode"] = mode if mode in ("smart", "full") else "smart"
         if "verify_review_edits" in raw:
             out["verify_review_edits"] = bool(raw.get("verify_review_edits"))
-        if "save_mode" in raw:
-            sm = str(raw.get("save_mode") or "library").strip().lower()
-            out["save_mode"] = sm if sm in ("library", "sidecar", "overwrite") else "library"
         if "output_format" in raw:
             out["output_format"] = fmt_registry.normalize_output_format(raw.get("output_format"))
-        if "epub_native" in raw:
-            out["epub_native"] = _coerce_bool(raw.get("epub_native"), True)
         if "library_dir" in raw:
             ld = str(raw.get("library_dir") or "").strip()
             out["library_dir"] = ld if ld else str(lib_store.get_default_library_output_dir())

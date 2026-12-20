@@ -106,7 +106,7 @@ def test_list_only_does_not_cancel_draft_sync_and_explicit_save_can_restore(stud
     assert studio.finalize_item(iid)["ok"]
     assert studio.remove_library_entry(eid, False)["removed"]
     assert not studio._library.get_entry(eid)
-    assert studio.save_item_edits(iid, None, "sidecar")["ok"]
+    assert studio.save_item_edits(iid, None)["ok"]
     assert studio._library.get_entry(eid)
 
 

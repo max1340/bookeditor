@@ -422,7 +422,7 @@ def _engine_run(tmp_path, monkeypatch, plan, regulator=None, source=None, events
         engine.attach_run_regulator(regulator)
     stats = engine.process_file(
         source, output_format="fb2", pipeline_mode="fb2_pipeline", work_dir=tmp_path / "work",
-        checkpoint_dir=ck, save_mode="sidecar", use_ai=True, ai_metadata=False, ai_ocr=False,
+        checkpoint_dir=ck, library_dir=tmp_path / "lib", use_ai=True, ai_metadata=False, ai_ocr=False,
         ai_headings=False, ai_proofread=True, model="x:free", api_key="k",
         proofread_mode="full", batch_size=2, ai_arbiter_enabled=False, verify_review_edits=False,
         base_url="https://openrouter.ai/api/v1", provider_id="openrouter",
@@ -623,12 +623,16 @@ def test_full_run_on_free_model_is_sequential_and_quota_stops_ai_for_all_books(t
     events: list = []
     orig = StudioService._push_event
     monkeypatch.setattr(StudioService, "_push_event", lambda self, ev: (events.append(ev), orig(self, ev))[1])
-    res = svc.start_processing({"use_ai": True, "ai_proofread": True, "proofread_mode": "full", "save_mode": "sidecar",
+    res = svc.start_processing({"use_ai": True, "ai_proofread": True, "proofread_mode": "full",
                                 "ai_metadata": False, "ai_headings": False, "ai_ocr": False,
                                 "model": "x:free", "api_key": "k", "batch_size": 2,
                                 "ai_arbiter_enabled": False, "verify_review_edits": False})
     assert res["ok"]
     _wait_idle(svc)
+    # _running сбрасывается чуть раньше, чем уходит run_done (между ними собирается список библиотеки).
+    deadline = time.monotonic() + 10.0
+    while not any(e.get("type") == "run_done" for e in list(events)) and time.monotonic() < deadline:
+        time.sleep(0.02)
     assert state["max"] == 1, "запросы разных книг не должны идти параллельно на free-тарифе при явной «1»"
     start = next(e for e in events if e.get("type") == "run_start")
     assert start["plan"]["tier"] == rc.TIER_FREE and start["plan"]["requests"] == 1

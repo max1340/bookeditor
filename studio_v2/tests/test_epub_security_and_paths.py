@@ -54,12 +54,11 @@ def test_max_member_bytes_rejects_both_modes_before_reading_chapters(tmp_path, m
         core_fb2._epub_to_fb2(epub.read_bytes())
     assert exc_leg.value.code == "too_big"
 
-    for native_on in (True, False):
-        svc = StudioService()
-        svc.save_settings({"library_dir": str(lib_dir), "epub_native": native_on, "output_format": "epub"})
-        res = svc.add_paths([str(epub)])
-        assert res["added"] == 0
-        assert res["rejected"] or res["errors"]
+    svc = StudioService()
+    svc.save_settings({"library_dir": str(lib_dir), "output_format": "epub"})
+    res = svc.add_paths([str(epub)])
+    assert res["added"] == 0
+    assert res["rejected"] or res["errors"]
 
 
 @pytest.mark.parametrize("alg", [
@@ -164,6 +163,6 @@ def test_windows_long_path_import_and_load(tmp_path, monkeypatch):
     with EpubArchive.open(epub) as arch:
         assert arch.opf_member
     svc = StudioService()
-    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    svc.save_settings({"library_dir": str(lib_dir), "output_format": "epub"})
     res = svc.add_paths([str(deep / "long_book.epub")])
     assert res["added"] == 1

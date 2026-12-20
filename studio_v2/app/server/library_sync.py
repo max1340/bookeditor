@@ -220,7 +220,7 @@ class LibrarySyncService:
         return cur if same else ""
 
     def _save_item_to_library(
-        self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True,
+        self, item: dict, *, model: str = "", write_session: bool = True,
         extra_fields: dict | None = None,
     ) -> dict | None:
         revision = item.get("_edit_revision", 0)
@@ -289,7 +289,7 @@ class LibrarySyncService:
             )
         }
         summary = self._build_book_stats_summary(item) or {}
-        eff_save_mode = save_mode or str(summary.get("save_mode") or st.get("save_mode") or item.get("save_mode") or self._settings.get("save_mode", "library"))
+        eff_save_mode = "library"  # единственный режим; ключ индекса остаётся ради формата
         eff_model = model or str(summary.get("model") or st.get("ai_model_used") or item.get("model") or "")
         entry = {
             **_language_fields(item),
@@ -353,8 +353,6 @@ class LibrarySyncService:
             entry.update({k: prev_entry[k] for k in lib_store.OUTPUT_FINGERPRINT_FIELDS if k in prev_entry})
         if item.get("work_id") and not (prev_entry or {}).get("work_id"):
             entry["work_id"] = item["work_id"]
-        if item.get("_preserve_version_outputs"):
-            entry["preserve_version_outputs"] = True
         # При первом сохранении берём серию из текущего XML, а не из имени файла или
         # исходного EPUB. При повторном upsert сохраняет уже отредактированные поля.
         if not prev_entry or ("series" not in prev_entry and "series_no" not in prev_entry):

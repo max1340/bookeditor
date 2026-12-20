@@ -24,19 +24,19 @@ def test_make_edit_card_without_chapter_uses_lang():
     assert card_en["chapter"] == "General"
 
 
-def test_save_settings_epub_native_refreshes_pending_queue(bridge, epub):
+def test_save_settings_output_format_refreshes_pending_queue(bridge, epub):
     res = bridge.add_paths([str(epub)])
     assert res["added"] == 1
     assert res["queue"][0]["pipeline_mode"] == fmt_registry.PIPELINE_NATIVE_EPUB
 
     bridge.poll_events()
-    s1 = bridge.save_settings({"epub_native": False})
+    s1 = bridge.save_settings({"output_format": "fb2"})
     assert s1["ok"] is True
     assert s1["queue"][0]["pipeline_mode"] == fmt_registry.PIPELINE_FB2
     events = bridge.poll_events()
     assert any(e.get("type") == "queue_updated" and e["queue"][0]["pipeline_mode"] == fmt_registry.PIPELINE_FB2 for e in events)
 
-    s2 = bridge.save_settings({"epub_native": True})
+    s2 = bridge.save_settings({"output_format": "epub"})
     assert s2["queue"][0]["pipeline_mode"] == fmt_registry.PIPELINE_NATIVE_EPUB
 
 
@@ -74,7 +74,7 @@ def test_empty_decision_operations_do_not_mark_dirty(bridge, epub):
 
 def test_undo_after_save_marks_unsaved_and_exposes_decision_counts(bridge, epub):
     iid, item = _process(bridge, epub)
-    saved = bridge.save_item_edits(iid, None, "sidecar")
+    saved = bridge.save_item_edits(iid, None)
     assert saved["ok"] is True
     assert not item.get("_unsaved")
 
@@ -102,7 +102,10 @@ def test_stage_detail_respects_en_locale(tmp_path, monkeypatch):
     ep.write_bytes(_epub_bytes(title="English Book"))
     iid, item = _process(svc, ep)
     assert item["status"] == "done"
-    assert item["stage_detail"].startswith("Saved → ")
+    assert item["stage_detail"].startswith("Draft ready")
+    fin = svc.finalize_item(iid)
+    assert fin["ok"], fin
+    assert fin["message"].startswith("Saved to ")
 
 
 def test_frontend_k_undo_and_settings_queue_refresh():

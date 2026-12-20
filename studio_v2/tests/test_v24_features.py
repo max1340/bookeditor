@@ -308,6 +308,7 @@ class ResumeV24Tests(unittest.TestCase):
             verify_review_edits=False,
             ai_arbiter_enabled=False,
             checkpoint_dir=ckpt_dir,
+            library_dir=Path(ckpt_dir).parent / "books",
         )
 
     def test_stage_order_and_preprocess_fingerprint_schema(self):
@@ -805,7 +806,6 @@ class QueueProgressV24Tests(unittest.TestCase):
             "ai_ocr": True,
             "ai_proofread": True,
             "proofread_mode": "full",
-            "save_mode": "sidecar",
         }
         opts.update(extra)
         return opts
@@ -1256,8 +1256,8 @@ class FrontendV24ContractTests(unittest.TestCase):
             'min="0" max="120"',
             'min="0" max="20000"',
             "Бюджет символов",
-            "облако ~8000",
-            "локальные ~3000",
+            "около 8000 для облака",
+            "3000 для локальной модели",
         ):
             self.assertIn(marker, html)
         for marker in (

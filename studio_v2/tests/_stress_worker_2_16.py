@@ -53,9 +53,7 @@ def _service(profile: Path, **settings) -> StudioService:
     svc = StudioService(config_path=cfg, library_data_dir=lib_dir)
     cur = dict(svc._settings)
     cur["library_dir"] = str(books_dir)
-    cur["save_mode"] = "library"
     cur["metadata_review_on_save"] = "off"
-    cur["epub_native"] = True
     cur.update(settings)
     svc._settings = svc._store.save(cur)
     if not svc.wait_recovery(30):
@@ -63,14 +61,14 @@ def _service(profile: Path, **settings) -> StudioService:
     return svc
 
 
-def _process_sync(svc: StudioService, src: Path, *, save_mode: str = "library", **extra) -> tuple[str, dict]:
+def _process_sync(svc: StudioService, src: Path, **extra) -> tuple[str, dict]:
     added = svc.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if svc._items_by_id[q["id"]]["path"] == str(src))
     if src.suffix.lower() == ".epub":
         svc._items_by_id[item_id]["output_format"] = "epub"  # нативный EPUB → EPUB: выбор формата книги
     if extra:
         svc._items_by_id[item_id].update(extra)
-    res = svc.start_processing({"use_ai": False, "save_mode": save_mode, "item_id": item_id})
+    res = svc.start_processing({"use_ai": False, "item_id": item_id})
     if not res.get("ok"):
         raise RuntimeError(f"start_processing failed: {res}")
     deadline = time.time() + 60
@@ -127,7 +125,7 @@ def _act_setup_fb2_draft(profile: Path, payload: dict) -> dict:
         encoding="utf-8",
     )
     svc = _service(profile, **dict(payload.get("settings") or {}))
-    iid, item = _process_sync(svc, src, save_mode="library")
+    iid, item = _process_sync(svc, src)
     fin_res = None
     if payload.get("finalize"):
         fin_res = svc.finalize_item(iid)
@@ -159,8 +157,8 @@ def _act_setup_native_epub_draft(profile: Path, payload: dict) -> dict:
         ch1=payload.get("ch1") or CH1,
         ch2=payload.get("ch2") or CH2,
     )
-    svc = _service(profile, epub_native=True, **dict(payload.get("settings") or {}))
-    iid, item = _process_sync(svc, src, save_mode="library")
+    svc = _service(profile, **dict(payload.get("settings") or {}))
+    iid, item = _process_sync(svc, src)
     fin_res = None
     if payload.get("finalize"):
         fin_res = svc.finalize_item(iid)
@@ -199,16 +197,16 @@ def _act_finalize_entry(profile: Path, payload: dict) -> dict:
         cur_xml = str(svc._items_by_id[iid].get("editor_xml") or "")
         if old_s not in cur_xml:
             raise RuntimeError(f"edit_replace target not found: {old_s!r}")
-        res = svc.save_item_edits(iid, cur_xml.replace(old_s, new_s, 1), save_mode="library")
+        res = svc.save_item_edits(iid, cur_xml.replace(old_s, new_s, 1))
     else:
-        res = svc.finalize_item(iid, save_mode="library")
+        res = svc.finalize_item(iid)
     svc.flush_background_writes(timeout=None)
     return {"ok": bool(res.get("ok")), "result": res, "entry": svc._library.get_entry(eid)}
 
 
 def _act_batch_finalize(profile: Path, payload: dict) -> dict:
-    svc = _service(profile, epub_native=True)
-    res = svc.finalize_all_ready(save_mode="library")
+    svc = _service(profile)
+    res = svc.finalize_all_ready()
     svc.flush_background_writes(timeout=None)
     return {"ok": bool(res.get("ok", True)), "result": res, "entries": svc._library.list_entries()}
 
@@ -281,33 +279,6 @@ def _act_convert_format(profile: Path, payload: dict) -> dict:
     res = svc.convert_library_entry(str(payload["entry_id"]), str(payload["fmt"]))
     svc.flush_background_writes(timeout=None)
     return {"ok": bool(res.get("ok")), "result": res, "entry": svc._library.get_entry(str(payload["entry_id"]))}
-
-
-def _act_version_output(profile: Path, payload: dict) -> dict:
-    adj_dir = profile / "adjacent"
-    adj_dir.mkdir(parents=True, exist_ok=True)
-    src = adj_dir / str(payload.get("filename") or "book.fb2")
-    if not src.is_file():
-        src.write_text(_fb2(title=str(payload.get("title") or "Версия")), encoding="utf-8")
-    existing = adj_dir / str(payload.get("existing_name") or "book_fixed.fb2")
-    if payload.get("create_existing") and not existing.is_file():
-        existing.write_text(_fb2(title="Первая версия"), encoding="utf-8")
-    eng = bc.FB2RepairEngineV2()
-    res = eng.process_file(
-        src,
-        use_ai=False,
-        ai_metadata=False,
-        ai_headings=True,
-        ai_ocr=False,
-        ai_proofread=False,
-        save_mode="sidecar",
-        write_output=True,
-        preserve_version_outputs=True,
-        output_format="fb2",
-        checkpoint_dir=profile / "lib" / "checkpoints",
-        work_dir=profile / "lib" / "work",
-    )
-    return {"ok": res.get("status") == "done", "fixed_path": res.get("fixed_path"), "stats": {"status": res.get("status")}}
 
 
 def _act_fault_op(profile: Path, payload: dict) -> dict:
@@ -408,7 +379,6 @@ ACTIONS = {
     "merge_authors": _act_merge_authors,
     "add_format": _act_add_format,
     "convert_format": _act_convert_format,
-    "version_output": _act_version_output,
     "fault_op": _act_fault_op,
     "corrupt_index_write_refused": _act_corrupt_index_write_refused,
     "resolve_conflict": _act_resolve_conflict,

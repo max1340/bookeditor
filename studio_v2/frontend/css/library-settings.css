@@ -250,13 +250,6 @@
   font-weight: var(--fw-regular);
   color: var(--ink-3);
 }
-.save-mode-block {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex-shrink: 0;
-}
 .sidebar-lib-path-row {
   display: flex;
   align-items: center;
@@ -2309,145 +2302,202 @@
 .conn-inline-status.is-warn { color: var(--ink-2); }
 .conn-inline-status.is-warn .pill-dot { background: var(--ink-2); }
 
-/* Раздел Словарь */
-.dict-section {
+/* Раздел Словарь: плотный текстовый список без пилюль и рамок */
+.dict-sec {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
 }
-.dict-section-head {
+.dict-sec + .dict-sec {
+  margin-top: var(--sp-6);
+}
+.dict-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 28px;
+}
+.dict-head .btn {
+  margin-left: auto;
+}
+.dict-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+.dict-count {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+.dict-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  column-gap: var(--sp-4);
+}
+.dict-list-wrap.is-scroll {
+  max-height: 216px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.dict-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--sp-1);
   min-height: 28px;
-}
-.dict-head-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.dict-count-pill {
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--ink-2);
-}
-.dict-auto-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.dict-search-input {
-  width: 150px;
-  height: 28px;
-  font-size: var(--text-xs);
-  padding: 0 8px;
-}
-.dict-tags-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.dict-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px 3px 9px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  font-size: var(--text-xs);
-  font-weight: var(--fw-medium);
-  color: var(--ink);
-}
-.dict-tag-rm {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--ink-3);
-  font-size: var(--text-xs);
-  line-height: 1;
-  cursor: pointer;
-  padding: 0;
-}
-.dict-tag-rm:hover {
-  background: var(--border);
-  color: var(--ink);
-}
-.dict-auto-scroll {
-  max-height: 180px;
-  overflow-y: auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 5px;
-  padding: 10px;
+  padding: 0 var(--sp-1) 0 var(--sp-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-.dict-auto-scroll .dict-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 3px 4px 3px 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  font-weight: var(--fw-medium);
-  line-height: 1.35;
-  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.dict-auto-scroll .dict-pill:hover {
-  border-color: var(--border-hover);
+  font-size: var(--text-sm);
   color: var(--ink);
 }
-.dict-pill-text {
+.dict-row:hover,
+.dict-row:focus-within {
+  background: var(--bg-subtle);
+}
+.dict-word {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dict-pill-rm {
+.dict-rm {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: none;
-  border-radius: 50%;
   background: transparent;
   color: var(--ink-3);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  line-height: 1;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  opacity: 0.55;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out);
 }
-.dict-pill-rm:hover {
+.dict-row:hover .dict-rm,
+.dict-rm:focus-visible {
   opacity: 1;
-  background: var(--bg-hover);
+}
+.dict-rm:hover {
   color: var(--ink);
 }
-.dict-pill-rm:focus-visible {
-  opacity: 1;
+.dict-rm:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+@media (hover: none) {
+  .dict-rm {
+    opacity: 1;
+  }
+}
+.dict-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-3);
+}
+.dict-search:focus-within {
+  border-bottom-color: var(--border-strong);
+}
+.dict-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+.dict-search-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.dict-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+.dict-empty {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+/* Значок «?» у настроек: описание остаётся в DOM для экранного диктора, на экране — подсказка */
+.setting-row-desc.is-help,
+.field-hint.is-help {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.set-help-line {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--sp-1);
+  max-width: 100%;
+}
+.set-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  border-radius: var(--radius-sm);
+  cursor: help;
+}
+.set-help:hover,
+.set-help[aria-expanded="true"] {
+  color: var(--ink);
+}
+.set-help:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.set-help-pop {
+  position: fixed;
+  z-index: 95;
+  max-width: 280px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--ink-2);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.set-help-pop.is-open {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .set-help-pop,
+  .dict-rm {
+    transition: none;
+  }
 }
 
 .proc-live-cost {

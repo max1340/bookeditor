@@ -295,10 +295,10 @@ def test_confirm_metadata_and_revert_after_restart_native_epub(tmp_path, monkeyp
     import time
 
     svc = StudioService()
-    svc.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub", "metadata_review_on_save": "ask"})
+    svc.save_settings({"library_dir": str(lib_dir), "output_format": "epub", "metadata_review_on_save": "ask"})
     res_add = svc.add_paths([str(src)])
     item_id = res_add["added_ids"][0]
-    svc.start_processing({"fix_encoding": True, "fix_structure": True, "fix_typography": True, "use_ai": False, "save_mode": "sidecar"})
+    svc.start_processing({"fix_encoding": True, "fix_structure": True, "fix_typography": True, "use_ai": False})
     deadline = time.monotonic() + 15.0
     while svc._running and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -307,7 +307,6 @@ def test_confirm_metadata_and_revert_after_restart_native_epub(tmp_path, monkeyp
     out = svc.confirm_metadata_and_save(
         item_id, prop["token"],
         {"title": "Зона дремлет", "author": "Пётр Сидоров", "series": "Новая", "series_no": 4},
-        "sidecar",
     )
     assert out["ok"] is True
     assert out["metadata"]["file_written"] is True
@@ -321,7 +320,7 @@ def test_confirm_metadata_and_revert_after_restart_native_epub(tmp_path, monkeyp
 
     # Имитируем перезапуск и вызываем «Вернуть исходные»
     svc2 = StudioService()
-    svc2.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    svc2.save_settings({"library_dir": str(lib_dir), "output_format": "epub"})
     entry_id = svc2._library.list_entries()[0]["id"]
     rev = svc2.revert_metadata_fix(entry_id)
     assert rev["ok"] is True
@@ -331,8 +330,10 @@ def test_confirm_metadata_and_revert_after_restart_native_epub(tmp_path, monkeyp
     assert opened["ok"] is True
     assert svc2._items_by_id[opened["active_id"]]["_unsaved"] is True
     # Повторное сохранение переписывает OPF обратно к исходным метаданным и снимает unsaved
-    saved = svc2.save_item_edits(opened["active_id"], None, "sidecar")
+    saved = svc2.save_item_edits(opened["active_id"], None)
     assert saved["ok"] is True, saved
+    out_epub = Path(svc2._library.get_entry(entry_id)["output_path"])  # папка вернулась к исходному автору
+    assert out_epub.is_file()
     with EpubArchive.open(out_epub) as arch:
         md2 = parse_opf(arch).metadata
         assert md2.title == "9_Zona_dremlet"

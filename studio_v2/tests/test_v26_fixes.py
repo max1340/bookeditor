@@ -207,7 +207,6 @@ class TestCheckpointAndResumeV26(unittest.TestCase):
                     use_ai=False,
                     base_url="",
                     model="",
-                    save_mode="sidecar",
                     checkpoint_dir=ckpt_dir,
                     resume_ckpt=resume_ckpt,
                     resume_skip_stages=[],
@@ -395,7 +394,7 @@ class TestQueueAndParallelV26(unittest.TestCase):
             with (mock.patch.object(srv_state.bc.FB2RepairEngineV2, "process_file", new=process),
                   mock.patch.object(srv_state.bc, "clear_proofread_checkpoint") as clear):
                 start = svc.start_processing({"item_ids": [first], "checkpoint_action": "restart",
-                                              "use_ai": False, "save_mode": "library", "max_parallel_books": 1})
+                                              "use_ai": False, "max_parallel_books": 1})
                 self.assertTrue(start["ok"], start)
                 for _ in range(500):
                     if not svc._running:
@@ -452,7 +451,6 @@ class TestQueueAndParallelV26(unittest.TestCase):
                 start_res = svc.start_processing(
                     {
                         "use_ai": False,
-                        "save_mode": "sidecar",
                         "max_parallel_books": 3,
                         "item_ids": ids,
                     }
@@ -478,6 +476,7 @@ class TestQueueAndParallelV26(unittest.TestCase):
             f_run.write_text(_wrap_fb2(), encoding="utf-8")
 
             svc = self._make_bridge(td)
+            svc.save_settings({"library_dir": str(td_path / "books"), "metadata_review_on_save": "off"})
             ids = svc.add_paths([str(f_done), str(f_run)])["added_ids"]
             done_id, run_id = ids[0], ids[1]
 
@@ -506,7 +505,7 @@ class TestQueueAndParallelV26(unittest.TestCase):
             self.assertIsNone(svc._processing_block(done_id, "blocked"))
             dec_res = svc.set_edit_decision(done_id, "e1", "accepted")
             self.assertTrue(dec_res.get("ok"), dec_res)
-            save_res = svc.save_item_edits(done_id, None, "sidecar")
+            save_res = svc.save_item_edits(done_id, None)
             self.assertTrue(save_res.get("ok"), save_res)
 
 

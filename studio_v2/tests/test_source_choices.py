@@ -23,7 +23,7 @@ def books(tmp_path):
 def test_start_waits_for_choice_and_defers_other_source(tmp_path):
     svc, ids = books(tmp_path)
     svc.set_queue_output_format(ids, "epub")
-    opts = {"item_ids": ids, "use_ai": False, "save_mode": "library"}
+    opts = {"item_ids": ids, "use_ai": False}
     result = svc.start_processing(opts)
     group, = result["groups"]
     assert result["reason"] == "source_choices" and group["same_output"] and group["can_link"]
@@ -37,7 +37,6 @@ def test_start_waits_for_choice_and_defers_other_source(tmp_path):
     assert not svc._running and svc._items_by_id[ids[0]]["status"] == "pending"
     assert len(svc.get_library()["library"]) == 1
     assert all(Path(path).read_bytes() == data for path, data in before.items())
-    assert all(i["_preserve_version_outputs"] for i in svc._queue)
     assert len({i["work_id"] for i in svc._queue}) == 1
     svc.flush_background_writes()
 
@@ -58,7 +57,7 @@ def test_confirmed_different_outputs_persist_as_one_work(tmp_path):
     svc, ids = books(tmp_path)
     svc.set_item_output_format(ids[0], "fb2")
     svc.set_item_output_format(ids[1], "epub")
-    opts = {"item_ids": ids, "use_ai": False, "save_mode": "library"}
+    opts = {"item_ids": ids, "use_ai": False}
     group, = svc.start_processing(opts)["groups"]
     assert not group["same_output"]
     opts["source_choices"] = {group["id"]: "group"}

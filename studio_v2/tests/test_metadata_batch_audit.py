@@ -499,7 +499,7 @@ def test_audit_ai_suggestion_then_apply_deferred_before_processing(tmp_path, mon
     assert b.get_queue_metadata_audit()["count"] == 0
     item = b._items_by_id[iid]
     assert item["book_title"] == "Песок" and item["_pending_passport"]
-    r = b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})
+    r = b.start_processing({"use_ai": False, "item_id": iid})
     assert r["ok"], r
     _wait_run(b)
     item = b._items_by_id[iid]
@@ -512,7 +512,7 @@ def test_audit_ai_suggestion_then_apply_deferred_before_processing(tmp_path, mon
 def test_apply_to_finished_book_goes_through_ssot(tmp_path):
     b = _bridge(tmp_path)
     iid = _add(b, tmp_path, "book.fb2", title="Песок", first="Хью", last="Хауи")
-    b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})
+    b.start_processing({"use_ai": False, "item_id": iid})
     _wait_run(b)
     item = b._items_by_id[iid]
     assert item["status"] == "done"
@@ -531,7 +531,7 @@ def test_apply_to_finished_book_goes_through_ssot(tmp_path):
 def test_start_audit_while_processing_does_not_touch_running_books(tmp_path, monkeypatch):
     b = _bridge(tmp_path)
     iid = _add(b, tmp_path, "book.fb2", title="01_Песок_-spcs_me")
-    b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})
+    b.start_processing({"use_ai": False, "item_id": iid})
     res = b.start_queue_metadata_audit()   # во время обработки книги: она не проверяется
     assert res["ok"]
     _wait_run(b)
@@ -593,13 +593,13 @@ def test_save_all_with_unverified_passports_opens_batch_passport_then_saves(tmp_
     bad_id = _add(b, tmp_path, "bad.fb2", title="02_Песок_-spcs_me", first="Хью", last="Хауи")
     for iid in (ok_id, bad_id):
         b._items_by_id[iid]["metadata_verified"] = iid == ok_id
-    b.start_processing({"use_ai": False, "save_mode": "library"})
+    b.start_processing({"use_ai": False})
     _wait_run(b)
     for iid in (ok_id, bad_id):
         assert b._items_by_id[iid]["status"] == "done"
     b._items_by_id[ok_id]["metadata_verified"] = True
     b._items_by_id[bad_id]["metadata_verified"] = False
-    first = b.finalize_all_ready("library")
+    first = b.finalize_all_ready()
     # книга с подтверждённым паспортом сохранена, вторая — не молча пропущена, а отдана «Паспорту пачки»
     assert first["saved"] == 1, first
     rows = first["needs_passport"]
@@ -613,7 +613,7 @@ def test_save_all_with_unverified_passports_opens_batch_passport_then_saves(tmp_
     out = b.apply_queue_metadata_audit(
         [{"item_id": row["item_id"], "title": row["proposed"]["title"] or "Песок",
           "author": row["current"]["author"] or ""}],
-        finalize=True, save_mode="library",
+        finalize=True,
     )
     assert out["applied"] == 1
     assert out["finalize"]["saved"] == 1, out["finalize"]
@@ -626,13 +626,13 @@ def test_save_all_with_unverified_passports_opens_batch_passport_then_saves(tmp_
 def test_save_all_still_skips_books_with_pending_edits(tmp_path):
     b = _bridge(tmp_path, metadata_review_on_save="unverified")
     iid = _add(b, tmp_path, "bad.fb2", title="02_Песок_-spcs_me")
-    b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})
+    b.start_processing({"use_ai": False, "item_id": iid})
     _wait_run(b)
     item = b._items_by_id[iid]
     item["edits"] = [{
         "id": "pend_1", "kind": "proofread", "decision": "pending", "revertible": True, "p_idx": 1,
         "span_before": "a", "span_after": "b", "before": "a", "after": "b", "chapter": "Г", "reason": "r"}]
-    res = b.finalize_all_ready("library")
+    res = b.finalize_all_ready()
     assert res["saved"] == 0 and res["needs_passport"] == []
     assert any(r.get("code") == "pending_review" for r in res["results"])
 
@@ -642,7 +642,7 @@ def test_audit_of_processed_book_does_not_open_source_file(tmp_path, monkeypatch
     """Гонка аудит vs «Сохранить с перезаписью»: у обработанной книги исходник не открывается."""
     b = _bridge(tmp_path)
     iid = _add(b, tmp_path, "book.fb2", title="01_Песок_-spcs_me")
-    b.start_processing({"use_ai": False, "save_mode": "sidecar", "item_id": iid})
+    b.start_processing({"use_ai": False, "item_id": iid})
     _wait_run(b)
     assert b._items_by_id[iid]["status"] == "done"
     opened = []
@@ -654,7 +654,7 @@ def test_audit_of_processed_book_does_not_open_source_file(tmp_path, monkeypatch
     # сохранение с перезаписью исходника идёт параллельно с аудитом и не ломается
     t = threading.Thread(target=lambda: [b.start_queue_metadata_audit(ids=[iid]) for _ in range(20)])
     t.start()
-    res = b.save_item_edits(iid, None, "overwrite")
+    res = b.save_item_edits(iid, None)
     t.join()
     _wait_audit(b)
     assert res["ok"], res
@@ -743,7 +743,7 @@ def test_late_ai_result_for_changed_queue_book_is_discarded(tmp_path, monkeypatc
         if action == "apply":
             assert b.apply_queue_metadata_audit([row])["applied"] == 1
         elif action == "process":
-            assert b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})["ok"]
+            assert b.start_processing({"use_ai": False, "item_id": iid})["ok"]
             _wait_run(b)
         else:
             assert b.remove_item(iid)["ok"]
@@ -780,9 +780,9 @@ def test_audit_title_patch_preserves_series_and_supports_explicit_clear(tmp_path
     assert row["current"]["series_no"] == row["proposed"]["series_no"] == 3
     out = b.apply_queue_metadata_audit([{"item_id": iid, "title": "Песок", "revision": row["revision"]}])
     assert out["applied"] == 1
-    assert b.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})["ok"]
+    assert b.start_processing({"use_ai": False, "item_id": iid})["ok"]
     _wait_run(b)
-    assert b.finalize_all_ready("library")["saved"] == 1
+    assert b.finalize_all_ready()["saved"] == 1
     entry_id = b._items_by_id[iid]["library_id"]
     book = Path(b._library.get_entry(entry_id)["output_path"])
     assert book.is_file() and book.suffix == f".{fmt}"

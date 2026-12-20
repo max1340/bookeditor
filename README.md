@@ -63,7 +63,7 @@
 - «Режим проверки»: спорные правки по всем книгам по одной, с клавишами A / R / S.
 - Пакетные действия: «Принять уверенные…», «Сохранить все готовые».
 - Библиотека по авторам: черновики и готовые файлы, паспорта книг (название, автор, серия), объединение дублей авторов, проверка целостности, корзина с восстановлением.
-- Конвертация между FB2 и EPUB без повторного запуска ИИ; EPUB → EPUB можно править без пересборки: обложка, стили и оглавление остаются нетронутыми.
+- Конвертация между FB2 и EPUB без повторного запуска ИИ; EPUB → EPUB правится без пересборки, вёрстка не меняется.
 - Встроенная справка, интерфейс на русском и английском, обновление по одному нажатию с проверкой SHA-256.
 
 ## Установка
@@ -89,10 +89,7 @@
 3. Для сценариев с ИИ подключите провайдера в «Настройки → Подключение» ([инструкция ниже](#как-подключить-ии)).
 4. Нажмите **«Запустить обработку»**. Остановить и продолжить можно в любой момент.
 5. **Просмотрите правки** в списке или в режиме «В тексте»: примите, отклоните или поправьте вручную. Для быстрого разбора спорных мест нажмите «Проверить правки».
-6. **Сохраните книгу:** кнопка «Сохранить книгу» или «Сохранить все готовые». Где окажется файл, задаёт «Настройки → Файлы»:
-   - **Библиотека** (по умолчанию): `Документы\FB2 Repair Library\Автор\Название`, оригинал копируется в подпапку `backup`;
-   - **Рядом**: новый файл с суффиксом `_fixed` рядом с оригиналом;
-   - **Заменить**: оригинал обновляется, старая версия сохраняется как `.bak`.
+6. **Сохраните книгу:** «Сохранить книгу» или «Сохранить все готовые». Файл появится в `Документы\FB2 Repair Library\Автор\Название`, оригинал копируется в подпапку `backup`. Папка меняется в «Настройки → Файлы».
 
 Подробности — во вкладках встроенной справки (кнопка «Справка» в шапке).
 
@@ -109,7 +106,7 @@
 
 Нажмите «Проверить подключение», затем выберите модель (быстрый выбор доступен по плашке ИИ в шапке).
 
-Рекомендации по локальным моделям: от `7B` с квантованием `Q4_K_M` и выше (например, Qwen 3 / 4, Gemma 3 / 4); для длинных книг лучше `14B–35B`. Если ответы обрываются, увеличьте время ожидания до 180–300 секунд или включите «Ускоренный режим ответа».
+Рекомендации по локальным моделям: от `7B` с квантованием `Q4_K_M` и выше (например, Qwen 3 / 4, Gemma 3 / 4); для длинных книг лучше `14B–35B`. Если ответы обрываются, увеличьте время ожидания до 180–300 секунд или включите «Быстрые ответы».
 
 ## Режимы обработки
 
@@ -131,7 +128,7 @@
 
 ## Библиотека
 
-Готовые книги раскладываются по авторам. В режиме «Библиотека» после обработки остаётся **черновик**, и готовый файл создаётся при сохранении. Перед записью программа показывает паспорт книги (название, автор, серия): подтверждённые значения попадают в файл и в имя папки.
+Готовые книги раскладываются по авторам. После обработки книга остаётся **черновиком**, и готовый файл создаётся при сохранении. Перед записью программа показывает паспорт книги (название, автор, серия): подтверждённые значения попадают в файл и в имя папки.
 
 Кнопка «Порядок в библиотеке» открывает:
 - **Паспорта книг:** исправление названий, недостающих авторов и серий, расхождений между форматами одной книги;
@@ -142,18 +139,18 @@
 
 ## Безопасность данных и приватность
 
-- Исходный файл не изменяется без вашего решения: режим «Заменить» делает резервную копию `.bak`, режим «Библиотека» хранит оригинал в `backup`. Если файл на диске изменила другая программа, перезапись останавливается.
+- Исходный файл не изменяется: библиотека хранит его копию в `backup`. Если файл на диске изменила другая программа, перезапись останавливается.
 - Записи делаются атомарно, а незавершённые операции после сбоя восстанавливаются при следующем запуске.
 - Все данные приложения лежат в `%APPDATA%\FB2RepairStudio`: настройки, чекпоинты, индекс библиотеки, журналы. Сами книги — в папке библиотеки (по умолчанию `Документы\FB2 Repair Library`).
 - **Облачные провайдеры получают текст абзацев книги.** Если это неприемлемо, используйте локальную модель или режим «Без ИИ». API-ключи хранятся на вашем компьютере, в журналы не попадают.
-- Телеметрии и аналитики нет. Сетевые запросы идут только в трёх случаях: к выбранному вами ИИ-провайдеру, к GitHub за обновлениями и — при поиске недостающего автора или названия в «Паспортах книг» — к поисковику и книжным каталогам (DuckDuckGo, FantLab, Open Library, Google Books). Туда уходят название книги и, если известен, автор, но не её текст. Этот поиск не зависит от ИИ и отключается в «Настройки → Вычитка → Искать недостающего автора в интернете».
+- Телеметрии и аналитики нет. Сетевые запросы идут только в трёх случаях: к выбранному вами ИИ-провайдеру, к GitHub за обновлениями и — при поиске недостающего автора или названия в «Паспортах книг» — к поисковику и книжным каталогам (DuckDuckGo, FantLab, Open Library, Google Books). Туда уходят название книги и, если известен, автор, но не её текст. Этот поиск не зависит от ИИ и отключается в «Настройки → Вычитка → Искать автора в интернете».
 
 ## Для тестировщиков
 
 Спасибо, что помогаете! Пожалуйста, не выкладывайте установщик и сборки на другие сайты: ссылайтесь на [официальные релизы](https://github.com/max1340/bookeditor/releases) (см. [Лицензию](#лицензия)). Больше всего нужны:
 - **Реальные книги** из вашей коллекции: сканы с OCR, кривые кодировки, EPUB из разных источников, большие тома, книги с поэзией и таблицами.
 - **Разные провайдеры и модели**, особенно бесплатные тарифы и локальные модели: как ведёт себя очередь при лимитах.
-- **Сценарии вокруг сохранения:** остановка и продолжение, закрытие во время обработки, режимы «Библиотека» / «Рядом» / «Заменить», корзина, объединение авторов.
+- **Сценарии вокруг сохранения:** остановка и продолжение, закрытие во время обработки, черновики и сохранение в библиотеку, корзина, объединение авторов.
 - **Установка и обновление:** чистая установка, обновление поверх, портативный ZIP, поведение антивируса.
 
 ### Как сообщить об ошибке
@@ -231,7 +228,7 @@ python scripts/release.py --bump patch -m "Краткое описание"
 - **Rate-limit aware queue:** adapts request speed to provider limits (including `Retry-After`), stops honestly when a daily quota is exhausted, and “Retry with AI” continues from where it stopped. Progress is saved after every batch and kept for 7 days.
 - **Costs under control:** estimate before you run, token and cost tracking, a “Usage” window by day, book and model.
 - **Review mode:** go through disputed edits across all queued books one by one with the keys `A` accept, `R` reject, `S` skip, `Ctrl+Z` undo, `Esc` exit.
-- **Library:** author folders, drafts and finished files, book passports (title, author, series), duplicate author merging, integrity check, a trash with restore, FB2 ⇄ EPUB conversion without re-running AI, and EPUB → EPUB editing without rebuilding (cover, styles and table of contents stay intact).
+- **Library:** author folders, drafts and finished files, book passports (title, author, series), duplicate author merging, integrity check, a trash with restore, FB2 ⇄ EPUB conversion without re-running AI, and EPUB → EPUB editing in place (layout stays intact).
 - **In-app guide and one-click updates** with SHA-256 verification.
 
 ## Installation
@@ -258,18 +255,18 @@ python scripts/release.py --bump patch -m "Краткое описание"
 
 4. Click **Start processing**. You can stop and resume at any time.
 5. Review the edits (list or “In text” view), or use **Review edits** for disputed ones.
-6. Click **Save book** or **Save all ready**. *Settings → Files* decides where the result goes: **Library** (default, the original is kept in `backup`), **Sidecar** (`_fixed` file next to the original) or **Replace** (original updated, old version kept as `.bak`).
+6. Click **Save book** or **Save all ready**. The file goes to `Documents\FB2 Repair Library\Author\Title`, and the original is copied to `backup`. You can change the folder in *Settings → Files*.
 
 ## Privacy and safety
 
 - Cloud providers receive the text of book paragraphs. Use a local model or the “No AI” preset if that is not acceptable. API keys are stored locally and never written to logs.
-- No telemetry or analytics. Network requests go only to your chosen AI provider, to GitHub for update checks, and, when looking up a missing author or title in “Book passports”, to a search engine and book catalogs (DuckDuckGo, FantLab, Open Library, Google Books). Those lookups send the book title and, if known, the author, never the book text. They work without AI and can be turned off in *Settings → Proofreading → Look up missing authors online*.
+- No telemetry or analytics. Network requests go only to your chosen AI provider, to GitHub for update checks, and, when looking up a missing author or title in “Book passports”, to a search engine and book catalogs (DuckDuckGo, FantLab, Open Library, Google Books). Those lookups send the book title and, if known, the author, never the book text. They work without AI and can be turned off in *Settings → Proofreading → Look up authors online*.
 - App data lives in `%APPDATA%\FB2RepairStudio`; books go to `Documents\FB2 Repair Library` by default.
 - Writes are atomic, and interrupted operations are recovered at the next launch. If another program changes a file on disk, the overwrite stops instead of clobbering it.
 
 ## For testers
 
-We especially need: real books from your collection (OCR scans, odd encodings, EPUBs from different sources, large volumes, poetry and tables), different providers and models (especially free tiers and local models), stop/resume and save-mode scenarios, and clean install / update / portable ZIP checks.
+We especially need: real books from your collection (OCR scans, odd encodings, EPUBs from different sources, large volumes, poetry and tables), different providers and models (especially free tiers and local models), stop/resume, drafts and saving to the library, and clean install / update / portable ZIP checks.
 
 **To report a bug**, open an [issue](https://github.com/max1340/bookeditor/issues/new) with: the app version (*Settings → General*) and your Windows version; what you did, what you expected and what happened (a screenshot helps); the book format and language, plus provider and model if AI was involved; and the log (*Settings → General → “Logs folder”*, file `fb2_repair_studio.log`). Keys are masked in logs, but please skim the file before posting. Please do not attach copyrighted books; a short excerpt is enough.
 

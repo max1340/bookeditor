@@ -169,7 +169,7 @@ def _run(tmp_path, monkeypatch, plan, source=None, events=None):
     engine = eng_mod.FB2RepairEngineV2(on_event=(events.append if events is not None else None))
     stats = engine.process_file(
         source, output_format="fb2", pipeline_mode="fb2_pipeline", work_dir=tmp_path / "work",
-        checkpoint_dir=ckdir, save_mode="sidecar", use_ai=True, ai_metadata=False, ai_ocr=False,
+        checkpoint_dir=ckdir, library_dir=tmp_path / "lib", use_ai=True, ai_metadata=False, ai_ocr=False,
         ai_headings=False, ai_proofread=True, model="free-model", api_key="k",
         proofread_mode="full", batch_size=2, ai_arbiter_enabled=False, verify_review_edits=False,
     )

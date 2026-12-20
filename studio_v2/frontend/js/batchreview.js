@@ -102,7 +102,7 @@ async function run(modal, ids, save, riskyChecked, plan) {
       return;
     }
     const riskyIds = riskyChecked ? (plan.books || []).filter((b) => b.risk).map((b) => b.item_id) : [];
-    const res = await api().batch_review_run(ids, save, riskyIds, state.saveMode);
+    const res = await api().batch_review_run(ids, save, riskyIds);
     if (!res || !res.ok) {
       body.innerHTML = `<p class="bres-warn">${escapeHtml((res && res.message) || t("rev.saveShortFail"))}</p>`;
       return;

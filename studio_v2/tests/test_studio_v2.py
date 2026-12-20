@@ -346,7 +346,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             self.assertEqual(st["batch_size"], 120)
             self.assertEqual(st["batch_char_budget"], 1000)
             self.assertEqual(st["ai_concurrency"], 16)
-            self.assertEqual(st["settings_version"], 3)
+            self.assertEqual(st["settings_version"], 4)
             self.assertFalse(st["auto_connect"])
             reloaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(reloaded["timeout"], 15)
@@ -362,7 +362,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             self.assertEqual(store.load()["batch_size"], 0)
             self.assertEqual(store.load()["batch_char_budget"], 0)
             self.assertEqual(store.load()["ai_concurrency"], 0)
-            self.assertEqual(store.load()["settings_version"], 3)
+            self.assertEqual(store.load()["settings_version"], 4)
 
     def test_settings_migration_v1_default_batch_size_becomes_auto(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -374,11 +374,11 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             loaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(loaded["batch_size"], 0)
             self.assertEqual(loaded["ai_concurrency"], 1)
-            self.assertEqual(loaded["settings_version"], 3)
+            self.assertEqual(loaded["settings_version"], 4)
             self.assertEqual(loaded["batch_char_budget"], 0)
             # Миграция сохранена на диск
             on_disk = json.loads(cfg.read_text(encoding="utf-8"))
-            self.assertEqual(on_disk["settings_version"], 3)
+            self.assertEqual(on_disk["settings_version"], 4)
             self.assertEqual(on_disk["batch_size"], 0)
 
     def test_settings_migration_v1_explicit_batch_size_preserved(self):
@@ -390,7 +390,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             )
             loaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(loaded["batch_size"], 40)
-            self.assertEqual(loaded["settings_version"], 3)
+            self.assertEqual(loaded["settings_version"], 4)
 
     def test_settings_migration_v1_explicit_concurrency_one_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -402,7 +402,7 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
             loaded = bc.SettingsStoreV2(cfg).load()
             self.assertEqual(loaded["ai_concurrency"], 1)
             self.assertEqual(loaded["batch_size"], 0)
-            self.assertEqual(loaded["settings_version"], 3)
+            self.assertEqual(loaded["settings_version"], 4)
 
     def test_settings_new_fields_sanitization_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,11 +446,13 @@ class StudioV2SettingsAndETATests(unittest.TestCase):
         self.assertEqual(default_cfg.max_paragraphs, 0)
 
         # Старые вызовы с прежними kwargs продолжают работать
-        legacy_cfg = JobConfig(batch_size=25, concurrency=3, timeout=45.0, save_mode="sidecar")
+        legacy_cfg = JobConfig.from_dict(
+            {"batch_size": 25, "concurrency": 3, "timeout": 45.0, "save_mode": "sidecar"}
+        )
         self.assertEqual(legacy_cfg.batch_size, 25)
         self.assertEqual(legacy_cfg.concurrency, 3)
         self.assertEqual(legacy_cfg.timeout, 45.0)
-        self.assertEqual(legacy_cfg.save_mode, "sidecar")
+        self.assertEqual(legacy_cfg.extra.get("save_mode"), "sidecar")
         self.assertEqual(legacy_cfg.batch_char_budget, 0)
         self.assertEqual(legacy_cfg.ai_concurrency, 0)
         self.assertEqual(legacy_cfg.settings_version, 2)
@@ -647,13 +649,13 @@ class StudioV2ReaderAndEngineTests(unittest.TestCase):
             engine = bc.FB2RepairEngineV2(on_event=events.append)
             stats = engine.process_file(
                 src,
+                library_dir=src.parent / "lib",
                 use_ai=True,
                 base_url=srv.base_url,
                 api_key="test-secret",
                 model="qwen-test-35b",
                 timeout=45.0,
                 batch_size=2,
-                save_mode="sidecar",
                 ai_proofread=True,
                 proofread_mode="full",
             )
@@ -759,7 +761,7 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             bridge.remove_item(second_id)
 
             bridge.save_settings({"batch_size": 5, "timeout": 30})
-            start = bridge.start_processing({"use_ai": True, "save_mode": "sidecar", "ai_proofread": True, "proofread_mode": "full"})
+            start = bridge.start_processing({"use_ai": True, "ai_proofread": True, "proofread_mode": "full"})
             self.assertTrue(start["ok"])
             events = self._drain_until_done(bridge)
 
@@ -779,7 +781,7 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             slow_srv_delay_orig = srv.slow_delay
             srv.slow_delay = 0.4
             try:
-                stop_start = bridge.start_processing({"use_ai": True, "save_mode": "sidecar"})
+                stop_start = bridge.start_processing({"use_ai": True})
                 self.assertTrue(stop_start["ok"])
                 time.sleep(0.08)
                 bridge.stop_processing()
@@ -844,7 +846,6 @@ class StudioV2WebBridgeTests(unittest.TestCase):
                     "ai_proofread": True,
                     "proofread_mode": "full",
                     "item_id": book_a_id,
-                    "save_mode": "sidecar",
                 })
                 self.assertTrue(st_a["ok"])
                 time.sleep(0.12)
@@ -867,7 +868,6 @@ class StudioV2WebBridgeTests(unittest.TestCase):
                 "use_ai": False,
                 "fix_typography": True,
                 "item_id": book_b_id,
-                "save_mode": "sidecar",
             })
             self.assertTrue(st_b["ok"])
             ev_b = self._drain_until_done(bridge, timeout=15.0)
@@ -879,7 +879,7 @@ class StudioV2WebBridgeTests(unittest.TestCase):
 
             q_after_b = {it["id"]: it for it in bridge.get_initial_state()["queue"]}
             self.assertEqual(q_after_b[book_b_id]["status"], "done")
-            self.assertTrue((tmp_dir / "book_b_fixed.fb2").is_file())
+            self.assertFalse((tmp_dir / "book_b_fixed.fb2").exists())  # черновик, рядом с источником ничего не пишется
             self.assertEqual(q_after_b[book_a_id]["status"], "stopped")
             self.assertEqual(int(q_after_b[book_a_id].get("checkpoint_pct") or 0), saved_a_pct)
 
@@ -887,7 +887,6 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             st_b2 = bridge.start_processing({
                 "use_ai": False,
                 "fix_typography": True,
-                "save_mode": "sidecar",
             })
             self.assertTrue(st_b2["ok"])
             ev_b2 = self._drain_until_done(bridge, timeout=15.0)
@@ -904,7 +903,6 @@ class StudioV2WebBridgeTests(unittest.TestCase):
                 "use_ai": False,
                 "fix_typography": True,
                 "item_id": book_a_id,
-                "save_mode": "sidecar",
             })
             self.assertTrue(st_a2["ok"])
             ev_a2 = self._drain_until_done(bridge, timeout=15.0)
@@ -1017,8 +1015,6 @@ class StudioV2WebBridgeTests(unittest.TestCase):
             "lib-search",
             "lib-grid",
             "btn-open-lib-root",
-            "save-library",
-            "save-mode-hint",
             "set-library-dir",
             "btn-set-pick-lib",
             "btn-set-open-lib",
@@ -1521,6 +1517,7 @@ class StudioV2TypographyProofreadCompareTests(unittest.TestCase):
             )
             stats = eng.process_file(
                 src,
+                library_dir=src.parent / "lib",
                 use_ai=True,
                 base_url=srv.base_url,
                 api_key="k",
@@ -1530,7 +1527,6 @@ class StudioV2TypographyProofreadCompareTests(unittest.TestCase):
                 ai_headings=False,
                 ai_ocr=False,
                 ai_proofread=True,
-                save_mode="sidecar",
             )
             self.assertEqual(stats["status"], "done")
             # Уверенная запятая ("снег а у" -> "снег, а у") применена автоматически, а опечатки ("дваре", "фанарь") ждут проверки!
@@ -1749,6 +1745,7 @@ class StudioV2SpeedupAndBackendSupportTests(unittest.TestCase):
                 eng = bc.FB2RepairEngineV2(on_event=events.append)
                 stats = eng.process_file(
                     fp,
+                    library_dir=fp.parent / "lib",
                     use_ai=True,
                     base_url=srv.base_url,
                     api_key="k",
@@ -1794,6 +1791,7 @@ class StudioV2SpeedupAndBackendSupportTests(unittest.TestCase):
                 eng1 = bc.FB2RepairEngineV2(stop_event=stop_ev, on_event=stop_on_second_batch)
                 st_stop = eng1.process_file(
                     fp,
+                    library_dir=fp.parent / "lib",
                     use_ai=True,
                     base_url=srv.base_url,
                     api_key="k",
@@ -1815,6 +1813,7 @@ class StudioV2SpeedupAndBackendSupportTests(unittest.TestCase):
                 eng2 = bc.FB2RepairEngineV2()
                 st_resume = eng2.process_file(
                     fp,
+                    library_dir=fp.parent / "lib",
                     use_ai=True,
                     base_url=srv.base_url,
                     api_key="k",
@@ -1853,7 +1852,6 @@ class StudioV2SpeedupAndBackendSupportTests(unittest.TestCase):
                 "fix_encoding": True,
                 "fix_structure": False,
                 "fix_typography": True,
-                "save_mode": "sidecar",
             }, force_lxml=True)
 
             t_end = time.monotonic() + 10.0
@@ -1974,6 +1972,7 @@ class StudioV2PartAStage1Tests(unittest.TestCase):
             eng = bc.FB2RepairEngineV2(on_log=logs.append, on_event=events.append)
             stats = eng.process_file(
                 fp,
+                library_dir=fp.parent / "lib",
                 use_ai=True,
                 base_url=srv.base_url,
                 api_key="k",
@@ -2554,6 +2553,7 @@ class StudioV2TelemetryTests(unittest.TestCase):
             )
             stats = eng.process_file(
                 fp,
+                library_dir=fp.parent / "lib",
                 use_ai=True,
                 base_url=srv.base_url,
                 api_key="k",
@@ -2569,7 +2569,6 @@ class StudioV2TelemetryTests(unittest.TestCase):
                 batch_size=25,
                 timeout=15,
                 fast_no_think=True,
-                save_mode="sidecar",
                 verify_review_edits=True,
                 concurrency=1,
             )
@@ -2816,7 +2815,7 @@ class StudioV2LibraryTests(unittest.TestCase):
             )
             self.assertEqual(bdir_anon.parent.name, "Без автора")
 
-            # Прогон через FB2RepairEngineV2(save_mode="library", library_dir=..., backup_source=True)
+            # Прогон через FB2RepairEngineV2(library_dir=..., backup_source=True)
             eng = bc.FB2RepairEngineV2()
             st = eng.process_file(
                 src,
@@ -2828,7 +2827,6 @@ class StudioV2LibraryTests(unittest.TestCase):
                 ai_ocr=False,
                 ai_proofread=False,
                 use_ai=False,
-                save_mode="library",
                 library_dir=lib_root,
                 backup_source=True,
             )
@@ -2854,7 +2852,6 @@ class StudioV2LibraryTests(unittest.TestCase):
                 ai_ocr=False,
                 ai_proofread=False,
                 use_ai=False,
-                save_mode="library",
                 library_dir=lib_root,
                 backup_source=True,
             )
@@ -2906,7 +2903,6 @@ class StudioV2LibraryTests(unittest.TestCase):
                 "base_url": srv.base_url,
                 "api_key": "k",
                 "model": "qwen-test",
-                "save_mode": "library",
                 "library_dir": str(lib_out),
                 "backup_source": True,
             })
@@ -2924,7 +2920,6 @@ class StudioV2LibraryTests(unittest.TestCase):
                 "ai_proofread": True,
                 "proofread_mode": "full",
                 "verify_review_edits": False,
-                "save_mode": "library",
             })
 
             done_ev = None
@@ -2941,7 +2936,7 @@ class StudioV2LibraryTests(unittest.TestCase):
             self.assertFalse(draft["finalized"])
             self.assertFalse(lib_out.exists() and any(p.is_file() for p in lib_out.rglob("*")))
             # «Сохранить книгу» (спорная правка пока остаётся спорной — как прежнее «Сохранить сейчас»)
-            fin = bridge.save_item_edits(add_r["active_id"], None, "library")
+            fin = bridge.save_item_edits(add_r["active_id"], None)
             self.assertTrue(fin["ok"], fin)
 
             lib_list = bridge.get_library()["library"]
@@ -2975,7 +2970,7 @@ class StudioV2LibraryTests(unittest.TestCase):
             rev_card = next(c for c in pv["edits"] if c["decision"] == "pending")
             dec_res = bridge2.set_edit_decision(new_item_id, rev_card["id"], "accepted")
             self.assertTrue(dec_res["ok"])
-            save_res = bridge2.save_item_edits(new_item_id, None, "library")
+            save_res = bridge2.save_item_edits(new_item_id, None)
             self.assertTrue(save_res["ok"])
             self.assertEqual(Path(save_res["path"]), Path(entry["output_path"]))
             self.assertIn("фонарь", Path(entry["output_path"]).read_text(encoding="utf-8"))
@@ -3035,7 +3030,6 @@ class BackgroundLibraryReviewTests(unittest.TestCase):
                 "base_url": srv.base_url,
                 "api_key": "k",
                 "model": "qwen-test",
-                "save_mode": "library",
                 "library_dir": str(lib_out),
                 "backup_source": True,
             })
@@ -3052,7 +3046,6 @@ class BackgroundLibraryReviewTests(unittest.TestCase):
                 "ai_proofread": True,
                 "proofread_mode": "full",
                 "verify_review_edits": False,
-                "save_mode": "library",
             })
             done_ev = None
             for _ in range(160):
@@ -3110,7 +3103,7 @@ class BackgroundLibraryReviewTests(unittest.TestCase):
             self.assertIsNotNone(pending)
             dec = bridge.set_edit_decision(review_id, pending["id"], "accepted")
             self.assertTrue(dec["ok"], dec)
-            saved = bridge.save_item_edits(review_id, None, "library")
+            saved = bridge.save_item_edits(review_id, None)
             self.assertTrue(saved["ok"], saved)
 
             tick_deadline = time.monotonic() + 1.0
@@ -3352,7 +3345,6 @@ class StudioV2CloudProvidersAndCostTests(unittest.TestCase):
                     "ai_proofread": True,
                     "proofread_mode": "full",
                     "verify_review_edits": False,
-                    "save_mode": "library",
                 })
 
                 evs_all = []
@@ -3783,7 +3775,6 @@ class StudioV2PersistentStatsTests(unittest.TestCase):
                     "proofread_mode": "full",
                     "fast_no_think": False,
                     "verify_review_edits": False,
-                    "save_mode": "library",
                 })
 
                 done_ev = None
@@ -3977,7 +3968,6 @@ class StudioV2MemoryLeakAndChannelTests(unittest.TestCase):
                 "batch_size": 3,
                 "fast_no_think": True,
                 "verify_review_edits": False,
-                "save_mode": "library",
             })
 
             events: list[dict] = []

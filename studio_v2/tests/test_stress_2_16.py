@@ -536,37 +536,6 @@ def test_stress_add_format_after_work_and_after_target(tmp_path):
     _assert_integrity_clean(r2a)
 
 
-# ------------------------------------------------------------------ 14: preserve_version_outputs
-
-
-def test_stress_version_before_and_after_publish(tmp_path):
-    p1 = tmp_path / "ver_before"
-    _run_worker(
-        p1,
-        "version_output",
-        {"create_existing": True},
-        crash_point="version.before_publish",
-        expect_crash=True,
-    )
-    existing = p1 / "adjacent" / "book_fixed.fb2"
-    old_bytes = existing.read_bytes()
-    assert not (p1 / "adjacent" / "book_fixed (2).fb2").exists()
-    assert existing.read_bytes() == old_bytes
-
-    p2 = tmp_path / "ver_after"
-    _run_worker(
-        p2,
-        "version_output",
-        {"create_existing": True},
-        crash_point="version.after_publish",
-        expect_crash=True,
-    )
-    v1 = p2 / "adjacent" / "book_fixed.fb2"
-    v2 = p2 / "adjacent" / "book_fixed (2).fb2"
-    assert v1.is_file() and v2.is_file()
-    _assert_readable_fb2(v2)
-
-
 # ------------------------------------------------------------------ 15: convert.after_unlink
 
 

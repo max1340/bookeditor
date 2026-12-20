@@ -29,7 +29,7 @@ class OutputFormat:
     id: str
     label: str
     ext: str          # расширение с точкой, нижний регистр
-    writable: bool    # умеем ли писать этот формат (для «Заменить» и выбора в интерфейсе)
+    writable: bool    # умеем ли писать этот формат (для выбора в интерфейсе)
     hint: str = ""    # короткая подсказка для интерфейса
 
 
@@ -41,8 +41,7 @@ _FORMATS: dict[str, OutputFormat] = {
 
 OUTPUT_FORMATS: tuple[str, ...] = (FB2, EPUB, AZW3)
 
-# Формат результата, который можно записать вместо исходного файла («Заменить»).
-# FB2.ZIP сюда не входит: его заменить нельзя, результат пишется рядом как .fb2.
+# Формат файла по расширению. FB2.ZIP сюда не входит: результат пишется как .fb2.
 _SOURCE_SUFFIX_FORMAT: dict[str, str] = {
     ".fb2": FB2,
     ".epub": EPUB,
@@ -98,12 +97,6 @@ def format_from_output_path(path: Path | str | None, default: str = DEFAULT_OUTP
     return normalize_output_format(_SOURCE_SUFFIX_FORMAT.get(Path(str(path)).suffix.lower(), ""), default)
 
 
-def can_overwrite_source(source_path: Path | str, fmt) -> bool:
-    """«Заменить» допустимо, только если расширение исходника совпадает с форматом результата."""
-    fid = normalize_output_format(fmt)
-    return bool(_FORMATS[fid].writable and source_format_of(source_path) == fid)
-
-
 # Режим обработки книги: через рабочий FB2 или нативный EPUB → EPUB (правки прямо в архиве).
 PIPELINE_FB2 = "fb2_pipeline"
 PIPELINE_NATIVE_EPUB = "native_epub"
@@ -114,16 +107,13 @@ def normalize_pipeline_mode(value) -> str:
     return PIPELINE_NATIVE_EPUB if str(value or "").strip().lower() == PIPELINE_NATIVE_EPUB else PIPELINE_FB2
 
 
-def resolve_pipeline_mode(source_path: Path | str, output_format, *, native_enabled: bool = True,
-                          forced: str = "") -> str:
-    """Нативный режим: источник ``.epub`` и результат EPUB (если не отключён настройкой или книгой)."""
+def resolve_pipeline_mode(source_path: Path | str, output_format, *, forced: str = "") -> str:
+    """Нативный режим: источник ``.epub`` и результат EPUB ."""
     if str(forced or "").strip().lower() == PIPELINE_FB2:
         return PIPELINE_FB2
     if Path(str(source_path)).suffix.lower() != ".epub" or normalize_output_format(output_format) != EPUB:
         return PIPELINE_FB2
-    if native_enabled or str(forced or "").strip().lower() == PIPELINE_NATIVE_EPUB:
-        return PIPELINE_NATIVE_EPUB
-    return PIPELINE_FB2
+    return PIPELINE_NATIVE_EPUB
 
 
 def result_name(stem: str, fmt, *, suffix: str = "_fixed") -> str:

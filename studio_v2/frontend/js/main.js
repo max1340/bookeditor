@@ -17,9 +17,10 @@ import "./modal_dismiss.js";
 import { applyCompletedStages, applyDoneBookStepper, pollEvents, renderCoverTileHtml, renderProcLivePreview, renderProcTelemetry, renderResultScreen, resetStepper, restoreResumePayload, setPollRate, setProcView, setRunningUI, setStageState, syncIdleStepper, syncResumePreviewDisplay, tickRunClock, updateCounters } from "./progress.js";
 import { askPendingBeforeSave, passportChipText } from "./review.js";
 import { appendQueueItems, applyPreviewPayload, clearPreview, getNormalizedLogEntries, handleAcceptAll, handleAcceptConfident, initSplitter, isActiveBookProcessing, navigateChange, patchQueueItemMeta, renderDiffLines, renderEditsFeed, renderLogs, renderQueue, retryFailedPreview, setBookMode, setBookScope, setXmlMode, switchTab, syncXmlGutter, syncXmlHighlight, toggleQueueSort, updateEditFilterCounts, updateSearchUI, updateTabIndicator } from "./review.js";
-import { addCustomDictTerms, autoConnectOnStartup, resetSettingsConnection, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictPills, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
+import { addCustomDictTerms, autoConnectOnStartup, resetSettingsConnection, buildBookStatsFromLibraryEntry, closeBookStatsModal, closeGuideModal, closeSettingsModal, copyBookStatsReport, copyPlainText, excludeAutoDictTerm, getActiveBookStats, handleRunClick, loadOpenRouterEndpoints, openBookStatsModal, openGuideModal, openSettingsModal, refreshCostEstimate, refreshOpenRouterProviders, renderAutoDictList, renderCustomDictTags, renderHeaderAiStatus, renderModelSwitcher, renderSettingsModelOptions, rerenderSettingsIfOpen, sanitizeParallelBooks, saveSettingsFromModal, selectSettingsModel, selectSettingsProvider, setGuideTab, setOpenRouterAllowFallbacks, setOpenRouterProvider, setSettingsTab, syncParallelBooksUI, syncUiLangControl, testSettingsConnection, toggleKeyHelp, toggleModelSwitcher, toggleSettingsModelDropdown, updateStatsButtonVisibility } from "./settings.js";
 import { initUpdateUi, rerenderUpdateIfOpen } from "./updater.js";
-import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls, sidecarSuffix } from "./formats.js";
+import { initSettingHelp } from "./settingshelp.js";
+import { bindFormatControls, defaultFormat, entryFormatLabel, availableFormats, formatLabel, openFormatMenu, formatMenuItems, renderFormatControls } from "./formats.js";
 import { closeUsageModal, initUsageUi, openUsageModal, rerenderUsageIfOpen } from "./usage.js";
 import { initBatchPassportUi, openBatchPassportConfirm } from "./batchpassport.js";
 import { initBatchReview } from "./batchreview.js";
@@ -121,56 +122,17 @@ export function updateRunButtonLabel() {
     : pct > 0 ? label + ` (${pct}%)` : label;
 }
 
-export function setSaveMode(mode, draft = false) {
-  const clean = (mode === "sidecar" || mode === "overwrite") ? mode : "library";
-  if (draft) {
-    if (!state.outputDraft) return;
-    state.outputDraft.save_mode = clean;
-  } else {
-    state.saveMode = clean;
-  }
-  const shown = state.outputDraft?.save_mode || clean;
-  const grp = $("save-mode-group");
-  if (grp) {
-    grp.classList.toggle("is-sidecar", shown === "sidecar");
-    grp.classList.toggle("is-overwrite", shown === "overwrite");
-  }
-  const btns = {
-    library: $("save-library"),
-    sidecar: $("save-sidecar"),
-    overwrite: $("save-overwrite"),
-  };
-  Object.entries(btns).forEach(([k, btn]) => {
-    if (!btn) return;
-    const active = k === shown;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-checked", String(active));
-  });
-  const hintEl = $("save-mode-hint");
-  if (hintEl) {
-    const fmt = state.outputDraft?.output_format || defaultFormat();
-    const hints = {
-      library: t("set.saveHintLib"),
-      sidecar: t("set.saveHintSidecar", { suffix: sidecarSuffix(fmt) }),
-      overwrite: t("set.saveHintOverwrite"),
-    };
-    hintEl.textContent = hints[shown] || "";
-  }
-}
-
 // Формат готовых книг по умолчанию (FB2 / EPUB / AZW3). Для конкретной книги его можно изменить в очереди.
 export function setOutputFormat(fmt, persist = false) {
   const id = String(fmt || "fb2").toLowerCase();
   state.settings.output_format = id;
   renderFormatControls();
-  setSaveMode(state.saveMode, false);
   renderQueue();
   if (persist && api() && api().save_settings) {
     api().save_settings({ output_format: id }).then((res) => {
       if (res && res.settings) {
         state.settings.output_format = res.settings.output_format || id;
         renderFormatControls();
-        setSaveMode(state.saveMode, false);
       }
     });
   }
@@ -2643,7 +2605,7 @@ export function bindEvents() {
       const idx = Number(rm.dataset.dictRm);
       if (Number.isInteger(idx) && idx >= 0 && idx < state.settingsCustomDictTerms.length) {
         state.settingsCustomDictTerms.splice(idx, 1);
-        renderCustomDictTags();
+        renderCustomDictTags({ focusIndex: idx });
       }
     });
   }
@@ -2656,21 +2618,23 @@ export function bindEvents() {
   if ($("set-dict-auto-search")) {
     $("set-dict-auto-search").addEventListener("input", (e) => {
       state.settingsDictAutoQuery = e.target.value || "";
-      renderAutoDictPills();
+      renderAutoDictList();
     });
   }
   if ($("set-dict-auto")) {
     $("set-dict-auto").addEventListener("click", (e) => {
       const rm = e.target.closest("[data-auto-rm]");
       if (!rm) return;
-      excludeAutoDictTerm(rm.dataset.autoRm);
+      const row = rm.closest(".dict-row");
+      const rowIdx = row ? Array.prototype.indexOf.call(row.parentNode.children, row) : 0;
+      excludeAutoDictTerm(rm.dataset.autoRm, rowIdx);
     });
   }
   if ($("btn-dict-auto-reset")) {
     $("btn-dict-auto-reset").addEventListener("click", () => {
       state.settingsDictAutoQuery = "";
       if ($("set-dict-auto-search")) $("set-dict-auto-search").value = "";
-      renderAutoDictPills();
+      renderAutoDictList();
     });
   }
   $("btn-close-settings").addEventListener("click", closeSettingsModal);
@@ -2878,18 +2842,11 @@ export function bindEvents() {
     await executeClearQueue();
   });
 
-  document.querySelectorAll("[data-save-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      setSaveMode(btn.dataset.saveMode, true);
-    });
-  });
-
   bindFormatControls((fmt, inSettings) => {
     if (!inSettings) return setOutputFormat(fmt, true);
     if (!state.outputDraft) return;
     state.outputDraft.output_format = fmt;
     renderFormatControls();
-    setSaveMode(state.outputDraft.save_mode, true);
   });
   if ($("btn-queue-format")) {
     $("btn-queue-format").addEventListener("click", (ev) => pickQueueFormat(ev.currentTarget));
@@ -3161,6 +3118,7 @@ export function bindEvents() {
   $("btn-accept-confident").addEventListener("click", handleAcceptConfident);
   $("btn-accept-all").addEventListener("click", handleAcceptAll);
   initUpdateUi();
+  initSettingHelp();
   document.querySelectorAll("#edits-grouping-modes .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.editsGrouping = btn.dataset.grouping === "chapter" ? "chapter" : "type";
@@ -3349,7 +3307,7 @@ export function bindEvents() {
       if (!(await resolvePendingBeforeSave(idNow))) return;
       const reviewOn = forceMeta || !(state.settings && state.settings.metadata_review_on_save === "off");
       if (!reviewOn || !api().get_metadata_proposal) {
-        handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode), idNow);
+        handleSaveResult(await api().save_item_edits(idNow, null), idNow);
         return;
       }
       const prop = await api().get_metadata_proposal(idNow, forceMeta);
@@ -3358,14 +3316,14 @@ export function bindEvents() {
         return;
       }
       if (!prop.needs_review) {
-        handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode), idNow);
+        handleSaveResult(await api().save_item_edits(idNow, null), idNow);
         return;
       }
-      const choice = await openMetaReview(idNow, prop, { saveMode: state.saveMode });
+      const choice = await openMetaReview(idNow, prop);
       if (choice.action === "confirmed") {
         handleSaveResult(choice.res, idNow);
       } else if (choice.action === "plain") {
-        handleSaveResult(await api().save_item_edits(idNow, null, state.saveMode, choice.token), idNow);
+        handleSaveResult(await api().save_item_edits(idNow, null, choice.token), idNow);
       } else if (choice.action === "stale") {
         showToast(choice.message || t("rev.metaChangedRetry"), "warn");
       }
@@ -3379,7 +3337,7 @@ export function bindEvents() {
     if (!api() || !state.activeId) return;
     const idNow = state.activeId;
     if (!(await flushXmlBeforeSave(idNow))) return;
-    const res = await api().save_item_edits(idNow, null, state.saveMode);
+    const res = await api().save_item_edits(idNow, null);
     handleSaveResult(res, idNow);
   };
   const editActiveBookPassport = async () => {
@@ -3463,7 +3421,7 @@ export function bindEvents() {
     $("btn-save-all-ready").disabled = true;
     try {
       if (state.activeId && !(await flushXmlBeforeSave(state.activeId))) return;
-      const res = await api().finalize_all_ready(state.saveMode, ids);
+      const res = await api().finalize_all_ready(ids);
       applyFinalizeAllResult(res || {});
     } finally {
       saveAllBusy = false;
@@ -3763,7 +3721,6 @@ export function initUiOnce() {
   setBookScope("all");
   setProofreadMode(state.settings.proofread_mode || "smart", false);
   renderFormatControls();
-  setSaveMode(state.settings.save_mode || state.saveMode || "library", false);
   updateLibraryDirLabels();
   renderLibraryShelf();
   syncTaskControlsUI();
@@ -3784,7 +3741,6 @@ export function rerenderForLanguage() {
   renderHeaderAiStatus();
   renderModelSwitcher();
   renderFormatControls();
-  setSaveMode(state.saveMode || (state.settings && state.settings.save_mode) || "library", false);
   updateLibraryDirLabels();
   applyPreset(state.preset || "fast", false);
   syncTaskControlsUI();
@@ -3873,7 +3829,6 @@ export async function bootstrap() {
   if (Array.isArray(init.output_formats) && init.output_formats.length) state.outputFormats = init.output_formats;
 
   renderFormatControls();
-  setSaveMode(state.settings.save_mode || "library", false);
   updateLibraryDirLabels();
   renderLibraryShelf();
   setProofreadMode(state.settings.proofread_mode || "smart", false);
@@ -3954,7 +3909,6 @@ window.__FB2_STUDIO_TEST__ = {
   clearPreview,
   renderQueue,
   renderLibraryShelf,
-  setSaveMode,
   updateLibraryDirLabels,
   openLibraryBook,
   renderHeaderAiStatus,

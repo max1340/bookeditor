@@ -80,7 +80,7 @@ def test_fake_ai_interrupted_at_batch_2_of_13_resumes_from_batch_2(tmp_path, mon
         checkpoint_dir=ckpt_dir,
         output_format="epub",
         pipeline_mode=fmt_registry.PIPELINE_NATIVE_EPUB,
-        save_mode="sidecar",
+        library_dir=tmp_path / "lib",
     )
 
     eng1 = eng_mod.FB2RepairEngineV2()
@@ -165,7 +165,7 @@ def test_legacy_unseparated_native_checkpoint_migrated_safely(tmp_path, monkeypa
         checkpoint_dir=ckpt_dir,
         output_format="epub",
         pipeline_mode=fmt_registry.PIPELINE_NATIVE_EPUB,
-        save_mode="sidecar",
+        library_dir=tmp_path / "lib",
     )
     assert res["status"] == "done"
     assert len(seen_batches) == 2
@@ -202,7 +202,7 @@ def test_two_interrupted_modes_are_independent_on_restart_and_fb2_save(tmp_path,
         proofread_mode="full",
         batch_size=2,
         checkpoint_dir=ckpt_dir,
-        save_mode="sidecar",
+        library_dir=tmp_path / "lib",
     )
     r_nat = eng_mod.FB2RepairEngineV2().process_file(
         epub, output_format="epub", pipeline_mode=fmt_registry.PIPELINE_NATIVE_EPUB, **base_kw
@@ -259,7 +259,7 @@ def test_incompatible_settings_source_and_extractor_version_invalidate_resume(tm
         checkpoint_dir=ckpt_dir,
         output_format="epub",
         pipeline_mode=fmt_registry.PIPELINE_NATIVE_EPUB,
-        save_mode="sidecar",
+        library_dir=tmp_path / "lib",
     )
     assert eng_mod.FB2RepairEngineV2().process_file(epub, **kw)["status"] == "stopped"
 
@@ -277,7 +277,7 @@ def test_incompatible_settings_source_and_extractor_version_invalidate_resume(tm
     assert res_ver.get("resumed") is not True
 
 
-def test_overwrite_stopped_native_epub_keeps_checkpoint_discoverable_by_native_sha(tmp_path, monkeypatch):
+def test_library_save_of_stopped_native_epub_keeps_checkpoint_discoverable_by_native_sha(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("FB2_STUDIO_NO_WEB", "1")
     lib_dir = tmp_path / "lib"
@@ -294,7 +294,7 @@ def test_overwrite_stopped_native_epub_keeps_checkpoint_discoverable_by_native_s
     svc = StudioService()
     svc.save_settings({
         "library_dir": str(lib_dir),
-        "epub_native": True,
+        "metadata_review_on_save": "off",
         "output_format": "epub",
         "model": "gpt-4o-mini",
         "api_key": "test-key",
@@ -312,7 +312,6 @@ def test_overwrite_stopped_native_epub_keeps_checkpoint_discoverable_by_native_s
         "ai_proofread": True,
         "proofread_mode": "full",
         "batch_size": 2,
-        "save_mode": "sidecar",
         "api_key": "test-key",
         "model": "gpt-4o-mini",
     })
@@ -323,13 +322,15 @@ def test_overwrite_stopped_native_epub_keeps_checkpoint_discoverable_by_native_s
     item = svc._items_by_id[iid]
     assert item["status"] == "stopped"
     item["editor_xml"] = item["editor_xml"].replace("Предложение номер 0", "Правлено вручную 0")
-    sv = svc.save_item_edits(iid, None, "overwrite")
+    before = epub.read_bytes()
+    sv = svc.save_item_edits(iid, None)
     assert sv["ok"] is True
-    # Исходник на диске перезаписан, но чекпоинт находится по native_sha256
+    assert lib_dir in Path(sv["path"]).parents and epub.read_bytes() == before
+    # Книга записана в библиотеку, исходник не тронут, чекпоинт находится по native_sha256
     info = StudioService._checkpoint_info_cached(item)
     assert info is not None
     opened = StudioService()
-    opened.save_settings({"library_dir": str(lib_dir), "epub_native": True, "output_format": "epub"})
+    opened.save_settings({"library_dir": str(lib_dir), "output_format": "epub"})
     lib_id = item["library_id"]
     reopened = opened.open_from_library(lib_id)
     assert reopened["ok"] is True

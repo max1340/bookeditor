@@ -87,7 +87,6 @@ class JobConfig:
     """Параметры одного запуска обработки (ранее — dict ``options``)."""
 
     use_ai: bool = True
-    save_mode: str = "library"
     output_format: str = "fb2"     # формат готовой книги: fb2 | epub | azw3
     checkpoint_action: str = "resume"
     proofread_mode: str = "smart"

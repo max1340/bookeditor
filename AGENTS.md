@@ -81,7 +81,7 @@ studio_v2/
 │   ├── css/             # tokens.css, base, layout, processing, review, modals,
 │   │                    # library-settings, v23 (порядок каскада сохранён)
 │   ├── js/              # main.js, api.js (HTTP/SSE+fallback), state.js,
-│   │                    # utils.js, progress.js, review.js, settings.js, updater.js,
+│   │                    # utils.js, progress.js, review.js, settings.js, settingshelp.js (значок «?» с подсказкой для описаний настроек), updater.js,
 │   │                    # usage.js (окно «Расходы»), batchpassport.js («Паспорт пачки»),
 │   │                    # metafix.js + authors.js (единое окно «Порядок в библиотеке» + реальное слияние),
 │   │                    # metareview.js (окно «Данные книги»: unverified|always|off + режим правки и автодополнение авторов),
@@ -128,7 +128,7 @@ studio_v2/
   Чекпоинт хранит язык и профиль. Для RU сохранён прежний ключ, для остальных профилей
   код входит в подпись. Регрессии — `test_language_profiles.py`, `test_english_profile.py`,
   `test_english_pipeline.py` и `test_book_language_ui.py`.
-- Нативный EPUB → EPUB (`pipeline_mode = native_epub`, настройка `epub_native`, по умолчанию вкл.):
+- Нативный EPUB → EPUB (`pipeline_mode = native_epub`, всегда для EPUB-источника с результатом EPUB):
   пайплайн видит FB2-подобную *проекцию* EPUB (каждый листовой текстовый блок → `<p n:ref="doc.ord">`),
   а при сохранении правки текста переносятся в текстовые узлы исходного XHTML побайтово
   (`epub_native.reconcile` + `writer`); остальные члены архива копируются как есть. Правки,
@@ -141,7 +141,7 @@ studio_v2/
   уже содержит: при открытии берётся сессия, если снимок не новее её (`LibraryStore.session_supersedes_draft`).
   Отложенные записи библиотеки завершает `StudioService.flush_background_writes()`. Режим и SHA-256 исходника лежат в чекпоинте (`pipeline_mode`,
   `native_sig`) и записи библиотеки (`pipeline_mode`, `native_sha256`).
-- Жизненный цикл и паспорт книги (SSOT): после обработки в библиотеку (`process_file(write_output=False)`)
+- Жизненный цикл и паспорт книги (SSOT): режим сохранения один — черновик и сохранение в библиотеку. После обработки в библиотеку (`process_file(write_output=False)`)
   книга хранится как черновик (`work/<id>.fb2` + `baselines/<id>.epub` для native EPUB) и пишется в
   итоговую папку только при финализации (`finalize_item`, `finalize_all_ready`, `POST /api/library/finalize-all`).
   Единственный путь записи паспорта — `StudioService._apply_book_metadata_locked` с переносом папки

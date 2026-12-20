@@ -75,12 +75,12 @@ def bridge(tmp_path, books_dir):
     return _bridge(tmp_path, books_dir)
 
 
-def _process(bridge, src: Path, save_mode: str = "library"):
+def _process(bridge, src: Path):
     added = bridge.add_paths([str(src)])
     item_id = next(q["id"] for q in added["queue"] if bridge._items_by_id[q["id"]]["path"] == str(src))
     if src.suffix.lower() == ".epub":
         bridge.set_item_output_format(item_id, "epub")  # нативный EPUB → EPUB: выбор формата книги
-    res = bridge.start_processing({"use_ai": False, "save_mode": save_mode, "item_id": item_id})
+    res = bridge.start_processing({"use_ai": False, "item_id": item_id})
     assert res["ok"], res
     deadline = time.time() + 60
     while bridge._running and time.time() < deadline:
@@ -108,7 +108,7 @@ def test_english_author_check_and_passport_errors(tmp_path, books_dir):
     proposal = bridge.get_metadata_proposal(iid, force=True)
     assert proposal["ok"]
     for result in (
-        bridge.confirm_metadata_and_save(iid, item["_meta_proposal"]["token"], invalid, "library"),
+        bridge.confirm_metadata_and_save(iid, item["_meta_proposal"]["token"], invalid),
         bridge.update_item_passport(iid, invalid),
         bridge.edit_library_book_metadata(item["library_id"], invalid),
     ):
@@ -121,10 +121,11 @@ def test_engine_default_still_writes_output(tmp_path):
     src = tmp_path / "book.fb2"
     src.write_text(_fb2(), encoding="utf-8")
     stats = bc.FB2RepairEngineV2().process_file(
-        src, save_mode="sidecar", work_dir=tmp_path / "work", checkpoint_dir=tmp_path / "ckpt", **NO_AI,
+        src, library_dir=tmp_path / "Books", work_dir=tmp_path / "work", checkpoint_dir=tmp_path / "ckpt", **NO_AI,
     )
     assert stats["status"] == "done"
     assert stats["fixed_path"] and Path(stats["fixed_path"]).is_file()
+    assert Path(stats["fixed_path"]).is_relative_to(tmp_path / "Books")  # итог идёт только в библиотеку
     assert stats.get("draft") is False
 
 
@@ -133,7 +134,7 @@ def test_engine_draft_writes_only_work_copy(tmp_path, books_dir):
     src.write_text(_fb2(), encoding="utf-8")
     work_dir = tmp_path / "lib" / "work"
     stats = bc.FB2RepairEngineV2().process_file(
-        src, save_mode="library", library_dir=books_dir, work_dir=work_dir,
+        src, library_dir=books_dir, work_dir=work_dir,
         checkpoint_dir=tmp_path / "ckpt", write_output=False, **NO_AI,
     )
     assert stats["status"] == "done", stats.get("error_detail")
@@ -149,7 +150,7 @@ def test_engine_native_draft_keeps_baseline_and_projection(tmp_path, books_dir):
     epub = make_epub(tmp_path / "Книга.epub", ch1=CH1)
     data_dir = tmp_path / "lib"
     stats = bc.FB2RepairEngineV2().process_file(
-        epub, save_mode="library", library_dir=books_dir, work_dir=data_dir / "work",
+        epub, library_dir=books_dir, work_dir=data_dir / "work",
         checkpoint_dir=tmp_path / "ckpt", write_output=False, output_format="epub",
         pipeline_mode=fmt_registry.PIPELINE_NATIVE_EPUB, **NO_AI,
     )
@@ -330,23 +331,12 @@ def test_stopped_book_is_not_finalized(tmp_path, books_dir, bridge):
     added = bridge.add_paths([str(src)])
     item = bridge._items_by_id[added["active_id"]]
     item["status"] = "stopped"
-    bridge._save_item_to_library(item, save_mode="library")
+    bridge._save_item_to_library(item)
     entry = bridge._library.get_entry(item["library_id"])
     assert entry["finalized"] is False and entry["saved_current"] is False and entry["is_draft"] is False
     assert entry["output_path"] in ("", str(src))  # прежнее поведение: путь исходника, не новый файл
     assert not books_dir.exists()
     assert bridge.finalize_item(item["id"])["code"] == "not_ready"
-
-
-def test_sidecar_mode_keeps_old_behavior(tmp_path, books_dir, bridge):
-    src = tmp_path / "book.fb2"
-    src.write_text(_fb2(), encoding="utf-8")
-    item_id, item = _process(bridge, src, save_mode="sidecar")
-    assert item["finalized"] is True and item["_unsaved"] is False
-    out = Path(item["save_target"])
-    assert out.is_file() and out.parent == tmp_path
-    entry = bridge._library.get_entry(item["library_id"])
-    assert entry["finalized"] is True and entry["saved_current"] is True
 
 
 def test_old_entries_without_finalized_field(tmp_path):
@@ -416,7 +406,7 @@ def test_batch_same_passport_and_filename_keep_distinct_owners(tmp_path, books_d
         assert bak.exists() == backup
         if backup:
             assert bak.read_bytes() == src.read_bytes()
-        assert Path(bridge.save_item_edits(iid, None, "library")["path"]) == path
+        assert Path(bridge.save_item_edits(iid, None)["path"]) == path
     first = paths[0].read_bytes()
     iid, item = books[1]
     for title in ("Бункер", "Песок"):
@@ -608,7 +598,7 @@ def test_reopen_after_relocation_preserves_paths_and_does_not_steal_old_slot(
     assert again._library.exclusive_output(eid1) == moved_path1
     assert again._library.exclusive_output(eid3) == path3
 
-    saved = again.save_item_edits(rid, None, "library")
+    saved = again.save_item_edits(rid, None)
     assert saved["ok"], saved
     assert Path(saved["path"]) == moved_path1
     assert "Правка после повторного открытия." in moved_path1.read_text(encoding="utf-8")
@@ -642,7 +632,7 @@ def test_native_epub_reopen_after_relocation_and_resave(tmp_path, books_dir, bri
     assert Path(reopened["stats"]["book_dir"]) == new_out.parent
 
     modified = reopened["editor_xml"].replace("Обычный абзац.", "После переноса и открытия.")
-    res = again.save_item_edits(rid, modified, "library")
+    res = again.save_item_edits(rid, modified)
     assert res["ok"], res
     assert Path(res["path"]) == new_out
     assert not old_out.parent.exists()

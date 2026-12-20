@@ -40,11 +40,6 @@ export function itemFormat(item) {
   return defaultFormat();
 }
 
-/** Суффикс файла «рядом с оригиналом»: _fixed.epub. */
-export function sidecarSuffix(fmt = defaultFormat()) {
-  return `_fixed${formatInfo(fmt).ext}`;
-}
-
 /** Расширение результата книги библиотеки: по формату результата, иначе по исходнику. */
 export function entryFormatLabel(entry) {
   if (!entry) return "";
@@ -96,7 +91,9 @@ export function renderFormatControls() {
     const info = formatInfo(selected);
     hint.textContent = selected === "fb2"
       ? t("set.outputFormatHintFb2")
-      : t("set.outputFormatHintExport", { label: info.label, hint: info.hint || info.label });
+      : selected === "epub"
+        ? t("set.outputFormatHintEpub")
+        : t("set.outputFormatHintExport", { label: info.label, hint: info.hint || info.label });
   }
 }
 

@@ -95,7 +95,7 @@ def test_merge_undo_and_resave_old_index(tmp_path, fmt, fields, number):
     assert opened["ok"], opened
     rid = opened["active_id"]
     xml = again._items_by_id[rid]["editor_xml"].replace("Обычный абзац", "Изменённый абзац")
-    saved = again.save_item_edits(rid, xml, "library")
+    saved = again.save_item_edits(rid, xml)
     assert saved["ok"], saved
     _assert_book(again, eid, AUTHOR, number=number)
 
@@ -140,7 +140,7 @@ def test_epub3_position_survives_alias_and_resave(tmp_path, position):
     assert svc._apply_author_alias_after_run(item)
     assert svc.finalize_item(iid)["ok"]
     xml = item["editor_xml"].replace("Обычный абзац.", "Изменённый абзац.")
-    assert svc.save_item_edits(iid, xml, "library")["ok"]
+    assert svc.save_item_edits(iid, xml)["ok"]
     meta = _meta(Path(item["save_target"]))
     assert meta.creators[0].text == TARGET
     assert (meta.series, meta.series_index) == (SERIES, position)

@@ -652,7 +652,7 @@ def test_calibre_converts_azw3_to_epub(rich, tmp_path):
 # (в) Сквозной путь: движок, сохранение, библиотека
 # ---------------------------------------------------------------------------
 
-from test_multiformat_pipeline import FB2_TEXT, _queue_done, _run as _run_engine  # noqa: E402
+from test_multiformat_pipeline import FB2_TEXT, _out, _queue_done, _run as _run_engine  # noqa: E402
 
 
 @pytest.fixture()
@@ -672,12 +672,12 @@ def test_azw3_is_available(monkeypatch):
     assert [f["id"] for f in fmt_output.describe_available()][-1] == "azw3"
 
 
-def test_engine_sidecar_azw3(book, tmp_path, monkeypatch):
+def test_engine_library_azw3_with_work_copy(book, tmp_path, monkeypatch):
     monkeypatch.setitem(fmt_output._EXPORTERS, "azw3", export_azw3)
     stats, _ = _run_engine(book, tmp_path, output_format="azw3")
     assert stats["status"] == "done", stats
     out = Path(stats["fixed_path"])
-    assert out.name == "Зона_fixed.azw3" and out.is_file()
+    assert out.name == "Зона дремлет_fixed.azw3" and out.is_file() and (tmp_path / "lib") in out.parents
     assert validate_azw3(out).ok
     assert stats["out_format"] == "azw3"
     assert Path(stats["work_path"]).is_file()
@@ -690,7 +690,7 @@ def test_engine_sidecar_azw3(book, tmp_path, monkeypatch):
 def test_engine_library_mode_azw3(book, tmp_path, monkeypatch):
     monkeypatch.setitem(fmt_output._EXPORTERS, "azw3", export_azw3)
     lib = tmp_path / "lib"
-    stats, _ = _run_engine(book, tmp_path, output_format="azw3", save_mode="library", library_dir=lib)
+    stats, _ = _run_engine(book, tmp_path, output_format="azw3", library_dir=lib)
     assert stats["status"] == "done", stats
     out = Path(stats["fixed_path"])
     assert out.suffix == ".azw3" and lib in out.parents and validate_azw3(out).ok
@@ -700,25 +700,27 @@ def test_engine_library_mode_azw3(book, tmp_path, monkeypatch):
 def bridge(tmp_path):
     import web_ui as wu
 
-    return wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+    b = wu.WebBridge(config_path=tmp_path / "cfg.json", library_data_dir=tmp_path / "lib")
+    b._settings = b._store.save({"library_dir": str(tmp_path / "books"), "metadata_review_on_save": "off"})
+    return b
 
 
 def test_service_convert_library_entry_to_azw3_and_back(bridge, tmp_path, monkeypatch):
     monkeypatch.setitem(fmt_output._EXPORTERS, "azw3", export_azw3)
     item_id, item, _src = _queue_done(bridge, tmp_path)
-    assert bridge.save_item_edits(item_id, None, "sidecar")["ok"]
+    assert bridge.save_item_edits(item_id, None)["ok"]
     eid = item["library_id"]
-    fb2_out = tmp_path / "Зона_fixed.fb2"
+    fb2_out = _out(bridge, item)
     r = bridge.convert_library_entry(eid, "azw3")
     assert r["ok"] and r["changed"], r
-    azw = tmp_path / "Зона_fixed.azw3"
+    azw = fb2_out.with_suffix(".azw3")
     assert azw.is_file() and validate_azw3(azw).ok and not fb2_out.exists()
     entry = bridge._library.get_entry(eid)
     assert entry["out_format"] == "azw3" and Path(entry["work_path"]).is_file()
     # открытие из библиотеки и переход в EPUB идут через рабочий FB2
     r2 = bridge.convert_library_entry(eid, "epub")
     assert r2["ok"] and r2["changed"], r2
-    assert (tmp_path / "Зона_fixed.epub").is_file() and not azw.exists()
+    assert fb2_out.with_suffix(".epub").is_file() and not azw.exists()
 
 
 def test_service_item_can_choose_azw3(bridge, tmp_path, monkeypatch):
@@ -726,6 +728,6 @@ def test_service_item_can_choose_azw3(bridge, tmp_path, monkeypatch):
     item_id, _item, _src = _queue_done(bridge, tmp_path)
     r = bridge.set_item_output_format(item_id, "azw3")
     assert r["ok"] and r["changed"] == [item_id]
-    res = bridge.save_item_edits(item_id, None, "sidecar")
+    res = bridge.save_item_edits(item_id, None)
     assert res["ok"] and Path(res["path"]).suffix == ".azw3"
     assert "azw3" in [f["id"] for f in bridge.get_initial_state()["output_formats"]]

@@ -389,7 +389,7 @@ async function applyRows() {
   const session = view.modalSession;
   syncFooter();
   try {
-    const res = await api().apply_queue_metadata_audit(items, confirm, state.saveMode);
+    const res = await api().apply_queue_metadata_audit(items, confirm);
     if (!res || !res.ok) {
       view.hooks.toast(t("bpass.applyError"), "warn");
       return;

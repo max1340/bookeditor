@@ -71,18 +71,19 @@ class SavedStateLibraryV25Tests(unittest.TestCase):
             config_path=tmp_path / "cfg.json",
             library_data_dir=tmp_path / "lib",
         )
+        bridge.save_settings({"library_dir": str(tmp_path / "books"), "metadata_review_on_save": "off"})
         added = bridge.add_paths([str(src)])
         item_id = added["active_id"]
         item = bridge._items_by_id[item_id]
         item["status"] = "done"
         item["status_label"] = "Готово"
-        item["save_target"] = str(tmp_path / "out.fb2")
-        return bridge, item_id, item, tmp_path / "out.fb2"
+        item["save_target"] = ""  # итоговый файл ещё не записан: его создаст «Сохранить»
+        return bridge, item_id, item, tmp_path / "books"
 
     def test_intermediate_save_with_pending_updates_file_and_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            bridge, item_id, item, out_path = self._make_bridge(tmp_path, _simple_fb2())
+            bridge, item_id, item, books_root = self._make_bridge(tmp_path, _simple_fb2())
 
             first_res = bridge.edit_paragraph(
                 item_id, 0, "Правка вручную для проверки промежуточного сохранения."
@@ -109,9 +110,11 @@ class SavedStateLibraryV25Tests(unittest.TestCase):
             self.assertFalse(entry_before["file_saved"])
             self.assertFalse(entry_before["saved_current"])
 
-            save_res = bridge.save_item_edits(item_id, None, "sidecar")
+            save_res = bridge.save_item_edits(item_id, None)
             self.assertTrue(save_res["ok"], save_res)
+            out_path = Path(save_res["path"])
             self.assertTrue(out_path.is_file())
+            self.assertTrue(out_path.is_relative_to(books_root))
 
             saved_text = out_path.read_text(encoding="utf-8")
             self.assertIn("Правка вручную для проверки промежуточного сохранения.", saved_text)
@@ -131,7 +134,7 @@ class SavedStateLibraryV25Tests(unittest.TestCase):
     def test_accept_all_pending_updates_library_counts_and_saved_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            bridge, item_id, item, out_path = self._make_bridge(tmp_path, _simple_fb2())
+            bridge, item_id, item, books_root = self._make_bridge(tmp_path, _simple_fb2())
 
             item["edits"] = [
                 _pending_card(
@@ -167,8 +170,9 @@ class SavedStateLibraryV25Tests(unittest.TestCase):
             self.assertTrue(entry_mid["unsaved"])
             self.assertFalse(entry_mid["saved_current"])
 
-            save_res = bridge.save_item_edits(item_id, None, "sidecar")
+            save_res = bridge.save_item_edits(item_id, None)
             self.assertTrue(save_res["ok"], save_res)
+            out_path = Path(save_res["path"])
             saved_text = out_path.read_text(encoding="utf-8")
             self.assertIn("книги!", saved_text)
             self.assertIn("Другой обычный абзац", saved_text)

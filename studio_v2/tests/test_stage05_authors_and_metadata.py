@@ -114,7 +114,6 @@ def _make_service(tmp_path: Path, **extra_settings) -> tuple[StudioService, Path
     )
     settings = {
         "library_dir": str(out_root),
-        "save_mode": "library",
         "metadata_review_on_save": "off",
         "auto_audit_queue_metadata": False,
         **extra_settings,
@@ -123,11 +122,11 @@ def _make_service(tmp_path: Path, **extra_settings) -> tuple[StudioService, Path
     return svc, out_root
 
 
-def _process_and_wait(svc: StudioService, src: Path, *, save_mode: str = "library") -> tuple[str, dict]:
+def _process_and_wait(svc: StudioService, src: Path) -> tuple[str, dict]:
     added = svc.add_paths([str(src)], source="picker")
     assert added["ok"] and added["added_ids"], added
     iid = added["added_ids"][0]
-    res = svc.start_processing({"use_ai": False, "save_mode": save_mode, "item_id": iid})
+    res = svc.start_processing({"use_ai": False, "item_id": iid})
     assert res["ok"], res
     deadline = time.time() + 60
     while svc._running and time.time() < deadline:
@@ -169,7 +168,6 @@ def _seed_finalized_fb2(
             "series_no": series_no,
             "status": "done",
             "finalized": True,
-            "save_mode": "library",
             "out_format": "fb2",
             "metadata_verified": verified,
             "source_path": str(src_p),
@@ -237,7 +235,7 @@ def test_epub_placeholder_file_as_does_not_overwrite_real_creator(tmp_path):
     assert doc_g.metadata()["last_name"] == "Роулинг"
 
     # Полный цикл сервиса: добавление -> загрузка/просмотр -> обработка -> финализация -> правка OPF
-    svc, out_root = _make_service(tmp_path, epub_native=True, output_format="epub")
+    svc, out_root = _make_service(tmp_path, output_format="epub")
     try:
         for src, expected_probe_author, expected_folder_author in (
             (haui, "Хью Хауи", "Хью Хауи"),
@@ -252,7 +250,7 @@ def test_epub_placeholder_file_as_does_not_overwrite_real_creator(tmp_path):
             svc._ensure_item_loaded(svc._items_by_id[iid])
             assert svc._items_by_id[iid]["book_author"] == expected_probe_author
 
-            res = svc.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})
+            res = svc.start_processing({"use_ai": False, "item_id": iid})
             assert res["ok"], res
             deadline = time.time() + 60
             while svc._running and time.time() < deadline:
@@ -673,7 +671,7 @@ def test_start_processing_serialized_with_book_save_lock(tmp_path):
         with svc._book_save_lock:
             t = threading.Thread(
                 target=lambda: (
-                    start_holder.setdefault("r", svc.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})),
+                    start_holder.setdefault("r", svc.start_processing({"use_ai": False, "item_id": iid})),
                     order.append("start_returned"),
                 )
             )
@@ -701,11 +699,11 @@ def test_start_processing_serialized_with_book_save_lock(tmp_path):
 
 
 def test_revert_metadata_fix_conversion_failure_marks_unsaved_and_preserves_consistency(tmp_path):
-    svc, out_root = _make_service(tmp_path, output_format="epub", epub_native=False)
+    svc, out_root = _make_service(tmp_path, output_format="epub")
     try:
         src = tmp_path / "conv_book.fb2"
         src.write_bytes(_fb2_bytes("Исходное название", "Иван", "Петров"))
-        iid, item = _process_and_wait(svc, src, save_mode="library")
+        iid, item = _process_and_wait(svc, src)
         fin = svc.finalize_item(iid)
         assert fin["ok"], fin
         eid = item["library_id"]
@@ -761,7 +759,7 @@ def test_revert_metadata_fix_conversion_failure_marks_unsaved_and_preserves_cons
         assert svc._items_by_id[new_id]["_unsaved"] is True
         assert "Исходное название" in svc._items_by_id[new_id]["editor_xml"]
 
-        saved = svc.save_item_edits(new_id, None, "library")
+        saved = svc.save_item_edits(new_id, None)
         assert saved["ok"], saved
         entry_final = svc._library.get_entry(eid)
         assert entry_final["unsaved"] is False
@@ -800,7 +798,7 @@ def test_real_epub_copies_preserve_author_with_placeholder_file_as(tmp_path):
     shutil.copy2(haui_src, haui_copy)
     shutil.copy2(garri_src, garri_copy)
 
-    svc, _out_root = _make_service(tmp_path, epub_native=True, output_format="epub")
+    svc, _out_root = _make_service(tmp_path, output_format="epub")
     try:
         cases = (
             (haui_copy, "Хью Хауи"),
@@ -816,7 +814,7 @@ def test_real_epub_copies_preserve_author_with_placeholder_file_as(tmp_path):
             svc._ensure_item_loaded(it)
             assert it["book_author"] == expected_author
 
-            res = svc.start_processing({"use_ai": False, "save_mode": "library", "item_id": iid})
+            res = svc.start_processing({"use_ai": False, "item_id": iid})
             assert res["ok"], res
             deadline = time.time() + 60
             while svc._running and time.time() < deadline:
@@ -966,7 +964,6 @@ def test_revert_metadata_fix_three_word_author_without_backup_preserves_middle_n
                 "author": author_full,
                 "status": "done",
                 "finalized": True,
-                "save_mode": "library",
                 "out_format": "fb2",
                 "source_path": str(src_p),
                 "book_dir": str(book_dir),

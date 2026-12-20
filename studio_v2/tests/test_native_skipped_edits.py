@@ -28,7 +28,7 @@ def test_footnote_digit_protection_and_localized_reason(bridge, epub):
     # Ручная замена цифры сноски 1 -> 2 блокирует сохранение и возвращает native_skipped с reason_text.
     modified = item["editor_xml"].replace("сноской1", "сноской2")
     assert modified != item["editor_xml"]
-    res = bridge.save_item_edits(iid, modified, "sidecar")
+    res = bridge.save_item_edits(iid, modified)
     assert res["ok"] is False
     assert res.get("native_skipped")
     skip = res["native_skipped"][0]
@@ -64,7 +64,7 @@ def test_revert_unmappable_preserves_other_manual_edits(bridge, epub):
     iid, item = _process(bridge, epub)
     # Одно изменение в обычном тексте, другое — в защищённой сноске.
     modified = item["editor_xml"].replace("Обычный абзац.", "Исправленный абзац.").replace("ушёл1", "ушёл2")
-    res_fail = bridge.save_item_edits(iid, modified, "sidecar")
+    res_fail = bridge.save_item_edits(iid, modified)
     assert res_fail["ok"] is False
     assert res_fail.get("native_skipped")
 
@@ -75,7 +75,7 @@ def test_revert_unmappable_preserves_other_manual_edits(bridge, epub):
     assert "ушёл1" in item["editor_xml"]
     assert "ушёл2" not in item["editor_xml"]
 
-    res_ok = bridge.save_item_edits(iid, None, "sidecar")
+    res_ok = bridge.save_item_edits(iid, None)
     assert res_ok["ok"] is True
     with zipfile.ZipFile(res_ok["path"], "r") as zf:
         xhtmls = [n for n in zf.namelist() if n.endswith(".xhtml") or n.endswith(".html")]

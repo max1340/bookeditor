@@ -492,7 +492,7 @@ def _scan_book_temp_files(
                 except OSError:
                     pass
     elif out_path:
-        # В общей папке пользователя (sidecar/overwrite) проверяем только имена, явно относящиеся к этой книге.
+        # В общей папке пользователя (старые записи «Рядом/Заменить») проверяем только имена, явно относящиеся к этой книге.
         parent = out_path.parent
         if _probe_path(parent)[0] == "dir":
             stem_l = out_path.stem.lower()

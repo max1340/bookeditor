@@ -16,6 +16,12 @@ os.environ.setdefault("FB2_STUDIO_UI_LANG", "ru")  # тесты ждут рус�
 os.environ.setdefault("FB2_STUDIO_NO_WEB", "1")  # тесты не ходят в интернет
 os.environ.setdefault("FB2_STUDIO_NO_AUTO_AUDIT", "1")  # без фонового ИИ-аудита очереди (как в conftest.py)
 
+# Профиль пользователя подменяется ДО импорта app.*, чтобы тесты и --self-test не писали
+# в реальные %APPDATA%\FB2RepairStudio и Документы\FB2 Repair Library. Подпроцессы наследуют переменные.
+_TEST_PROFILE = tempfile.mkdtemp(prefix="fb2_studio_run_")
+for _env_name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
+    os.environ[_env_name] = _TEST_PROFILE
+
 
 def _pytest_style_modules() -> list[Path]:
     """Файлы тестов, написанные под pytest (fixtures/raises), а не unittest."""

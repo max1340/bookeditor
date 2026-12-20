@@ -371,14 +371,6 @@ export function formatDurationHuman(secVal) {
   return formatDurationRu(secVal);
 }
 
-// suffix — окончание файла «рядом»: "_fixed.fb2" по умолчанию, "_fixed.epub" для других форматов
-export function formatSaveModeRu(mode, suffix = "_fixed.fb2") {
-  if (mode === "library") return t("fmt.saveLibrary");
-  if (mode === "overwrite") return t("fmt.saveOverwrite");
-  if (mode === "sidecar") return t("fmt.saveSidecar", { suffix });
-  return mode || "—";
-}
-
 export function formatProofreadModeRu(mode, usedAi) {
   if (!usedAi) return TERMS.scenarioTypoOnlyNoAi;
   if (mode === "full") return t("fmt.modeFull");

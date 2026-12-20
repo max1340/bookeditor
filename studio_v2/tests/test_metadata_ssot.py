@@ -53,7 +53,7 @@ class NeedsReviewModesTests(unittest.TestCase):
 class SettingsMigrationTests(unittest.TestCase):
     def test_defaults_v3(self):
         d = config.DEFAULT_SETTINGS_V2
-        self.assertEqual(config.CURRENT_SETTINGS_VERSION, 3)
+        self.assertEqual(config.CURRENT_SETTINGS_VERSION, 4)
         self.assertEqual(d["metadata_review_on_save"], "unverified")
         self.assertIs(d["metadata_write_to_file"], True)
         self.assertIs(d["auto_audit_queue_metadata"], True)
@@ -67,7 +67,7 @@ class SettingsMigrationTests(unittest.TestCase):
             before = path.read_bytes()
             store = config.SettingsStoreV2(path)
             loaded = store.load()
-            self.assertEqual(loaded["settings_version"], 3)
+            self.assertEqual(loaded["settings_version"], 4)
             self.assertEqual(loaded["metadata_review_on_save"], "unverified")
             self.assertIs(loaded["metadata_write_to_file"], True)
             self.assertIs(loaded["auto_audit_queue_metadata"], True)
@@ -77,7 +77,7 @@ class SettingsMigrationTests(unittest.TestCase):
             store.save({"metadata_review_on_save": "always"})
             on_disk = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual((on_disk["settings_version"], on_disk["metadata_review_on_save"],
-                              on_disk["metadata_write_to_file"]), (3, "always", True))
+                              on_disk["metadata_write_to_file"]), (4, "always", True))
 
     def test_off_and_audit_flag_kept(self):
         s = config.SettingsStoreV2._sanitize({"metadata_review_on_save": "off", "auto_audit_queue_metadata": False})
@@ -107,7 +107,7 @@ class PassportServiceTests(unittest.TestCase):
         item_id = next(q["id"] for q in added["queue"] if self.bridge._items_by_id[q["id"]]["path"] == str(src))
         item = self.bridge._items_by_id[item_id]
         item["status"] = "done"
-        res = self.bridge.save_item_edits(item_id, None, "library")
+        res = self.bridge.save_item_edits(item_id, None)
         self.assertTrue(res["ok"], res)
         return item_id, item, Path(res["path"])
 
@@ -153,7 +153,7 @@ class PassportServiceTests(unittest.TestCase):
         self.assertEqual(prop["fields"]["author"]["current"], "Николай Грошев")
         self.assertEqual(prop["fields"]["series"]["current"], "Новый вектор")
         # обычное сохранение — в ту же папку, без новых папок
-        again = b.save_item_edits(item_id, None, "library")
+        again = b.save_item_edits(item_id, None)
         self.assertTrue(again["ok"], again)
         self.assertEqual(Path(again["path"]), new_out)
         self.assertEqual(sorted(p.name for p in self.lib_root.iterdir()), ["Николай Грошев"])
@@ -206,7 +206,7 @@ class PassportServiceTests(unittest.TestCase):
         self.assertIn("не записано", res["message"])
         self.assertTrue(item["_unsaved"])
         self.assertIn("Зона дремлет", item["editor_xml"])
-        saved = b.save_item_edits(item_id, None, "library")
+        saved = b.save_item_edits(item_id, None)
         self.assertTrue(saved["ok"], saved)
         info = self._title_info(Path(saved["path"]))
         self.assertEqual((info["title"], info["author"]), ("Зона дремлет", "Николай Грошев"))
@@ -222,7 +222,7 @@ class PassportServiceTests(unittest.TestCase):
         self.assertTrue(p["needs_review"])
         self.assertEqual((p["reason"], p["setting"]), ("always", "always"))
         # «Сохранить без изменений» в режиме «всегда» не отключает окно
-        self.assertTrue(b.save_item_edits(item_id, None, "library", dismiss_token=p["token"])["ok"])
+        self.assertTrue(b.save_item_edits(item_id, None, dismiss_token=p["token"])["ok"])
         self.assertTrue(b.get_metadata_proposal(item_id)["needs_review"])
         b._settings = b._store.save({"metadata_review_on_save": "off"})
         self.assertEqual(b.get_metadata_proposal(item_id)["reason"], "off")
@@ -232,7 +232,7 @@ class PassportServiceTests(unittest.TestCase):
         item_id, item, _out = self._saved_book()
         p = b.get_metadata_proposal(item_id)
         self.assertTrue(p["needs_review"])
-        self.assertTrue(b.save_item_edits(item_id, None, "library", dismiss_token=p["token"])["ok"])
+        self.assertTrue(b.save_item_edits(item_id, None, dismiss_token=p["token"])["ok"])
         self.assertTrue(b._library.get_entry(item["library_id"])["metadata_verified"])
         # после перезапуска (новая книга очереди из библиотеки) окно не появляется снова
         item.pop("_meta_review_resolved", None)

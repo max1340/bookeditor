@@ -392,8 +392,6 @@ class FrontendUxContractTests(unittest.TestCase):
             "Настройки → Словарь",
             "Настройки → Файлы",
             "Библиотека",
-            "Рядом",
-            "Заменить",
             "Как работает продолжение с места остановки",
             "символы, разметка",
             "Открыть настройки",
@@ -410,6 +408,10 @@ class FrontendUxContractTests(unittest.TestCase):
             "Открыть настройки ИИ",
             "через запятую",
             "тумблеры",
+            "Рядом",
+            "Заменить",
+            "без пересборки (включено по умолчанию)",
+            "_fixed",
         ):
             self.assertNotIn(obsolete, guide)
         for css_marker in (
@@ -421,6 +423,48 @@ class FrontendUxContractTests(unittest.TestCase):
             "overflow-y: auto",
         ):
             self.assertIn(css_marker, css)
+
+    def test_setting_descriptions_hide_under_help_icon(self):
+        html, _js, css = self._assets()
+        frontend = STUDIO_DIR / "frontend"
+        start = html.find('<div id="modal-settings"')
+        end = html.find('<!-- Модальное окно обновления приложения -->', start)
+        self.assertGreater(start, 0)
+        self.assertGreater(end, start)
+        settings = html[start:end]
+        helps = re.findall(r"<[^>]*\bdata-help\b[^>]*>", settings)
+        self.assertGreaterEqual(len(helps), 15)
+        for tag in helps:
+            self.assertIn("data-i18n=", tag, tag)
+        # Поля вкладок «Файлы» и «Расширенные» не держат пояснения в нативных подсказках.
+        for panel in ("settings-panel-library", "settings-panel-advanced"):
+            ps = settings.find(f'id="{panel}"')
+            self.assertGreater(ps, 0, panel)
+            pe = settings.find("<!-- Раздел", ps)
+            block = settings[ps:pe if pe > ps else len(settings)]
+            self.assertNotIn("data-i18n-title", block, panel)
+            self.assertNotRegex(block, r"\btitle=", panel)
+        helper = (frontend / "js" / "settingshelp.js").read_text(encoding="utf-8")
+        for marker in ("aria-describedby", "aria-expanded", "Escape", 'role", "tooltip"'):
+            self.assertIn(marker, helper)
+        pop = re.search(r"\.set-help-pop\s*\{[^}]*\}", css)
+        self.assertIsNotNone(pop)
+        transition = re.search(r"transition:\s*([^;]+);", pop.group(0))
+        self.assertIsNotNone(transition)
+        self.assertEqual(
+            sorted(re.findall(r"([a-z-]+)\s+var\(", transition.group(1))),
+            ["opacity", "transform"],
+        )
+        for lang in ("ru", "en"):
+            locale = (frontend / "js" / "locales" / f"{lang}.js").read_text(encoding="utf-8")
+            self.assertIn('"set.helpAria"', locale)
+
+    def test_save_modes_and_epub_native_switch_are_gone_from_frontend(self):
+        html, js, css = self._assets()
+        for gone in ("save-mode-group", "save-mode-hint", "set-epub-native", "data-save-mode", "setSaveMode",
+                     "saveMode", "save_mode", "epub_native", "sidecarSuffix", "formatSaveModeRu",
+                     "dict-pill", "dict-count-pill", "dict-tag-rm"):
+            self.assertNotIn(gone, html + js + css, gone)
 
     def test_ai_task_toggles_follow_pipeline_order(self):
         """Тумблеры «С нейросетью» идут в порядке пайплайна:

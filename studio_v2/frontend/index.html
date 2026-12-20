@@ -991,7 +991,6 @@
                 <div class="setting-row setting-row-lang">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.uiLangTitle">Язык интерфейса</span>
-                    <span class="setting-row-desc" data-i18n="set.uiLangDesc">Переключает язык кнопок, подсказок и уведомлений</span>
                   </div>
                   <div id="set-ui-lang" class="pr-seg lang-seg" role="radiogroup" aria-label="Выбор языка интерфейса" data-i18n-aria="set.uiLangAria">
                     <button class="pr-seg-btn is-active" type="button" role="radio" aria-checked="true" data-ui-lang="ru">Русский</button>
@@ -1006,8 +1005,8 @@
               <div class="setting-rows">
                 <label class="setting-row">
                   <div class="setting-row-text">
-                    <span class="setting-row-title" data-i18n="set.autoconnect">Автоподключение</span>
-                    <span class="setting-row-desc" data-i18n="set.autoconnectDesc">Проверять ИИ-сервер при запуске</span>
+                    <span class="setting-row-title" data-i18n="set.autoconnect">Подключаться при запуске</span>
+                    <span class="setting-row-desc" data-help data-i18n="set.autoconnectDesc">При запуске проверяет выбранного провайдера ИИ и загружает список моделей.</span>
                   </div>
                   <span class="task-switch">
                     <input id="set-autoconnect" type="checkbox" checked>
@@ -1028,7 +1027,7 @@
                   <label class="settings-update-toggle">
                     <div class="setting-row-text">
                       <span class="setting-row-title" data-i18n="set.checkUpdatesTitle">Проверять автоматически</span>
-                      <span class="setting-row-desc" data-i18n="set.checkUpdatesDesc">При запуске и каждый час, без окон</span>
+                      <span class="setting-row-desc" data-help data-i18n="set.checkUpdatesDesc">При запуске и раз в час. О новой версии скажет значок в шапке.</span>
                     </div>
                     <span class="task-switch">
                       <input id="set-check-updates" type="checkbox" checked>
@@ -1040,7 +1039,7 @@
                 <div class="setting-row diag-section">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.diagnostics">Диагностика</span>
-                    <span class="setting-row-desc" data-i18n="set.diagnosticsDesc">Журнал на этом ПК, ключи не записываются</span>
+                    <span class="setting-row-desc" data-help data-i18n="set.diagnosticsDesc">Журнал хранится только на этом компьютере. Ключи API в него не попадают.</span>
                   </div>
                   <div class="diag-actions">
                     <button id="btn-open-logs" class="btn btn-secondary btn-xs" type="button" data-i18n="set.openLogs">Папка с логами</button>
@@ -1126,7 +1125,7 @@
                 <select id="set-or-provider" class="input or-provider-select" aria-label="Провайдер модели" data-i18n-aria="set.orHostAria"></select>
               </div>
               <div id="set-or-provider-summary" class="field-hint tabular or-provider-summary"></div>
-              <label class="or-provider-fallback" title="Если выбранный хост недоступен, OpenRouter возьмёт другой. Это может стоить дороже." data-i18n-title="set.orFallbackTitle">
+              <label class="or-provider-fallback" title="Если выбранный хост не отвечает, OpenRouter отправит запрос другому. Цена может быть выше." data-i18n-title="set.orFallbackTitle">
                 <input id="set-or-allow-fallbacks" type="checkbox">
                 <span data-i18n="set.orFallbackLabel">Запасной хост при сбое</span><em data-i18n="set.orFallbackNote">может быть дороже</em>
               </label>
@@ -1147,8 +1146,8 @@
             <div class="setting-rows">
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.fastNothink">Ускоренный режим ответа</span>
-                  <span class="setting-row-desc" data-i18n="set.fastNothinkDesc">Отключает длинные внутренние рассуждения модели, ускоряя обработку</span>
+                  <span class="setting-row-title" data-i18n="set.fastNothink">Быстрые ответы</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.fastNothinkDesc">Модель отвечает без долгих рассуждений, поэтому книга обрабатывается быстрее.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-fast-nothink" type="checkbox" checked>
@@ -1158,8 +1157,8 @@
 
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.verifyReview">Двойная перепроверка спорных правок</span>
-                  <span class="setting-row-desc" data-i18n="set.verifyReviewDesc">Повторно проверяет сомнительные изменения через ИИ в режиме «Полная»</span>
+                  <span class="setting-row-title" data-i18n="set.verifyReview">Перепроверять спорные правки</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.verifyReviewDesc">В режиме «Полная» сомнительные правки отправляются модели ещё раз.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-verify-review" type="checkbox" checked>
@@ -1168,8 +1167,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.aiArbiter">Автоматически разбирать спорные правки с ИИ</span>
-                  <span class="setting-row-desc" data-i18n="set.aiArbiterDesc">Пакетный арбитр сокращает очередь «Нужно проверить»</span>
+                  <span class="setting-row-title" data-i18n="set.aiArbiter">Разбирать спорные правки с ИИ</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.aiArbiterDesc">Модель сама решает часть спорных правок, и в «Нужно проверить» их остаётся меньше.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-ai-arbiter" type="checkbox" checked>
@@ -1178,8 +1177,8 @@
               </label>
               <div class="setting-row">
                 <div class="setting-row-text">
-                  <label class="setting-row-title" for="set-meta-review" data-i18n="set.metaReview">Проверять название и автора при сохранении</label>
-                  <span class="setting-row-desc" data-i18n="set.metaReviewDesc">По кнопке «Сохранить» открывается окно «Данные книги» с названием, автором и серией. Подтверждённые данные записываются в файл книги, а папка книги в библиотеке получает новое имя</span>
+                  <label class="setting-row-title" for="set-meta-review" data-i18n="set.metaReview">Данные книги при сохранении</label>
+                  <span class="setting-row-desc" data-help data-i18n="set.metaReviewDesc">Перед записью файла покажет название, автора и серию. Подтверждённые данные попадут в файл и в имя папки.</span>
                 </div>
                 <select id="set-meta-review" class="input set-select">
                   <option value="unverified" data-i18n="set.metaReviewUnverified">Пока книга не подтверждена</option>
@@ -1189,8 +1188,8 @@
               </div>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.autoAuthors">Автоматически объединять дубли авторов при добавлении книг</span>
-                  <span class="setting-row-desc" data-i18n="set.autoAuthorsDesc">При добавлении или сохранении книг очевидные варианты написания одного автора (падежи, перестановка имени и фамилии, инициалы) объединяются на полке автоматически</span>
+                  <span class="setting-row-title" data-i18n="set.autoAuthors">Объединять дубли авторов</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.autoAuthorsDesc">Если один автор записан по-разному, например с инициалами или в другом падеже, записи на полке сольются сами.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-auto-normalize-authors" type="checkbox">
@@ -1199,8 +1198,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.webLookup">Искать недостающего автора в интернете</span>
-                  <span class="setting-row-desc" data-i18n="set.webLookupDesc">Поисковик и книжные каталоги (DuckDuckGo, FantLab, Open Library, Google Books). Уходят название и автор книги, текст не отправляется. Работает и без ИИ</span>
+                  <span class="setting-row-title" data-i18n="set.webLookup">Искать автора в интернете</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.webLookupDesc">Если у книги нет автора, приложение ищет его в DuckDuckGo, FantLab, Open Library и Google Books. Уходят название и, если есть, автор. Текст книги не отправляется. ИИ для этого не нужен.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-web-lookup" type="checkbox" checked>
@@ -1212,35 +1211,36 @@
 
           <!-- Раздел 3: Словарь -->
           <div id="settings-panel-dictionary" class="settings-tab-panel hidden">
-            <div class="dict-section">
-              <div class="dict-section-head">
-                <span class="field-label" data-i18n="set.dictManual">Ручной словарь исключений</span>
+            <section class="dict-sec">
+              <div class="dict-head">
+                <h3 class="dict-title" data-i18n="set.dictManual">Свои слова</h3>
+                <span class="setting-row-desc" data-help data-i18n="set.dictHint">Эти слова и их формы правка не тронет. Подходит для имён героев и выдуманных терминов. Несколько слов можно добавить через запятую.</span>
+                <span id="set-custom-dict-count" class="dict-count tabular"></span>
                 <button id="btn-dict-custom-clear" class="btn btn-ghost btn-xs hidden" type="button" data-i18n="set.dictClear">Очистить</button>
               </div>
               <div class="key-input-row">
-                <input id="set-dict-add-input" class="input" type="text" placeholder="Имя или термин (например: Велес, Хакайн)…" data-i18n-placeholder="set.dictPlaceholder">
+                <input id="set-dict-add-input" class="input" type="text" placeholder="Имя или термин, например Велес" data-i18n-placeholder="set.dictPlaceholder">
                 <button id="btn-dict-add" class="btn btn-secondary btn-sm" type="button" data-i18n="set.dictAdd">Добавить</button>
               </div>
-              <div id="set-custom-dict-tags" class="dict-tags-wrap"></div>
+              <div id="set-custom-dict-tags" class="dict-list-wrap"></div>
               <textarea id="set-custom-dict" class="hidden" aria-hidden="true"></textarea>
-              <span class="field-hint" data-i18n="set.dictHint">Эти слова и их падежные формы защищены от случайных исправлений.</span>
-            </div>
+            </section>
 
-            <div class="dict-section">
-              <div class="dict-section-head">
-                <div class="dict-head-left">
-                  <span class="field-label" data-i18n="set.dictAuto">Термины открытой книги (авто)</span>
-                  <span id="set-dict-auto-count" class="dict-count-pill tabular">0</span>
-                </div>
-                <div class="dict-auto-tools">
-                  <input id="set-dict-auto-search" class="input dict-search-input" type="search" placeholder="Поиск…" data-i18n-placeholder="set.dictSearchPlaceholder">
-                  <button id="btn-dict-auto-reset" class="btn btn-ghost btn-xs hidden" type="button" data-i18n="set.dictReset">Сброс</button>
-                </div>
+            <section class="dict-sec">
+              <div class="dict-head">
+                <h3 class="dict-title" data-i18n="set.dictAuto">Из открытой книги</h3>
+                <span class="setting-row-desc" data-help data-i18n="set.dictAutoTip">Имена и термины, найденные в тексте книги. Они защищены так же, как свои слова. Удаление действует только для этой книги.</span>
+                <span id="set-dict-auto-count" class="dict-count tabular"></span>
               </div>
-              <div id="set-dict-auto" class="dict-auto-scroll">
-                <span class="field-hint" data-i18n="set.dictAutoHint">Имена из открытой книги определяются автоматически после загрузки.</span>
+              <div class="dict-search">
+                <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input id="set-dict-auto-search" class="dict-search-input" type="search" placeholder="Найти" aria-label="Найти среди терминов книги" data-i18n-placeholder="set.dictSearchPlaceholder" data-i18n-aria="set.dictSearchAria">
+                <button id="btn-dict-auto-reset" class="btn btn-ghost btn-xs hidden" type="button" data-i18n="set.dictReset">Сброс</button>
               </div>
-            </div>
+              <div id="set-dict-auto" class="dict-list-wrap is-scroll">
+                <p class="dict-empty" data-i18n="set.dictAutoHint">Откройте книгу, и здесь появятся её имена и термины.</p>
+              </div>
+            </section>
           </div>
 
           <!-- Раздел 4: Файлы -->
@@ -1254,28 +1254,8 @@
             </div>
 
             <div class="field-group">
-              <span class="field-label" data-i18n="set.saveWhere">Куда сохранять готовые книги</span>
-              <div id="save-mode-group" class="save-seg-wrap" role="radiogroup" aria-label="Режим сохранения" data-i18n-aria="set.saveModeAria">
-                <span class="seg-slider" aria-hidden="true"></span>
-                <button id="save-library" class="save-seg-btn is-active" type="button" data-save-mode="library" title="Сохранить в общую папку библиотеки по авторам (+ резервная копия исходника)" data-i18n-title="set.saveLibTitle">
-                  <span data-i18n="set.saveLib">Библиотека</span>
-                </button>
-                <button id="save-sidecar" class="save-seg-btn" type="button" data-save-mode="sidecar" title="Создаст новый файл рядом с оригиналом (с суффиксом _fixed)" data-i18n-title="set.saveSidecarTitle">
-                  <span data-i18n="set.saveSidecar">Рядом</span>
-                </button>
-                <button id="save-overwrite" class="save-seg-btn" type="button" data-save-mode="overwrite" title="При совпадении форматов заменит оригинал с резервной копией .bak. Иначе создаст файл рядом." data-i18n-title="set.saveOverwriteTitle">
-                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
-                    <path d="M12 9v4M12 17h.01"/>
-                  </svg>
-                  <span data-i18n="set.saveOverwrite">Заменить</span>
-                </button>
-              </div>
-              <span id="save-mode-hint" class="field-hint" data-i18n="set.saveHintLib">После обработки останется черновик. Нажмите «Сохранить книгу», чтобы записать файл в библиотеку.</span>
-            </div>
-
-            <div class="field-group">
-              <span class="field-label" data-i18n="set.libDirLabel">Папка библиотеки книг</span>
+              <span class="field-label" data-i18n="set.libDirLabel">Папка библиотеки</span>
+              <span class="field-hint" data-help data-i18n="set.libDirDesc">После обработки книга остаётся черновиком. Файл появится здесь в папке «Автор / Название», когда вы нажмёте «Сохранить книгу».</span>
               <div class="key-input-row">
                 <input id="set-library-dir" class="input" type="text" readonly placeholder="Документы\FB2 Repair Library" data-i18n-placeholder="set.libDirPlaceholder">
                 <button id="btn-set-pick-lib" class="btn btn-secondary btn-sm" type="button" data-i18n="set.pick">Выбрать…</button>
@@ -1286,18 +1266,8 @@
             <div class="setting-rows">
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.epubNative">EPUB → EPUB без пересборки</span>
-                  <span class="setting-row-desc" data-i18n="set.epubNativeDesc">Правки вносятся прямо в EPUB: обложка, стили, сноски и оглавление остаются как в оригинале. Выключите, чтобы обрабатывать EPUB через конвертацию в FB2.</span>
-                </div>
-                <span class="task-switch">
-                  <input id="set-epub-native" type="checkbox" checked>
-                  <span class="switch-track switch-sm"><span class="switch-thumb"></span></span>
-                </span>
-              </label>
-              <label class="setting-row">
-                <div class="setting-row-text">
                   <span class="setting-row-title" data-i18n="set.notifyFinish">Уведомлять о завершении</span>
-                  <span class="setting-row-desc" data-i18n="set.notifyFinishDesc">Системное уведомление Windows, когда пачка обработана, а окно свёрнуто или неактивно</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.notifyFinishDesc">Уведомление Windows, когда пачка готова, а окно свёрнуто или неактивно.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-notify-finish" type="checkbox" checked>
@@ -1307,7 +1277,6 @@
               <label class="setting-row">
                 <div class="setting-row-text">
                   <span class="setting-row-title" data-i18n="set.notifySound">Звук</span>
-                  <span class="setting-row-desc" data-i18n="set.notifySoundDesc">Короткий системный сигнал вместе с уведомлением</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-notify-sound" type="checkbox">
@@ -1316,8 +1285,8 @@
               </label>
               <label class="setting-row">
                 <div class="setting-row-text">
-                  <span class="setting-row-title" data-i18n="set.backupSource">Резервная копия исходного файла</span>
-                  <span class="setting-row-desc" data-i18n="set.backupSourceDesc">Однократно сохраняет оригинал в подпапку backup внутри папки книги</span>
+                  <span class="setting-row-title" data-i18n="set.backupSource">Копия оригинала</span>
+                  <span class="setting-row-desc" data-help data-i18n="set.backupSourceDesc">При первом сохранении исходный файл копируется в подпапку backup в папке книги.</span>
                 </div>
                 <span class="task-switch">
                   <input id="set-backup-source" type="checkbox" checked>
@@ -1335,30 +1304,30 @@
                 <label class="setting-row">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.timeout">Время ожидания</span>
-                    <span class="setting-row-desc" data-i18n="set.timeoutDesc">Секунд на один запрос</span>
+                    <span class="setting-row-desc" data-help data-i18n="set.timeoutDesc">Сколько секунд ждать ответа на один запрос. Если ответы обрываются, поставьте 180–300.</span>
                   </div>
-                  <input id="set-timeout" class="input tabular set-num" type="number" min="15" max="600" value="120" title="Таймаут одного запроса к ИИ на порцию текста" data-i18n-title="set.timeoutTitle">
+                  <input id="set-timeout" class="input tabular set-num" type="number" min="15" max="600" value="120">
                 </label>
                 <label class="setting-row">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.batchSize">Размер порции</span>
-                    <span class="setting-row-desc" data-i18n="set.batchSizeDesc">Абзацев в запросе · 0 — авто</span>
+                    <span class="setting-row-desc" data-help data-i18n="set.batchSizeDesc">Абзацев в одном запросе. 0 значит авто: около 110 для облака и 60 для локальной модели. Вручную от 1 до 120.</span>
                   </div>
-                  <input id="set-batch" class="input tabular set-num" type="number" min="0" max="120" step="1" value="0" placeholder="Авто" title="Авто: облако ~110 абзацев, локальные ~60. Вручную: 1–120" data-i18n-placeholder="set.autoPlaceholder" data-i18n-title="set.batchSizeTitle">
+                  <input id="set-batch" class="input tabular set-num" type="number" min="0" max="120" step="1" value="0" placeholder="Авто" data-i18n-placeholder="set.autoPlaceholder">
                 </label>
                 <label class="setting-row">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.charBudget">Бюджет символов</span>
-                    <span class="setting-row-desc" data-i18n="set.charBudgetDesc">На порцию · 0 — авто</span>
+                    <span class="setting-row-desc" data-help data-i18n="set.charBudgetDesc">Символов текста в одном запросе. 0 значит авто: около 8000 для облака и 3000 для локальной модели. Вручную от 1000 до 20 000.</span>
                   </div>
-                  <input id="set-char-budget" class="input tabular set-num" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто" title="Авто: облако ~8000 символов, локальные ~3000. Вручную: 1000–20000" data-i18n-placeholder="set.autoPlaceholder" data-i18n-title="set.charBudgetTitle">
+                  <input id="set-char-budget" class="input tabular set-num" type="number" min="0" max="20000" step="1000" value="0" placeholder="Авто" data-i18n-placeholder="set.autoPlaceholder">
                 </label>
                 <div class="setting-row">
                   <div class="setting-row-text">
-                    <label class="setting-row-title" for="set-concurrency" data-i18n="set.concurrency">Запросов одновременно внутри книги</label>
-                    <span class="setting-row-desc" data-i18n="set.concurrencyDesc">Авто подстраивается под тариф и лимиты провайдера</span>
+                    <label class="setting-row-title" for="set-concurrency" data-i18n="set.concurrency">Запросов одновременно</label>
+                    <span class="setting-row-desc" data-help data-i18n="set.concurrencyDesc">Сколько запросов к ИИ идёт сразу внутри одной книги. Авто подстраивается под тариф: бесплатным моделям по одному, платным до 8–16.</span>
                   </div>
-                  <select id="set-concurrency" class="input set-select" title="Авто: бесплатные модели — по одному запросу, платные — до 8–16" data-i18n-title="set.concurrencyTitle">
+                  <select id="set-concurrency" class="input set-select">
                     <option value="0" data-i18n="set.autoPlaceholder">Авто</option>
                     <option value="1">1</option>
                     <option value="2">2</option>
@@ -1368,7 +1337,7 @@
                 <label class="setting-row is-stack">
                   <div class="setting-row-text">
                     <span class="setting-row-title" data-i18n="set.serverUrl">Адрес сервера</span>
-                    <span class="setting-row-desc" data-i18n="set.serverUrlDesc">Только для прокси. У OpenRouter и Gemini подставляется сам</span>
+                    <span class="setting-row-desc" data-help data-i18n="set.serverUrlDesc">Нужен для своего сервера или прокси. Для OpenRouter и Gemini подставляется сам.</span>
                   </div>
                   <input id="set-url" class="input" type="text" placeholder="http://127.0.0.1:1337/v1" spellcheck="false">
                 </label>
@@ -1580,7 +1549,7 @@
             </div>
             <ul class="guide-list">
               <li data-i18n-html="guide.modelsAvoid1Html">Слишком маленьких моделей меньше <code>7B</code> и сильного сжатия <code>Q2 / Q3</code> — они чаще путают падежи и придумывают лишние правки.</li>
-              <li data-i18n-html="guide.modelsAvoid2Html">Длинных рассуждений модели без увеличенного таймаута: если ответы обрываются, поднимите время ожидания до <code>180–300 сек</code> или включите ускоренный режим ответа.</li>
+              <li data-i18n-html="guide.modelsAvoid2Html">Длинных рассуждений модели без увеличенного таймаута: если ответы обрываются, поднимите время ожидания до <code>180–300 сек</code> или включите «Быстрые ответы».</li>
             </ul>
           </div>
         </div>
@@ -1639,7 +1608,7 @@
               <span class="guide-badge is-ok" data-i18n="guide.libDraftBadge">Сохранить книгу</span>
             </div>
             <ul class="guide-list">
-              <li data-i18n="guide.libDraft1">В режиме «Библиотека» после обработки остаётся черновик: готовый файл записывается, когда вы нажимаете «Сохранить книгу» или «Сохранить все готовые». В режимах «Рядом» и «Заменить» файл создаётся сразу после обработки. В очереди такие книги стоят в группе «К сохранению», сохранённые — в «Сохранено».</li>
+              <li data-i18n="guide.libDraft1">После обработки книга остаётся черновиком. Файл записывается в библиотеку, когда вы нажимаете «Сохранить книгу» или «Сохранить все готовые». В очереди такие книги стоят в группе «К сохранению», сохранённые — в «Сохранено».</li>
               <li data-i18n="guide.libDraft2">Перед записью окно «Данные книги» показывает название, автора и серию. Подтверждённое попадает в файл и в имя папки. Как часто спрашивать, задаёт «Настройки → Вычитка».</li>
               <li data-i18n="guide.libDraft3">Данные книги можно поправить позже, не пересохраняя файл: плашка с автором и названием в шапке или «Данные книги…» в меню книги. Исходное название возвращает «Вернуть исходное название».</li>
             </ul>
@@ -1665,7 +1634,7 @@
             <ul class="guide-list">
               <li data-i18n="guide.libFormats1">В меню книги: «Сменить формат в библиотеке…» заменяет файл, «Экспортировать копию в…» создаёт копию в выбранной папке, «Добавить … в библиотеку…» добавляет второй формат отдельным файлом. ИИ при этом не запускается.</li>
               <li data-i18n="guide.libFormats2">Форматы результата: FB2 и EPUB. Читать можно FB2, EPUB, DOCX, TXT, HTML и RTF. Вёрстка при конвертации может измениться.</li>
-              <li data-i18n="guide.libFormats3">EPUB → EPUB без пересборки (включено по умолчанию) правит текст прямо в EPUB: обложка, стили и оглавление не меняются. Правки, которые нельзя внести без искажения разметки, остаются как в оригинале. Для другого формата отключите эту настройку и обработайте книгу заново.</li>
+              <li data-i18n="guide.libFormats3">EPUB из EPUB правится прямо в файле, вёрстка остаётся как в оригинале. Правки, которые нельзя внести без искажения разметки, не переносятся. FB2 из такой книги даёт «Экспортировать копию в…».</li>
             </ul>
           </div>
 
@@ -1718,9 +1687,8 @@
               <span class="guide-badge" data-i18n="guide.setSaveBadge">Настройки → Файлы</span>
             </div>
             <ul class="guide-list">
-              <li data-i18n-html="guide.setSave1Html"><strong>Библиотека</strong> — режим по умолчанию: книга раскладывается по папкам «Автор / Название», а исходник сохраняется в подпапке <code>backup</code>.</li>
-              <li data-i18n-html="guide.setSave2Html"><strong>Рядом</strong> — создаёт рядом с исходной книгой новый файл с суффиксом <code>_fixed</code>.</li>
-              <li data-i18n-html="guide.setSave3Html"><strong>Заменить</strong> — обновляет исходный файл, предварительно сохраняя резервную копию <code>.bak</code>. Если формат результата отличается от формата исходника, книга сохраняется рядом.</li>
+              <li data-i18n-html="guide.setSave1Html">Книги раскладываются по папкам «Автор / Название» в <strong>Библиотеке</strong>. Папку можно сменить в «Настройки → Файлы».</li>
+              <li data-i18n-html="guide.setSave2Html">При первом сохранении исходник копируется в подпапку <code>backup</code>, сам он не меняется.</li>
               <li data-i18n="guide.setSave4">Перед записью Studio сверяет файл на диске: если его изменила другая программа, перезапись останавливается, чтобы не потерять чужие правки.</li>
             </ul>
           </div>
@@ -1785,7 +1753,6 @@
       <div class="modal-head"><h2 id="source-choice-title"></h2></div>
       <div class="modal-body">
         <p></p><ul></ul>
-        <p data-i18n="source.sidecar">В режимах «Рядом» и «Заменить» каждая выбранная версия сохранится в новый файл рядом с исходником.</p>
         <label><span data-i18n="source.action">Исходные версии</span><select></select></label>
       </div>
       <div class="modal-foot">

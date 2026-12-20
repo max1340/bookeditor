@@ -24,7 +24,6 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from ..formats._staging import new_part, discard_part, publish_adjacent_version
 from urllib.parse import unquote
 
 from lxml import etree
@@ -5018,7 +5017,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         base_url,
         api_key="",
         model,
-        save_mode,
         timeout: float = 120.0,
         batch_size: int = 0,
         batch_char_budget: int = 0,
@@ -5050,13 +5048,11 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         pipeline_mode: str = fmt_registry.PIPELINE_FB2,
         native_info: dict | None = None,
         write_output: bool = True,
-        preserve_version_outputs: bool = False,
     ) -> dict:
         native = fmt_registry.normalize_pipeline_mode(pipeline_mode) == fmt_registry.PIPELINE_NATIVE_EPUB
         # Черновик (``write_output=False``): книга проверяется и сохраняется только в служебной
         # папке приложения (work/, baselines/), итоговый файл пишет финализация («Сохранить»).
         draft = not bool(write_output)
-        staged_version = None
         space_holds: list = []  # закреплённое за книгой место (diskspace.reserve), снимается в finally
         space_fail = None
         native_info = native_info if (native and isinstance(native_info, dict)) else {}
@@ -5169,7 +5165,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             "ai_provider_id": eff_pid,
             "proofread_mode": str(proofread_mode or ""),
             "fast_no_think": bool(fast_no_think),
-            "save_mode": str(save_mode or ""),
+            "save_mode": "library",  # единственный режим; ключ нужен формату сессий
             "elapsed_sec": 0.0,
             "finished_at": 0.0,
             "ai_usage": self.get_usage_snapshot(),
@@ -5669,8 +5665,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
                 stats["book_dir"] = ""
                 space_fail = gate(None)
-            elif save_mode == "library":
-                lib_root = Path(library_dir) if library_dir else lib_store.get_default_library_output_dir()
+            else:
+                if not library_dir:
+                    raise ValueError("library_dir обязателен для записи итогового файла")
+                lib_root = Path(library_dir)
                 book_dir, out_path, bak_path = lib_store.resolve_library_book_paths(
                     lib_root,
                     author=final_author,
@@ -5685,42 +5683,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     if created_bak is not None:
                         stats["backup_path"] = str(created_bak)
                 stats["book_dir"] = str(book_dir)
-            elif preserve_version_outputs:
-                version_target = path.with_name(fmt_registry.result_name(stem, out_fmt))
-                space_fail = gate(version_target)
-                staged_version = new_part(version_target)
-                out_path = staged_version
-                stats["book_dir"] = str(path.parent)
-            elif save_mode == "overwrite":
-                if (suffix in FB2_EXTS and out_fmt == fmt_registry.FB2) or (
-                    out_fmt != fmt_registry.FB2 and fmt_registry.can_overwrite_source(path, out_fmt)
-                ):
-                    bak = path.with_name(path.name + ".bak")
-                    space_fail = gate(path, bak)
-                    if space_fail is not None:
-                        pass
-                    elif native:
-                        from ..formats.epub_native.document import backup_original
-
-                        bak = backup_original(path, stats["native_sha256"])
-                        stats["backup_path"] = str(bak)
-                    else:
-                        lib_store.copy_file_clean(path, bak)
-                        stats["backup_path"] = str(bak)
-                    out_path = path
-                else:
-                    label = fmt_registry.output_label(out_fmt)
-                    self.warn(
-                        f"Источник нельзя заменить результатом {label} — "
-                        f"сохраняю рядом как .{fmt_registry.output_ext(out_fmt).lstrip('.')}"
-                    )
-                    out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
-                    space_fail = gate(out_path)
-                stats["book_dir"] = str(out_path.parent)
-            else:
-                out_path = path.with_name(fmt_registry.result_name(stem, out_fmt))
-                stats["book_dir"] = str(out_path.parent)
-                space_fail = gate(out_path)
 
             stats["out_format"] = out_fmt
             stats["work_path"] = str(work_path) if work_path is not None else ""
@@ -5742,9 +5704,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 from ..formats.epub_native import find_baseline
 
                 baseline_candidates = [
-                    Path(stats["backup_path"]) if stats.get("backup_path") else None,
-                    path,
-                ] if (save_mode == "overwrite" and out_path == path) else [
                     path,
                     Path(stats["backup_path"]) if stats.get("backup_path") else None,
                 ]
@@ -5798,14 +5757,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     work_path=work_path,
                     fallback_title=final_title or stem,
                 )
-            if staged_version is not None and save_result.ok:
-                actual_staged = Path(save_result.path or staged_version)
-                if actual_staged != staged_version:
-                    discard_part(staged_version)
-                    staged_version = actual_staged
-                out_path = publish_adjacent_version(staged_version, version_target)
-                staged_version = None
-                save_result.path = save_result.target_path = out_path
             xml_text = save_result.xml_text or xml_text
             try:
                 final_root = fbs.parse_xml_text(xml_text)
@@ -5911,7 +5862,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         finally:
             for _hold in space_holds:
                 _hold.release()
-            discard_part(staged_version)
             self._collect_offline_edits = False
             self._checkpoint_runtime_active = False
             self.close()
@@ -5946,7 +5896,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             stats["ai_provider_id"] = eff_pid if stats.get("used_ai") else ""
             stats["proofread_mode"] = str(proofread_mode or "") if (ai_proofread and stats.get("used_ai")) else ""
             stats["fast_no_think"] = bool(fast_no_think)
-            stats["save_mode"] = str(save_mode or "")
+            stats["save_mode"] = "library"
             stats["ai_outcome"] = compute_ai_outcome(stats)
             if getattr(self, "_bin_holders", None):
                 try:
@@ -6112,7 +6062,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         base_url: str = "",
         api_key: str = "",
         model: str = "",
-        save_mode: str = "sidecar",
         timeout: float = 120.0,
         batch_size: int = 0,
         batch_char_budget: int = 0,
@@ -6138,7 +6087,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         work_dir: Path | str | None = None,
         pipeline_mode: str = fmt_registry.PIPELINE_FB2,
         write_output: bool = True,
-        preserve_version_outputs: bool = False,
     ) -> dict:
         """Обрабатывает книгу.
 
@@ -6424,7 +6372,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             base_url=base_url,
             api_key=api_key,
             model=model,
-            save_mode=save_mode,
             timeout=timeout,
             batch_size=batch_size,
             batch_char_budget=batch_char_budget,
@@ -6456,7 +6403,6 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             pipeline_mode=pipeline_mode,
             native_info=native_info,
             write_output=write_output,
-            preserve_version_outputs=preserve_version_outputs,
         )
         if native:
             stats["converted_from"] = None

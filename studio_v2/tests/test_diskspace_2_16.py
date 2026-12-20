@@ -282,7 +282,7 @@ def test_engine_refuses_before_writing_when_there_is_no_room(tmp_path, books_dir
     disk.free = 4 * MB
     work_dir = tmp_path / "lib" / "work"
     stats = bc.FB2RepairEngineV2(ui_lang="en").process_file(
-        src, save_mode="library", library_dir=books_dir, work_dir=work_dir,
+        src, library_dir=books_dir, work_dir=work_dir,
         checkpoint_dir=tmp_path / "ckpt", write_output=False, **NO_AI,
     )
     assert stats["status"] == "error" and stats["error_code"] == "no_space"
@@ -290,27 +290,27 @@ def test_engine_refuses_before_writing_when_there_is_no_room(tmp_path, books_dir
     assert src.read_bytes() == original and not _files_under(work_dir) and not _files_under(books_dir)
     disk.free = 500 * GB  # место освободили — тот же вызов проходит
     again = bc.FB2RepairEngineV2().process_file(
-        src, save_mode="library", library_dir=books_dir, work_dir=work_dir,
+        src, library_dir=books_dir, work_dir=work_dir,
         checkpoint_dir=tmp_path / "ckpt", write_output=False, **NO_AI,
     )
     assert again["status"] == "done" and Path(again["work_path"]).is_file()
 
 
-def test_engine_sidecar_race_enospc_keeps_source_and_leaves_no_temp(tmp_path, disk, monkeypatch):
+def test_engine_library_race_enospc_keeps_source_and_leaves_no_temp(tmp_path, disk, monkeypatch):
     src = tmp_path / "book.fb2"
     src.write_text(_fb2(), encoding="utf-8")
     original = src.read_bytes()
     monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(_enospc()))  # гонка: место ушло после проверки
     stats = bc.FB2RepairEngineV2().process_file(
-        src, save_mode="sidecar", work_dir=tmp_path / "work", checkpoint_dir=tmp_path / "ckpt", **NO_AI,
+        src, library_dir=tmp_path / "books", work_dir=tmp_path / "work", checkpoint_dir=tmp_path / "ckpt", **NO_AI,
     )
     assert stats["status"] == "error" and stats["error_code"] == "no_space"
     assert "Не хватает" not in stats["error"] and "Закончилось место" in stats["error"]
     assert src.read_bytes() == original
-    assert not _leftovers(tmp_path) and not list(tmp_path.glob("*_fixed*"))
+    assert not _leftovers(tmp_path) and not list(tmp_path.rglob("*_fixed*"))
 
 
-def test_engine_backup_failure_in_overwrite_mode_leaves_source_intact(tmp_path, disk, monkeypatch):
+def test_engine_backup_failure_in_library_mode_leaves_source_intact(tmp_path, disk, monkeypatch):
     import shutil
 
     src = tmp_path / "book.fb2"
@@ -323,10 +323,11 @@ def test_engine_backup_failure_in_overwrite_mode_leaves_source_intact(tmp_path, 
 
     monkeypatch.setattr(shutil, "copy2", partial)
     stats = bc.FB2RepairEngineV2().process_file(
-        src, save_mode="overwrite", work_dir=tmp_path / "work", checkpoint_dir=tmp_path / "ckpt", **NO_AI,
+        src, library_dir=tmp_path / "books", work_dir=tmp_path / "work", checkpoint_dir=tmp_path / "ckpt", **NO_AI,
     )
     assert stats["status"] == "error" and stats["error_code"] == "no_space"
     assert src.read_bytes() == original and not (tmp_path / "book.fb2.bak").exists()
+    assert not _files_under(tmp_path / "books")  # недописанная копия исходника убрана, итоговый файл не создан
 
 
 # --- сервис ----------------------------------------------------------------------------

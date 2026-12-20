@@ -239,7 +239,6 @@ def _queue_audit_apply(service, p, body, q):
     rows = b.get("items")
     return service.apply_queue_metadata_audit(
         rows if isinstance(rows, list) else [], finalize=b.get("finalize") is True,
-        save_mode=str(b.get("save_mode") or ""),
     )
 
 
@@ -303,7 +302,6 @@ def _save_item(service, p, body, q):
     return service.save_item_edits(
         p["item_id"],
         None if editor_xml is None else str(editor_xml),
-        str(b.get("save_mode") or "sidecar"),
         **extra,
     )
 
@@ -316,9 +314,7 @@ def _retry_save_item(service, p, body, q):
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/finalize")
 def _finalize_item(service, p, body, q):
     b = _body_dict(body)
-    return service.finalize_item(
-        p["item_id"], str(b.get("pending_action") or ""), str(b.get("save_mode") or ""),
-    )
+    return service.finalize_item(p["item_id"], str(b.get("pending_action") or ""))
 
 
 @route("POST", r"/api/items/(?P<item_id>[^/]+)/edits/resolve-pending")
@@ -336,10 +332,9 @@ def _resume_review(service, p, body, q):
 @route("POST", r"/api/library/finalize-all")
 def _finalize_all(service, p, body, q):
     b = _body_dict(body)
-    mode = str(b.get("save_mode") or "")
     if "item_ids" in b:
-        return service.finalize_all_ready(mode, only_ids=set(_batch_ids(b) or []))
-    return service.finalize_all_ready(mode)
+        return service.finalize_all_ready(only_ids=set(_batch_ids(b) or []))
+    return service.finalize_all_ready()
 
 
 def _batch_ids(b):
@@ -359,7 +354,6 @@ def _batch_review_run(service, p, body, q):
     return service.batch_accept_confident(
         _batch_ids(b), save=bool(b.get("save")),
         confirm_risky_ids=[str(x) for x in risky] if isinstance(risky, list) else None,
-        save_mode=str(b.get("save_mode") or ""),
     )
 
 
@@ -382,7 +376,6 @@ def _metadata_confirm(service, p, body, q):
         p["item_id"],
         str(b.get("token") or ""),
         values,
-        str(b.get("save_mode") or "sidecar"),
     )
 
 
