@@ -55,6 +55,7 @@ export const state = {
     metadata_write_to_file: true,
     auto_audit_queue_metadata: true,
     auto_normalize_authors: false,
+    metadata_web_lookup: true,
     ui_lang: "ru",
     openrouter_provider: "",
     openrouter_provider_name: "",

@@ -1425,6 +1425,7 @@ export function populateSettingsModal() {
   if ($("set-check-updates")) $("set-check-updates").checked = s.check_updates_on_start !== false;
   if ($("set-meta-review")) $("set-meta-review").value = metaReviewMode(s.metadata_review_on_save);
   if ($("set-auto-normalize-authors")) $("set-auto-normalize-authors").checked = Boolean(s.auto_normalize_authors);
+  if ($("set-web-lookup")) $("set-web-lookup").checked = s.metadata_web_lookup !== false;
   renderSettingsUpdateBlock();
   if ($("set-library-dir")) $("set-library-dir").value = s.library_dir || "";
   if ($("set-backup-source")) $("set-backup-source").checked = Boolean(s.backup_source !== false);
@@ -1976,6 +1977,7 @@ export async function saveSettingsFromModal() {
     ai_arbiter_enabled: $("set-ai-arbiter") ? $("set-ai-arbiter").checked : true,
     check_updates_on_start: $("set-check-updates") ? $("set-check-updates").checked : true,
     auto_normalize_authors: $("set-auto-normalize-authors") ? $("set-auto-normalize-authors").checked : Boolean(state.settings.auto_normalize_authors),
+    metadata_web_lookup: $("set-web-lookup") ? $("set-web-lookup").checked : state.settings.metadata_web_lookup !== false,
     metadata_review_on_save: metaReviewMode(
       $("set-meta-review") ? $("set-meta-review").value : state.settings.metadata_review_on_save
     ),

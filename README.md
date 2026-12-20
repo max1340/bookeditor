@@ -8,8 +8,20 @@
 
 > **Статус: открытое тестирование.** Программа в активной разработке и уже пригодна для работы, но ищет ошибки. Исходная книга никогда не меняется без вашего ведома, всё равно держите копии важных файлов. О найденных проблемах пишите в [Issues](https://github.com/max1340/bookeditor/issues). Подсказки для тестировщиков — [ниже](#для-тестировщиков).
 
+## Как это выглядит
+
+Книги на скриншотах (общественное достояние): «Каштанка» А. П. Чехова и «Alice's Adventures in Wonderland» Л. Кэрролла.
+
+| | |
+|---|---|
+| ![Очередь и выбор сценария](docs/screenshots/02-queue.png)<br>**Очередь и сценарии обработки.** Слева книги и режим, внизу смета перед запуском. | ![Итог обработки](docs/screenshots/04-after-run.png)<br>**Итог обработки.** Сколько мест исправлено, сколько это стоило, кнопки «Открыть книгу» и «Посмотреть правки». |
+| ![Правки Было → Стало](docs/screenshots/06-reader.png)<br>**Правки «Было → Стало»** в режиме «В тексте»: каждая правка подсвечена, абзац справа можно поправить вручную. | ![Паспорта книг](docs/screenshots/08-save-passport.png)<br>**Паспорт книги** перед сохранением: название и автор, которые попадут в файл и в имя папки. |
+| ![Режим проверки](docs/screenshots/21-review-mode.png)<br>**Режим проверки:** спорные правки по всем книгам очереди по одной, с контекстом и клавишами `A` / `R` / `S`. | ![Расходы на ИИ](docs/screenshots/14-usage.png)<br>**Расходы на ИИ** по дням, книгам и моделям: видно, сколько стоила каждая обработка. |
+| ![Библиотека](docs/screenshots/10-library.png)<br>**Библиотека** по авторам: статус, число правок, действия над книгой. | ![Настройки вычитки](docs/screenshots/13-settings-proofread.png)<br>**Настройки.** Каждое поведение, которое касается сети или файлов, включается и выключается отдельно. |
+
 ## Содержание
 
+- [Как это выглядит](#как-это-выглядит)
 - [Возможности](#возможности)
 - [Установка](#установка)
 - [Быстрый старт](#быстрый-старт)
@@ -134,7 +146,7 @@
 - Записи делаются атомарно, а незавершённые операции после сбоя восстанавливаются при следующем запуске.
 - Все данные приложения лежат в `%APPDATA%\FB2RepairStudio`: настройки, чекпоинты, индекс библиотеки, журналы. Сами книги — в папке библиотеки (по умолчанию `Документы\FB2 Repair Library`).
 - **Облачные провайдеры получают текст абзацев книги.** Если это неприемлемо, используйте локальную модель или режим «Без ИИ». API-ключи хранятся на вашем компьютере, в журналы не попадают.
-- Телеметрии и аналитики нет. Сетевые запросы идут только в трёх случаях: к выбранному вами ИИ-провайдеру, к GitHub за обновлениями и — при поиске недостающего автора или названия в «Паспортах книг» — к поисковику и книжным каталогам (DuckDuckGo, FantLab, Open Library, Google Books). Туда уходят название книги и, если известен, автор, но не её текст.
+- Телеметрии и аналитики нет. Сетевые запросы идут только в трёх случаях: к выбранному вами ИИ-провайдеру, к GitHub за обновлениями и — при поиске недостающего автора или названия в «Паспортах книг» — к поисковику и книжным каталогам (DuckDuckGo, FantLab, Open Library, Google Books). Туда уходят название книги и, если известен, автор, но не её текст. Этот поиск не зависит от ИИ и отключается в «Настройки → Вычитка → Искать недостающего автора в интернете».
 
 ## Для тестировщиков
 
@@ -251,7 +263,7 @@ python scripts/release.py --bump patch -m "Краткое описание"
 ## Privacy and safety
 
 - Cloud providers receive the text of book paragraphs. Use a local model or the “No AI” preset if that is not acceptable. API keys are stored locally and never written to logs.
-- No telemetry or analytics. Network requests go only to your chosen AI provider, to GitHub for update checks, and, when looking up a missing author or title in “Book passports”, to a search engine and book catalogs (DuckDuckGo, FantLab, Open Library, Google Books). Those lookups send the book title and, if known, the author, never the book text.
+- No telemetry or analytics. Network requests go only to your chosen AI provider, to GitHub for update checks, and, when looking up a missing author or title in “Book passports”, to a search engine and book catalogs (DuckDuckGo, FantLab, Open Library, Google Books). Those lookups send the book title and, if known, the author, never the book text. They work without AI and can be turned off in *Settings → Proofreading → Look up missing authors online*.
 - App data lives in `%APPDATA%\FB2RepairStudio`; books go to `Documents\FB2 Repair Library` by default.
 - Writes are atomic, and interrupted operations are recovered at the next launch. If another program changes a file on disk, the overwrite stops instead of clobbering it.
 

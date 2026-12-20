@@ -1,0 +1,22 @@
+name: Идея или отзыв / Feedback
+description: Предложение, неудобство в интерфейсе, вопрос о работе программы
+title: "[Отзыв] "
+labels: ["feedback"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что хотите сказать
+      description: Что неудобно, чего не хватает или что хотелось бы улучшить. Скриншот можно перетащить в это поле.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Для чего это нужно
+      description: Какую задачу вы решаете. Так проще предложить подходящее решение.
+  - type: input
+    id: version
+    attributes:
+      label: Версия программы
+      placeholder: "2.21.5"

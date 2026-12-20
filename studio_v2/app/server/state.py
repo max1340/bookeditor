@@ -4429,6 +4429,10 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
 
     AUDIT_DEBOUNCE_SEC = 0.8
 
+    def _web_lookup_enabled(self) -> bool:
+        """Поиск недостающего автора в интернете: отдельная настройка, не зависит от ИИ."""
+        return bool(self._settings.get("metadata_web_lookup", True))
+
     def _qaudit_auto_enabled(self) -> bool:
         return bool(self._settings.get("auto_audit_queue_metadata", True)
                     and not os.environ.get("FB2_STUDIO_NO_AUTO_AUDIT"))
@@ -6010,7 +6014,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                         mfix.blank_author(author) or mfix.is_abbreviated_author(author) or mfix.has_oblique_author(author)
                     )
                     web_prop = None
-                    if can_fix_author:
+                    if can_fix_author and self._web_lookup_enabled():
                         effective_title = mfix.clean_title(title or stem).title
                         llm_web = None
                         if (
@@ -9050,7 +9054,10 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             mfix.blank_author(cur["author"]) or mfix.is_abbreviated_author(cur["author"])
             or mfix.has_oblique_author(cur["author"])
         )
-        if can_fix_author and not lib_author and not (ai_res and ai_res.get("last_name")):
+        if (
+            can_fix_author and self._web_lookup_enabled()
+            and not lib_author and not (ai_res and ai_res.get("last_name"))
+        ):
             effective_title = (ai_res or {}).get("title") or mfix.clean_title(cur["title"] or stem).title
             web_author, _web_src = mfix.resolve_author_via_web(effective_title, cur["author"], stem)
         build_kwargs: dict = {

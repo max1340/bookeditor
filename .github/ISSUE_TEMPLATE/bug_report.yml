@@ -1,0 +1,88 @@
+name: Ошибка / Bug report
+description: Что-то работает не так, программа упала или испортила книгу
+title: "[Ошибка] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что тестируете! Чем точнее описание, тем быстрее исправим.
+        **Не прикладывайте книги, защищённые авторским правом** — достаточно названия и номера абзаца или короткого фрагмента.
+        API-ключи в журналах маскируются, но перед публикацией всё равно просмотрите файл.
+  - type: input
+    id: version
+    attributes:
+      label: Версия программы
+      description: «Настройки → Общие», строка «Версия»
+      placeholder: "2.21.5"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Версия Windows
+      placeholder: "Windows 11 23H2 / Windows 10 22H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Как установлена программа
+      options:
+        - Установщик (Setup.exe)
+        - Портативный ZIP
+        - Из исходников
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: Что вы делали, что ожидали и что получили. Скриншот можно перетащить в это поле.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      placeholder: |
+        1. Добавил книгу…
+        2. Выбрал сценарий «Быстрая»…
+        3. Нажал «Запустить обработку»…
+  - type: input
+    id: book
+    attributes:
+      label: Формат и язык книги
+      placeholder: "EPUB, русский, ~600 страниц, скан с OCR"
+  - type: input
+    id: ai
+    attributes:
+      label: Провайдер и модель ИИ
+      description: Если ИИ не участвовал, напишите «без ИИ»
+      placeholder: "OpenRouter, deepseek/deepseek-chat / LM Studio, qwen3-14b / без ИИ"
+  - type: dropdown
+    id: save_mode
+    attributes:
+      label: Режим сохранения
+      description: «Настройки → Файлы → Куда сохранять»
+      options:
+        - Библиотека
+        - Рядом
+        - Заменить
+        - Не знаю
+  - type: textarea
+    id: log
+    attributes:
+      label: Журнал
+      description: |
+        «Настройки → Общие → Папка с логами», файл `fb2_repair_studio.log`. Вставьте последние строки около ошибки
+        или приложите файл. Кнопка «Данные о системе» копирует краткую сводку.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Проверка
+      options:
+        - label: Я проверил(а) [последнюю версию](https://github.com/max1340/bookeditor/releases/latest)
+        - label: Я не прикладываю книги, защищённые авторским правом, и не публикую ключи API
+          required: true

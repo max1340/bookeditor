@@ -17,7 +17,7 @@ from .providers import catalog as aip
 from .providers import model_prefs as mprefs
 
 APP_NAME = "FB2 Repair Studio"
-APP_VERSION = "2.21.5"
+APP_VERSION = "2.21.6"
 GITHUB_REPO = "max1340/bookeditor"
 
 
@@ -84,6 +84,9 @@ DEFAULT_SETTINGS_V2 = {
     "metadata_review_on_save": "unverified",
     # Фоновая ИИ-проверка названий/авторов пачки при добавлении в очередь (сам аудит — этап 3).
     "auto_audit_queue_metadata": True,
+    # Поиск недостающего автора в интернете (поисковик и книжные каталоги). Не зависит от ИИ:
+    # по сети уходят название книги и, если известен, автор — текст книги не отправляется.
+    "metadata_web_lookup": True,
     # Системное уведомление о завершении пачки (только когда окно не в фокусе) и звук к нему.
     "notify_on_finish": True,
     "notify_sound": False,
@@ -295,6 +298,8 @@ class SettingsStoreV2:
             out["metadata_review_on_save"] = normalize_metadata_review_mode(raw.get("metadata_review_on_save"))
         if "auto_audit_queue_metadata" in raw:
             out["auto_audit_queue_metadata"] = _coerce_bool(raw.get("auto_audit_queue_metadata"), True)
+        if "metadata_web_lookup" in raw:
+            out["metadata_web_lookup"] = _coerce_bool(raw.get("metadata_web_lookup"), True)
         if "notify_on_finish" in raw:
             out["notify_on_finish"] = _coerce_bool(raw.get("notify_on_finish"), True)
         if "notify_sound" in raw:
