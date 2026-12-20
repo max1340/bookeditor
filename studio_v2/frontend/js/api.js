@@ -404,6 +404,8 @@ const httpFacade = {
   restore_decisions_batch: (item_id, prev_decisions) => post(`/api/items/${encodeURIComponent(item_id)}/edits/restore`, { prev_decisions: prev_decisions || null }),
   set_group_decision: (item_id, chapter, decision) => post(`/api/items/${encodeURIComponent(item_id)}/edits/group`, { chapter, decision }),
   get_library: () => requestJson("/api/library"),
+  library_trash: (action, token) => action === "list" ? requestJson("/api/library/trash")
+    : post(`/api/library/trash/${encodeURIComponent(token)}/${action}`, {}),
   pick_library_dir: () => post("/api/library/pick-dir", {}),
   open_library_root: () => post("/api/library/open-root", {}),
   get_usage_stats: (opts) => post("/api/usage/stats", opts || {}),

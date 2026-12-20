@@ -885,3 +885,13 @@ def test_upload_endpoint_returns_400_with_issues(isolated_env):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_encrypted_epub_preserves_probe_rejection(service, tmp_path):
+    src = tmp_path / "protected.epub"
+    src.write_bytes(_epub_bytes(encryption=True))
+    result = service.add_paths([str(src)])
+    assert result["rejected"] == [src.name]
+    assert result["rejected_items"][0]["reason"] == "drm"
+    assert result["summary"]["rejected"] == 1
+    assert not result["errors"]

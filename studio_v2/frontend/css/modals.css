@@ -808,3 +808,16 @@
 .toast.is-ok::before { content: "\2713"; }
 .toast.is-warn::before,
 .toast.is-error::before { content: "!"; font-weight: var(--fw-bold); }
+
+#library-trash { padding: 0; color: var(--ink); margin: auto; }
+#library-trash:not([open]), #library-trash .modal-foot:empty { display: none; }
+#library-trash::backdrop { background: var(--overlay-scrim); }
+.trash-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.trash-row > div { flex: 1 1 200px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  #library-trash[open] { animation: trash-open var(--dur-2) var(--ease-out); }
+}
+@keyframes trash-open {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

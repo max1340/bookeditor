@@ -619,6 +619,16 @@ def _lib_remove(service, p, body, q):
     )
 
 
+@route("GET", r"/api/library/trash")
+def _trash_list(service, p, body, q):
+    return service.library_trash()
+
+
+@route("POST", r"/api/library/trash/(?P<token>[a-f0-9]{32})/(?P<action>restore|discard)")
+def _trash_change(service, p, body, q):
+    return service.library_trash(p["action"], p["token"])
+
+
 @route("POST", r"/api/library/clear")
 def _lib_clear(service, p, body, q):
     b = _body_dict(body)

@@ -25,6 +25,7 @@ studio_v2/
 │   │   ├── config.py          # APP_VERSION, SettingsStoreV2, пути %APPDATA%
 │   │   ├── diagnostics.py     # Лог с ротацией, маскирование секретов
 │   │   ├── library.py         # LibraryStore, папки библиотеки, relocate_book_dir, baselines/<id>.epub, бэкапы, patch_entry
+│   │   ├── library_trash.py   # Корзина полки, проверенные копии сессии и рабочих файлов, восстановление без перезаписи
 │   │   ├── library_works.py   # work_id: одна карточка на произведение, версии-файлы, кандидаты на подтверждение (server/source_choices.py — выбор исходника при импорте)
 │   │   ├── author_merge.py    # Один автор под разными именами: ключи, нечёткие подсказки, AuthorAiCache, author_aliases.json (правило импорта + батч-история)
 │   │   ├── diskspace.py       # Свободное место: оценка по томам, резервирование, ENOSPC/недоступный том, сообщения RU/EN (этап 16 плана 2.16)
@@ -66,6 +67,10 @@ studio_v2/
 │   │   ├── app.py             # ThreadingHTTPServer: статика frontend/, SSE
 │   │   ├── routes.py          # REST-маршруты /api/* (контракты прежнего RPC)
 │   │   ├── recovery_runner.py # Исполнение вердиктов восстановления при старте, конфликты и явный выбор (/api/recovery/*)
+│   │   ├── recovery_service.py # Запуск восстановления, журнал операций и ожидание завершения записей
+│   │   ├── integrity_service.py # Фоновая проверка целостности, отмена и очистка
+│   │   ├── library_sync.py    # Ревизии черновиков, таймеры, запись сессии и обновление полки
+│   │   ├── library_removal.py # Удаление с полки, отмена отложенных записей и команды корзины
 │   │   └── state.py           # StudioService (прежний WebBridge): состояние, события
 │   └── desktop/         # Обвязка Windows
 │       ├── launcher.py        # Zone.Identifier (ДО webview/clr), сервер+окно, --browser
@@ -81,7 +86,8 @@ studio_v2/
 │   │                    # metafix.js + authors.js (единое окно «Порядок в библиотеке» + реальное слияние),
 │   │                    # metareview.js (окно «Данные книги»: unverified|always|off + режим правки и автодополнение авторов),
 │   │                    # formats.js (переключатели и меню формата книги),
-│   │                    # recovery.js (окно «Нужно решение» после сбоя: файл изменён вне приложения)
+│   │                    # recovery.js (окно «Нужно решение» после сбоя: файл изменён вне приложения),
+│   │                    # libraryTrash.js (корзина полки, восстановление и окончательное удаление записи)
 │   └── fonts/
 ├── schemas/             # Локальные XSD FictionBook (офлайн)
 ├── backend_core.py      # Совместимый фасад поверх app.core (НЕ удалять)

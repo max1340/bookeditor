@@ -497,15 +497,20 @@ def run_desktop() -> int:
 
     def on_closing():
         try:
+            ready = service._quiesce_writes(timeout=30.0)
+        except Exception:
+            logging.exception("Could not flush book changes")
+            ready = False
+        if not ready:
+            from app.core import i18n
+            if sys.platform == "win32":
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(
+                    0, i18n.tr("state.draft_write_failed", service._lang()), "FB2 Repair Studio", 0x30)
+            return False
+        try:
             service._stop_event.set()
             service._update_stop_event.set()
-            service._cancel_all_lib_sync_timers(flush=True)
-            try:
-                # Отложенные записи сброшены, активная запись книги завершена, журнал намерений закрыт —
-                # только после этого окно уходит и процесс завершается (этап 18 плана 2.16).
-                service._quiesce_writes(timeout=30.0)
-            except Exception:
-                pass
             service.save_settings({})
             try:
                 service.run_install_on_exit()

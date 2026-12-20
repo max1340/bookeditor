@@ -12,7 +12,6 @@ from __future__ import annotations
 import atexit
 import base64
 import concurrent.futures
-import contextlib
 import copy
 import html as _html
 import hashlib
@@ -53,7 +52,6 @@ from app.core import diskspace
 from app.core import durable
 from app.core import i18n
 from app.core import integrity as lib_integrity
-from app.core import integrity_cleanup as lib_integrity_cleanup
 from app.core import messages as msg_catalog
 from app.core import library as lib_store
 from app.core import metadata_audit as maudit
@@ -73,7 +71,13 @@ from app.core.pipeline import engine as bc
 from app.core.providers import catalog as aip
 from app.core.providers import model_switch
 from app.core.providers import rate_control as rc
-from app.core.formats._staging import watch_replacements
+from app.server.integrity_service import IntegrityService
+from app.server.recovery_service import RecoveryService
+from app.server.library_removal import LibraryRemovalService
+from app.server.library_sync import LibrarySyncService, _language_fields
+# Совместимые имена для тестов и интеграций прежнего моста.
+from app.server.library_sync import _PENDING_SESSION_FLUSH as _PENDING_SESSION_FLUSH
+from app.server.library_sync import _PENDING_SESSION_LOCK as _PENDING_SESSION_LOCK
 from app.desktop import updater
 from app.server.recovery_runner import RecoveryRunner
 from app.server.source_choices import choose_sources
@@ -227,13 +231,6 @@ def _classify_load_error(exc: Exception) -> str:
 STUDIO_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = Path(__file__).resolve().parents[3]
 
-# Отложенные gzip-сессии библиотеки: entry_id -> item. Позволяет другому
-# экземпляру WebBridge (перезапуск/переоткрытие) сбросить актуальную сессию
-# на диск до чтения, не теряя отложенную запись.
-_PENDING_SESSION_FLUSH: dict[str, dict] = {}
-_PENDING_SESSION_LOCK = threading.Lock()
-
-
 class _UpdateStepError(RuntimeError):
     """Ошибка шага OTA с ключом каталога; ``detail`` — техническая причина (журнал, «Подробности»)."""
 
@@ -261,21 +258,11 @@ def _update_error_fields(exc: BaseException, *, default_code: str, default_step:
     }
 
 
-def _language_fields(source: dict) -> dict:
-    """Keep the source language distinct from the user-selected processing profile."""
-    language = str(source.get("language") or "").strip().lower()
-    override = str(source.get("language_override") or "")
-    code = override or source.get("language_profile")
-    if not code and language:
-        code = get_language_profile(language).code
-    return {"language": language, "language_override": override, "language_profile": code or ""}
-
-
 def _item_profile(item: dict):
     return get_language_profile(_language_fields(item)["language_profile"] or "generic")
 
 
-class WebBridge:
+class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, RecoveryService):
     """JSON-API для WebView2-интерфейса. Не зависит от окна — тестируется напрямую."""
 
     def __init__(self, config_path: Path | None = None, library_data_dir: Path | None = None, native_bridge=None):
@@ -441,133 +428,6 @@ class WebBridge:
         self._native_bridge = native_bridge
         self._update_shutdown_callback = None
         self._start_recovery()
-
-    # -- Восстановление после сбоя (этап 18 плана 2.16) --------------------------------------
-
-    RECOVERY_GATE_TIMEOUT_SEC = 30.0
-
-    def _start_recovery(self) -> None:
-        """Разбор журнала намерений в фоне; интерфейс открывается сразу, чтение полки не блокируется."""
-        if not self._recovery_runner.has_pending():
-            self._recovery_ready.set()
-            return
-
-        def _run() -> None:
-            self._recovery_thread_ident = threading.get_ident()
-            try:
-                self._recovery_runner.run()
-            finally:
-                self._recovery_ready.set()
-
-        threading.Thread(target=_run, name="recovery", daemon=True).start()
-
-    def wait_recovery(self, timeout: float | None = None) -> bool:
-        return self._recovery_ready.wait(timeout)
-
-    def _recovery_gate(self) -> dict | None:
-        """None — записывать можно. Иначе понятная ошибка «идёт проверка после сбоя» (таймаут 30 с)."""
-        if self._recovery_ready.is_set() or threading.get_ident() == self._recovery_thread_ident:
-            return None
-        if self._recovery_ready.wait(self.RECOVERY_GATE_TIMEOUT_SEC):
-            return None
-        return {"ok": False, "code": "recovery_busy", "message": i18n.tr("recovery.busy", self._lang())}
-
-    def _begin_relocate_intent(self, entry_id: str, plan: dict) -> None:
-        """План переноса папки записывается до первого переименования (``relocate_book_dir(on_plan=…)``)."""
-        self._close_reloc_intent()
-        # Файлы, которые другое намерение этой книги уже записало в переносимой папке, после переноса
-        # лежат по новому пути: запоминаем соответствие, чтобы восстановление нашло их и там, и там.
-        for other in list(self._live_intents.values()):
-            if other.entry_id == str(entry_id or "") and other.op != "relocate":
-                other.append_arg("relocated", {"old": plan.get("old"), "new": plan.get("new")})
-        self._reloc_intent = self._begin_intent(
-            "relocate", entry_id, moves=plan.get("moves") or (),
-            args={k: plan.get(k) for k in ("old", "new", "case_only", "shared", "tmp")},
-        )
-
-    def _begin_intent(self, op: str, entry_id: str, *, targets=(), args: dict | None = None,
-                      moves=()) -> rec.Intent:
-        """Записывает намерение ДО первого необратимого шага. ``OSError`` — шаг начинать нельзя.
-
-        Прежние живые намерения той же операции над той же книгой завершены в этом процессе
-        (повтор после сбоя) и заменяются новым, иначе позднее восстановление принимало бы
-        новый файл за чужое изменение."""
-        eid = str(entry_id or "")
-        for oid, old in list(self._live_intents.items()):
-            if old.op == op and old.entry_id == eid:
-                self._finish_intent(old)
-        intent = self._recovery.begin(
-            op, eid, args={**(args or {}), "targets": [[str(p), r] for p, r in targets]}, moves=moves,
-        )
-        self._live_intents[intent.op_id] = intent
-        return intent
-
-    @contextlib.contextmanager
-    def _watch_intent(self, intent: rec.Intent, targets=()):
-        """Пока открыт блок, каждая замена файла в этом потоке записывается в намерение до замены."""
-        roles = {rec.norm_path(p): r for p, r in targets}
-
-        def observer(dst, before, after, size):
-            intent.record_file(dst, before, after, size, roles.get(rec.norm_path(dst), "aux"))
-
-        with watch_replacements(observer):
-            yield intent
-
-    def _finish_intent(self, intent: rec.Intent | None) -> None:
-        if intent is None:
-            return
-        intent.done()
-        self._live_intents.pop(intent.op_id, None)
-
-    def _abandon_intent_if_untouched(self, intent: rec.Intent) -> None:
-        """После исключения: если ни один файл ещё не заменён, намерению нечего восстанавливать."""
-        if not any(str(f.get("role")) in rec.CRITICAL_ROLES for f in intent.files):
-            self._finish_intent(intent)
-
-    @contextlib.contextmanager
-    def _intent(self, op: str, entry_id: str, *, targets=(), args: dict | None = None):
-        """Намерение на весь блок: закрывается при нормальном выходе, остаётся при исключении (если
-        что-то уже заменено)."""
-        intent = self._begin_intent(op, entry_id, targets=targets, args=args)
-        try:
-            with self._watch_intent(intent, targets):
-                yield intent
-        except BaseException:
-            self._abandon_intent_if_untouched(intent)
-            raise
-        self._finish_intent(intent)
-
-    def _close_reloc_intent(self) -> None:
-        intent, self._reloc_intent = self._reloc_intent, None
-        self._finish_intent(intent)
-
-    def _quiesce_writes(self, timeout: float | None = 30.0) -> bool:
-        """Перед закрытием и установкой обновления: отложенные записи сброшены, активная запись завершена."""
-        if not self.flush_background_writes(timeout=None):
-            return False
-        if not self._book_save_lock.acquire(timeout=-1 if timeout is None else max(0.0, float(timeout))):
-            return False
-        self._book_save_lock.release()
-        return True
-
-    def close_recovery(self) -> None:
-        self._recovery.release()
-
-    def recovery_status(self) -> dict:
-        conflicts = self._recovery_runner.conflicts() if self._recovery_ready.is_set() else []
-        return {"ok": True, "ready": self._recovery_ready.is_set(), "running": self._recovery_runner.running,
-                "report": dict(self._recovery_runner.report), "conflicts": len(conflicts)}
-
-    def recovery_conflicts(self) -> dict:
-        return {"ok": True, "conflicts": self._recovery_runner.conflicts()}
-
-    def recovery_resolve(self, op_id: str, choice: str) -> dict:
-        with self._book_save_lock:
-            res = self._recovery_runner.resolve(str(op_id or ""), str(choice or ""), self._lang())
-        if res.get("ok"):
-            res["library"] = self._list_library()
-            res["conflicts"] = self._recovery_runner.conflicts()
-        return res
 
     def _register_known_secrets(self) -> None:
         for slot in (self._settings.get("providers") or {}).values():
@@ -1040,36 +900,6 @@ class WebBridge:
         snap = self._update_snapshot()
         self._push_event({"type": "update_status", "manual": bool(manual), **snap})
         return snap
-
-    def _has_unsaved_changes(self) -> bool:
-        """Есть правки, которых нет ни в итоговом файле, ни в сохранённом черновике приложения.
-
-        Черновик (обработан, ещё не «Сохранить книгу») хранится в ``sessions/`` + ``work/`` и
-        переживает перезапуск и обновление — он не мешает установке обновления, если отложенная
-        запись его сессии уже выполнена (её сбрасывает ``_cancel_all_lib_sync_timers(flush=True)``).
-        """
-        return any(
-            isinstance(it, dict) and it.get("_unsaved") and not self._is_persisted_draft(it)
-            for it in list(self._items_by_id.values())
-        )
-
-    def _is_persisted_draft(self, item: dict) -> bool:
-        """Черновик книги целиком лежит в служебной папке (сессия записана, отложенных записей нет)."""
-        if item.get("status") != "done" or item.get("finalized") is not False:
-            return False
-        entry_id = str(item.get("library_id") or "")
-        if not entry_id or item.get("_xml_dirty_decisions"):
-            return False
-        if str(item.get("id") or "") in self._lib_sync_timers:
-            return False
-        with _PENDING_SESSION_LOCK:
-            if entry_id in _PENDING_SESSION_FLUSH:
-                return False
-        try:
-            return (self._library.sessions_dir / f"{entry_id}.json.gz").is_file() and \
-                self._library.get_entry(entry_id) is not None
-        except Exception:
-            return False
 
     def _update_busy(self) -> bool:
         with self._update_lock:
@@ -3037,7 +2867,11 @@ class WebBridge:
         decision_counts = self._get_decision_counts(item)
         item_pct = WebBridge._unified_item_pct(item)
         target_s = str(item.get("save_target") or "")
-        target_exists = bool(target_s and not self._is_app_service_path(target_s) and Path(target_s).is_file())
+        try:
+            target_stat = Path(target_s).stat() if target_s and not self._is_app_service_path(target_s) else None
+        except (OSError, ValueError):
+            target_stat = None
+        target_exists = bool(target_stat and stat.S_ISREG(target_stat.st_mode))
         finalized = self._item_finalized(item, file_saved=target_exists)
         unsaved = bool(item.get("_unsaved"))
         passport = self._item_passport(item, root)
@@ -3058,6 +2892,7 @@ class WebBridge:
             "unsaved": unsaved,
             # «Сохранено ✓» — книга финализирована, итоговый файл на месте, правок после нет.
             "saved_current": bool(finalized and target_exists and not unsaved),
+            "output_modified_ms": int(target_stat.st_mtime * 1000) if target_exists and finalized else None,
             "finalized": finalized,
             "is_draft": bool(item.get("status") == "done" and not finalized),
             "passport": passport,
@@ -3360,7 +3195,7 @@ class WebBridge:
                 if probe_exc is not None:
                     from app.core.formats.epub_native.errors import NativeEpubError
                     if isinstance(probe_exc, NativeEpubError) and probe_exc.code in ("too_big", "drm", "duplicate_member"):
-                        rejected.append(resolved)
+                        rejected_names.append(name)
                         rejected_items.append(make_import_issue(
                             "rejected", resolved, name, probe_exc.code, str(probe_exc), stage="probe",
                         ))
@@ -3786,6 +3621,9 @@ class WebBridge:
         ):
             return {"ok": False, "message": i18n.tr("state.cannot_remove_running", self._lang())}
         self._cancel_lib_sync_timer(item_id, flush=True)
+        if existing and self._session_outdated(existing):
+            return {"ok": False, "code": "library_save_failed",
+                    "message": i18n.tr("state.draft_write_failed", self._lang())}
         with self._queue_lock:
             item = self._items_by_id.pop(item_id, None)
             if item and item in self._queue:
@@ -3821,7 +3659,9 @@ class WebBridge:
     def clear_queue(self) -> dict:
         if self._running:
             return {"ok": False, "message": i18n.tr("state.cannot_clear_running", self._lang())}
-        self._cancel_all_lib_sync_timers(flush=True)
+        if not self.flush_background_writes():
+            return {"ok": False, "code": "library_save_failed",
+                    "message": i18n.tr("state.draft_write_failed", self._lang())}
         with self._queue_lock:
             self._queue.clear()
             self._items_by_id.clear()
@@ -3885,6 +3725,9 @@ class WebBridge:
         item["editor_xml"] = editor_xml
         item["current_full_xml"] = pv.restore_binaries_from_editor(editor_xml, item["bin_map"])
         self._sync_library_if_tracked(item)
+        if item.get("_session_error"):
+            return {"ok": False, "code": "library_save_failed",
+                    "message": i18n.tr("state.draft_write_failed", self._lang())}
         return self._build_preview_payload(item)
 
     def apply_metadata(self, item_id: str, title: str, first_name: str, last_name: str) -> dict:
@@ -4064,94 +3907,6 @@ class WebBridge:
         item["editor_xml"] = stripped
         item["bin_map"] = bin_map
         item["current_full_xml"] = updated_full
-
-    def _cancel_lib_sync_timer(self, item_id: str, *, flush: bool = False) -> None:
-        t = self._lib_sync_timers.pop(item_id, None)
-        if t is not None:
-            try:
-                t.cancel()
-            except Exception:
-                pass
-        if flush:
-            item = self._items_by_id.get(item_id)
-            if item is not None and item.get("_xml_dirty_decisions"):
-                try:
-                    self._materialize_pending_xml_decisions(item)
-                    self._sync_library_if_tracked(item)
-                except Exception:
-                    pass
-
-    def _cancel_all_lib_sync_timers(self, *, flush: bool = False) -> None:
-        ids = list(self._lib_sync_timers.keys())
-        for iid in ids:
-            self._cancel_lib_sync_timer(iid)
-        if flush:
-            # Отложенные записи сессии (таймеры и индекс без gzip) тоже сбрасываются: правки
-            # черновика должны пережить закрытие окна и установку обновления.
-            with _PENDING_SESSION_LOCK:
-                pending_eids = set(_PENDING_SESSION_FLUSH.keys())
-            for it in list(self._items_by_id.values()):
-                if (
-                    it.get("_xml_dirty_decisions")
-                    or str(it.get("id") or "") in ids
-                    or str(it.get("library_id") or "") in pending_eids
-                ):
-                    if self._is_item_in_current_run(str(it.get("id") or "")):
-                        continue
-                    try:
-                        self._materialize_pending_xml_decisions(it)
-                        self._sync_library_if_tracked(it)
-                    except Exception:
-                        pass
-
-    def _schedule_lib_sync(self, item: dict, delay: float = 1.0) -> None:
-        item_id = str(item.get("id") or "")
-        if not item_id:
-            return
-        self._cancel_lib_sync_timer(item_id)
-
-        def _bg():
-            try:
-                if self._lib_sync_timers.get(item_id) is timer:
-                    self._lib_sync_timers.pop(item_id, None)
-                if self._is_item_in_current_run(item_id):
-                    return
-                try:
-                    self._materialize_pending_xml_decisions(item)
-                    self._sync_library_if_tracked(item)
-                except Exception:
-                    pass
-            finally:
-                with self._lib_sync_active_lock:
-                    self._lib_sync_active.discard(timer)
-
-        timer = threading.Timer(delay, _bg)
-        timer.daemon = True
-        with self._lib_sync_active_lock:
-            self._lib_sync_active = {t for t in self._lib_sync_active if t.is_alive()}
-            self._lib_sync_active.add(timer)
-        self._lib_sync_timers[item_id] = timer
-        timer.start()
-
-    def flush_background_writes(self, timeout: float | None = 10.0) -> bool:
-        """Сбрасывает отложенные записи библиотеки и дожидается уже идущих фоновых записей.
-
-        Отложенные таймеры отменяются, их данные пишутся сразу (как при закрытии окна), а таймер,
-        который уже выполняется, дожидается завершения. После возврата ни одна отложенная запись
-        ``library.json``/сессии этого сервиса больше не придёт. ``False`` — не дождались за ``timeout``;
-        ``timeout=None`` — без ограничения (закрытие окна и установка обновления).
-        """
-        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
-        self._cancel_all_lib_sync_timers(flush=True)
-        with self._lib_sync_active_lock:
-            active = list(self._lib_sync_active)
-        for t in active:
-            if t is threading.current_thread():
-                continue
-            t.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
-        with self._lib_sync_active_lock:
-            self._lib_sync_active = {t for t in self._lib_sync_active if t.is_alive()}
-            return not self._lib_sync_active
 
     def _materialize_pending_xml_decisions(self, item: dict) -> bool:
         """Применяет накопленные пакетные решения (pending/accepted/rejected) к XML за 1 проход O(N)."""
@@ -4607,281 +4362,6 @@ class WebBridge:
         from app.desktop.bridge import NativeBridge
 
         return NativeBridge.open_path_in_explorer(target, select_file=select_file)
-
-    def _is_app_service_path(self, path_s: str) -> bool:
-        """Путь внутри служебной папки библиотеки (work/, baselines/, sessions/) — не файл книги."""
-        data_dir = Path(self._library.data_dir)
-        try:
-            return any(
-                lib_store.LibraryStore._is_strictly_within(Path(path_s), data_dir / sub)
-                for sub in ("work", "baselines", "sessions")
-            )
-        except Exception:
-            return False
-
-    def _item_finalized(self, item: dict, *, file_saved: bool | None = None, entry_id: str = "") -> bool:
-        """Записан ли итоговый файл книги по «Сохранить» (а не только черновик в служебной папке).
-
-        Флаг книги ставит обработка (черновик → ``False``) и сохранение (``True``). Если флага нет
-        (книга из старой версии), берётся запись библиотеки; у старых записей без поля —
-        «готовый файл существует».
-        """
-        if "finalized" in item:
-            return bool(item.get("finalized"))
-        eid = str(entry_id or item.get("library_id") or "")
-        if eid:
-            try:
-                prev = self._library.get_entry(eid)
-            except Exception:
-                prev = None
-            if prev is not None and "finalized" in prev:
-                return bool(prev.get("finalized"))
-        if item.get("status") != "done":
-            return False  # книга очереди до обработки: save_target — лишь будущий путь (часто сам исходник)
-        if file_saved is None:
-            out_s = str(item.get("save_target") or (item.get("stats") or {}).get("fixed_path") or "")
-            file_saved = bool(out_s and not self._is_app_service_path(out_s) and Path(out_s).is_file())
-        return bool(file_saved)
-
-    def _prior_final_output(self, item: dict) -> str:
-        """Готовый файл книги от прошлого «Сохранить» («» — его нет).
-
-        Флаг ``finalized`` после первой повторной обработки уже ``False``, поэтому прежний файл
-        подтверждается и записью библиотеки: её ``output_path`` принадлежит только этой книге.
-        Путь очереди до первой обработки (часто сам исходник) готовым файлом не считается.
-        """
-        cur = str(item.get("save_target") or "")
-        if not cur or self._is_app_service_path(cur):
-            return ""
-        try:
-            if not Path(cur).is_file():
-                return ""
-        except OSError:
-            return ""
-        if self._item_finalized(item):
-            return cur
-        eid = str(item.get("library_id") or "")
-        if not eid:
-            return ""
-        try:
-            owned = self._library.exclusive_output(eid)
-        except Exception:
-            return ""
-        if owned is None:
-            return ""
-        same = os.path.normcase(os.path.abspath(str(owned))) == os.path.normcase(os.path.abspath(cur))
-        return cur if same else ""
-
-    def _save_item_to_library(
-        self, item: dict, *, model: str = "", save_mode: str = "", write_session: bool = True,
-        extra_fields: dict | None = None,
-    ) -> dict | None:
-        src_s = str(item.get("path") or "")
-        if not src_s:
-            return None
-        src = Path(src_s)
-        entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
-        item["library_id"] = entry_id
-
-        st = item.get("stats") or {}
-        out_path = str(item.get("save_target") or st.get("fixed_path") or "")
-        if out_path and self._is_app_service_path(out_path):
-            out_path = ""  # рабочая копия черновика — не итоговый файл книги
-        file_saved = bool(out_path and Path(out_path).is_file())
-        unsaved = bool(item.get("_unsaved"))
-        finalized = self._item_finalized(item, file_saved=file_saved, entry_id=entry_id)
-        saved_current = bool(finalized and file_saved and not unsaved)
-        bak_path = str(item.get("backup_path") or st.get("backup_path") or "")
-        book_dir = str(item.get("book_dir") or st.get("book_dir") or (Path(out_path).parent if out_path else ""))
-        edits_list = item.get("edits") or []
-        counts = WebBridge._get_decision_counts(item)
-        accepted_cnt = counts["accepted"]
-        pending_cnt = counts["pending"]
-        rejected_cnt = counts["rejected"]
-
-        size_bytes = int(item.get("size_bytes") or 0)
-        if out_path and Path(out_path).is_file():
-            try:
-                size_bytes = int(Path(out_path).stat().st_size)
-            except OSError:
-                pass
-
-        ckpt_pct = bc.get_proofread_checkpoint_pct(src)
-        item_pct = WebBridge._unified_item_pct(item)
-        status = str(item.get("status") or "done")
-        if ckpt_pct is not None and status != "done":
-            status = "stopped"
-
-        title = str(item.get("book_title") or st.get("book_title") or "").strip() or src.stem
-        author = str(item.get("book_author") or st.get("book_author") or "").strip()
-        # Повторное сохранение (в т.ч. после нового прогона) не должно откатывать исправление названия
-        prev_entry = None
-        try:
-            prev_entry = self._library.get_entry(entry_id)
-            prev_fix = (prev_entry or {}).get("metadata_fix")
-            if isinstance(prev_fix, dict) and prev_fix.get("state") == mfix.STATE_APPLIED:
-                orig = prev_fix.get("original") or {}
-                applied = prev_fix.get("applied") or {}
-                if title == str(orig.get("title") or "") or title == src.stem:
-                    title = str(applied.get("title") or title)
-                if not author or author == str(orig.get("author") or ""):
-                    author = str(applied.get("author") or author)
-        except Exception:
-            pass
-        totals_clean = {
-            k: int(st.get(k, 0) or 0)
-            for k in (
-                "paragraphs_fixed",
-                "headings_found",
-                "ocr_merged",
-                "broken_links_removed",
-                "metadata_restored",
-                "typography_fixed",
-                "text_corrected",
-            )
-        }
-        summary = self._build_book_stats_summary(item) or {}
-        eff_save_mode = save_mode or str(summary.get("save_mode") or st.get("save_mode") or item.get("save_mode") or self._settings.get("save_mode", "library"))
-        eff_model = model or str(summary.get("model") or st.get("ai_model_used") or item.get("model") or "")
-        entry = {
-            **_language_fields(item),
-            "id": entry_id,
-            "source_path": src_s,
-            "output_path": out_path,
-            "book_dir": book_dir,
-            "backup_path": bak_path,
-            "title": title,
-            "author": author,
-            "ext": str(item.get("ext") or "FB2"),
-            "out_format": fmt_registry.normalize_output_format(
-                item.get("out_format") or st.get("out_format"),
-                default=fmt_registry.format_from_output_path(out_path),
-            ),
-            "work_path": str(item.get("work_path") or st.get("work_path") or ""),
-            # Нативный EPUB → EPUB: режим и SHA-256 исходного архива (по ним находят основу при сохранении).
-            "pipeline_mode": fmt_registry.normalize_pipeline_mode(
-                item.get("pipeline_mode") or st.get("pipeline_mode")
-            ),
-            "native_sha256": str(item.get("native_sha256") or st.get("native_sha256") or ""),
-            "native_overwrite_sha256": str(item.get("native_overwrite_sha256") or ""),
-            "size_bytes": size_bytes,
-            "cover_url": str(item.get("cover_url") or ""),
-            "file_saved": file_saved,
-            # Жизненный цикл: «черновик» (обработана, итоговый файл не записан или устарел) →
-            # «финализирована» (файл записан по «Сохранить книгу» / «Сохранить все готовые»).
-            "finalized": finalized,
-            "unsaved": unsaved,
-            "saved_current": saved_current,
-            "status": status if status in ("done", "stopped", "error") else "done",
-            "checkpoint_pct": item_pct,
-            "item_pct": item_pct,
-            "progress_pct": item_pct,
-            "save_mode": eff_save_mode,
-            "model": eff_model,
-            "used_ai": bool(summary.get("used_ai") or st.get("used_ai") or item.get("used_ai")),
-            "provider_id": str(summary.get("provider_id") or ""),
-            "provider_label": str(summary.get("provider_label") or ""),
-            "proofread_mode": str(summary.get("proofread_mode") or ""),
-            "fast_no_think": bool(summary.get("fast_no_think", True)),
-            "elapsed_sec": round(float(summary.get("elapsed_sec") or 0.0), 1),
-            "finished_at": float(summary.get("finished_at") or time.time()),
-            "ai_usage": summary.get("ai_usage") or st.get("ai_usage") or item.get("ai_usage"),
-            "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
-            "completed_stages": list(item.get("completed_stages") or []),
-            "stage_states": dict(item.get("stage_states") or {}),
-            "enabled_stages": list(item.get("enabled_stages") or []),
-            "edits_total": len(edits_list),
-            "accepted_count": accepted_cnt,
-            "pending_review_count": pending_cnt,
-            "rejected_count": rejected_cnt,
-            "totals": totals_clean,
-            "updated_at": time.time(),
-        }
-        if item.get("work_id") and not (prev_entry or {}).get("work_id"):
-            entry["work_id"] = item["work_id"]
-        if item.get("_preserve_version_outputs"):
-            entry["preserve_version_outputs"] = True
-        # При первом сохранении берём серию из текущего XML, а не из имени файла или
-        # исходного EPUB. При повторном upsert сохраняет уже отредактированные поля.
-        if not prev_entry or ("series" not in prev_entry and "series_no" not in prev_entry):
-            root = self._editor_root(item)
-            if root is not None:
-                entry["series"], entry["series_no"] = self._series_from_xml(root)
-            elif "book_series" in item:
-                entry.update(series=item["book_series"], series_no=item.get("book_series_no"))
-        if extra_fields:
-            # Диалог метаданных: поля записи (название, автор, серия, исправление) одной записью индекса
-            entry.update(extra_fields)
-        session_payload = None
-        if write_session:
-            session_payload = {
-                "edits": edits_list,
-                "baseline_editor_xml": str(item.get("baseline_editor_xml") or ""),
-                "editor_xml": str(item.get("editor_xml") or ""),
-                "stats": {
-                    k: v for k, v in st.items()
-                    if k not in ("original_xml", "result_xml", "preview_lines")
-                },
-                "language_profile": item.get("language_profile"),
-                "book_proper_nouns": list(item.get("book_proper_nouns") or []),
-                "excluded_auto_terms": list(item.get("excluded_auto_terms") or []),
-                "completed_stages": list(item.get("completed_stages") or []),
-                "stage_states": dict(item.get("stage_states") or {}),
-                "enabled_stages": list(item.get("enabled_stages") or []),
-                "log_entries": list(item.get("log_entries") or [])[-200:],
-            }
-        try:
-            result = self._library.upsert_entry(entry, session_payload=session_payload)
-        except Exception as exc:
-            msg = diag.mask_secrets(str(exc))
-            _log.warning("Не удалось сохранить книгу в библиотеку (%s): %s", entry_id, msg)
-            self._push_event({
-                "type": "library_error",
-                "item_id": str(item.get("id") or ""),
-                "entry_id": entry_id,
-                "code": "library_save_failed",
-                "message": msg_catalog.describe("library_save_failed", lang=self._lang())["message"],
-                "hint": msg_catalog.describe("library_save_failed", lang=self._lang())["hint"],
-                "detail": msg,
-                "error": msg_catalog.describe("library_save_failed", lang=self._lang())["message"],
-            })
-            return None
-        if write_session:
-            with _PENDING_SESSION_LOCK:
-                _PENDING_SESSION_FLUSH.pop(entry_id, None)
-        self._maybe_auto_merge_authors()
-        return result
-
-    def _sync_library_if_tracked(self, item: dict, *, write_session: bool = True) -> list[dict] | None:
-        if not (item.get("library_id") or item.get("status") in ("done", "stopped")):
-            return None
-        self._save_item_to_library(item, write_session=write_session)
-        return self._list_library()
-
-    def _sync_library_index_if_tracked(self, item: dict) -> list[dict] | None:
-        """Синхронно обновляет только запись индекса (счётчики), без gzip-записи сессии."""
-        res = self._sync_library_if_tracked(item, write_session=False)
-        if res is not None:
-            eid = str(item.get("library_id") or "")
-            if eid:
-                with _PENDING_SESSION_LOCK:
-                    _PENDING_SESSION_FLUSH[eid] = item
-        return res
-
-    def _flush_pending_session(self, entry_id: str) -> None:
-        """Сбрасывает отложенную gzip-сессию книги перед чтением с диска."""
-        eid = str(entry_id or "")
-        if not eid:
-            return
-        with _PENDING_SESSION_LOCK:
-            item = _PENDING_SESSION_FLUSH.pop(eid, None)
-        if item is None:
-            return
-        try:
-            self._materialize_pending_xml_decisions(item)
-            self._save_item_to_library(item, write_session=True)
-        except Exception:
-            pass
 
     def _count_author_suggestions(self, entries: list[dict] | None = None) -> int:
         rows = entries if entries is not None else self._list_library()
@@ -6316,152 +5796,6 @@ class WebBridge:
 
     def get_metadata_scan(self) -> dict:
         return {"ok": True, **self._meta_scan_snapshot()}
-
-    # ------------------------------------------------------------------ проверка целостности (этап 17)
-
-    def start_integrity_check(self, ids: list | None = None) -> dict:
-        """Запускает фоновую read-only проверку библиотеки (повторный вызов во время работы возвращает текущее состояние)."""
-        lang = self._lang()
-        wanted = [str(x).strip() for x in ids if str(x).strip()] if isinstance(ids, list) and ids else None
-        with self._integrity_lock:
-            if self._integrity_state.get("running"):
-                return {"ok": True, **lib_integrity.localize_report(self._integrity_state, lang)}
-            self._integrity_seq += 1
-            seq = self._integrity_seq
-            cancel_ev = threading.Event()
-            self._integrity_cancel = cancel_ev
-            snap = lib_integrity.empty_state(lang)
-            snap["running"] = True
-            snap["phase"] = "books"
-            snap["started_at"] = time.time()
-            self._integrity_state = snap
-            th = threading.Thread(
-                target=self._integrity_worker,
-                args=(seq, cancel_ev, wanted),
-                daemon=True,
-                name=f"integrity-check-{seq}",
-            )
-            self._integrity_thread = th
-        th.start()
-        return {"ok": True, **lib_integrity.localize_report(snap, lang)}
-
-    def get_integrity_check(self) -> dict:
-        """Возвращает текущий снимок проверки целостности без дискового IO."""
-        lang = self._lang()
-        with self._integrity_lock:
-            snap = dict(self._integrity_state)
-        return {"ok": True, **lib_integrity.localize_report(snap, lang)}
-
-    def _integrity_dirs(self) -> tuple[Path, Path | None]:
-        lib = self._settings.get("library_dir") or lib_store.get_default_library_output_dir()
-        return Path(self._library.data_dir), (Path(lib) if lib else None)
-
-    def integrity_cleanup(self, paths: list | None = None) -> dict:
-        """Убирает в корзину лишние файлы, найденные проверкой целостности (после повторной проверки каждого пути)."""
-        if self._running:
-            return {"ok": False, "message": i18n.tr("state.integrity_busy_processing", self._lang())}
-        wanted = [str(x) for x in paths if str(x).strip()] if isinstance(paths, list) else []
-        if not wanted:
-            return {"ok": False, "message": i18n.tr("state.integrity_no_selection", self._lang())}
-        with self._integrity_lock:
-            if self._integrity_state.get("running"):
-                return {"ok": False, "message": i18n.tr("state.integrity_still_running", self._lang())}
-        data_dir, lib_dir = self._integrity_dirs()
-        res = lib_integrity_cleanup.cleanup(data_dir, lib_dir, wanted, lang=self._lang())
-        _log.info("Уборка по проверке целостности: в корзину %d, пропущено %d, ошибок %d",
-                  len(res["moved"]), len(res["skipped"]), len(res["errors"]))
-        return {"ok": True, **res}
-
-    def integrity_reveal(self, path: str) -> dict:
-        data_dir, lib_dir = self._integrity_dirs()
-        target = lib_integrity_cleanup.revealable(data_dir, lib_dir, str(path or ""), self._lang())
-        if target is None:
-            return {"ok": False, "message": i18n.tr("state.file_not_found", self._lang())}
-        ok, msg = self._open_path_in_explorer(target, select_file=True)
-        return {"ok": bool(ok), "message": msg}
-
-    def cancel_integrity_check(self) -> dict:
-        """Запрашивает отмену активной проверки целостности."""
-        lang = self._lang()
-        with self._integrity_lock:
-            if self._integrity_cancel is not None and self._integrity_state.get("running"):
-                self._integrity_cancel.set()
-                self._integrity_state = {**self._integrity_state, "cancelling": True}
-            snap = dict(self._integrity_state)
-        return {"ok": True, **lib_integrity.localize_report(snap, lang)}
-
-    def _integrity_worker(self, seq: int, cancel_event: threading.Event, ids: list[str] | None) -> None:
-        started_at = time.time()
-        last_emit = 0.0
-        library_dir = self._settings.get("library_dir") or lib_store.get_default_library_output_dir()
-        data_dir = self._library.data_dir
-
-        def on_progress(snap: dict) -> None:
-            nonlocal last_emit
-            with self._integrity_lock:
-                if self._integrity_seq != seq:
-                    return
-                updated = dict(snap)
-                updated["started_at"] = started_at
-                if not updated.get("running"):
-                    updated["finished_at"] = time.time()
-                self._integrity_state = updated
-            now = time.monotonic()
-            if updated.get("running") and (now - last_emit >= 0.15 or updated.get("done") == updated.get("total")):
-                last_emit = now
-                self._push_event({
-                    "type": "integrity_progress",
-                    "done": int(updated.get("done") or 0),
-                    "total": int(updated.get("total") or 0),
-                    "phase": str(updated.get("phase") or "books"),
-                    "cancelling": bool(updated.get("cancelling")),
-                })
-
-        try:
-            final = lib_integrity.run_integrity_check(
-                data_dir,
-                library_dir,
-                entry_ids=ids,
-                cancel_event=cancel_event,
-                on_progress=on_progress,
-                lang=self._lang(),
-            )
-            with self._integrity_lock:
-                if self._integrity_seq != seq:
-                    return
-                final["started_at"] = started_at
-                final["finished_at"] = time.time()
-                self._integrity_state = final
-            summ = final.get("summary") or {}
-            _log.info(
-                "Проверка целостности завершена (cancelled=%s, total=%s, ok=%s, warn=%s, err=%s, unavail=%s, extras=%s, intents=%s)",
-                bool(final.get("cancelled")),
-                summ.get("total", 0),
-                summ.get("ok", 0),
-                summ.get("warning", 0),
-                summ.get("error", 0),
-                summ.get("unavailable", 0),
-                summ.get("extras", 0),
-                summ.get("intents", 0),
-            )
-            self._push_event({
-                "type": "integrity_done",
-                "cancelled": bool(final.get("cancelled")),
-                "summary": dict(summ),
-            })
-        except Exception as exc:
-            _log.warning("Ошибка проверки целостности: %s", exc)
-            with self._integrity_lock:
-                if self._integrity_seq != seq:
-                    return
-                cur = dict(self._integrity_state)
-                cur["running"] = False
-                cur["cancelling"] = False
-                cur["phase"] = "error"
-                cur["error"] = diag.mask_secrets(f"{type(exc).__name__}: {exc}")
-                cur["finished_at"] = time.time()
-                self._integrity_state = cur
-            self._push_event({"type": "integrity_done", "cancelled": False, "error": cur["error"]})
 
     @staticmethod
     def _audit_sug_to_meta_result(entry: dict, sug: maudit.AuditSuggestion, *, ai_failed: bool = False) -> dict:
@@ -8340,91 +7674,6 @@ class WebBridge:
             return {"ok": True, "changed": True, "path": str(new_out), "format": target_fmt,
                     "library": self._list_library()}
 
-    def remove_library_entry(self, entry_id: str, delete_files: bool = False) -> dict:
-        entry = self._library.get_entry(entry_id, checkpoint_pct_fn=bc.get_proofread_checkpoint_pct)
-        if entry is not None and self._processing_entry_match(
-            entry_id, str(entry.get("source_path") or "")
-        ) is not None:
-            return {
-                "ok": False,
-                "message": i18n.tr("state.cannot_remove_lib_running", self._lang()),
-            }
-        with _PENDING_SESSION_LOCK:
-            _PENDING_SESSION_FLUSH.pop(str(entry_id or ""), None)
-        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
-        res = self._library.delete_entry(
-            entry_id,
-            delete_files=bool(delete_files),
-            library_dir=lib_root,
-        )
-        if delete_files and entry is not None and entry.get("source_path"):
-            try:
-                bc.clear_proofread_checkpoint(Path(str(entry["source_path"])))
-            except Exception:
-                pass
-        for it in self._items_by_id.values():
-            if it.get("library_id") == entry_id:
-                it.pop("library_id", None)
-        return {
-            "ok": True,
-            "removed": bool(res.get("removed")),
-            "delete_files": bool(delete_files),
-            "deleted_files": res.get("deleted_files", []),
-            "deleted_dirs": res.get("deleted_dirs", []),
-            "errors": res.get("errors", []),
-            "library": self._list_library(),
-        }
-
-    def clear_library(self, delete_files: bool = False) -> dict:
-        if self._running:
-            return {
-                "ok": False,
-                "message": i18n.tr("state.cannot_clear_lib_running", self._lang()),
-            }
-        with _PENDING_SESSION_LOCK:
-            _PENDING_SESSION_FLUSH.clear()
-        lib_root = Path(self._settings.get("library_dir") or lib_store.get_default_library_output_dir())
-        if delete_files:
-            for entry in self._library.list_entries():
-                src_s = str(entry.get("source_path") or "").strip()
-                if src_s:
-                    try:
-                        bc.clear_proofread_checkpoint(Path(src_s))
-                    except Exception:
-                        pass
-        res = self._library.clear_library(
-            delete_files=bool(delete_files),
-            library_dir=lib_root,
-        )
-        with self._author_ai_lock:
-            self._author_ai["seq"] += 1
-            self._author_ai.update({
-                "running": False,
-                "done": 0,
-                "total": 0,
-                "groups": [],
-                "error": "",
-                "model": "",
-                "checked": False,
-                "checked_names": set(),
-            })
-        try:
-            self._library.author_ai_cache.clear()
-        except Exception:
-            pass
-        for it in self._items_by_id.values():
-            it.pop("library_id", None)
-        return {
-            "ok": True,
-            "removed_count": int(res.get("removed_count", 0)),
-            "delete_files": bool(delete_files),
-            "deleted_files": res.get("deleted_files", []),
-            "deleted_dirs": res.get("deleted_dirs", []),
-            "errors": res.get("errors", []),
-            "library_dir": str(lib_root),
-            "library": self._list_library(),
-        }
-
     def save_item_edits(
         self, item_id: str, editor_xml: str | None = None, save_mode: str = "sidecar", dismiss_token: str = ""
     ) -> dict:
@@ -9085,8 +8334,27 @@ class WebBridge:
         entry_id = str(item.get("library_id") or lib_store.make_entry_id(src))
         return self._library.work_copy_path(entry_id)
 
+    def _output_changed(self, item: dict, target: Path) -> bool:
+        """Сравниваем с последней собственной записью, даже если редактор уже обновил индекс."""
+        entry = self._library.get_entry(self._item_entry_id(item)) or {}
+        expected = entry.get("output_sha256")
+        if Path(entry.get("output_path") or "") != target:
+            expected = ((item.get("stats") or {}).get("source_sha256")
+                        if target == Path(item["path"]) else None)
+        if not expected:
+            return False
+        try:
+            return durable.sha256_file(target) != expected
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
     def _write_item_book(self, item: dict, xml_data, target: Path, *, fallback_title: str = ""):
         """Запись книги в формат книги (FB2 проверяется XSD; для EPUB/AZW3 — через рабочую копию)."""
+        if self._output_changed(item, target):
+            return fbs.Fb2SaveResult(ok=False, valid=True, path=None, target_path=target,
+                                     error_kind="output_changed", message=i18n.tr("state.output_changed", self._lang()))
         fmt = self._item_output_format(item)
         if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB and fmt == fmt_registry.EPUB:
             from app.core.formats.epub_native.document import backup_original
@@ -9213,9 +8481,14 @@ class WebBridge:
             target = src
         else:
             adjacent = src.with_name(fmt_registry.result_name(stem, fmt))
-            target = adjacent if self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB else Path(item["save_target"] or adjacent)
-            if target.suffix.lower() != ext:
-                target = src.with_name(fmt_registry.result_name(stem, fmt))
+            # Путь прошлого сохранения может указывать на оригинал или папку библиотеки.
+            previous = Path(item.get("save_target") or adjacent)
+            reuse = (self._item_pipeline_mode(item) != fmt_registry.PIPELINE_NATIVE_EPUB
+                     and previous.parent == src.parent and previous.suffix.lower() == ext
+                     and previous != src and item.get("save_mode") not in ("library", "overwrite"))
+            target = previous if reuse else adjacent
+            if target.resolve() == src.resolve() or (target.exists() and src.exists() and target.samefile(src)):
+                raise ValueError("Sidecar aliases source")
             target.parent.mkdir(parents=True, exist_ok=True)
         return target
 
@@ -9320,6 +8593,8 @@ class WebBridge:
             "xsd_valid": bool(save_result.valid),
         }
         kind = str(getattr(save_result, "error_kind", "") or "")
+        if kind == "output_changed":
+            return {**out, "code": kind}
         if kind:
             # Нет места или том пропал: временные файлы убраны, прежние файлы и исходник целы.
             out.update(diskspace.kind_payload(kind, save_result.target_path, self._lang()))
@@ -9374,6 +8649,11 @@ class WebBridge:
         payload = self._build_preview_payload(item)
         lib_list = None
         if item.get("library_id") or item.get("status") in ("done", "stopped"):
+            library_extra = dict(library_extra or {})
+            if not library_extra.get("output_sha256") and saved_target.is_file():
+                library_extra.update(output_sha256=durable.sha256_file(saved_target), output_size=saved_target.stat().st_size)
+            if Path(saved_target) == src and isinstance(item.get("stats"), dict):
+                item["stats"]["source_sha256"] = library_extra.get("output_sha256", "")
             self._save_item_to_library(item, write_session=True, extra_fields=library_extra)
             lib_list = self._list_library()
         out = {
@@ -9466,13 +8746,17 @@ class WebBridge:
         ok, msg, root = pv.validate_fb2_xml(full_xml)
         if not ok:
             return {"ok": False, "message": msg}
-        if explicit_xml:
+        # Обычный экспорт принимает XML только после успешной записи в _commit_saved_item.
+        # У native EPUB есть отдельный аварийный снимок, с ним сессия должна совпадать.
+        if explicit_xml and self._item_pipeline_mode(item) == fmt_registry.PIPELINE_NATIVE_EPUB:
             item["editor_xml"] = candidate_xml
             item["_xml_dirty_decisions"] = False
             self._mark_unsaved(item)
 
         src = Path(item["path"])
         stem = src.stem[:-4] if src.name.lower().endswith(".fb2.zip") else src.stem
+        if save_mode == "library" and item.get("save_target") and self._output_changed(item, Path(item["save_target"])):
+            return {"ok": False, "code": "output_changed", "message": i18n.tr("state.output_changed", self._lang())}
         moved = save_mode == "library" and self._relocate_before_finalize_locked(item, root)
         try:
             target = self._resolve_save_target(item, save_mode, root, pin_in_place=moved, defer_backup=True)
@@ -10243,10 +9527,6 @@ class WebBridge:
 
     # Совместимое имя для фронтенда и тестов.
     clear_item_checkpoint = discard_item_checkpoint
-
-    @staticmethod
-    def _mark_unsaved(item: dict) -> None:
-        item["_unsaved"] = True
 
     def _item_text_stats(self, item: dict) -> tuple[int, int]:
         self._ensure_item_loaded(item)
@@ -11471,6 +10751,9 @@ class WebBridge:
                     draft_run = save_mode == "library"
                     prior_output = self._prior_final_output(item) if draft_run else ""
                     try:
+                        source = Path(item["path"])
+                        source_hash = (durable.sha256_file(source) if source.is_file()
+                                       and source.suffix.lower() in bc.FB2_EXTS else "")
                         stats = engine.process_file(
                             item["path"],
                             use_ai=use_ai,
@@ -11503,6 +10786,8 @@ class WebBridge:
                             preserve_version_outputs=bool(item.get("_preserve_version_outputs")),
                             **flags,
                         )
+                        if source_hash:
+                            stats["source_sha256"] = source_hash
                     except Exception as exc:
                         _log.warning("Ошибка обработки книги: %s", diag.mask_secrets(str(exc)))
                         space_pay = self._space_error_payload(exc) if diskspace.error_kind(exc) else None
@@ -11715,8 +11000,15 @@ class WebBridge:
                     if item["status"] in ("done", "stopped"):
                         try:
                             with self._book_save_lock:
+                                written = Path(stats.get("fixed_path") or "")
+                                fingerprint = None
+                                if not is_draft and item["status"] == "done" and written.is_file():
+                                    fingerprint = {"output_sha256": durable.sha256_file(written),
+                                                   "output_size": written.stat().st_size}
+                                    if written == Path(item["path"]):
+                                        stats["source_sha256"] = fingerprint["output_sha256"]
                                 self._save_item_to_library(
-                                    item,
+                                    item, extra_fields=fingerprint,
                                     model=str(stats.get("ai_model_used") or model or ""),
                                     save_mode=save_mode,
                                 )

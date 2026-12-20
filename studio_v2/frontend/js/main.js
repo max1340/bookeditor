@@ -7,6 +7,7 @@ import { startRunWithSources } from "./settings.js";
 import { confirmWorkLink, groupLibraryEntries, workCards, workFilesHtml, workLabels } from "./libraryworks.js";
 import { computeBookInitials, coverTone, typoCoverInner, escapeHtml, formatCostUsdShort, formatEtaRu, formatFileSize, formatLibDate, formatShortModelName, formatUsageDetailedRu, isPlaceholderAuthor, libraryFilters, normalizeAuthorDisplay, normalizeDateMs, pluralRu } from "./utils.js";
 import { applyDomTranslations, getLang, initLangFromStorage, setLang, t, tp } from "./i18n.js";
+import { bindLibraryTrash } from "./libraryTrash.js";
 import { api, isConnectionLost, nativeApi, setConnectionListener } from "./api.js";
 import { TERMS, formatNumberRu } from "./messages.js";
 import { icon, progressRing, setRingProgress } from "./icons.js";
@@ -315,7 +316,7 @@ export function renderLibraryCardHtml(e, opts = {}) {
   const fileMeta = formatFileSize(e.size_bytes);
   const dateText = formatLibDate(e.updated_at);
   const rowMeta = [fileMeta, dateText].filter(Boolean).join(" · ");
-  const metaTitle = [dateText, e.backup_exists ? t("lib.backupTooltip") : ""]
+  const metaTitle = [dateText, e.backup_exists ? t("lib.backupTooltip") : "", e.output_path || ""]
     .filter(Boolean)
     .join(" · ");
   const pct = Math.max(0, Math.min(100, Math.round(Number(e.checkpoint_pct || 0))));
@@ -708,6 +709,21 @@ function openLibDeleteModal(entryId) {
   modal.classList.remove("hidden");
 }
 
+function showRemovalResult(res, deleteFiles, clear) {
+  const count = res.deleted_files?.length || 0;
+  if (!clear && res.removed === false) {
+    showToast(t("lib.alreadyRemoved"), "info");
+  } else if (res.errors?.length || res.skipped_files?.length) {
+    showToast(t(clear ? "lib.clrPartialWarn" : "lib.delPartialWarn", { count }), "warn");
+  } else if (res.skipped_outside?.length) {
+    showToast(t("lib.skippedOutside", { count }), "warn");
+  } else if (deleteFiles) {
+    showToast(t(clear ? "lib.clrFilesDone" : "lib.delFilesDone", { count }), "info");
+  } else {
+    showToast(t(clear ? "lib.clrListDone" : "lib.delListDone"), "info");
+  }
+}
+
 async function executeLibDelete(entryId, deleteFiles) {
   if (!entryId || !api() || !api().remove_library_entry) return;
   const res = await api().remove_library_entry(entryId, Boolean(deleteFiles));
@@ -717,15 +733,7 @@ async function executeLibDelete(entryId, deleteFiles) {
     state.libForceFlip = true;
     renderLibraryShelf();
     updateWorkspaceVisibility();
-    if (deleteFiles) {
-      if (res.errors && res.errors.length) {
-        showToast(t("lib.delPartialWarn"), "warn");
-      } else {
-        showToast(t("lib.delFilesDone"), "info");
-      }
-    } else {
-      showToast(t("lib.delListDone"), "info");
-    }
+    showRemovalResult(res, deleteFiles, false);
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -781,15 +789,7 @@ async function executeLibClear(deleteFiles) {
     state.libForceFlip = true;
     renderLibraryShelf();
     updateWorkspaceVisibility();
-    if (deleteFiles) {
-      if (res.errors && res.errors.length) {
-        showToast(t("lib.clrPartialWarn"), "warn");
-      } else {
-        showToast(t("lib.clrFilesDone"), "info");
-      }
-    } else {
-      showToast(t("lib.clrListDone"), "info");
-    }
+    showRemovalResult(res, deleteFiles, true);
   } else if (res && res.message) {
     showToast(res.message, "warn");
   }
@@ -1315,6 +1315,12 @@ export function syncActiveBookHeader() {
       : (pendingCount > 0
         ? t("rev.savePendingTitle", { n: pendingCount })
         : (finalized ? t("rev.saveChangedAfterTitle") : t("rev.saveDraftTitle"))));
+  if (finalized && pv.save_target && pv.output_modified_ms) {
+    const when = new Date(pv.output_modified_ms).toLocaleString(getLang(), {
+      dateStyle: "short", timeStyle: "medium",
+    });
+    saveBtn.title += "\n" + t("rev.outputModified", { when }) + "\n" + pv.save_target;
+  }
   syncPassportChip(activeQ, pv);
   $("btn-tel-save").classList.add("hidden");
   updateStatsButtonVisibility();
@@ -2261,6 +2267,12 @@ export function bindEvents() {
   if ($("btn-return-processing")) {
     $("btn-return-processing").addEventListener("click", toggleRunPopover);
   }
+  bindLibraryTrash((entries) => {
+    state.library = entries;
+    state.libForceFlip = true;
+    renderLibraryShelf();
+    updateWorkspaceVisibility();
+  });
   if ($("btn-open-lib-root")) {
     $("btn-open-lib-root").addEventListener("click", async () => {
       if (api() && api().open_library_root) await api().open_library_root();

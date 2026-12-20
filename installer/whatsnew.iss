@@ -1,6 +1,6 @@
 ﻿; Создаётся installer/make_whatsnew.py из CHANGELOG.md. Руками не править.
 [CustomMessages]
-russian.WhatsNewTitle=Что нового в версии 2.20.2
-russian.WhatsNewBody=• «Режим проверки»: кнопки и элементы управления больше не «прыгают» в зависимости от…
-english.WhatsNewTitle=What's new in 2.20.2
+russian.WhatsNewTitle=Что нового в версии 2.21.0
+russian.WhatsNewBody=• Из корзины можно восстановить книгу вместе с историей правок%n• Подсказка кнопки сохранения показывает путь к готовому файлу и время его изменения%n• При переходе с «Заменить» на «Рядом» исходник остаётся нетронутым%n• Studio останавливает перезапись при обнаружении внешних изменений в файле%n• Если черновик не удалось записать, Studio предупреждает об этом перед закрытием
+english.WhatsNewTitle=What's new in 2.21.0
 english.WhatsNewBody=

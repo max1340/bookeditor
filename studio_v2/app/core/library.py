@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import durable
+from .library_trash import LibraryTrash
 from .author_merge import AuthorAiCache, AuthorAliasStore, build_author_map, suggest_duplicates
 from .diagnostics import LOGGER_NAME
 from .formats import registry as fmt_registry
@@ -585,6 +586,7 @@ class LibraryStore:
         # Рабочие FB2-копии книг, у которых результат EPUB/AZW3 (в папку библиотеки не попадают).
         self.work_dir = self.data_dir / "work"
         self._lock = threading.RLock()
+        self.trash = LibraryTrash(self)
         # Защита индекса (этап 18): флаг повреждения, кэш сборки и время последней копии .prev.
         self._index_damaged = False
         self._damaged_cache: tuple | None = None
@@ -602,14 +604,20 @@ class LibraryStore:
         """Эталон исходного EPUB нативной книги (``baselines/<entry_id>.epub``); может не существовать."""
         return native_baseline_path(self.data_dir, entry_id)
 
-    def _remove_baseline(self, entry_id: str) -> None:
-        """Удаляет служебный эталон EPUB книги (копия приложения, не файл пользователя)."""
-        p = self.baseline_path(entry_id)
-        try:
-            if p.exists() and not p.is_symlink():
-                p.unlink(missing_ok=True)
-        except OSError:
-            pass
+    def _delete_cached_files(self, eid: str, errors: list[str]) -> None:
+        """Удаляет только файлы конкретной записи, сохраняя чужие и потерянные черновики."""
+        if not eid or Path(eid).name != eid:
+            errors.append(str(eid))
+            return
+        for path in (self.sessions_dir / f"{eid}.json.gz", self.work_copy_path(eid),
+                     self.draft_copy_path(eid), self.baseline_path(eid)):
+            try:
+                if path.is_symlink():
+                    errors.append(str(path))
+                    continue
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                errors.append(f"{path}: {exc}")
 
     def draft_copy_path(self, entry_id: str) -> Path:
         """Аварийный снимок нативного EPUB (``work/<entry_id>.draft.fb2``); может не существовать."""
@@ -1209,14 +1217,18 @@ class LibraryStore:
         deleted_dirs: list[str] = []
         skipped_outside: list[str] = []
         errors: list[str] = []
+        skipped_files: list[str] = []
         result = {
+            "skipped_files": skipped_files,
             "deleted_files": deleted_files,
             "deleted_dirs": deleted_dirs,
             "skipped_outside": skipped_outside,
             "errors": errors,
         }
+        candidates = [str(entry[k]) for k in ("output_path", "backup_path") if entry.get(k)]
         root = cls._safe_resolve(library_dir) if library_dir else None
         if root is None or not root.is_dir():
+            skipped_outside.extend(candidates)
             return result
 
         book_dir = str(entry.get("book_dir") or "")
@@ -1226,6 +1238,7 @@ class LibraryStore:
         source = Path(str(entry.get("source_path") or ""))
         src_res = cls._safe_resolve(source)
         if not source.is_absolute() or not source.name or src_res is None:
+            skipped_files.extend(candidates)
             return result
 
         for field in ("output_path", "backup_path"):
@@ -1239,15 +1252,19 @@ class LibraryStore:
                 skipped_outside.append(raw)
                 continue
             if path == src_res or (protected and path in protected):
+                skipped_files.append(raw)
                 continue
             if book_dir and path.parent != Path(book_dir) and not (
                 field == "backup_path" and path.parent == Path(book_dir) / "backup"
             ):
+                skipped_files.append(raw)
                 continue
             if not cls._matches_generated_name(path, source, field):
+                skipped_files.append(raw)
                 continue
             try:
                 if not path.is_file() or path.is_symlink() or path.stat().st_nlink > 1:
+                    skipped_files.append(raw)
                     continue
                 path.unlink()
                 deleted_files.append(str(path))
@@ -1256,6 +1273,12 @@ class LibraryStore:
                 errors.append(f"{path}: {exc}")
         return result
 
+    @staticmethod
+    def has_draft(entry: dict) -> bool:
+        return bool(entry.get("unsaved") or (
+            entry.get("finalized") is False and entry.get("status") == "done"
+        ))
+
     def delete_entry(
         self,
         entry_id: str,
@@ -1263,7 +1286,7 @@ class LibraryStore:
         delete_files: bool = False,
         library_dir: Path | str | None = None,
     ) -> dict:
-        """Удаляет запись из индекса и кэш сессии; при delete_files=True — файлы строго внутри library_dir."""
+        """По умолчанию переносит запись с кэшем в корзину. Полное удаление ограничено папкой библиотеки."""
         eid = str(entry_id or "").strip()
         if not eid:
             return {
@@ -1276,18 +1299,15 @@ class LibraryStore:
         with self._lock:
             entries = self._read_index_unlocked()
             target_entry = next((e for e in entries if e.get("id") == eid), None)
+            if target_entry is None or (not delete_files and self.has_draft(target_entry)):
+                return {"removed": False, "draft_blocked": target_entry is not None,
+                        "deleted_files": [], "deleted_dirs": [], "skipped_outside": [], "errors": []}
             filtered = [e for e in entries if e.get("id") != eid]
             changed = len(filtered) != len(entries)
-            if changed:
+            if delete_files:
                 self._write_index_unlocked(filtered)
-            sess_path = self.sessions_dir / f"{eid}.json.gz"
-            if sess_path.is_file():
-                try:
-                    sess_path.unlink()
-                except OSError:
-                    pass
-            self._remove_work_copy(eid)
-            self._remove_baseline(eid)
+            else:
+                self.trash.remove_from_index([target_entry], filtered)
             file_res = (
                 self._delete_entry_files_unlocked(
                     target_entry, library_dir,
@@ -1301,6 +1321,7 @@ class LibraryStore:
                     "errors": [],
                 }
             )
+            self._delete_cached_files(eid, file_res["errors"])
             return {"removed": changed, **file_res}
 
     def remove_entry(self, entry_id: str) -> bool:
@@ -1313,42 +1334,41 @@ class LibraryStore:
         delete_files: bool = False,
         library_dir: Path | str | None = None,
     ) -> dict:
-        """Полностью очищает индекс библиотеки и кэш сессий; при delete_files=True — файлы внутри library_dir."""
+        """Переносит всю полку в корзину либо явно удаляет записи вместе с файлами в library_dir."""
         with self._lock:
             entries = self._read_index_unlocked()
+            if not delete_files and any(self.has_draft(e) for e in entries):
+                return {"removed_count": 0, "draft_blocked": True, "deleted_files": [],
+                        "deleted_dirs": [], "skipped_outside": [], "errors": []}
             removed_count = len(entries)
             deleted_files: list[str] = []
             deleted_dirs: list[str] = []
             skipped_outside: list[str] = []
             errors: list[str] = []
 
-            if delete_files and library_dir:
+            skipped_files: list[str] = []
+            if delete_files:
                 sources = self._protected_paths(entries, ("source_path",))
                 for entry in entries:
                     res = self._delete_entry_files_unlocked(entry, library_dir, sources)
                     deleted_files.extend(res["deleted_files"])
                     deleted_dirs.extend(res["deleted_dirs"])
                     skipped_outside.extend(res["skipped_outside"])
+                    skipped_files.extend(res["skipped_files"])
                     errors.extend(res["errors"])
 
-            self._write_index_unlocked([])
+            if delete_files:
+                self._write_index_unlocked([])
+            else:
+                self.trash.remove_from_index(entries, [])
 
-            if self.work_dir.is_dir():
-                for work_p in list(self.work_dir.glob("*.fb2")):
-                    try:
-                        work_p.unlink()
-                    except OSError:
-                        pass
-
-            if self.sessions_dir.is_dir():
-                for sess_path in list(self.sessions_dir.glob("*.json.gz")):
-                    try:
-                        sess_path.unlink()
-                    except OSError:
-                        pass
+            # Очищаем только известные записи. Сироты могут понадобиться для восстановления.
+            for entry in entries:
+                self._delete_cached_files(entry.get("id"), errors)
 
             return {
                 "removed_count": removed_count,
+                "skipped_files": skipped_files,
                 "deleted_files": deleted_files,
                 "deleted_dirs": deleted_dirs,
                 "skipped_outside": skipped_outside,

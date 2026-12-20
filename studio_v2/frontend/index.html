@@ -26,6 +26,7 @@
           <span data-i18n="nav.library">Библиотека</span>
           <span id="header-lib-count" class="lib-count-pill">0</span>
         </button>
+        <button type="button" id="btn-library-trash" class="btn btn-ghost btn-sm" aria-haspopup="dialog" data-i18n="trash.title">Корзина</button>
         <button id="btn-return-processing" class="btn-running-return hidden" type="button" title="Вернуться к текущей обработке" data-i18n-title="nav.runningTitle"><span class="btn-running-label" data-i18n="nav.running">В работе</span></button>
       </div>
 
@@ -1699,6 +1700,17 @@
   </div>
 
   <!-- Модальное окно: Удаление одной книги из библиотеки -->
+  <dialog id="library-trash" class="modal-card modal-lg" aria-labelledby="trash-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="trash-title" data-i18n="trash.title">Корзина</h2>
+        <p class="modal-sub" data-i18n="trash.hint"></p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-close data-i18n="trash.close">Закрыть</button>
+    </div>
+    <div class="modal-body"></div>
+    <div class="modal-foot" role="status" aria-live="polite"></div>
+  </dialog>
   <div id="modal-lib-delete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lib-delete-title">
     <div class="modal-card modal-sm">
       <div class="modal-head settings-head">
