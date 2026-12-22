@@ -57,6 +57,7 @@ import io.github.max1340.fb2repair.data.LibraryModel
 import io.github.max1340.fb2repair.data.Notice
 import io.github.max1340.fb2repair.data.Prefs
 import io.github.max1340.fb2repair.data.Reading
+import io.github.max1340.fb2repair.data.Target
 import io.github.max1340.fb2repair.data.Updater
 import io.github.max1340.fb2repair.ui.reader.ReaderActions
 import io.github.max1340.fb2repair.ui.reader.ReaderScreen
@@ -78,6 +79,7 @@ private const val EDITS = "book/{id}/edits"
 private const val REVIEW = "book/{id}/review"
 private const val READ = "book/{id}/read"
 private const val PARAGRAPH = "book/{id}/text/{edit}"
+private const val PARAGRAPH_AT = "book/{id}/paragraph/{number}"
 private val TABS = setOf(LIBRARY, QUEUE, SETTINGS)
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -109,7 +111,8 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
     // Книга с правками держит в памяти весь свой текст: ушли от книги — отпускаем.
     LaunchedEffect(route) {
         if (route in TABS) model.review.close()
-        if (route != null && route != READ) model.reader.close()
+        // Из книги уходят исправить абзац и сразу возвращаются на ту же страницу.
+        if (route != null && route != READ && route != PARAGRAPH && route != PARAGRAPH_AT) model.reader.close()
     }
     LaunchedEffect(Unit) { model.imported.collect { nav.openTab(QUEUE) } }
     LaunchedEffect(notice) {
@@ -244,10 +247,15 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                         val id = entry.arguments?.getString("id").orEmpty()
                         val reader by model.reader.state.collectAsStateWithLifecycle()
                         val look by prefs.look.collectAsStateWithLifecycle()
+                        val tip by prefs.tip.collectAsStateWithLifecycle()
+                        val review by model.review.state.collectAsStateWithLifecycle()
                         LaunchedEffect(id) { model.reader.open(id) }
+                        // Правки читаются вслед за текстом: книга из-за них открывалась бы дольше.
+                        val editable = reader.book == id && reader.text?.editable == true
+                        LaunchedEffect(id, editable) { if (editable) model.review.open(id) }
                         ReaderScreen(
                             remember { state.books.firstOrNull { it.id == id }?.title }.orEmpty(),
-                            reader, readings[id] ?: Reading(), look, theme,
+                            reader, readings[id] ?: Reading(), review.edits.takeIf { review.book == id }.orEmpty(), look, theme, tip,
                             ReaderActions(
                                 close = { nav.popBackStack(READ, inclusive = true) },
                                 retry = { model.reader.open(id) },
@@ -258,6 +266,10 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                                 look = prefs::setLook,
                                 theme = prefs::setTheme,
                                 volumeKeys = { model.reader.onVolumeKey = it },
+                                decide = model.review::decide,
+                                rewrite = { open("book/$id/text/$it") },
+                                correct = { open("book/$id/paragraph/$it") },
+                                tipSeen = prefs::forgetTip,
                             ),
                         )
                     }
@@ -318,9 +330,21 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                         if (shown == null) shown = review.edits.firstOrNull { it.id == edit }
                         ParagraphScreen(
                             shown, ready = review.book == id && !review.loading,
-                            onLoad = { model.review.paragraph(edit) },
-                            onSave = { text, done -> model.review.rewrite(edit, text, done) },
+                            onLoad = { model.review.paragraph(Target(edit)) },
+                            onSave = { was, text, done -> model.review.rewrite(Target(edit), was, text, done) },
                             onBack = { nav.popBackStack(PARAGRAPH, inclusive = true) },
+                        )
+                    }
+                    composable(PARAGRAPH_AT) { entry ->
+                        val id = entry.arguments?.getString("id").orEmpty()
+                        val target = Target("", entry.arguments?.getString("number")?.toIntOrNull() ?: 0)
+                        val review by model.review.state.collectAsStateWithLifecycle()
+                        LaunchedEffect(id) { model.review.open(id) }
+                        ParagraphScreen(
+                            null, ready = review.book == id && !review.loading,
+                            onLoad = { model.review.paragraph(target) },
+                            onSave = { was, text, done -> model.review.rewrite(target, was, text, done) },
+                            onBack = { nav.popBackStack(PARAGRAPH_AT, inclusive = true) },
                         )
                     }
                 }

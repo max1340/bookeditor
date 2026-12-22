@@ -32,6 +32,8 @@ class ReviewModel(
     private val engine: Engine,
     private val scope: CoroutineScope,
     private val onChanged: suspend () -> Unit,
+    /** Текст книги стал другим: решение записано или абзац исправлен. */
+    private val onText: () -> Unit,
     private val onError: suspend (String) -> Unit,
 ) {
     val state = MutableStateFlow(ReviewState())
@@ -105,24 +107,28 @@ class ReviewModel(
                     reload(book)
                 }
             }
+            onText()
             announce()
         }
     }
 
-    /** Текст абзаца, к которому относится правка. */
-    suspend fun paragraph(edit: String): Paragraph = order.withLock {
-        var text = ""
-        val error = send { engine.post(path(state.value.book, "paragraph"), JSONObject().put("id", edit)).also { text = it.text("text") } }
-        Paragraph(text, error)
+    /** Текст абзаца, к которому относится правка или который выбрали в книге. */
+    suspend fun paragraph(target: Target): Paragraph = order.withLock {
+        var answer = JSONObject()
+        val error = send { engine.post(path(state.value.book, "paragraph"), target.json()).also { answer = it } }
+        Paragraph(answer.text("text"), error, answer.optBoolean("pending"))
     }
 
-    /** Записывает абзац, исправленный вручную; [onDone] получает текст ошибки, null — всё записано. */
-    fun rewrite(edit: String, text: String, onDone: (error: String?) -> Unit) {
+    /**
+     * Записывает абзац, исправленный вручную; [onDone] получает текст ошибки, null — всё записано.
+     * [was] — текст, который исправляли: по нему движок проверяет, что абзац тот же.
+     */
+    fun rewrite(target: Target, was: String, text: String, onDone: (error: String?) -> Unit) {
         val book = state.value.book
         scope.launch {
             var answer = JSONObject()
             val error = order.withLock {
-                val body = JSONObject().put("id", edit).put("text", text)
+                val body = target.json().put("was", was).put("text", text)
                 val refused = send { engine.post(path(book, "rewrite"), body).also { answer = it } }
                 if (refused == null) {
                     val solved = answer.optJSONObject("decisions") ?: JSONObject()
@@ -135,6 +141,7 @@ class ReviewModel(
                 }
                 refused
             }
+            if (error == null) onText()
             onDone(error)
             if (error == null) announce()
         }

@@ -3,7 +3,9 @@ package io.github.max1340.fb2repair.ui
 import io.github.max1340.fb2repair.data.Block
 import io.github.max1340.fb2repair.data.BookText
 import io.github.max1340.fb2repair.data.Heading
+import io.github.max1340.fb2repair.data.Line
 import io.github.max1340.fb2repair.data.Place
+import io.github.max1340.fb2repair.data.Spot
 import io.github.max1340.fb2repair.ui.reader.Page
 import io.github.max1340.fb2repair.ui.reader.Piece
 import io.github.max1340.fb2repair.ui.reader.Position
@@ -120,5 +122,43 @@ class ReaderLogicTest {
         assertEquals("uk", Typesetter.languageOf(book("Він вийшов", language = "uk")))
         assertEquals("en", Typesetter.languageOf(book("He went out", language = "ru")))
         assertEquals("de", Typesetter.languageOf(book("Er ging hinaus", language = "de-DE")))
+    }
+
+    private fun spot(id: String, block: Int, start: Int) = Spot(id, block, block, listOf(start until start + 3))
+
+    @Test
+    fun `next edit goes round the book`() {
+        val text = book("один два", "три", "четыре")
+        val spots = listOf(spot("a", 0, 5), spot("b", 0, 9), spot("c", 2, 0))
+        assertEquals("a", text.next(spots, Place(0))?.edit)
+        assertEquals("b", text.next(spots, Place(0, 6))?.edit)
+        assertEquals("c", text.next(spots, Place(1))?.edit)
+        assertEquals("a", text.next(spots, Place(2, 1))?.edit)
+        assertNull(text.next(emptyList(), Place(0)))
+    }
+
+    @Test
+    fun `paragraph is found inside its block`() {
+        val heading = Block("h", "Глава 1\nДолина", lines = listOf(Line(-1, 0), Line(4, 8)))
+        val text = BookText("", "ru", listOf(heading, Block("p", "Текст")), listOf(0), emptyList())
+        assertEquals(-1, text.paragraphAt(Place(0, 3)))
+        assertEquals(4, text.paragraphAt(Place(0, 8)))
+        assertEquals(-1, text.paragraphAt(Place(1)))
+        assertEquals(Place(0, 0) to 7, text.whole(Place(0, 3)).let { it.place to it.length })
+        assertEquals(Place(0, 8) to 6, text.whole(Place(0, 10)).let { it.place to it.length })
+        assertEquals(5, text.whole(Place(1, 2)).length)
+    }
+
+    @Test
+    fun `place survives a corrected text`() {
+        val at = Position(book("один", "два три", "четыре"), Place(0))
+        at.go(Place(1, 6))
+        at.end = Place(3)
+        val next = at.on(book("один", "два", "четыре"))
+        assertEquals(Place(1, 3), next.place)
+        assertEquals(Place(3), next.end)
+        assertEquals(at.jumps, next.jumps)
+        next.back()
+        assertEquals(Place(0), next.place)
     }
 }

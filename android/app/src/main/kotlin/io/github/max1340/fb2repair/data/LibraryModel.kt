@@ -78,10 +78,10 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
     /** Книги приняты: пора показать очередь. */
     val imported = importedChannel.receiveAsFlow()
 
-    val review = ReviewModel(engine, scope, ::refresh) { say(it.ifEmpty { str(R.string.action_failed) }) }
+    val review: ReviewModel = ReviewModel(engine, scope, ::refresh, onText = { reader.refresh() }) { say(it.ifEmpty { str(R.string.action_failed) }) }
 
     val reading = ReadingStore(File(app.filesDir, "reading.json"), scope)
-    val reader = ReaderModel(engine, scope, File(app.cacheDir, "reader"), review::afterDecisions)
+    val reader: ReaderModel = ReaderModel(engine, scope, File(app.cacheDir, "reader"), review::afterDecisions)
 
     init {
         start()

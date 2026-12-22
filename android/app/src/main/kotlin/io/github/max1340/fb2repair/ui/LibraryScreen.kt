@@ -209,7 +209,8 @@ private fun CurrentBook(book: Book, percent: Int, modifier: Modifier, onClick: (
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                 Text(book.title.ifEmpty { stringResource(R.string.untitled) }, style = Type.heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (book.author.isNotEmpty()) Text(book.author, style = Type.small, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(R.string.read_done, percent), Modifier.padding(top = 4.dp), style = Type.small, color = c.ink3)
+                val left = if (book.pending == 0) null else pluralStringResource(R.plurals.disputed, book.pending, book.pending)
+                Text(listOfNotNull(stringResource(R.string.read_done, percent), left).joinToString(", "), Modifier.padding(top = 4.dp), style = Type.small, color = c.ink3)
                 ProgressLine(percent / 100f)
             }
         }

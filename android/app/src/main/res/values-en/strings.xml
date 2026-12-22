@@ -276,6 +276,7 @@
     <string name="text_title">Edit the text</string>
     <string name="text_loading">Opening the paragraph</string>
     <string name="text_suggested">This text already includes the suggested edit.</string>
+    <string name="text_pending">This paragraph has disputed places. Those you don’t correct will stay as they are.</string>
     <string name="text_leave_title">Leave without saving?</string>
     <string name="text_leave_text">Your changes to this paragraph will be lost.</string>
     <string name="text_leave">Don’t save</string>
@@ -347,4 +348,16 @@
     <string name="read_hyphens_text">Long words are split by syllables</string>
     <string name="read_volume">Volume buttons</string>
     <string name="read_volume_text">Turn pages while a book is open</string>
+    <plurals name="disputed">
+        <item quantity="one">%1$d disputed edit</item>
+        <item quantity="other">%1$d disputed edits</item>
+    </plurals>
+    <string name="read_next_edit">Next edit</string>
+    <string name="read_tip">To correct a paragraph, touch and hold it.</string>
+    <string name="read_tip_disputed">Tap an underlined place to accept or reject the edit. To correct any paragraph, touch and hold it.</string>
+    <string name="read_paragraph">Paragraph</string>
+    <string name="read_fixed_paragraph">This paragraph can’t be corrected by hand. This happens with headings and with text that has emphasis, links or notes.</string>
+    <string name="read_fixed_book">The text of this book can’t be corrected: only the finished file is left.</string>
+    <string name="read_clean">Clean text</string>
+    <string name="read_clean_text">Disputed places are not underlined</string>
 </resources>

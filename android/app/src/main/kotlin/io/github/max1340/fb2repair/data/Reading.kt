@@ -131,20 +131,29 @@ class ReaderModel(
         if (now.book == book && now.error == null) return
         state.value = ReaderState(book)
         job?.cancel()
-        job = scope.launch {
-            val next = try {
-                val json = afterDecisions { engine.post(ReviewModel.path(book, "read"), JSONObject().put("dir", folder.path)) }
-                if (json.optBoolean("ok")) withContext(Dispatchers.Default) { ReaderState(book, text = BookText.from(json)) }
-                else ReaderState(book, error = json.text("message"))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("Reader", "open", e)
-                ReaderState(book, error = "")
-            }
-            // Книга без единого абзаца — та же ошибка: показывать нечего.
-            state.value = if (next.text?.blocks?.isEmpty() == true) ReaderState(book, error = "") else next
+        job = scope.launch { state.value = read(book) }
+    }
+
+    /** Правку приняли или абзац исправили: на экране остаётся прежний текст, пока читается новый. */
+    fun refresh() {
+        val book = state.value.takeIf { it.text != null }?.book ?: return
+        job?.cancel()
+        job = scope.launch { read(book).let { if (it.text != null) state.value = it } }
+    }
+
+    private suspend fun read(book: String): ReaderState {
+        val next = try {
+            val json = afterDecisions { engine.post(ReviewModel.path(book, "read"), JSONObject().put("dir", folder.path)) }
+            if (json.optBoolean("ok")) withContext(Dispatchers.Default) { ReaderState(book, text = BookText.from(json)) }
+            else ReaderState(book, error = json.text("message"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("Reader", "open", e)
+            ReaderState(book, error = "")
         }
+        // Книга без единого абзаца — та же ошибка: показывать нечего.
+        return if (next.text?.blocks?.isEmpty() == true) ReaderState(book, error = "") else next
     }
 
     /** Освобождает текст: после правок книга откроется уже исправленной. */

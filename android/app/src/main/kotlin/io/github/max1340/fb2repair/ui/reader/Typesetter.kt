@@ -28,11 +28,18 @@ import io.github.max1340.fb2repair.data.BookText
 import io.github.max1340.fb2repair.data.Look
 import io.github.max1340.fb2repair.data.Mark
 import io.github.max1340.fb2repair.data.Picture
+import io.github.max1340.fb2repair.data.Spot
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /** Всё, от чего зависит раскладка: при любом изменении страницы собираются заново. */
 data class Sheet(val look: Look, val width: Int, val height: Int, val density: Float, val fontScale: Float)
+
+/** Кусок строки: прямоугольник и линия, на которой стоят буквы. */
+class Strip(val left: Float, val top: Float, val right: Float, val bottom: Float, val base: Float) {
+    /** Сколько до точки; ноль — она внутри. */
+    fun distance(x: Float, y: Float) = maxOf(left - x, x - right, top - y, y - bottom, 0f)
+}
 
 /** Блок, готовый к рисованию: текст ([layout]) или картинка ([picture]) размером [width] × [height]. */
 class SetBlock(
@@ -50,20 +57,25 @@ class SetBlock(
     val rule: Boolean = false,
     /** Строки растянуты до правого края. */
     private val justified: Boolean = false,
+    /** Спорные места в этом блоке. */
+    val spots: List<Spot> = emptyList(),
 ) : Piece {
     override val lines: Int get() = if (blank) 0 else layout?.lineCount ?: 1
     override fun top(line: Int) = layout?.getLineTop(line) ?: if (line == 0) 0 else height
     override fun start(line: Int) = layout?.run { if (line < lineCount) getLineStart(line) else text.length } ?: 0
 
-    /** Где на блоке стоит текст с [start] по [end]: по прямоугольнику на строку. */
-    fun boxes(start: Int, end: Int): List<RectF> {
+    /** Где на блоке стоит текст с [start] по [end]: по куску на строку. */
+    fun boxes(start: Int, end: Int): List<Strip> {
         val layout = layout ?: return emptyList()
         val until = end.coerceAtMost(layout.text.length)
         if (start >= until) return emptyList()
         return (layout.getLineForOffset(start)..layout.getLineForOffset(until - 1)).map { row ->
             val a = across(layout, row, maxOf(start, layout.getLineStart(row)))
             val b = across(layout, row, minOf(until, layout.getLineVisibleEnd(row)))
-            RectF(minOf(a, b), layout.getLineTop(row).toFloat(), maxOf(a, b), layout.getLineBottom(row).toFloat())
+            Strip(
+                minOf(a, b), layout.getLineTop(row).toFloat(), maxOf(a, b), layout.getLineBottom(row).toFloat(),
+                layout.getLineBaseline(row).toFloat(),
+            )
         }
     }
 
@@ -89,7 +101,9 @@ class SetBlock(
 }
 
 /** Превращает блоки книги в строки нужной ширины. Работает в любом потоке. */
-class Typesetter(private val text: BookText, private val sheet: Sheet, resources: Resources) {
+class Typesetter(private val text: BookText, val sheet: Sheet, resources: Resources) {
+
+    private val spots = text.spots.filter { it.ranges.isNotEmpty() }.groupBy { it.block }
 
     private val look = sheet.look
     private val face = if (look.serif) Typeface.SERIF else manrope(resources)
@@ -161,7 +175,7 @@ class Typesetter(private val text: BookText, private val sheet: Sheet, resources
             )
             .setJustificationMode(if (wide) LineBreaker.JUSTIFICATION_MODE_INTER_WORD else LineBreaker.JUSTIFICATION_MODE_NONE)
             .build()
-        return SetBlock(index, layout, x, before, after, heading, justified = wide)
+        return SetBlock(index, layout, x, before, after, heading, justified = wide, spots = spots[index].orEmpty())
     }
 
     private fun spanned(block: Block, height: Int, paint: TextPaint, width: Int): SpannableString {
@@ -272,17 +286,23 @@ private class InlinePicture(private val picture: Picture, density: Float, width:
     }
 }
 
-/** Касание книги: ссылка, сноска или картинка. */
+/** Касание книги: ссылка, сноска, картинка или спорная правка. */
 sealed interface Touch {
     class Link(val mark: Mark) : Touch
     class Image(val picture: Picture) : Touch
+    class Edit(val id: String) : Touch
 }
 
-/** Что стоит под пальцем: ([x], [y]) отсчитываются от угла блока, [reach] — на сколько можно промахнуться. */
-fun SetBlock.touch(source: Block, x: Float, y: Float, reach: Float): Touch? {
+/**
+ * Что стоит под пальцем: ([x], [y]) отсчитываются от угла блока, [reach] — на сколько можно промахнуться,
+ * [marks] — подчёркнутые правки.
+ */
+fun SetBlock.touch(source: Block, x: Float, y: Float, reach: Float, marks: Set<String>): Touch? {
     picture?.let { return if (x in left.toFloat()..(left + width).toFloat() && y in 0f..height.toFloat()) Touch.Image(it) else null }
     val at = x - left
-    return source.marks.filter { it.kind == "n" || it.kind == "a" || it.kind == "u" }.map { mark ->
-        mark to (boxes(mark.start, mark.end).minOfOrNull { maxOf(it.left - at, at - it.right, it.top - y, y - it.bottom, 0f) } ?: Float.MAX_VALUE)
-    }.filter { it.second <= reach }.minByOrNull { it.second }?.let { Touch.Link(it.first) }
+    fun miss(start: Int, end: Int) = boxes(start, end).minOfOrNull { it.distance(at, y) } ?: Float.MAX_VALUE
+    val links = source.marks.filter { it.kind == "n" || it.kind == "a" || it.kind == "u" }.map { Touch.Link(it) to miss(it.start, it.end) }
+    val edits = spots.filter { it.edit in marks }.map { spot -> Touch.Edit(spot.edit) to spot.ranges.minOf { miss(it.first, it.last + 1) } }
+    // Слово крупнее номера сноски, а рядом с ним касаются, чтобы открыть меню.
+    return (links.filter { it.second <= reach } + edits.filter { it.second <= reach / 2 }).minByOrNull { it.second }?.first
 }

@@ -205,7 +205,7 @@ internal fun LoadingEdits() = Box(Modifier.fillMaxSize(), contentAlignment = Ali
 }
 
 @Composable
-private fun EditRow(edit: Edit, onClick: () -> Unit) {
+internal fun EditRow(edit: Edit, onClick: () -> Unit) {
     val spoken = spokenDiff(edit)
     Column(
         Modifier.fillMaxWidth().pressable(onClick = onClick).heightIn(min = 60.dp).padding(vertical = 12.dp),
@@ -237,7 +237,7 @@ private fun spokenDiff(edit: Edit): String {
 
 /** Одна правка целиком: решение можно поменять в любую сторону. */
 @Composable
-private fun EditSheet(
+internal fun EditSheet(
     edit: Edit, onDecide: (Decision) -> Unit, onRewrite: () -> Unit, onDismiss: () -> Unit,
 ) = StudioSheet(onDismiss) { close ->
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(14.dp)) {

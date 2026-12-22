@@ -283,6 +283,7 @@
     <string name="text_title">Исправить текст</string>
     <string name="text_loading">Открываю абзац</string>
     <string name="text_suggested">Предложенная правка уже внесена в этот текст.</string>
+    <string name="text_pending">В этом абзаце есть спорные места. Те, что вы не исправите, останутся как есть.</string>
     <string name="text_leave_title">Выйти без сохранения?</string>
     <string name="text_leave_text">Изменения в этом абзаце пропадут.</string>
     <string name="text_leave">Не сохранять</string>
@@ -356,4 +357,18 @@
     <string name="read_hyphens_text">Длинные слова делятся по слогам</string>
     <string name="read_volume">Кнопки громкости</string>
     <string name="read_volume_text">Листают страницы, пока открыта книга</string>
+    <plurals name="disputed">
+        <item quantity="one">%1$d спорная правка</item>
+        <item quantity="few">%1$d спорные правки</item>
+        <item quantity="many">%1$d спорных правок</item>
+        <item quantity="other">%1$d спорной правки</item>
+    </plurals>
+    <string name="read_next_edit">К следующей правке</string>
+    <string name="read_tip">Чтобы исправить абзац, задержите на нём палец.</string>
+    <string name="read_tip_disputed">Коснитесь подчёркнутого места, чтобы принять или отклонить правку. Чтобы исправить любой абзац, задержите на нём палец.</string>
+    <string name="read_paragraph">Абзац</string>
+    <string name="read_fixed_paragraph">Этот абзац нельзя исправить вручную. Так бывает с заголовками и с текстом, где есть выделенные слова, ссылки или сноски.</string>
+    <string name="read_fixed_book">Текст этой книги нельзя исправить: сохранился только готовый файл.</string>
+    <string name="read_clean">Чистый текст</string>
+    <string name="read_clean_text">Спорные места не подчёркиваются</string>
 </resources>

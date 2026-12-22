@@ -44,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -84,26 +86,29 @@ import kotlin.math.sign
 
 /** Где сейчас читатель. Общее для страниц и прокрутки. */
 @Stable
-class Position(val text: BookText, start: Place) {
+class Position(val text: BookText, start: Place, before: Position? = null) {
     /** Начало видимого текста. При смене шрифта не меняется, поэтому место не сползает. */
     var place by mutableStateOf(start)
         private set
 
     /** Конец видимого текста. */
-    var end by mutableStateOf(start)
+    var end: Place by mutableStateOf(before?.end ?: start)
 
     /** Растёт при переходе по книге: содержание, поиск, ссылка, полоса. */
-    var jumps by mutableIntStateOf(0)
+    var jumps: Int by mutableIntStateOf(before?.jumps ?: 0)
         private set
 
     /** Откуда перешли: туда можно вернуться, пока не прочитали несколько страниц на новом месте. */
-    var origin by mutableStateOf<Place?>(null)
+    var origin: Place? by mutableStateOf(before?.origin?.let(text::fit))
         private set
-    private var steps = 0
+    private var steps: Int = before?.steps ?: 0
 
     var highlight by mutableStateOf<Found?>(null)
 
     val share: Float get() = text.share(end)
+
+    /** То же место в книге, текст которой только что исправили. */
+    fun on(text: BookText) = Position(text, text.fit(place), this)
 
     fun go(to: Place, found: Found? = null) {
         if (origin == null) origin = place
@@ -137,8 +142,8 @@ data class Edges(val side: Dp, val top: Dp, val bottom: Dp)
 
 @Composable
 fun PagedText(
-    text: BookText, setter: Typesetter, at: Position, edges: Edges,
-    onTouch: (Touch) -> Unit, onMenu: () -> Unit,
+    text: BookText, setter: Typesetter, at: Position, edges: Edges, marks: Set<String>,
+    onTouch: (Touch) -> Unit, onHold: (Place) -> Unit, onMenu: () -> Unit,
     /** Получает «листать вперёд или назад»: его вызывают кнопки громкости. */
     onReady: ((forward: Boolean) -> Unit) -> Unit,
     onPage: (index: Int, count: Int) -> Unit,
@@ -157,6 +162,11 @@ fun PagedText(
     // Пока новая раскладка считается, на экране остаётся прежняя страница, а не пустое место.
     var last by remember { mutableStateOf<Page?>(null) }
     val current = pages?.get(index) ?: last
+    // Шрифт или текст изменился: прежняя страница тает поверх новой.
+    val laid = remember { arrayOfNulls<Typesetter>(1) }
+    val ghost = remember(setter, pages == null) { last.takeIf { pages != null && laid[0] !== setter } }
+    val melt = remember(ghost) { Animatable(1f) }
+    LaunchedEffect(ghost) { if (ghost != null) melt.animateTo(0f, Motion.slow()) }
     /** Соседняя страница. Считается от текущего места, а не от нарисованного: при быстром листании они расходятся. */
     fun near(step: Int): Page? {
         val here = text.partOf(at.place.block)
@@ -164,7 +174,10 @@ fun PagedText(
         val i = own.indexOfLast { it.start <= at.place }.coerceAtLeast(0)
         return own.getOrNull(i + step) ?: parts[here + step]?.let { if (step > 0) it.first() else it.last() }
     }
-    SideEffect { last = current }
+    SideEffect {
+        last = current
+        if (pages != null) laid[0] = setter
+    }
     LaunchedEffect(pages, index) {
         if (pages != null) {
             at.end = pages[index].end
@@ -188,7 +201,8 @@ fun PagedText(
         }
     }
 
-    val now by rememberUpdatedState(::near)
+    // Лямбда, а не ссылка: ссылки на локальную функцию равны, даже если страницы внутри уже другие.
+    val now by rememberUpdatedState { step: Int -> near(step) }
     /** Завершает начатое листание сразу: быстрые нажатия не теряются. */
     fun settle() {
         turning?.cancel()
@@ -241,7 +255,7 @@ fun PagedText(
         }
     }
 
-    val turnNow by rememberUpdatedState(::turn)
+    val turnNow by rememberUpdatedState { step: Int -> turn(step) }
     DisposableEffect(Unit) {
         onReady { forward -> turnNow(if (forward) 1 else -1) }
         onDispose { }
@@ -249,7 +263,9 @@ fun PagedText(
 
     val touch by rememberUpdatedState(onTouch)
     val menu by rememberUpdatedState(onMenu)
+    val hold by rememberUpdatedState(onHold)
     val shown by rememberUpdatedState(current)
+    val marked by rememberUpdatedState(marks)
     val forward = stringResource(R.string.read_next_page)
     val backward = stringResource(R.string.read_previous_page)
     val menuLabel = stringResource(R.string.read_menu)
@@ -284,16 +300,20 @@ fun PagedText(
                 },
             )
             .pointerInput(edges, text) {
-                detectTapGestures { tap ->
+                detectTapGestures(onLongPress = { press ->
+                    val y = press.y - edges.top.toPx()
+                    val s = shown?.slices?.firstOrNull { y >= it.y && y < it.y + it.height } ?: return@detectTapGestures
+                    (s.piece as SetBlock).placeAt(y - s.y + s.piece.top(s.from))?.let(hold)
+                }) { tap ->
                     val page = shown
                     val x = tap.x - edges.side.toPx()
                     val y = tap.y - edges.top.toPx()
                     val reach = 14.dp.toPx()
                     val hit = page?.slices?.filter { y > it.y - reach && y < it.y + it.height + reach }?.firstNotNullOfOrNull { s ->
-                        (s.piece as SetBlock).touch(text.blocks[s.piece.block], x, y - s.y + s.piece.top(s.from), reach)
+                        (s.piece as SetBlock).touch(text.blocks[s.piece.block], x, y - s.y + s.piece.top(s.from), reach, marked)
                     }
                     when {
-                        hit is Touch.Link -> touch(hit)
+                        hit is Touch.Link || hit is Touch.Edit -> touch(hit)
                         tap.x < size.width * 0.28f -> turnNow(-1)
                         tap.x > size.width * 0.72f -> turnNow(1)
                         // Картинка во всю страницу не должна мешать листать.
@@ -308,13 +328,24 @@ fun PagedText(
             key(page ?: step) {
                 if (page != null)
                 PageView(
-                    page, at.highlight.takeIf { step == 0 },
+                    page, at.highlight.takeIf { step == 0 }, marks,
                     Modifier.graphicsLayer { translationX = shift + step * size.width }
                         .padding(start = edges.side, top = edges.top, end = edges.side, bottom = edges.bottom),
                 )
             }
         }
+        if (ghost != null && melt.value > 0f && shift == 0f) PageView(
+            ghost, null, emptySet(),
+            Modifier.graphicsLayer { alpha = melt.value }.background(Studio.colors.app)
+                .padding(start = edges.side, top = edges.top, end = edges.side, bottom = edges.bottom),
+        )
     }
+}
+
+/** Место в тексте на высоте [y] от верха блока; null — текста в блоке нет. */
+private fun SetBlock.placeAt(y: Float): Place? {
+    val layout = layout ?: return null
+    return Place(block, layout.getLineStart(layout.getLineForVertical(y.toInt().coerceAtLeast(0))))
 }
 
 private fun plain(text: BookText, page: Page) = page.slices.joinToString("\n") { s ->
@@ -322,11 +353,11 @@ private fun plain(text: BookText, page: Page) = page.slices.joinToString("\n") {
 }
 
 @Composable
-private fun PageView(page: Page, found: Found?, modifier: Modifier) {
+private fun PageView(page: Page, found: Found?, marks: Set<String>, modifier: Modifier) {
     val c = Studio.colors
     Box(modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
-            page.slices.forEach { slice(it.piece as SetBlock, it.from, it.to, it.y, c.ink, c.line, found) }
+            page.slices.forEach { slice(it.piece as SetBlock, it.from, it.to, it.y, c.ink, c.line, found, marks) }
         }
         page.slices.forEach { s ->
             val b = s.piece as SetBlock
@@ -335,14 +366,25 @@ private fun PageView(page: Page, found: Found?, modifier: Modifier) {
     }
 }
 
-private fun DrawScope.slice(b: SetBlock, from: Int, to: Int, y: Int, ink: Color, line: Color, found: Found?) {
+private fun DrawScope.slice(b: SetBlock, from: Int, to: Int, y: Int, ink: Color, line: Color, found: Found?, marks: Set<String>) {
     translate(b.left.toFloat(), (y - b.top(from)).toFloat()) {
         if (b.rule) drawRect(line, Offset.Zero, Size(b.width.toFloat(), b.height.toFloat()))
         val layout = b.layout ?: return@translate
         if (found != null && found.place.block == b.block) {
             b.boxes(found.place.offset, found.place.offset + found.length)
                 .filter { it.top >= b.top(from) && it.bottom <= b.top(to) }
-                .forEach { drawRect(ink.copy(alpha = 0.16f), Offset(it.left, it.top), Size(it.width(), it.height())) }
+                .forEach { drawRect(ink.copy(alpha = 0.16f), Offset(it.left, it.top), Size(it.right - it.left, it.bottom - it.top)) }
+        }
+        // Точки, а не сплошная черта: ей в книге подчёркнуты ссылки.
+        val dot = 2.dp.toPx()
+        for (spot in b.spots) if (spot.edit in marks) for (range in spot.ranges) {
+            for (s in b.boxes(range.first, range.last + 1)) if (s.top >= b.top(from) && s.bottom <= b.top(to)) {
+                val y0 = s.base + (s.bottom - s.base) * 0.55f
+                drawLine(
+                    ink.copy(alpha = 0.6f), Offset(s.left + dot / 2, y0), Offset(s.right, y0), dot, StrokeCap.Round,
+                    PathEffect.dashPathEffect(floatArrayOf(0.01f, dot * 2)),
+                )
+            }
         }
         clipRect(-size.width, b.top(from).toFloat(), size.width * 2, b.top(to).toFloat()) {
             drawIntoCanvas { canvas ->
@@ -357,15 +399,18 @@ private fun DrawScope.slice(b: SetBlock, from: Int, to: Int, y: Int, ink: Color,
 
 @Composable
 fun ScrolledText(
-    text: BookText, setter: Typesetter, at: Position, edges: Edges,
-    onTouch: (Touch) -> Unit, onMenu: () -> Unit, onReady: ((forward: Boolean) -> Unit) -> Unit,
+    text: BookText, setter: Typesetter, at: Position, edges: Edges, marks: Set<String>,
+    onTouch: (Touch) -> Unit, onHold: (Place) -> Unit, onMenu: () -> Unit, onReady: ((forward: Boolean) -> Unit) -> Unit,
 ) {
     val list = rememberLazyListState(at.place.block)
     val scope = rememberCoroutineScope()
-    LaunchedEffect(setter, at.jumps) {
+    // После правки абзаца список остаётся на своём месте сам.
+    LaunchedEffect(setter.sheet, at.jumps) {
         val block = setter.block(at.place.block)
         val line = block.layout?.getLineForOffset(at.place.offset) ?: 0
-        list.scrollToItem(at.place.block, if (line == 0) 0 else block.before + block.top(line))
+        val top = if (line == 0) 0 else block.before + block.top(line)
+        // Найденное и спорное место ставим ближе к середине: вокруг него нужен соседний текст.
+        list.scrollToItem(at.place.block, if (at.highlight == null) top else top - list.layoutInfo.viewportSize.height / 3)
     }
     LaunchedEffect(setter) {
         snapshotFlow { Triple(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) }
@@ -388,16 +433,22 @@ fun ScrolledText(
         onDispose { }
     }
     val touch by rememberUpdatedState(onTouch)
+    val hold by rememberUpdatedState(onHold)
     val menu by rememberUpdatedState(onMenu)
+    val marked by rememberUpdatedState(marks)
     val blocks = remember(setter) { mutableStateMapOf<Int, SetBlock>() }
     val c = Studio.colors
     LazyColumn(
         Modifier.fillMaxSize().pointerInput(edges, setter) {
-            detectTapGestures { tap ->
+            detectTapGestures(onLongPress = { press ->
+                val y = press.y + list.layoutInfo.viewportStartOffset
+                val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }
+                item?.let { blocks[it.index] }?.let { it.placeAt(y - item.offset - it.before) }?.let(hold)
+            }) { tap ->
                 val y = tap.y + list.layoutInfo.viewportStartOffset
                 val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }
                 val block = item?.let { blocks[it.index] }
-                val hit = block?.touch(text.blocks[item.index], tap.x - edges.side.toPx(), y - item.offset - block.before, 14.dp.toPx())
+                val hit = block?.touch(text.blocks[item.index], tap.x - edges.side.toPx(), y - item.offset - block.before, 14.dp.toPx(), marked)
                 if (hit != null) touch(hit) else menu()
             }
         },
@@ -409,14 +460,14 @@ fun ScrolledText(
                 blocks[i] = b
                 onDispose { if (blocks[i] === b) blocks.remove(i) }
             }
-            BlockView(b, text, at.highlight, c.ink, c.line)
+            BlockView(b, text, at.highlight, c.ink, c.line, marks)
         }
     }
 }
 
 /** Один блок со своими отступами: в прокрутке и на панели сноски. */
 @Composable
-fun BlockView(b: SetBlock, text: BookText, found: Found?, ink: Color, line: Color) {
+fun BlockView(b: SetBlock, text: BookText, found: Found?, ink: Color, line: Color, marks: Set<String> = emptySet()) {
     val density = LocalDensity.current
     val body = if (b.blank) 0 else b.top(b.lines)
     Box(
@@ -424,7 +475,7 @@ fun BlockView(b: SetBlock, text: BookText, found: Found?, ink: Color, line: Colo
             .semantics { contentDescription = text.blocks[b.block].text },
     ) {
         if (b.blank) return@Box
-        Canvas(Modifier.fillMaxSize()) { slice(b, 0, b.lines, b.before, ink, line, found) }
+        Canvas(Modifier.fillMaxSize()) { slice(b, 0, b.lines, b.before, ink, line, found, marks) }
         b.picture?.let { BookImage(it, b.width, b.height, Modifier.offset { IntOffset(b.left, b.before) }) }
     }
 }

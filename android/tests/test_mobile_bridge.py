@@ -422,7 +422,7 @@ def _text(mod, entry):
 def reviewed(ai, book):
     """Обработанная книга: три опечатки движок считает спорными и ждёт решения человека."""
     lines = ("На краю поля стоял старый фанарь с тусклым стеклом.", "Во дваре тихо падал первый мокрый снег.",
-             "Мы выходим ровно сегодян на рассвете.")
+             "Мы выходим ровно сегодян на рассвете.", "Вечером в доме было тепло.")
     book.write_text(BOOK.replace("<p>- Каштанка", "".join(f"<p>{x}</p>" for x in lines) + "<p>- Каштанка"), encoding="utf-8")
     _call(ai, "POST", "/api/connection/test", {"provider_id": "custom", "base_url": ai.url, "api_key": KEY})
     _call(ai, "POST", "/api/books/add-paths", {"paths": [str(book)]})
@@ -725,7 +725,7 @@ def test_paragraph_is_rewritten_instead_of_a_disputed_edit(reviewed, boot):
     """Предложение ИИ уточняют руками: спорная правка решена, в файл попадает текст человека."""
     first, second, third = _pending(reviewed, reviewed.entry)
     offered = _call(reviewed, "POST", f"/api/mobile/books/{reviewed.entry}/paragraph", {"id": first})
-    assert offered == {"ok": True, "http_status": 200, "text": "На краю поля стоял старый фонарь с тусклым стеклом."}
+    assert offered == {"ok": True, "http_status": 200, "text": "На краю поля стоял старый фонарь с тусклым стеклом.", "pending": False}
     assert _pending(reviewed, reviewed.entry) == [first, second, third]  # пока только посмотрели
 
     res = _rewrite(reviewed, first, "На краю поля стоял  ржавый фонарь\nс тусклым стеклом.")

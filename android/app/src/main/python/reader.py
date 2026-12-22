@@ -10,7 +10,9 @@
 - отметка — ``[начало, конец, вид, значение?]``: ``i``, ``b``, ``x`` зачёркнуто, ``sup``, ``sub``, ``m`` моноширинный,
   ``g`` картинка в строке, ``n`` сноска, ``a`` ссылка внутри книги, ``u`` внешняя ссылка;
 - ``starts`` — блоки, с которых начинаются новые страницы; ``toc`` — ``[название, уровень, блок]``;
-- ``targets`` — куда ведут ссылки, ``notes`` — диапазоны блоков сносок; ``main`` — где кончается сам текст.
+- ``targets`` — куда ведут ссылки, ``notes`` — диапазоны блоков сносок; ``main`` — где кончается сам текст;
+- ``p`` у блока — ``[номер абзаца, начало]``: какие абзацы движка в нём стоят. По номеру абзац можно исправить,
+  -1 — нельзя. По этим номерам ``spots`` находит в тексте место каждой правки.
 
 Начало и конец отметок считаются в единицах UTF-16, как в строках Kotlin.
 """
@@ -18,7 +20,9 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import binascii
+import difflib
 import html
 import io
 import posixpath
@@ -216,6 +220,66 @@ def _result(flow: _Flow, *, title: str, lang: str, main: int | None = None) -> d
     }
 
 
+def spots(blocks: list[dict], edits: list[dict]) -> list[list]:
+    """Места правок: ``[правка, блок, абзац, [[начало, конец], ...]]``.
+
+    У правки: ``id``, ``p`` — номер абзаца, ``now`` — что стоит в тексте сейчас, ``other`` — другой вариант,
+    ``at`` — с какого знака абзаца начинается ``now``. Диапазоны нужны только спорным, у остальных ``now`` пуст.
+    """
+    homes: dict[int, tuple[int, int, int | None]] = {}
+    for i, block in enumerate(blocks):
+        lines = block.get("p", ())
+        for n, (number, start) in enumerate(lines):
+            if number >= 0:
+                homes[number] = (i, start, lines[n + 1][1] if n + 1 < len(lines) else None)
+    out = []
+    for e in edits:
+        home = homes.get(e["p"])
+        if home is None:
+            continue
+        at, start, end = home
+        text = blocks[at]["t"]
+        found = _changed(_cut(text, start, _units(text) if end is None else end), e["now"], e["other"], e["at"]) \
+            if e["now"] else []
+        out.append([e["id"], at, e["p"], [[start + a, start + b] for a, b in found]])
+    return out
+
+
+def _changed(text: str, now: str, other: str, near: int) -> list[list[int]]:
+    """Где в ``text`` слова, которыми ``now`` отличается от ``other``. Пробелы в ``now`` и ``other`` сжаты."""
+    words = list(re.finditer(r"\S+", text))
+    joined, starts = "", []
+    for w in words:
+        joined += " " if joined else ""
+        starts.append(len(joined))
+        joined += w[0]
+    places = [m.start() for m in re.finditer(f"(?={re.escape(now)})", joined)]
+    if not places:
+        return []
+    begin = min(places, key=lambda a: abs(a - near))
+
+    def back(at: int) -> int:
+        """Знак ``joined`` → знак ``text``, в единицах UTF-16."""
+        k = bisect.bisect_right(starts, at) - 1
+        head = text[:words[k].start() + at - starts[k]]
+        return _units(head) if head else 0
+
+    mine = list(re.finditer(r"\S+", now))
+    out: list[list[int]] = []
+    matcher = difflib.SequenceMatcher(None, [m[0] for m in mine], other.split(), autojunk=False)
+    for op, a, b, _, _ in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        if a == b:  # здесь слово только добавится: подчёркиваем соседнее
+            a, b = max(a - 1, 0), max(a, 1)
+        span = [back(begin + mine[a].start()), back(begin + mine[b - 1].end() - 1) + 1]
+        if out and span[0] <= out[-1][1] + 1:
+            out[-1][1] = max(out[-1][1], span[1])
+        else:
+            out.append(span)
+    return out
+
+
 def _cut(text: str, start: int, end: int) -> str:
     return text.encode("utf-16-le")[start * 2:end * 2].decode("utf-16-le", "ignore")
 
@@ -248,9 +312,10 @@ def _split_long(blocks: list[dict], starts: list[int]) -> list[int]:
 _FB2_MARKS = {"strong": "b", "emphasis": "i", "strikethrough": "x", "sup": "sup", "sub": "sub", "code": "m"}
 
 
-def from_fb2(root, folder: Path) -> dict:
-    """``root`` — дерево FB2 с картинками, ``folder`` — куда их сложить."""
+def from_fb2(root, folder: Path, paragraphs: list | None = None) -> dict:
+    """``root`` — дерево FB2 с картинками, ``folder`` — куда их сложить, ``paragraphs`` — абзацы, которые можно править."""
     flow = _Flow(_Images(folder))
+    numbers = {p: i for i, p in enumerate(paragraphs or ())}
     binaries = {el.get("id"): el for el in root.iter() if _lname(el) == "binary" and el.get("id")}
 
     def picture(el) -> dict | None:
@@ -279,15 +344,24 @@ def from_fb2(root, folder: Path) -> dict:
                 inline(child)
             flow.text.add(child.tail)
 
+    def flush(kind: str, lines: list, **extra) -> None:
+        """``lines`` — абзацы, из которых набран блок, и место каждого в нём."""
+        before = len(flow.blocks)
+        flow.flush(kind, **extra)
+        found = [[numbers.get(el, -1), start] for el, start in lines]
+        if len(flow.blocks) > before and flow.blocks[-1].get("t") and any(n >= 0 for n, _ in found):
+            flow.blocks[-1]["p"] = found
+
     def heading(el, level: int, kind: str = "h") -> None:
         """Заголовок из нескольких абзацев — один блок со строками."""
         flow.anchor(el.get("id"))
-        lines = [c for c in el if _lname(c) == "p"] or [el]
-        for line in lines:
+        lines = []
+        for line in [c for c in el if _lname(c) == "p"] or [el]:
             if flow.text.size:
                 flow.text.add("\n", keep=True)
+            lines.append((line, flow.text.size))
             inline(line)
-        flow.flush(kind, l=level)
+        flush(kind, lines, l=level)
 
     def walk(el, depth: int, kind: str, notes: bool) -> None:
         for child in el:
@@ -300,7 +374,7 @@ def from_fb2(root, folder: Path) -> dict:
                 heading(child, depth, "sub" if notes or kind != "p" else "h")
             elif name in ("p", "v"):
                 inline(child)
-                flow.flush("v" if name == "v" else kind)
+                flush("v" if name == "v" else kind, [(child, 0)])
             elif name == "subtitle":
                 inline(child)
                 flow.flush("sub")
@@ -414,11 +488,15 @@ _VOID = "area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr"
 _SELF_CLOSED = re.compile(rf"<(?!(?:{_VOID})\b)([A-Za-z][\w:.\-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*?)/>", re.I)
 _DOCTYPE = re.compile(r"<!DOCTYPE[^>\[]*(?:\[.*?\]\s*)?>", re.S | re.I)
 _ENTITY = re.compile(r"&([A-Za-z][A-Za-z0-9]*);")
+_KEY = re.compile(rf"[\s{OBJECT}]+")
 _XML_NAMES = {"amp", "lt", "gt", "quot", "apos"}
 
 
-def from_epub(path, folder: Path, projection: str = "") -> dict:
-    """Читает EPUB вместе с оформлением. ``projection`` — текст книги после принятых правок."""
+def from_epub(path, folder: Path, projection: str = "", paragraphs: list | None = None) -> dict:
+    """Читает EPUB вместе с оформлением.
+
+    ``projection`` — текст книги после принятых правок, ``paragraphs`` — его абзацы: ``(метка, текст)``.
+    """
     from app.core.formats.epub_native.archive import EpubArchive
     from app.core.formats.epub_native.opf import parse_opf
     from app.core.formats.epub_native.reconcile import reconcile
@@ -437,7 +515,11 @@ def from_epub(path, folder: Path, projection: str = "") -> dict:
         if opf.cover_member:
             flow.image(flow.images.put(opf.cover_member, lambda: arch.read(opf.cover_member)))
             flow.flush()
-        for item in opf.spine:
+        chapters: dict[str, list[tuple[int, str]]] = {}
+        for number, (ref, text) in enumerate(paragraphs or ()):
+            if ref:
+                chapters.setdefault(ref.partition(".")[0], []).append((number, _KEY.sub("", text)))
+        for order, item in enumerate(opf.spine):
             if item.member == opf.nav_member:
                 continue
             try:
@@ -449,6 +531,7 @@ def from_epub(path, folder: Path, projection: str = "") -> dict:
             begin = len(flow.blocks)
             flow.anchor(item.member)
             _Chapter(arch, flow, item.member, root, heads).run()
+            _number(flow.blocks[begin:], chapters.get(str(order), []))
             if begin == 1 and flow.blocks[0]["k"] == "img" and flow.blocks[1:] == flow.blocks[:1]:
                 flow.blocks.pop()  # страница с той же обложкой
         for title, level, member, frag in toc:
@@ -458,6 +541,23 @@ def from_epub(path, folder: Path, projection: str = "") -> dict:
         flow.starts = [i for i in flow.starts if i < len(flow.blocks)]
         lang = (opf.metadata.language or "").strip()
         return _result(flow, title=" ".join((opf.metadata.title or "").split()), lang=lang)
+
+
+def _number(blocks: list[dict], paragraphs: list[tuple[int, str]]) -> None:
+    """Сопоставляет блоки главы с абзацами движка: порядок у них один, а текст должен совпасть без пробелов."""
+    waiting: dict[str, list[int]] = {}
+    for at, (_, key) in enumerate(paragraphs):
+        waiting.setdefault(key, []).append(at)
+    passed = -1
+    for block in blocks:
+        text = block.get("t")
+        if not text:
+            continue
+        start = text.find("\u00a0") + 1 if block["k"] == "li" else 0  # метку пункта ставим мы сами
+        at = next((a for a in waiting.get(_KEY.sub("", text[start:]), ()) if a > passed), None)
+        if at is not None:
+            passed = at
+            block["p"] = [[paragraphs[at][0], start]]
 
 
 def _parse_html(text: str):

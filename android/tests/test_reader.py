@@ -179,6 +179,86 @@ def test_decision_is_visible_in_the_text(reviewed, tmp_path):
     assert len(before) == len(after) and before != after
 
 
+def _spotted(r):
+    """Спорные слова, как их увидит читатель."""
+    return {e: [_part(r["blocks"][at], s) for s in ranges] for e, at, _, ranges in r["spots"] if ranges}
+
+
+def test_disputed_words_are_marked_until_decided(reviewed, tmp_path):
+    entry = {"id": reviewed.entry}
+    first, second, *_ = ids = _pending(reviewed, reviewed.entry)
+    r = _read(reviewed, entry, tmp_path)
+    found = _spotted(r)
+    assert set(found) == set(ids) and ["фанарь"] in found.values() and ["сегодян"] in found.values()
+    for _, at, number, _ in r["spots"]:
+        assert number in [n for n, _ in r["blocks"][at]["p"]]
+    _decide(reviewed, reviewed.entry, **{first: "accepted", second: "rejected"})
+    r = _read(reviewed, entry, tmp_path)
+    assert set(_spotted(r)) == set(ids) - {first, second}
+    assert {first, second} <= {s[0] for s in r["spots"]}  # решённые остаются при своём абзаце
+
+
+def test_paragraph_without_edits_can_be_corrected(reviewed, tmp_path):
+    entry = reviewed.entry
+    r = _read(reviewed, {"id": entry}, tmp_path)
+    taken = {s[2] for s in r["spots"]}
+    at, number = next((i, b["p"][0][0]) for i, b in enumerate(r["blocks"]) if b.get("p") and b["p"][0][0] not in taken)
+    path = f"/api/mobile/books/{entry}/"
+    text = _call(reviewed, "POST", path + "paragraph", {"p": number})["text"]
+    disputed = next(s[2] for s in r["spots"] if s[3])
+    assert [_call(reviewed, "POST", path + "paragraph", {"p": n})["pending"] for n in (number, disputed)] == [False, True]
+    assert text.split() == r["blocks"][at]["t"].split()
+    refused = _call(reviewed, "POST", path + "rewrite", {"p": number, "was": "Другой абзац", "text": "Новый"})
+    assert refused["ok"] is False and refused["message"]
+    done = _call(reviewed, "POST", path + "rewrite", {"p": number, "was": text, "text": text + " Дописано."})
+    assert done["ok"] and done["manual"] and not done["decisions"]
+    r = _read(reviewed, {"id": entry}, tmp_path)
+    assert r["blocks"][at]["t"].endswith("Дописано.") and [done["manual"], at, number, []] in r["spots"]
+    _decide(reviewed, entry, **{done["manual"]: "rejected"})
+    assert _read(reviewed, {"id": entry}, tmp_path)["blocks"][at]["t"].split() == text.split()
+
+
+def test_epub_blocks_know_their_paragraphs(rich, tmp_path):
+    import reader
+    from app.core.formats import fb2
+    from app.core.formats.epub_native import NativeEpubDocument
+    from lxml import etree
+
+    xml = NativeEpubDocument.load(rich).projection_xml().replace("Середина", "Середина страницы")
+    paras = fb2.iter_editable_paragraphs(etree.fromstring(xml.encode()))
+    texts = [(p.get("{urn:fb2repair:native}ref"), "".join(p.itertext())) for p in paras]
+    blocks = reader.from_epub(rich, tmp_path / "img", xml, texts)["blocks"]
+    for block in blocks:
+        for number, start in block.get("p", ()):
+            assert texts[number][1].split() == block["t"][start:].split()
+    known = [b["t"] for b in blocks if b.get("p")]
+    assert "Середина страницы" in known and "•\u00a0Вложен" in known
+    # Пункт, внутри которого ещё один список, движок абзацем не считает.
+    assert "•\u00a0Один" not in known and len(known) >= len([b for b in blocks if b.get("t")]) - 2
+
+
+@pytest.mark.parametrize("text, now, other, want", [
+    ("Старый\u00a0фанарь горит.", "Старый фанарь горит.", "Старый фонарь горит.", ["фанарь"]),
+    ("Он пошёл домой.", "Он пошёл домой.", "Он пошёл к себе домой.", ["пошёл"]),
+    ("да да нет да", "нет да", "нет", ["да"]),
+    ("\U0001f600 Ана пришла, он ушол.", "Ана пришла, он ушол.", "Она пришла, он ушёл.", ["Ана", "ушол."]),
+    ("Совсем другой текст", "Старый фанарь", "Старый фонарь", []),
+])
+def test_changed_words(text, now, other, want):
+    import reader
+
+    r = reader.spots([{"k": "p", "t": text, "p": [[7, 0]]}], [{"id": "e", "p": 7, "now": now, "other": other, "at": 0}])
+    assert [_part({"t": text}, s) for s in r[0][3]] == want
+
+
+def test_heading_lines_are_separate_paragraphs():
+    import reader
+
+    blocks = [{"k": "h", "t": "Глава 1\nДолена", "p": [[3, 0], [4, 8]]}]
+    r = reader.spots(blocks, [{"id": "e", "p": 4, "now": "Долена", "other": "Долина", "at": 0}])
+    assert r == [["e", 0, 4, [[8, 14]]]]
+
+
 @pytest.mark.parametrize("fmt", ["fb2", "epub"])
 def test_ready_book_opens_after_restart(boot, request, tmp_path, fmt):
     mod = boot()

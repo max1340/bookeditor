@@ -46,6 +46,7 @@ _DRAFT_NOTE = re.compile(r"\s*(Черновик и отчёт|A draft and report
 _MARK = re.compile(r"(<mark[^>]*>.*?</mark>)", re.S)
 _TAG = re.compile(r"<[^>]+>")
 _CONTEXT = 220
+_REF = "{urn:fb2repair:native}ref"  # метка абзаца EPUB в рабочем тексте
 _REMOVE_ITEM = re.compile(r"^/api/items/([^/]+)/remove$")
 
 _lock = threading.RLock()
@@ -412,18 +413,41 @@ def _read(entry_id: str, payload: dict) -> dict:
     if item is None:
         return _read_file(entry_id, folder, opened)
     try:
-        _service._ensure_item_loaded(item)
-        _service._materialize_pending_xml_decisions(item)
+        paras = _paragraphs(item)
         if _service._item_pipeline_mode(item) == registry.PIPELINE_NATIVE_EPUB:
             source = _service._native_baseline_path(item)
             if source is None:
                 return _read_file(entry_id, folder, {"ok": False, "message": _text("unreadable")})
-            return reader.from_epub(source, folder, item["editor_xml"])
-        _, _, root = pv.validate_fb2_xml(pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"]))
-        return reader.from_fb2(root, folder)
+            book = reader.from_epub(source, folder, item["editor_xml"], [(p.get(_REF), "".join(p.itertext())) for p in paras])
+        else:
+            places = _Places(paras)  # до чтения: заголовок книги оно вынимает из дерева
+            book = reader.from_fb2(paras[0].getroottree().getroot() if paras else _tree(item), folder, paras)
+            return {**book, "spots": reader.spots(book["blocks"], _spots(item, places))}
+        return {**book, "spots": reader.spots(book["blocks"], _spots(item, _Places(paras)))}
     finally:
         if opened.get("created"):
             _close_edits(entry_id, {})
+
+
+def _spots(item: dict, places: "_Places") -> list[dict]:
+    """Правки, которые можно показать в тексте: где они и какие слова спорные."""
+    out = []
+    with _service._edits_lock:
+        covered = _covered(item)
+        for card in item.get("edits") or []:
+            if _is_locked(card) or str(card.get("id")) in covered:
+                continue
+            number = places.of(card)
+            if number is None:
+                continue
+            spot = {"id": str(card.get("id")), "p": number, "now": "", "other": "", "at": 0}
+            if card.get("decision") == "pending":
+                whole, now, other = _words(card.get("before")), _words(card.get("span_before")), _words(card.get("span_after"))
+                if not now or now not in places.texts[number]:
+                    now, other = whole, _words(card.get("after"))
+                spot.update(now=now, other=other, at=max(whole.find(now), 0))
+            out.append(spot)
+    return out
 
 
 def _read_file(entry_id: str, folder: Path, refusal: dict) -> dict:
@@ -447,15 +471,20 @@ def _read_file(entry_id: str, folder: Path, refusal: dict) -> dict:
 # -- ручная правка абзаца ---------------------------------------------------------------
 
 
-def _paragraphs(item: dict) -> list:
-    """Абзацы книги, которые можно править, с уже применёнными решениями."""
-    from app.core.formats import fb2
+def _tree(item: dict):
+    """Дерево книги с уже применёнными решениями."""
     from app.core.formats import preview as pv
 
     _service._ensure_item_loaded(item)
     _service._materialize_pending_xml_decisions(item)
-    _, _, root = pv.validate_fb2_xml(pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"]))
-    return fb2.iter_editable_paragraphs(root)
+    return pv.validate_fb2_xml(pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"]))[2]
+
+
+def _paragraphs(item: dict) -> list:
+    """Абзацы книги, которые можно править."""
+    from app.core.formats import fb2
+
+    return fb2.iter_editable_paragraphs(_tree(item))
 
 
 def _words(text) -> str:
@@ -466,19 +495,26 @@ def _paragraph_text(p) -> str:
     return _words("".join(p.itertext()))
 
 
-def _locate(paras: list, card: dict) -> int | None:
-    """Номер абзаца, к которому относится правка; None — уверенно найти его нельзя."""
-    ref = str(card.get("native_ref") or "")
-    if ref:
-        return next((i for i, p in enumerate(paras) if p.get("{urn:fb2repair:native}ref") == ref), None)
-    side = "after" if (card.get("decision") or "accepted") == "accepted" else "before"
-    span, whole, idx = _words(card.get(f"span_{side}")), _words(card.get(side)), card.get("p_idx")
-    if isinstance(idx, int) and 0 <= idx < len(paras):
-        text = _paragraph_text(paras[idx])
-        if text == whole or (span and span in text):
-            return idx
-    found = [i for i, p in enumerate(paras) if whole and _paragraph_text(p) == whole]
-    return min(found, key=lambda i: abs(i - (idx or 0)), default=None)
+class _Places:
+    """Находит абзацы правок."""
+
+    def __init__(self, paras: list):
+        self.texts = [_paragraph_text(p) for p in paras]
+        self._refs = {p.get(_REF): i for i, p in enumerate(paras) if p.get(_REF)}
+
+    def of(self, card: dict) -> int | None:
+        """Номер абзаца, к которому относится правка; None — уверенно найти его нельзя."""
+        ref = str(card.get("native_ref") or "")
+        if ref:
+            return self._refs.get(ref)
+        side = "after" if (card.get("decision") or "accepted") == "accepted" else "before"
+        span, whole, idx = _words(card.get(f"span_{side}")), _words(card.get(side)), card.get("p_idx")
+        if isinstance(idx, int) and 0 <= idx < len(self.texts):
+            text = self.texts[idx]
+            if text == whole or (span and span in text):
+                return idx
+        found = [i for i, text in enumerate(self.texts) if whole and text == whole]
+        return min(found, key=lambda i: abs(i - (idx or 0)), default=None)
 
 
 def _suggested(card: dict, current: str) -> str:
@@ -488,27 +524,41 @@ def _suggested(card: dict, current: str) -> str:
 
 
 def _place(entry_id: str, payload: dict):
-    """Абзац, к которому относится правка: (отказ, книга, правка, абзацы, номер абзаца)."""
+    """Абзац, к которому относится правка: (отказ, книга, правка, абзацы, номер абзаца).
+
+    Абзац без правки задают номером ``p``. ``was`` — каким его видел человек: если текст уже другой, это не тот абзац.
+    """
     opened, item = _open_edits(entry_id)
     if item is None:
         return opened, None, None, [], 0
+    if isinstance(payload.get("p"), int):
+        paras, idx = _paragraphs(item), payload["p"]
+        if 0 <= idx < len(paras) and payload.get("was") in (None, _paragraph_text(paras[idx])):
+            return None, item, None, paras, idx
+        return {"ok": False, "message": _text("moved")}, None, None, [], 0
     wanted = str(payload.get("id") or "")
     card = next((c for c in item.get("edits") or [] if str(c.get("id")) == wanted), None)
     if card is not None and not _is_locked(card) and wanted not in _covered(item):
         paras = _paragraphs(item)
-        idx = _locate(paras, card)
+        idx = _Places(paras).of(card)
         if idx is not None:
             return None, item, card, paras, idx
     return {"ok": False, "message": _text("moved")}, None, None, [], 0
 
 
 def _paragraph(entry_id: str, payload: dict) -> dict:
-    """Текст абзаца для ручной правки. Спорная правка в нём уже учтена: обычно её хотят уточнить."""
-    refusal, _, card, paras, idx = _place(entry_id, payload)
+    """Текст абзаца для ручной правки. Если её начали со спорной правки, та уже учтена: обычно её хотят уточнить.
+
+    ``pending`` — в абзаце есть другие спорные правки: после ручной они будут решены по её тексту.
+    """
+    refusal, item, card, paras, idx = _place(entry_id, payload)
     if refusal:
         return refusal
-    text = _paragraph_text(paras[idx])
-    return {"ok": True, "text": _suggested(card, text) if card.get("decision") == "pending" else text}
+    places = _Places(paras)
+    text = places.texts[idx]
+    left = any(c is not card and c.get("decision") == "pending" and not _is_locked(c) and places.of(c) == idx
+               for c in item.get("edits") or [])
+    return {"ok": True, "text": _suggested(card, text) if card and card.get("decision") == "pending" else text, "pending": left}
 
 
 def _rewrite(entry_id: str, payload: dict) -> dict:
@@ -523,10 +573,11 @@ def _rewrite(entry_id: str, payload: dict) -> dict:
     refusal, item, card, paras, idx = _place(entry_id, payload)
     if refusal:
         return refusal
-    current = _paragraph_text(paras[idx])
+    places = _Places(paras)
+    current = places.texts[idx]
     earlier = [c for c in item["edits"] if not _is_locked(c)
-               and (c.get("p_idx") == card.get("p_idx") or _locate(paras, c) == idx)]
-    if card.get("decision") == "pending" and text in (current, _suggested(card, current)):
+               and (card and c.get("p_idx") == card.get("p_idx") or places.of(c) == idx)]
+    if card and card.get("decision") == "pending" and text in (current, _suggested(card, current)):
         decisions = {str(card["id"]): "rejected" if text == current else "accepted"}
     else:
         decisions = {str(c["id"]): "accepted" if _words(c.get("span_after") or c.get("after")) in text else "rejected"

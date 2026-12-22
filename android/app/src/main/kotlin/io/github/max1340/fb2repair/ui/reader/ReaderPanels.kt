@@ -55,6 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +78,7 @@ import io.github.max1340.fb2repair.data.Heading
 import io.github.max1340.fb2repair.data.Look
 import io.github.max1340.fb2repair.data.Picture
 import io.github.max1340.fb2repair.data.Place
+import io.github.max1340.fb2repair.data.Spot
 import io.github.max1340.fb2repair.data.ThemeChoice
 import io.github.max1340.fb2repair.ui.BackHeader
 import io.github.max1340.fb2repair.ui.Divider
@@ -152,6 +154,8 @@ fun JumpBar(text: BookText, at: Position, modifier: Modifier) {
 @Composable
 fun ContentsPage(
     text: BookText, current: Heading?, bookmarks: List<Bookmark>,
+    /** Спорные места, которые ещё предстоит решить. */
+    spots: List<Spot>, onNext: () -> Unit,
     onBack: () -> Unit, onGo: (Place) -> Unit, onRemove: (Bookmark) -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf("contents") }
@@ -164,6 +168,11 @@ fun ContentsPage(
         )
         val padding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 40.dp)
         if (tab == "contents") {
+            val disputed = remember(text, spots) { spots.groupingBy { text.headingAt(it.block) }.eachCount() }
+            if (spots.isNotEmpty()) Column(Modifier.padding(horizontal = 20.dp)) {
+                NextEdit(spots.size, onNext = onNext)
+                Divider()
+            }
             val list = rememberLazyListState((text.contents.indexOf(current) - 3).coerceAtLeast(0))
             LazyColumn(Modifier.fillMaxSize(), list, padding) {
                 if (text.contents.isEmpty()) item { Hint(R.string.read_no_contents) }
@@ -175,10 +184,15 @@ fun ContentsPage(
                             .padding(start = 16.dp * heading.level.coerceAtMost(4), top = 10.dp, bottom = 10.dp),
                         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
                     ) {
-                        Text(
-                            heading.title.ifEmpty { stringResource(R.string.read_notes) }, Modifier.weight(1f),
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-                        )
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                heading.title.ifEmpty { stringResource(R.string.read_notes) },
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                            )
+                            disputed[heading]?.let {
+                                Text(pluralStringResource(R.plurals.disputed, it, it), style = Type.small, color = c.ink2)
+                            }
+                        }
                         Text(stringResource(R.string.percent, (text.share(Place(heading.block)) * 100).toInt()), style = Type.small, color = c.ink3)
                     }
                 }
@@ -246,7 +260,7 @@ fun SearchPage(text: BookText, query: String, onQuery: (String) -> Unit, onBack:
 
 /** Книга за панелью не затемняется: каждое изменение сразу видно в тексте. */
 @Composable
-fun LookSheet(look: Look, theme: ThemeChoice, onLook: (Look) -> Unit, onTheme: (ThemeChoice) -> Unit, onDismiss: () -> Unit) =
+fun LookSheet(look: Look, theme: ThemeChoice, editable: Boolean, onLook: (Look) -> Unit, onTheme: (ThemeChoice) -> Unit, onDismiss: () -> Unit) =
     StudioSheet(onDismiss, scrim = Color.Transparent) {
         val half = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * 0.52f).toDp() }
         Column(Modifier.heightIn(max = half).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
@@ -266,6 +280,7 @@ fun LookSheet(look: Look, theme: ThemeChoice, onLook: (Look) -> Unit, onTheme: (
             Options(R.string.read_mode, listOf(false to R.string.read_pages, true to R.string.read_scroll), look.scroll) { onLook(look.copy(scroll = it)) }
             Text(stringResource(R.string.theme), Modifier.padding(top = 8.dp), style = Type.group, color = Studio.colors.ink2)
             Tabs(ThemeChoice.entries.map { it to themeName(it) }, theme, onTheme)
+            if (editable) ToggleRow(R.string.read_clean, R.string.read_clean_text, look.clean) { onLook(look.copy(clean = it)) }
             ToggleRow(R.string.read_justify, R.string.read_justify_text, look.justify) { onLook(look.copy(justify = it)) }
             ToggleRow(R.string.read_hyphens, R.string.read_hyphens_text, look.hyphens) { onLook(look.copy(hyphens = it)) }
             ToggleRow(R.string.read_volume, R.string.read_volume_text, look.volumeKeys) { onLook(look.copy(volumeKeys = it)) }

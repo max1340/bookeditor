@@ -59,8 +59,13 @@ data class Edit(
     }
 }
 
-/** Абзац для ручной правки; [error] == null — текст прочитан. */
-class Paragraph(val text: String = "", val error: String? = null)
+/** Какой абзац исправляют: тот, где стоит правка [edit], или абзац книги под номером [number]. */
+class Target(private val edit: String, private val number: Int = -1) {
+    fun json(): JSONObject = if (number >= 0) JSONObject().put("p", number) else JSONObject().put("id", edit)
+}
+
+/** Абзац для ручной правки; [error] == null — текст прочитан. [pending] — в нём есть другие спорные правки. */
+class Paragraph(val text: String = "", val error: String? = null, val pending: Boolean = false)
 
 /** Проверка по одной правке: очередь и журнал решений, из которого работает отмена. */
 @Immutable

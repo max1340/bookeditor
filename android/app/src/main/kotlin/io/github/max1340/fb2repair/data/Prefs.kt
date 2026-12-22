@@ -30,6 +30,8 @@ data class Look(
     val hyphens: Boolean = true,
     val scroll: Boolean = false,
     val volumeKeys: Boolean = true,
+    /** Чистый текст: спорные места не подчёркнуты. */
+    val clean: Boolean = false,
 ) {
     companion object {
         val SIZES = 12..36
@@ -44,9 +46,13 @@ class Prefs(private val context: Context) {
     private val outputState = MutableStateFlow(read("output", OutputChoice.Source))
 
     private val lookState = MutableStateFlow(readLook())
+    private val tipState = MutableStateFlow(file.getBoolean("read_tip", true))
 
     val theme: StateFlow<ThemeChoice> = themeState
     val look: StateFlow<Look> = lookState
+
+    /** Показывать ли в книге подсказку, как исправить абзац. */
+    val tip: StateFlow<Boolean> = tipState
     val output: StateFlow<OutputChoice> = outputState
 
     init {
@@ -69,7 +75,15 @@ class Prefs(private val context: Context) {
         file.edit().putInt("read_size", value.size).putBoolean("read_serif", value.serif)
             .putInt("read_spacing", value.spacing).putInt("read_margins", value.margins)
             .putBoolean("read_justify", value.justify).putBoolean("read_hyphens", value.hyphens)
-            .putBoolean("read_scroll", value.scroll).putBoolean("read_volume", value.volumeKeys).apply()
+            .putBoolean("read_scroll", value.scroll).putBoolean("read_volume", value.volumeKeys)
+            .putBoolean("read_clean", value.clean).apply()
+    }
+
+    /** Абзац удалось выбрать, значит подсказка своё дело сделала. */
+    fun forgetTip() {
+        if (!tipState.value) return
+        tipState.value = false
+        file.edit().putBoolean("read_tip", false).apply()
     }
 
     private fun readLook() = Look().let { d ->
@@ -78,6 +92,7 @@ class Prefs(private val context: Context) {
             spacing = file.getInt("read_spacing", d.spacing).coerceIn(0, 2), margins = file.getInt("read_margins", d.margins).coerceIn(0, 2),
             justify = file.getBoolean("read_justify", d.justify), hyphens = file.getBoolean("read_hyphens", d.hyphens),
             scroll = file.getBoolean("read_scroll", d.scroll), volumeKeys = file.getBoolean("read_volume", d.volumeKeys),
+            clean = file.getBoolean("read_clean", d.clean),
         )
     }
 

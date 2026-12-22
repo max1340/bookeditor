@@ -36,11 +36,12 @@ fun ParagraphScreen(
     edit: Edit?,
     ready: Boolean,
     onLoad: suspend () -> Paragraph,
-    onSave: (text: String, onDone: (error: String?) -> Unit) -> Unit,
+    onSave: (was: String, text: String, onDone: (error: String?) -> Unit) -> Unit,
     onBack: () -> Unit,
 ) {
     // Набранное переживает закрытие приложения системой: прочитанный текст запоминаем вместе с ним.
     var original by rememberSaveable { mutableStateOf<String?>(null) }
+    var pending by rememberSaveable { mutableStateOf(false) }
     var refusal by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -51,6 +52,7 @@ fun ParagraphScreen(
             if (it.error == null) {
                 field.setTextAndPlaceCursorAtEnd(it.text)
                 original = it.text
+                pending = it.pending
             } else refusal = it.error
         }
     }
@@ -68,7 +70,7 @@ fun ParagraphScreen(
             {
                 saving = true
                 error = ""
-                onSave(field.text.toString()) { problem ->
+                onSave(original.orEmpty(), field.text.toString()) { problem ->
                     saving = false
                     if (problem == null) onBack() else error = problem.ifEmpty { failed }
                 }
@@ -95,6 +97,7 @@ fun ParagraphScreen(
                         )
                         if (edit?.disputed == true)
                             Text(stringResource(R.string.text_suggested), style = Type.small, color = Studio.colors.ink3)
+                        if (pending) Text(stringResource(R.string.text_pending), style = Type.small, color = Studio.colors.ink3)
                     }
                 }
             }

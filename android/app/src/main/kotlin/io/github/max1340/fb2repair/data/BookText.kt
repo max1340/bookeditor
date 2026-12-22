@@ -21,12 +21,22 @@ class Block(
     val align: String = "",
     val marks: List<Mark> = emptyList(),
     val picture: Picture? = null,
+    /** Абзацы движка, из которых набран блок. */
+    val lines: List<Line> = emptyList(),
 )
+
+/** Абзац внутри блока: [number] — его номер у движка (−1 — править нельзя), [start] — где начинается. */
+class Line(val number: Int, val start: Int)
+
+/** Место правки в тексте. [ranges] — спорные слова; у решённой правки известен только абзац. */
+class Spot(val edit: String, val block: Int, val paragraph: Int, val ranges: List<IntRange> = emptyList()) {
+    val place get() = Place(block, ranges.firstOrNull()?.first ?: 0)
+}
 
 class Heading(val title: String, val level: Int, val block: Int)
 
 /** Найденное в книге: [before] и [after] — соседний текст для списка. */
-class Found(val place: Place, val length: Int, val before: String, val match: String, val after: String)
+class Found(val place: Place, val length: Int, val before: String = "", val match: String = "", val after: String = "")
 
 /** Книга, разобранная для чтения. */
 class BookText(
@@ -39,9 +49,13 @@ class BookText(
     val targets: Map<String, Int> = emptyMap(),
     val notes: Map<String, IntRange> = emptyMap(),
     /** Где кончается сам текст: дальше идут примечания, на долю прочитанного они не влияют. */
-    /** Где кончается сама книга и начинаются примечания. */
     val main: Int = blocks.size,
+    /** Места правок по порядку в книге. */
+    val spots: List<Spot> = emptyList(),
 ) {
+    /** false — рабочей копии книги нет, открыт готовый файл. */
+    val editable = blocks.any { it.lines.isNotEmpty() }
+
     /** Сколько символов стоит перед каждым блоком. Единица на блок различает и картинки без текста. */
     private val before = IntArray(blocks.size + 1).also { sum ->
         blocks.forEachIndexed { i, b -> sum[i + 1] = sum[i] + b.text.length + 1 }
@@ -72,6 +86,20 @@ class BookText(
         place.block >= blocks.size -> Place(blocks.size - 1)
         else -> Place(place.block, place.offset.coerceIn(0, blocks[place.block].text.length))
     }
+
+    /** Номер абзаца, который стоит в [place]; −1 — исправить его вручную нельзя. */
+    fun paragraphAt(place: Place): Int = blocks[place.block].lines.lastOrNull { it.start <= place.offset }?.number ?: -1
+
+    /** Абзац целиком: так его видно на странице, пока он выбран. */
+    fun whole(place: Place): Found {
+        val lines = blocks[place.block].lines
+        val start = lines.lastOrNull { it.start <= place.offset }?.start ?: 0
+        val end = lines.firstOrNull { it.start > place.offset }?.let { it.start - 1 } ?: blocks[place.block].text.length
+        return Found(Place(place.block, start), end - start)
+    }
+
+    /** Первая из [spots] после [place]; за концом книги поиск продолжается с начала. */
+    fun next(spots: List<Spot>, place: Place): Spot? = spots.firstOrNull { it.place >= place } ?: spots.firstOrNull()
 
     private val folded by lazy { blocks.map { fold(it.text) } }
 
@@ -129,6 +157,7 @@ class BookText(
                     n.keys().asSequence().associateWith { n.getJSONArray(it).let { r -> r.getInt(0) until r.getInt(1) } }
                 },
                 main = o.getInt("main"),
+                spots = o.optJSONArray("spots")?.let(::spots).orEmpty(),
             )
         }
 
@@ -139,7 +168,14 @@ class BookText(
             align = o.optString("a"),
             marks = o.optJSONArray("s")?.let { marks(it) }.orEmpty(),
             picture = if (o.has("f")) picture(o) else null,
+            lines = o.optJSONArray("p")?.let { a -> List(a.length()) { i -> a.getJSONArray(i).let { Line(it.getInt(0), it.getInt(1)) } } }.orEmpty(),
         )
+
+        private fun spots(a: JSONArray) = List(a.length()) { i ->
+            val s = a.getJSONArray(i)
+            val ranges = s.getJSONArray(3)
+            Spot(s.getString(0), s.getInt(1), s.getInt(2), List(ranges.length()) { n -> ranges.getJSONArray(n).let { it.getInt(0) until it.getInt(1) } })
+        }.sortedBy { it.place }
 
         private fun marks(a: JSONArray) = List(a.length()) { i ->
             val s = a.getJSONArray(i)
