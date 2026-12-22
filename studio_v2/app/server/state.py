@@ -10266,6 +10266,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             it["_edit_keys"] = {}
             it["stats"] = None
             it["ai_usage"] = None
+            it["out_format"] = ""  # книга собирается заново: действует выбранный сейчас формат, а не прежний
         it["logs"] = []
         it["log_entries"] = []
         it.pop("_orig_root_cache", None)

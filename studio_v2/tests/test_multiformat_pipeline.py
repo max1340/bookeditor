@@ -228,6 +228,19 @@ def test_service_item_choice_overrides_default(bridge, tmp_path):
     assert item["output_format"] == ""
 
 
+@pytest.mark.parametrize(("first", "then"), [("fb2", "epub"), ("epub", "fb2")])
+def test_service_reprocessed_book_uses_the_new_choice(bridge, tmp_path, first, then):
+    """Книгу обработали заново с другим форматом: прежний формат файла больше не действует."""
+    _set_format(bridge, first)
+    item_id, item, src = _queue_done(bridge, tmp_path)
+    assert Path(bridge.save_item_edits(item_id, None)["path"]).suffix == "." + first
+    assert bridge.set_item_output_format(item_id, then)["ok"]
+    assert _process_item(bridge, src)[0] == item_id
+    res = bridge.save_item_edits(item_id, None)
+    assert res["ok"] and Path(res["path"]).suffix == "." + then
+    assert bridge._library.get_entry(item["library_id"])["out_format"] == then
+
+
 def test_service_format_choice_validation(bridge, tmp_path, monkeypatch):
     item_id, _item, _src = _queue_done(bridge, tmp_path)
     assert bridge.set_item_output_format(item_id, "pdf")["code"] == "bad_format"
