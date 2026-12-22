@@ -40,7 +40,7 @@ _HEAVY = ("library", "preview", "queue", "item")
 # Остановленная книга уже записана в библиотеку, но продолжить её можно только из очереди.
 _UNFINISHED = ("stopped", "paused", "running", "pending")
 # Правки книги для экранов телефона: у движка полный список приходит вместе с текстом всей книги.
-_BOOK_EDITS = re.compile(r"^/api/mobile/books/([^/]+)/(edits|decide|save|close|again)$")
+_BOOK_EDITS = re.compile(r"^/api/mobile/books/([^/]+)/(edits|decide|save|close|again|resume|paragraph|rewrite)$")
 # Черновик и отчёт лежат внутри приложения: на телефоне их не открыть, поэтому про них не пишем.
 _DRAFT_NOTE = re.compile(r"\s*(Черновик и отчёт|A draft and report).*", re.S)
 _MARK = re.compile(r"(<mark[^>]*>.*?</mark>)", re.S)
@@ -284,7 +284,12 @@ def flush() -> None:
 def _open_edits(entry_id: str) -> tuple[dict, dict | None]:
     """Открывает книгу для проверки правок: (ответ движка, книга или None)."""
     opened = _service.open_from_library(entry_id, review_only=True, stream_only=True)
-    return opened, _service._items_by_id.get(opened.get("id")) if opened.get("ok") else None
+    item = _service._items_by_id.get(opened.get("id")) if opened.get("ok") else None
+    if opened.get("created") and item["status"] == "stopped" \
+            and (_service._library.get_entry(entry_id) or {}).get("status") == "done":
+        # ИИ проверил не всю книгу. Движок открывает её как остановленную, и сохранить черновик было бы нельзя.
+        item["status"] = "done"
+    return opened, item
 
 
 def _edits(entry_id: str, payload: dict) -> dict:
@@ -292,7 +297,17 @@ def _edits(entry_id: str, payload: dict) -> dict:
     if item is None:
         return opened
     with _service._edits_lock:
-        return {"ok": True, "edits": [_edit_for_screen(c) for c in item.get("edits") or []]}
+        covered = _covered(item)
+        return {"ok": True, "edits": [_edit_for_screen(c, str(c.get("id")) in covered) for c in _in_order(item)]}
+
+
+def _in_order(item: dict) -> list[dict]:
+    """Ручную правку движок дописывает в конец, а в списке ей место рядом с правками того же абзаца."""
+    out: list[dict] = []
+    for card in item.get("edits") or []:
+        near = [i for i, c in enumerate(out) if c.get("id") in card["covers"]] if card.get("covers") else []
+        out.insert(near[-1] + 1 if near else len(out), card)
+    return out
 
 
 def _decide(entry_id: str, payload: dict) -> dict:
@@ -301,8 +316,17 @@ def _decide(entry_id: str, payload: dict) -> dict:
     if item is None:
         return opened
     wanted = dict(payload.get("decisions") or {})
-    locked = {str(c.get("id")) for c in item.get("edits") or [] if _is_locked(c)}
+    covered = _covered(item)
+    locked = {str(c.get("id")) for c in item.get("edits") or [] if _is_locked(c) or str(c.get("id")) in covered}
+    for card in item.get("edits") or []:
+        # Вернуть отменённую ручную правку можно, только пока абзац такой же, каким был до неё.
+        if card.get("covers") and card.get("decision") == "rejected" and wanted.get(card["id"]) == "accepted" \
+                and _service._resolve_paragraph_for_card(_paragraphs(item), card, card.get("before")) is None:
+            return {"ok": False, "message": _text("moved")}
     result = _service.restore_decisions_batch(item["id"], {k: v for k, v in wanted.items() if k not in locked})
+    if any(c.get("covers") for c in item.get("edits") or []):
+        # Несколько правок одного абзаца применимы только по порядку решений: движок, накопив их, идёт по списку.
+        _service._materialize_pending_xml_decisions(item)
     result.pop("library", None)
     return result
 
@@ -338,8 +362,170 @@ def _repair_again(entry_id: str, payload: dict) -> dict:
     return {"ok": True, "id": item["id"]}
 
 
+def _resume_ai(entry_id: str, payload: dict) -> dict:
+    """Заканчивает прерванную вычитку с ИИ, в том числе после закрытия приложения.
+
+    ``reason`` в отказе — почему ИИ недоступен: книга тогда остаётся на полке, а не в очереди.
+    """
+    opened, item = _open_edits(entry_id)
+    if item is None:
+        return opened
+    shelved = bool(item.get("_detached_review"))
+    _repair_again(entry_id, payload)
+    check = _service.preflight_check({"use_ai": True})  # при пустой очереди движок связь не проверяет
+    if not check.get("ready"):
+        _back_to_shelf(item, shelved)
+        return {"ok": False, "reason": str(check.get("reason") or "")}
+    # Как в retry_ai движка: после запуска он вернёт прежние решения по этим ключам.
+    item["_retry_decisions"] = {
+        _service._edit_stable_key(c): str(c.get("decision") or "accepted") for c in item.get("edits") or []
+    }
+    result = _service.start_processing({
+        "item_ids": [item["id"]], "checkpoint_action": "resume", "use_ai": True, "ai_proofread": True,
+        # С другим режимом вычитки движок начал бы книгу сначала.
+        "proofread_mode": item.get("proofread_mode") or "full",
+    })
+    if not result.get("ok"):
+        item.pop("_retry_decisions", None)
+        _back_to_shelf(item, shelved)
+    return {k: result[k] for k in ("ok", "code", "message") if k in result}
+
+
+def _back_to_shelf(item: dict, shelved: bool) -> None:
+    if shelved:
+        with _service._queue_lock:
+            _service._queue[:] = [it for it in _service._queue if it is not item]
+            item["_detached_review"] = True
+
+
+# -- ручная правка абзаца ---------------------------------------------------------------
+
+
+def _paragraphs(item: dict) -> list:
+    """Абзацы книги, которые можно править, с уже применёнными решениями."""
+    from app.core.formats import fb2
+    from app.core.formats import preview as pv
+
+    _service._ensure_item_loaded(item)
+    _service._materialize_pending_xml_decisions(item)
+    _, _, root = pv.validate_fb2_xml(pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"]))
+    return fb2.iter_editable_paragraphs(root)
+
+
+def _words(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _paragraph_text(p) -> str:
+    return _words("".join(p.itertext()))
+
+
+def _locate(paras: list, card: dict) -> int | None:
+    """Номер абзаца, к которому относится правка; None — уверенно найти его нельзя."""
+    ref = str(card.get("native_ref") or "")
+    if ref:
+        return next((i for i, p in enumerate(paras) if p.get("{urn:fb2repair:native}ref") == ref), None)
+    side = "after" if (card.get("decision") or "accepted") == "accepted" else "before"
+    span, whole, idx = _words(card.get(f"span_{side}")), _words(card.get(side)), card.get("p_idx")
+    if isinstance(idx, int) and 0 <= idx < len(paras):
+        text = _paragraph_text(paras[idx])
+        if text == whole or (span and span in text):
+            return idx
+    found = [i for i, p in enumerate(paras) if whole and _paragraph_text(p) == whole]
+    return min(found, key=lambda i: abs(i - (idx or 0)), default=None)
+
+
+def _suggested(card: dict, current: str) -> str:
+    """Текст абзаца, если принять спорную правку."""
+    old, new = _words(card.get("span_before")), _words(card.get("span_after"))
+    return current.replace(old, new, 1) if old and new and current.count(old) == 1 else _words(card.get("after"))
+
+
+def _place(entry_id: str, payload: dict):
+    """Абзац, к которому относится правка: (отказ, книга, правка, абзацы, номер абзаца)."""
+    opened, item = _open_edits(entry_id)
+    if item is None:
+        return opened, None, None, [], 0
+    wanted = str(payload.get("id") or "")
+    card = next((c for c in item.get("edits") or [] if str(c.get("id")) == wanted), None)
+    if card is not None and not _is_locked(card) and wanted not in _covered(item):
+        paras = _paragraphs(item)
+        idx = _locate(paras, card)
+        if idx is not None:
+            return None, item, card, paras, idx
+    return {"ok": False, "message": _text("moved")}, None, None, [], 0
+
+
+def _paragraph(entry_id: str, payload: dict) -> dict:
+    """Текст абзаца для ручной правки. Спорная правка в нём уже учтена: обычно её хотят уточнить."""
+    refusal, _, card, paras, idx = _place(entry_id, payload)
+    if refusal:
+        return refusal
+    text = _paragraph_text(paras[idx])
+    return {"ok": True, "text": _suggested(card, text) if card.get("decision") == "pending" else text}
+
+
+def _rewrite(entry_id: str, payload: dict) -> dict:
+    """Записывает абзац, исправленный человеком.
+
+    ``manual`` — id новой правки (пусто, если текст совпал с тем, что было или что предложено),
+    ``decisions`` — решения по спорным правкам этого абзаца: отдельно о них больше не спрашиваем.
+    """
+    text = _words(payload.get("text"))
+    if not text:
+        return {"ok": False, "message": _text("empty")}
+    refusal, item, card, paras, idx = _place(entry_id, payload)
+    if refusal:
+        return refusal
+    current = _paragraph_text(paras[idx])
+    earlier = [c for c in item["edits"] if not _is_locked(c)
+               and (c.get("p_idx") == card.get("p_idx") or _locate(paras, c) == idx)]
+    if card.get("decision") == "pending" and text in (current, _suggested(card, current)):
+        decisions = {str(card["id"]): "rejected" if text == current else "accepted"}
+    else:
+        decisions = {str(c["id"]): "accepted" if _words(c.get("span_after") or c.get("after")) in text else "rejected"
+                     for c in earlier if c.get("decision") == "pending"}
+    if decisions:
+        result = _service.restore_decisions_batch(item["id"], decisions)
+        if not result.get("ok"):
+            return {k: result[k] for k in ("ok", "message") if k in result}
+        paras = _paragraphs(item)
+    if _paragraph_text(paras[idx]) == text:
+        return {"ok": True, "manual": "", "decisions": decisions}
+    known = {str(c.get("id")) for c in item["edits"]}
+    result = _service.edit_paragraph(item["id"], idx, text)
+    if not result.get("ok"):
+        return {k: result[k] for k in ("ok", "message") if k in result}
+    with _service._edits_lock:
+        added = item["edits"][-1]
+        if added["id"] in known:
+            added["id"] = f"manual_{len(item['edits'])}"
+        added["covers"] = [str(c["id"]) for c in earlier]
+        added["summary"] = ""  # вид правки экран называет сам
+        _service._bump_edits_version(item)
+    _service._sync_library_if_tracked(item)
+    return {"ok": True, "manual": str(added["id"]), "decisions": decisions}
+
+
+def _covered(item: dict) -> set[str]:
+    """Правки абзацев, которые потом исправили вручную: отменить их можно только после ручной."""
+    return {i for c in item.get("edits") or [] if c.get("decision") != "rejected" for i in c.get("covers") or ()}
+
+
+_TEXTS = {
+    "empty": ("Абзац не может быть пустым.", "The paragraph can’t be empty."),
+    "moved": ("Этот абзац уже изменился. Откройте последнюю правку в этом месте.",
+              "This paragraph has already changed. Open the latest edit in this place."),
+}
+
+
+def _text(key: str) -> str:
+    return _TEXTS[key][_service._lang() == "en"]
+
+
 _BOOK_ACTIONS = {
     "edits": _edits, "decide": _decide, "save": _save_book, "close": _close_edits, "again": _repair_again,
+    "resume": _resume_ai, "paragraph": _paragraph, "rewrite": _rewrite,
 }
 
 
@@ -348,7 +534,7 @@ def _is_locked(card: dict) -> bool:
     return bool(card.get("native_skipped")) or not (card.get("revertible") and card.get("p_idx") is not None)
 
 
-def _edit_for_screen(card: dict) -> dict:
+def _edit_for_screen(card: dict, covered: bool = False) -> dict:
     old, new = card.get("sentence_before_html") or "", card.get("sentence_after_html") or ""
     if old or new:
         parts = _merge_diff(old, new)
@@ -367,7 +553,8 @@ def _edit_for_screen(card: dict) -> dict:
                       or card.get("reason") or card.get("summary") or ""),
         "chapter": str(card.get("chapter") or ""),
         "decision": str(card.get("decision") or "accepted"),
-        "locked": _is_locked(card),
+        "locked": covered or _is_locked(card),
+        "covered": covered,
         "parts": parts,
     }
     if out["decision"] == "pending":  # соседний текст нужен только там, где предстоит решать
@@ -424,10 +611,10 @@ def _join_changes(parts: list[list]) -> list[list]:
             out.append(parts[i])
             i += 1
             continue
-        for op in (-1, 1):
-            text = "".join(text for kind, text in parts[i:run] if kind in (0, op)).strip()
-            if text:
-                out.append([op, text])
+        sides = [(op, "".join(text for kind, text in parts[i:run] if kind in (0, op))) for op in (-1, 1)]
+        sides = [(op, text) for op, text in sides if text.strip()]
+        # Пробел у замены лишний, а у вставки и удаления он отделяет соседние слова.
+        out += [[op, text.strip() if len(sides) == 2 else text] for op, text in sides]
         i = run
     return out
 

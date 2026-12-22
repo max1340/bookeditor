@@ -118,7 +118,7 @@
     <string name="update_check">Проверить обновление</string>
     <string name="update_checking">Проверяем…</string>
     <string name="update_none">Последняя</string>
-    <string name="update_found">Скачать %1$s</string>
+    <string name="update_found">Доступна %1$s</string>
     <string name="update_failed">Не удалось проверить</string>
     <string name="licenses">Лицензии</string>
 
@@ -220,7 +220,7 @@
     <string name="language_other_text">Только тире, кавычки и разметка, без проверки слов</string>
     <string name="again">Починить ещё раз</string>
     <string name="again_title">Починить книгу ещё раз?</string>
-    <string name="again_text">Книга встанет в очередь и начнётся с исходного файла. Прежние решения по правкам сбросятся. Сохранённый файл не изменится, пока вы не сохраните книгу снова.</string>
+    <string name="again_text">Книга встанет в очередь и начнётся с исходного файла. Прежние решения по правкам и исправленный вручную текст сбросятся. Сохранённый файл не изменится, пока вы не сохраните книгу снова.</string>
     <string name="again_action">Поставить в очередь</string>
     <string name="book_data">Название и автор</string>
     <string name="book_series">Серия</string>
@@ -274,6 +274,32 @@
         <item quantity="many">Ещё %1$d запросов не учтены: цена модели неизвестна</item>
         <item quantity="other">Ещё %1$d запроса не учтены: цена модели неизвестна</item>
     </plurals>
+    <string name="status_unfinished">ИИ проверил не всё</string>
+    <string name="rest">Проверка с ИИ</string>
+    <string name="rest_state">Не вся книга</string>
+    <string name="rest_title">Закончить проверку с ИИ?</string>
+    <string name="rest_text">ИИ остановился на середине книги. Проверка продолжится с этого места, ваши решения и исправления останутся.</string>
+    <string name="rest_action">Продолжить проверку</string>
+    <string name="text_title">Исправить текст</string>
+    <string name="text_loading">Открываю абзац</string>
+    <string name="text_suggested">Предложенная правка уже внесена в этот текст.</string>
+    <string name="text_leave_title">Выйти без сохранения?</string>
+    <string name="text_leave_text">Изменения в этом абзаце пропадут.</string>
+    <string name="text_leave">Не сохранять</string>
+    <string name="edit_covered">Этот абзац вы потом исправили вручную. Чтобы изменить решение, сначала отмените ручную правку.</string>
+    <string name="edit_covered_state">исправлено вручную</string>
+    <string name="review_rewrite">Исправить</string>
+    <string name="review_rewritten">Исправлено вручную: %1$d.</string>
+    <string name="update_title">Версия %1$s</string>
+    <string name="update_text">Книги и настройки останутся на месте.</string>
+    <string name="update_download">Скачать и установить, %1$s</string>
+    <string name="update_loading">Скачиваю, %1$d%%</string>
+    <string name="update_cancel">Отменить загрузку</string>
+    <string name="update_load_failed">Не удалось скачать обновление. Проверьте интернет и попробуйте ещё раз.</string>
+    <string name="update_ready">Файл скачан и проверен. Android попросит подтвердить установку.</string>
+    <string name="update_wait">Файл скачан. Установить его можно, когда закончится обработка книг.</string>
+    <string name="update_install">Установить</string>
+    <string name="update_news">Что нового</string>
     <plurals name="books_saved">
         <item quantity="one">Сохранена %1$d книга</item>
         <item quantity="few">Сохранены %1$d книги</item>

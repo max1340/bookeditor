@@ -52,9 +52,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.github.max1340.fb2repair.R
+import io.github.max1340.fb2repair.data.Edit
 import io.github.max1340.fb2repair.data.LibraryModel
 import io.github.max1340.fb2repair.data.Notice
 import io.github.max1340.fb2repair.data.Prefs
+import io.github.max1340.fb2repair.data.Updater
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -71,11 +73,12 @@ private const val BOOK_USAGE = "book/{id}/usage"
 private const val BOOK_DATA = "book/{id}/data"
 private const val EDITS = "book/{id}/edits"
 private const val REVIEW = "book/{id}/review"
+private const val PARAGRAPH = "book/{id}/text/{edit}"
 private val TABS = setOf(LIBRARY, QUEUE, SETTINGS)
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun StudioApp(model: LibraryModel, prefs: Prefs, onShare: (File) -> Unit) {
+fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (File) -> Unit, onInstall: (File) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val theme by prefs.theme.collectAsStateWithLifecycle()
     val nav = rememberNavController()
@@ -152,7 +155,7 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, onShare: (File) -> Unit) {
                             audit = model::setAuditOnAdd,
                             output = model::setOutput,
                             theme = prefs::setTheme,
-                        ))
+                        )) { UpdateRow(updater, state.running, onInstall) }
                     }
                     composable(USAGE) {
                         UsageScreen("", { model.usage(it, "") }, onBack = { nav.popBackStack(USAGE, inclusive = true) })
@@ -205,6 +208,14 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, onShare: (File) -> Unit) {
                                 onData = { open("book/${book.id}/data") },
                                 onUsage = { open("book/${book.id}/usage") },
                                 onRepairAgain = { model.repairAgain(book) },
+                                onResumeAi = {
+                                    when {
+                                        !state.ai.connected -> open(CONNECTION)
+                                        !state.ai.ready -> open(MODELS)
+                                        else -> launchRun { model.resumeAi(book) }
+                                    }
+                                }.takeIf { !state.running && book.sourceKept },
+                                resuming = state.starting,
                                 onShare = { format -> model.export(book, format) { onShare(it) } },
                                 onSaveTo = { format, target -> model.saveTo(book, format, target) },
                                 onRemove = {
@@ -238,6 +249,7 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, onShare: (File) -> Unit) {
                             onReview = { open("book/$id/review") },
                             onDecide = model.review::decide,
                             onAcceptAll = model::acceptDisputed,
+                            onRewrite = { open("book/$id/text/$it") },
                             onRetry = { model.review.open(id) },
                         )
                     }
@@ -252,12 +264,28 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, onShare: (File) -> Unit) {
                             begin = model.review::begin,
                             step = model.review::step,
                             undo = model.review::undoStep,
+                            rewrite = { open("book/$id/text/$it") },
                             save = {
                                 // Сохранение и его итог видны на странице книги.
                                 if (nav.popBackStack(BOOK, inclusive = false) && book != null) model.saveBook(book)
                             },
                             retry = { model.review.open(id) },
                         ))
+                    }
+                    composable(PARAGRAPH) { entry ->
+                        val id = entry.arguments?.getString("id").orEmpty()
+                        val edit = entry.arguments?.getString("edit").orEmpty()
+                        val review by model.review.state.collectAsStateWithLifecycle()
+                        LaunchedEffect(id) { model.review.open(id) }
+                        // Пока экран закрывается, правка уже решена, а подпись под текстом меняться не должна.
+                        var shown by remember { mutableStateOf<Edit?>(null) }
+                        if (shown == null) shown = review.edits.firstOrNull { it.id == edit }
+                        ParagraphScreen(
+                            shown, ready = review.book == id && !review.loading,
+                            onLoad = { model.review.paragraph(edit) },
+                            onSave = { text, done -> model.review.rewrite(edit, text, done) },
+                            onBack = { nav.popBackStack(PARAGRAPH, inclusive = true) },
+                        )
                     }
                 }
             }

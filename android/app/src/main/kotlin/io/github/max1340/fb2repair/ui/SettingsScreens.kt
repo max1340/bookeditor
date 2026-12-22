@@ -1,5 +1,6 @@
 package io.github.max1340.fb2repair.ui
 
+import android.text.format.Formatter
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -14,8 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -31,10 +34,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,6 +53,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.max1340.fb2repair.R
 import io.github.max1340.fb2repair.data.AiModel
 import io.github.max1340.fb2repair.data.AiState
@@ -58,9 +62,11 @@ import io.github.max1340.fb2repair.data.OutputChoice
 import io.github.max1340.fb2repair.data.Provider
 import io.github.max1340.fb2repair.data.REPO_PAGE
 import io.github.max1340.fb2repair.data.ThemeChoice
-import io.github.max1340.fb2repair.data.checkUpdate
+import io.github.max1340.fb2repair.data.UpdatePhase
+import io.github.max1340.fb2repair.data.UpdateState
+import io.github.max1340.fb2repair.data.Updater
 import io.github.max1340.fb2repair.data.releasePage
-import kotlinx.coroutines.launch
+import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -78,10 +84,8 @@ class SettingsActions(
 )
 
 @Composable
-fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions) {
+fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions, update: @Composable () -> Unit) {
     val ai = state.ai
-    val context = LocalContext.current
-    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     var sheet by remember { mutableStateOf("") }
     if (sheet == "output") OutputSheet(state.output, on.output) { sheet = "" }
     if (sheet == "theme") ChoiceSheet(
@@ -121,7 +125,7 @@ fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions)
             Divider()
             ToggleRow(R.string.set_audit, R.string.set_audit_text, ai.auditOnAdd, on.audit)
             Group(R.string.settings_about)
-            UpdateRow(version)
+            update()
             Divider()
             val browser = LocalUriHandler.current
             LinkRow(stringResource(R.string.licenses), "") { openPage(browser, "$REPO_PAGE/blob/main/android/THIRD_PARTY_NOTICES.md") }
@@ -157,32 +161,84 @@ fun OutputSheet(selected: OutputChoice, onSelect: (OutputChoice) -> Unit, onDism
     selected, onSelect, onDismiss,
 )
 
-/** Версия приложения. Обновление проверяем только по касанию: само приложение на GitHub не ходит. */
+/** Версия приложения и её обновление. */
 @Composable
-private fun UpdateRow(version: String) {
-    val browser = LocalUriHandler.current
-    val scope = rememberCoroutineScope()
-    var checking by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var found by rememberSaveable { mutableStateOf<String?>(null) }
-    val status = found.let {
-        when {
-            checking -> stringResource(R.string.update_checking)
-            failed -> stringResource(R.string.update_failed)
-            it == null -> stringResource(R.string.update_check)
-            it.isEmpty() -> stringResource(R.string.update_none)
-            else -> stringResource(R.string.update_found, it)
+fun UpdateRow(updater: Updater, running: Boolean, onInstall: (File) -> Unit) {
+    val state by updater.state.collectAsStateWithLifecycle()
+    var opened by remember { mutableStateOf(false) }
+    // Ответ проверки открывается сам, только если её ждут на этом экране.
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(state.phase) {
+        if (asked && state.phase == UpdatePhase.Found) opened = true
+        if (state.phase != UpdatePhase.Checking && state.phase != UpdatePhase.Idle) asked = false
+    }
+    LinkRow(
+        stringResource(R.string.version, updater.current),
+        when (state.phase) {
+            UpdatePhase.Idle -> stringResource(R.string.update_check)
+            UpdatePhase.Checking -> stringResource(R.string.update_checking)
+            UpdatePhase.None -> stringResource(R.string.update_none)
+            UpdatePhase.CheckFailed -> stringResource(R.string.update_failed)
+            UpdatePhase.Loading -> stringResource(R.string.update_loading, state.percent)
+            UpdatePhase.Found, UpdatePhase.LoadFailed, UpdatePhase.Ready -> stringResource(R.string.update_found, state.version)
+        },
+    ) {
+        when (state.phase) {
+            UpdatePhase.Idle, UpdatePhase.None, UpdatePhase.CheckFailed -> {
+                asked = true
+                updater.check()
+            }
+            UpdatePhase.Checking -> Unit
+            else -> opened = true
         }
     }
-    LinkRow(stringResource(R.string.version, version), status) {
-        val newer = found
-        if (!newer.isNullOrEmpty()) openPage(browser, releasePage(newer))
-        else if (!checking) scope.launch {
-            checking = true
-            found = checkUpdate(version)
-            failed = found == null
-            checking = false
+    if (opened) UpdateSheet(state, running, updater, onInstall) { opened = false }
+}
+
+@Composable
+private fun UpdateSheet(
+    state: UpdateState, running: Boolean, updater: Updater, onInstall: (File) -> Unit, onDismiss: () -> Unit,
+) = StudioSheet(onDismiss) { close ->
+    val browser = LocalUriHandler.current
+    val size = Formatter.formatShortFileSize(LocalContext.current, state.size)
+    // Файл скачан, пока панель открыта: сразу предлагаем установку.
+    var loading by remember { mutableStateOf(state.phase == UpdatePhase.Loading) }
+    LaunchedEffect(state.phase, running) {
+        if (state.phase == UpdatePhase.Loading) loading = true
+        if (state.phase == UpdatePhase.Ready && loading && !running) {
+            loading = false
+            state.file?.let(onInstall)
         }
+    }
+    Text(stringResource(R.string.update_title, state.version), style = Type.heading)
+    AnimatedContent(
+        state.phase, transitionSpec = { fadeIn(Motion.base()) togetherWith fadeOut(Motion.fast()) }, label = "update",
+    ) { phase ->
+        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+            Text(
+                when (phase) {
+                    UpdatePhase.Loading -> stringResource(R.string.update_loading, state.percent)
+                    UpdatePhase.LoadFailed -> stringResource(R.string.update_load_failed)
+                    UpdatePhase.Ready -> stringResource(if (running) R.string.update_wait else R.string.update_ready)
+                    else -> stringResource(R.string.update_text)
+                },
+                Modifier.semantics { if (phase != UpdatePhase.Loading) liveRegion = LiveRegionMode.Polite },
+                color = Studio.colors.ink2,
+            )
+            if (phase == UpdatePhase.Loading) ProgressLine(state.percent / 100f)
+            if (phase == UpdatePhase.Found) TextAction(stringResource(R.string.update_news)) {
+                openPage(browser, releasePage(state.version))
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    when (state.phase) {
+        UpdatePhase.Loading -> StudioButton(stringResource(R.string.update_cancel), updater::cancel)
+        UpdatePhase.Ready -> StudioButton(
+            stringResource(R.string.update_install), { state.file?.let { file -> close { onInstall(file) } } },
+            primary = true, enabled = !running,
+        )
+        else -> StudioButton(stringResource(R.string.update_download, size), updater::download, primary = true)
     }
 }
 

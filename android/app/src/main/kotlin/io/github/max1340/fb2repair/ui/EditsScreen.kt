@@ -103,6 +103,7 @@ fun EditsScreen(
     onReview: () -> Unit,
     onDecide: (List<String>, Decision) -> Unit,
     onAcceptAll: (List<String>) -> Unit,
+    onRewrite: (id: String) -> Unit,
     onRetry: () -> Unit,
 ) {
     var chosen by rememberSaveable { mutableStateOf<EditShelf?>(null) }
@@ -120,7 +121,7 @@ fun EditsScreen(
     val shelf = chosen ?: EditShelf.Disputed
 
     state.edits.firstOrNull { it.id == opened }?.let { edit ->
-        EditSheet(edit, onDecide = { onDecide(listOf(edit.id), it) }, onDismiss = { opened = "" })
+        EditSheet(edit, { onDecide(listOf(edit.id), it) }, { onRewrite(edit.id) }, onDismiss = { opened = "" })
     }
 
     Column(Modifier.fillMaxSize().background(Studio.colors.app).statusBarsPadding().navigationBarsPadding().imePadding()) {
@@ -214,10 +215,11 @@ private fun EditRow(edit: Edit, onClick: () -> Unit) {
             diffText(compact(edit.parts), strike = true), Modifier.semantics { contentDescription = spoken },
             maxLines = 4, overflow = TextOverflow.Ellipsis,
         )
-        val state = when (edit.decision) {
-            Decision.Pending -> R.string.edit_pending
-            Decision.Rejected -> R.string.edit_rejected
-            Decision.Accepted -> null
+        val state = when {
+            edit.covered -> R.string.edit_covered_state
+            edit.decision == Decision.Pending -> R.string.edit_pending
+            edit.decision == Decision.Rejected -> R.string.edit_rejected
+            else -> null
         }
         Text(
             listOfNotNull(stringResource(kindName(edit.kind)), edit.chapter.ifEmpty { null }, state?.let { stringResource(it) })
@@ -235,13 +237,15 @@ private fun spokenDiff(edit: Edit): String {
 
 /** Одна правка целиком: решение можно поменять в любую сторону. */
 @Composable
-private fun EditSheet(edit: Edit, onDecide: (Decision) -> Unit, onDismiss: () -> Unit) = StudioSheet(onDismiss) { close ->
+private fun EditSheet(
+    edit: Edit, onDecide: (Decision) -> Unit, onRewrite: () -> Unit, onDismiss: () -> Unit,
+) = StudioSheet(onDismiss) { close ->
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(14.dp)) {
         DiffBlock(edit, Type.body)
     }
     when {
         edit.locked -> Text(
-            stringResource(R.string.edit_locked), Modifier.padding(vertical = 10.dp), style = Type.small, color = Studio.colors.ink3,
+            stringResource(if (edit.covered) R.string.edit_covered else R.string.edit_locked), Modifier.padding(vertical = 10.dp), style = Type.small, color = Studio.colors.ink3,
         )
         else -> Column(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) {
             if (edit.decision != Decision.Accepted)
@@ -251,6 +255,7 @@ private fun EditSheet(edit: Edit, onDecide: (Decision) -> Unit, onDismiss: () ->
                     stringResource(if (edit.decision == Decision.Accepted) R.string.edit_revert else R.string.reject),
                     { close { onDecide(Decision.Rejected) } },
                 )
+            StudioButton(stringResource(R.string.text_title), { close(onRewrite) })
         }
     }
 }

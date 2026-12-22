@@ -30,6 +30,8 @@ data class Edit(
     val parts: List<Part>,
     val lead: String = "",
     val next: String = "",
+    /** Этот абзац потом исправили вручную: сначала отменяется ручная правка. */
+    val covered: Boolean = false,
 ) {
     val disputed get() = decision == Decision.Pending && !locked
 
@@ -51,18 +53,22 @@ data class Edit(
                 },
                 lead = o.text("lead"),
                 next = o.text("next"),
+                covered = o.optBoolean("covered"),
             )
         }
     }
 }
 
+/** Абзац для ручной правки; [error] == null — текст прочитан. */
+class Paragraph(val text: String = "", val error: String? = null)
+
 /** Проверка по одной правке: очередь и журнал решений, из которого работает отмена. */
 @Immutable
 data class ReviewSession(val ids: List<String>, val log: List<Step> = emptyList()) {
 
-    /** [decision] == null — правку пропустили. */
+    /** [decision] == null — правку пропустили. [manual] — ручная правка, которой заменили предложенную. */
     @Immutable
-    data class Step(val ids: List<String>, val decision: Decision?)
+    data class Step(val ids: List<String>, val decision: Decision?, val manual: String = "")
 
     private val handled = log.flatMapTo(HashSet()) { it.ids }
 
@@ -70,13 +76,21 @@ data class ReviewSession(val ids: List<String>, val log: List<Step> = emptyList(
     val done get() = handled.size
     val skipped: List<String> get() = log.filter { it.decision == null }.flatMap { it.ids }
 
-    fun count(decision: Decision) = log.filter { it.decision == decision }.sumOf { it.ids.size }
+    fun count(decision: Decision) = log.filter { it.decision == decision && it.manual.isEmpty() }.sumOf { it.ids.size }
+
+    val rewritten get() = log.count { it.manual.isNotEmpty() }
 
     fun left() = ids.filter { it !in handled }
 
-    fun step(ids: List<String>, decision: Decision?): ReviewSession {
+    fun step(ids: List<String>, decision: Decision?, manual: String = ""): ReviewSession {
         val fresh = ids.filter { it !in handled }
-        return if (fresh.isEmpty()) this else copy(log = log + Step(fresh, decision))
+        return if (fresh.isEmpty()) this else copy(log = log + Step(fresh, decision, manual))
+    }
+
+    /** Абзац исправили вручную: вместе с ним решены все его спорные правки ([decisions]). */
+    fun rewrite(decisions: Map<String, Decision>, manual: String): ReviewSession {
+        val own = decisions.filterKeys { it in ids }
+        return if (own.isEmpty()) this else step(own.keys.toList(), own.values.first(), manual)
     }
 
     fun undone() = copy(log = log.dropLast(1))

@@ -31,6 +31,8 @@ data class Book(
     val seriesNo: String = "",
     /** Сколько потрачено на ИИ; null — ИИ книгу не трогал. */
     val cost: Double? = null,
+    /** ИИ остановился на середине книги, и вычитку можно закончить с этого места. */
+    val unfinished: Boolean = false,
 ) {
     /** Есть что записать в готовый файл. */
     val canSave: Boolean get() = (draft || unsaved) && status == "done"
@@ -61,6 +63,7 @@ data class Book(
             series = o.text("series"),
             seriesNo = o.text("series_no"),
             cost = o.number("ledger_cost_usd"),
+            unfinished = o.text("status") == "done" && o.optBoolean("has_checkpoint"),
         )
 
         private val CONVERTIBLE = listOf("FB2", "EPUB")

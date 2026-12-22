@@ -1,5 +1,6 @@
 package io.github.max1340.fb2repair.ui
 
+import io.github.max1340.fb2repair.data.checksum
 import io.github.max1340.fb2repair.data.newerVersion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -19,6 +20,16 @@ class UpdatesTest {
         assertNull(newerVersion(refs, "0.10.0"))
         assertNull(newerVersion(refs, "1.0.0"))
         assertNull(newerVersion(emptyList(), "0.1.0"))
+    }
+
+    @Test
+    fun `checksum is taken for the exact file`() {
+        val sum = "AB".repeat(32)
+        val sums = "${"0".repeat(64)}  other.apk\r\n$sum  app.apk\n"
+        assertEquals(sum.lowercase(), checksum(sums, "app.apk"))
+        assertEquals(sum.lowercase(), checksum("$sum *app.apk", "app.apk"))
+        assertNull(checksum(sums, "missing.apk"))
+        assertNull(checksum("not found  app.apk", "app.apk"))
     }
 
     @Test

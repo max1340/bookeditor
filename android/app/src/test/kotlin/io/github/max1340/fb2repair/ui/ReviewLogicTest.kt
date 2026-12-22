@@ -74,6 +74,18 @@ class ReviewLogicTest {
     }
 
     @Test
+    fun `rewritten paragraph solves all its edits in one step`() {
+        val start = ReviewSession(listOf("1", "2", "3"))
+        val s = start.rewrite(mapOf("1" to Decision.Accepted, "3" to Decision.Rejected, "other" to Decision.Accepted), "m1")
+        assertEquals("2", s.current)
+        assertEquals(ReviewSession.Step(listOf("1", "3"), Decision.Accepted, "m1"), s.log.single())
+        assertEquals(listOf(1, 0, 0), listOf(s.rewritten, s.count(Decision.Accepted), s.count(Decision.Rejected)))
+        assertEquals(start, s.undone())
+        assertSame(start, start.rewrite(mapOf("other" to Decision.Accepted), "m2"))
+        assertEquals(1, start.rewrite(mapOf("2" to Decision.Rejected), "").count(Decision.Rejected))
+    }
+
+    @Test
     fun `second tap on a decided edit changes nothing`() {
         val s = ReviewSession(listOf("1", "2")).step(listOf("1"), Decision.Accepted)
         assertSame(s, s.step(listOf("1"), Decision.Rejected))

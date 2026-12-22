@@ -157,11 +157,8 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
                 assignFormats()
                 val body = options()
                 val check = engine.post("/api/processing/preflight", body)
-                when {
-                    check.optBoolean("ready") -> if (report(engine.post("/api/processing/start", body))) again.clear()
-                    check.text("reason") == "auth" -> say(str(R.string.ai_check_auth))
-                    else -> say(str(R.string.ai_check_offline))
-                }
+                if (!check.optBoolean("ready")) unreachable(check)
+                else if (report(engine.post("/api/processing/start", body))) again.clear()
                 refresh()
             } finally {
                 state.update { it.copy(starting = false) }
@@ -173,6 +170,29 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
     fun retryAi(ids: List<String>) = command {
         report(engine.post("/api/processing/retry-ai", JSONObject().put("options", JSONObject().put("item_ids", JSONArray(ids)))))
     }
+
+    /** Заканчивает вычитку книги с полки, в том числе после закрытия приложения. */
+    fun resumeAi(book: Book) {
+        if (state.value.starting) return
+        state.update { it.copy(starting = true) }
+        command {
+            try {
+                val result = review.settled(book.id) { engine.post(ReviewModel.path(book.id, "resume")) }
+                if (result.has("reason")) unreachable(result)
+                else if (report(result)) {
+                    state.update { it.copy(finished = null) }
+                    refresh()
+                    importedChannel.send(Unit)
+                }
+            } finally {
+                state.update { it.copy(starting = false) }
+            }
+        }
+    }
+
+    /** ИИ недоступен: объясняет почему, начинать работу впустую незачем. */
+    private suspend fun unreachable(check: JSONObject) =
+        say(str(if (check.text("reason") == "auth") R.string.ai_check_auth else R.string.ai_check_offline))
 
     // Обработанные книги остаются в очереди движка, поэтому запуск всегда называет книги явно.
     private fun options() = JSONObject().put("options", state.value.run { ai.scenario.options(queue.map { it.id }) })

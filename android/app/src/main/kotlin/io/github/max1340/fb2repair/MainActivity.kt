@@ -1,11 +1,13 @@
 package io.github.max1340.fb2repair
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -41,7 +43,7 @@ class MainActivity : ComponentActivity() {
                 paintWindow(dark)
                 onDispose { }
             }
-            StudioTheme(dark) { StudioApp(model, prefs, ::share) }
+            StudioTheme(dark) { StudioApp(model, prefs, (application as App).updater, ::share, ::install) }
         }
         // При повороте экрана система присылает тот же Intent ещё раз.
         if (savedInstanceState == null) receive(intent)
@@ -95,5 +97,17 @@ class MainActivity : ComponentActivity() {
         val chooser = Intent.createChooser(send, null)
             .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(componentName))
         startActivity(chooser)
+    }
+
+    /** Открывает системную установку: разрешение и подтверждение спрашивает Android. */
+    private fun install(apk: File) {
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(FileProvider.getUriForFile(this, "$packageName.files", apk), "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(view)
+        } catch (e: ActivityNotFoundException) {
+            Log.w("Updates", "no installer", e)
+        }
     }
 }

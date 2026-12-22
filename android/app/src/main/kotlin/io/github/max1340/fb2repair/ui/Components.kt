@@ -147,6 +147,7 @@ fun StudioField(
     keyboard: KeyboardOptions = AddressKeyboard,
     error: String = "",
     onDone: (() -> Unit)? = null,
+    multiline: Boolean = false,
 ) {
     val c = Studio.colors
     val source = remember { MutableInteractionSource() }
@@ -157,8 +158,8 @@ fun StudioField(
     val decorator = TextFieldDecorator { field ->
         Box(
             Modifier.fillMaxWidth().clip(shape).background(c.surface).border(1.dp, border, shape)
-                .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.CenterStart,
+                .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = if (multiline) 14.dp else 8.dp),
+            contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
         ) {
             if (state.text.isEmpty()) Text(hint, color = c.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             field()
@@ -174,7 +175,7 @@ fun StudioField(
             state, box, textStyle = style, cursorBrush = SolidColor(c.ink), interactionSource = source, decorator = decorator,
         ) else BasicTextField(
             state, box, textStyle = style, cursorBrush = SolidColor(c.ink), interactionSource = source, decorator = decorator,
-            lineLimits = TextFieldLineLimits.SingleLine,
+            lineLimits = if (multiline) TextFieldLineLimits.MultiLine(minHeightInLines = 5) else TextFieldLineLimits.SingleLine,
             keyboardOptions = keyboard,
             onKeyboardAction = onDone?.let { done -> KeyboardActionHandler { done() } },
         )

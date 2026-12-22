@@ -38,6 +38,10 @@ class ReviewModel(
     private val order = Mutex()
     private var changed: Job? = null
 
+    /** Сколько решений ещё не записано: пока они есть, список из движка старее того, что на экране. */
+    private var waiting = 0
+    private var outdated = false
+
     fun open(book: String) {
         val now = state.value
         if (now.book == book && now.error == null) return
@@ -64,33 +68,90 @@ class ReviewModel(
         val last = state.value.session?.log?.lastOrNull() ?: return
         state.update { it.copy(session = it.session?.undone()) }
         // В проверку попадают только спорные правки, поэтому прежнее решение всегда одно.
-        if (last.decision != null) decide(last.ids, Decision.Pending)
+        val before = last.ids.associateWith { Decision.Pending }
+        // Пока действует ручная правка, прежние правки этого абзаца движок не меняет.
+        if (last.manual.isNotEmpty()) decide(listOf(mapOf(last.manual to Decision.Rejected), before))
+        else if (last.decision != null) decide(before)
     }
 
     fun decide(ids: List<String>, decision: Decision) = decide(ids.associateWith { decision })
 
-    fun decide(decisions: Map<String, Decision>) {
+    fun decide(decisions: Map<String, Decision>) = decide(listOf(decisions))
+
+    /** Записывает решения по порядку: следующие могут зависеть от предыдущих. */
+    private fun decide(steps: List<Map<String, Decision>>) {
         val book = state.value.book
-        if (book.isEmpty() || decisions.isEmpty()) return
+        val all = steps.fold(emptyMap<String, Decision>()) { sum, step -> sum + step }
+        if (book.isEmpty() || all.isEmpty()) return
+        // Ручная правка закрывает или освобождает другие правки своего абзаца.
+        val manual = state.value.edits.any { it.id in all && it.kind == "manual" }
         state.update { s ->
-            s.copy(edits = s.edits.map { e -> decisions[e.id]?.let { e.copy(decision = it) } ?: e })
+            s.copy(edits = s.edits.map { e -> all[e.id]?.let { e.copy(decision = it) } ?: e })
         }
+        waiting++
         scope.launch {
             order.withLock {
-                val body = JSONObject().put("decisions", JSONObject(decisions.mapValues { it.value.wire }))
-                val error = send { engine.post(path(book, "decide"), body) }
+                val error = steps.firstNotNullOfOrNull { step ->
+                    val body = JSONObject().put("decisions", JSONObject(step.mapValues { it.value.wire }))
+                    send { engine.post(path(book, "decide"), body) }
+                }
+                waiting--
                 if (error != null) {
                     // На экране должно быть то, что записано на самом деле.
                     if (state.value.book == book) load(book)
                     onError(error)
+                } else {
+                    outdated = outdated || manual
+                    reload(book)
                 }
             }
-            changed?.cancel()
-            changed = scope.launch {
-                delay(400)
-                onChanged()
-            }
+            announce()
         }
+    }
+
+    /** Текст абзаца, к которому относится правка. */
+    suspend fun paragraph(edit: String): Paragraph = order.withLock {
+        var text = ""
+        val error = send { engine.post(path(state.value.book, "paragraph"), JSONObject().put("id", edit)).also { text = it.text("text") } }
+        Paragraph(text, error)
+    }
+
+    /** Записывает абзац, исправленный вручную; [onDone] получает текст ошибки, null — всё записано. */
+    fun rewrite(edit: String, text: String, onDone: (error: String?) -> Unit) {
+        val book = state.value.book
+        scope.launch {
+            var answer = JSONObject()
+            val error = order.withLock {
+                val body = JSONObject().put("id", edit).put("text", text)
+                val refused = send { engine.post(path(book, "rewrite"), body).also { answer = it } }
+                if (refused == null) {
+                    val solved = answer.optJSONObject("decisions") ?: JSONObject()
+                    val decisions = solved.keys().asSequence().associateWith { Decision.from(solved.text(it)) }
+                    state.update { s ->
+                        if (s.book != book) s else s.copy(session = s.session?.rewrite(decisions, answer.text("manual")))
+                    }
+                    outdated = true
+                    reload(book)
+                }
+                refused
+            }
+            onDone(error)
+            if (error == null) announce()
+        }
+    }
+
+    /** Полка узнаёт о решениях с задержкой: их обычно принимают подряд. */
+    private fun announce() {
+        changed?.cancel()
+        changed = scope.launch {
+            delay(400)
+            onChanged()
+        }
+    }
+
+    /** Перечитывает правки, не сбрасывая проверку, когда записано всё, что решил пользователь. */
+    private suspend fun reload(book: String) {
+        if (outdated && waiting == 0 && state.value.book == book) load(book, keep = true)
     }
 
     /** Дожидается записи всех решений, выполняет [block] и закрывает правки: после него они устарели. */
@@ -113,13 +174,17 @@ class ReviewModel(
         }
     }
 
-    private suspend fun load(book: String) {
+    private suspend fun load(book: String, keep: Boolean = false) {
         var edits = emptyList<Edit>()
         val error = send {
             engine.get(path(book, "edits")).also { edits = it.optJSONArray("edits").mapObjects(Edit::from) }
         }
+        // Пока список читался, пользователь успел принять ещё одно решение: перечитаем после него.
+        if (keep && waiting > 0) return
+        outdated = false
         state.update { s ->
             if (s.book != book) s
+            else if (keep && error == null) s.copy(edits = edits)
             else {
                 val known = edits.filter { it.disputed }.mapTo(HashSet()) { it.id }
                 // После сбоя записи проверка продолжается с тем, что осталось спорным.

@@ -59,6 +59,9 @@ fun SharedTransitionScope.BookScreen(
     onData: () -> Unit,
     onUsage: () -> Unit,
     onRepairAgain: () -> Unit,
+    /** null — закончить вычитку с ИИ сейчас нельзя. */
+    onResumeAi: (() -> Unit)?,
+    resuming: Boolean,
     onShare: (format: String) -> Unit,
     onSaveTo: (format: String, target: Uri) -> Unit,
     onRemove: () -> Unit,
@@ -79,6 +82,11 @@ fun SharedTransitionScope.BookScreen(
     if (again) ConfirmSheet(
         stringResource(R.string.again_title), stringResource(R.string.again_text),
         stringResource(R.string.again_action), onConfirm = onRepairAgain, onDismiss = { again = false },
+    )
+    var rest by remember { mutableStateOf(false) }
+    if (rest && onResumeAi != null) ConfirmSheet(
+        stringResource(R.string.rest_title), stringResource(R.string.rest_text),
+        stringResource(R.string.rest_action), onConfirm = onResumeAi, onDismiss = { rest = false },
     )
     // Пока открыт системный выбор папки, Android может закрыть приложение: формат переживает и это.
     var savingAs by rememberSaveable { mutableStateOf(book.format) }
@@ -130,6 +138,12 @@ fun SharedTransitionScope.BookScreen(
                 if (book.pending > 0) stringResource(R.string.edits_with_disputed, book.edits, book.pending) else book.edits.toString(),
                 onEdits,
             )
+            if (book.unfinished && onResumeAi != null) {
+                Divider()
+                LinkRow(
+                    stringResource(R.string.rest), stringResource(if (resuming) R.string.ai_checking else R.string.rest_state),
+                ) { if (!resuming) rest = true }
+            }
             Fact(
                 R.string.book_state,
                 stringResource(

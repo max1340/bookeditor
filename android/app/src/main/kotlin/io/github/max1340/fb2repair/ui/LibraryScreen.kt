@@ -217,6 +217,7 @@ private fun bookDetails(book: Book): String = buildList {
         book.pending > 0 -> add(stringResource(R.string.status_review, book.pending))
         book.draft -> add(stringResource(R.string.status_draft))
     }
+    if (book.unfinished) add(stringResource(R.string.status_unfinished))
     if (book.format.isNotEmpty()) add(book.format)
     if (book.edits > 0) add(pluralStringResource(R.plurals.edits, book.edits, book.edits))
 }.joinToString(", ")

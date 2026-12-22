@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +69,7 @@ class ReviewActions(
     val begin: (ids: List<String>?) -> Unit,
     val step: (ids: List<String>, decision: Decision?) -> Unit,
     val undo: () -> Unit,
+    val rewrite: (id: String) -> Unit,
     val save: () -> Unit,
     val retry: () -> Unit,
 )
@@ -98,9 +100,11 @@ fun ReviewScreen(title: String, state: ReviewState, on: ReviewActions) {
         on.step(ids, decision)
     }
     val undo = {
-        move = when (session.log.lastOrNull()?.decision) {
-            Decision.Accepted -> Move.BackRight
-            Decision.Rejected -> Move.BackLeft
+        val last = session.log.lastOrNull()
+        move = when {
+            last?.manual.orEmpty().isNotEmpty() -> Move.BackUp
+            last?.decision == Decision.Accepted -> Move.BackRight
+            last?.decision == Decision.Rejected -> Move.BackLeft
             else -> Move.BackUp
         }
         on.undo()
@@ -168,8 +172,12 @@ fun ReviewScreen(title: String, state: ReviewState, on: ReviewActions) {
                     StudioButton(stringResource(R.string.reject), { decide(Decision.Rejected) }, Modifier.weight(1f))
                     StudioButton(stringResource(R.string.accept), { decide(Decision.Accepted) }, Modifier.weight(1f), primary = true)
                 }
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     TextAction(stringResource(R.string.skip)) { decide(null) }
+                    TextAction(stringResource(R.string.review_rewrite)) {
+                        move = Move.Up
+                        current?.let { on.rewrite(it.id) }
+                    }
                     AnimatedVisibility(similar.size > 1, enter = fadeIn(Motion.base()), exit = fadeOut(Motion.fast())) {
                         TextAction(stringResource(R.string.accept_similar, similar.size)) { step(similar, Decision.Accepted) }
                     }
@@ -236,6 +244,7 @@ private fun Done(session: ReviewSession, on: ReviewActions) {
     val text = buildList {
         add(stringResource(R.string.review_accepted, session.count(Decision.Accepted)))
         add(stringResource(R.string.review_rejected, session.count(Decision.Rejected)))
+        if (session.rewritten > 0) add(stringResource(R.string.review_rewritten, session.rewritten))
         if (skipped.isNotEmpty()) add(stringResource(R.string.review_skipped, skipped.size))
     }.joinToString(" ")
     when {

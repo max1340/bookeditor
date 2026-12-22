@@ -115,7 +115,7 @@
     <string name="update_check">Check for update</string>
     <string name="update_checking">Checking…</string>
     <string name="update_none">Up to date</string>
-    <string name="update_found">Download %1$s</string>
+    <string name="update_found">%1$s available</string>
     <string name="update_failed">Couldn’t check</string>
     <string name="licenses">Licenses</string>
 
@@ -217,7 +217,7 @@
     <string name="language_other_text">Only dashes, quotes and markup; words are not checked</string>
     <string name="again">Repair again</string>
     <string name="again_title">Repair this book again?</string>
-    <string name="again_text">The book will join the queue and start from the original file. Your earlier decisions on edits will be reset. The saved file stays the same until you save the book again.</string>
+    <string name="again_text">The book will join the queue and start from the original file. Your earlier decisions on edits and the text you edited yourself will be reset. The saved file stays the same until you save the book again.</string>
     <string name="again_action">Add to queue</string>
     <string name="book_data">Title and author</string>
     <string name="book_series">Series</string>
@@ -267,6 +267,32 @@
         <item quantity="one">%1$d more request isn’t counted: the model’s price is unknown</item>
         <item quantity="other">%1$d more requests aren’t counted: the model’s price is unknown</item>
     </plurals>
+    <string name="status_unfinished">AI didn’t finish</string>
+    <string name="rest">AI check</string>
+    <string name="rest_state">Not finished</string>
+    <string name="rest_title">Finish the AI check?</string>
+    <string name="rest_text">AI stopped partway through the book. The check will continue from there, and your decisions and corrections will stay.</string>
+    <string name="rest_action">Continue the check</string>
+    <string name="text_title">Edit the text</string>
+    <string name="text_loading">Opening the paragraph</string>
+    <string name="text_suggested">This text already includes the suggested edit.</string>
+    <string name="text_leave_title">Leave without saving?</string>
+    <string name="text_leave_text">Your changes to this paragraph will be lost.</string>
+    <string name="text_leave">Don’t save</string>
+    <string name="edit_covered">You later edited this paragraph yourself. To change this decision, undo your own edit first.</string>
+    <string name="edit_covered_state">edited by you</string>
+    <string name="review_rewrite">Edit</string>
+    <string name="review_rewritten">Edited by you: %1$d.</string>
+    <string name="update_title">Version %1$s</string>
+    <string name="update_text">Your books and settings will stay in place.</string>
+    <string name="update_download">Download and install, %1$s</string>
+    <string name="update_loading">Downloading, %1$d%%</string>
+    <string name="update_cancel">Cancel download</string>
+    <string name="update_load_failed">Couldn’t download the update. Check your internet connection and try again.</string>
+    <string name="update_ready">The file is downloaded and verified. Android will ask you to confirm the installation.</string>
+    <string name="update_wait">The file is downloaded. You can install it when the books are finished.</string>
+    <string name="update_install">Install</string>
+    <string name="update_news">What’s new</string>
     <plurals name="books_saved">
         <item quantity="one">%1$d book saved</item>
         <item quantity="other">%1$d books saved</item>

@@ -708,3 +708,189 @@ def test_language_of_a_waiting_book(boot, book):
     assert (item["language"], item["language_override"]) == ("ru", "")
     res = _call(mod, "POST", f"/api/items/{item['id']}/language", {"language": "en"})
     assert res["ok"] and res["queue"][0]["language_override"] == "en"
+
+
+# -- ручная правка абзаца -----------------------------------------------------------------
+
+
+def _rewrite(mod, edit, text):
+    return _call(mod, "POST", f"/api/mobile/books/{mod.entry}/rewrite", {"id": edit, "text": text})
+
+
+def _card(mod, edit):
+    return next(e for e in _edits_of(mod, mod.entry) if e["id"] == edit)
+
+
+def test_paragraph_is_rewritten_instead_of_a_disputed_edit(reviewed, boot):
+    """Предложение ИИ уточняют руками: спорная правка решена, в файл попадает текст человека."""
+    first, second, third = _pending(reviewed, reviewed.entry)
+    offered = _call(reviewed, "POST", f"/api/mobile/books/{reviewed.entry}/paragraph", {"id": first})
+    assert offered == {"ok": True, "http_status": 200, "text": "На краю поля стоял старый фонарь с тусклым стеклом."}
+    assert _pending(reviewed, reviewed.entry) == [first, second, third]  # пока только посмотрели
+
+    res = _rewrite(reviewed, first, "На краю поля стоял  ржавый фонарь\nс тусклым стеклом.")
+    assert res["ok"] and res["manual"] and res["decisions"] == {first: "accepted"}
+    manual = _card(reviewed, res["manual"])
+    assert manual["kind"] == "manual" and not manual["locked"] and [1, "ржавый"] in manual["parts"]
+    assert _card(reviewed, first)["covered"] and _card(reviewed, first)["locked"]
+    order = [e["id"] for e in _edits_of(reviewed, reviewed.entry)]
+    assert order.index(res["manual"]) == order.index(first) + 1
+    assert _decide(reviewed, reviewed.entry, **{first: "rejected"})["updated"] == 0
+
+    mod = boot(Vault())
+    mod.entry = reviewed.entry
+    assert _card(mod, first)["covered"] and _pending(mod, mod.entry) == [second, third]
+    assert _call(mod, "POST", f"/api/mobile/books/{mod.entry}/save", {"pending_action": "reject"})["ok"]
+    assert "стоял ржавый фонарь с тусклым стеклом." in _text(mod, mod.entry)
+
+
+def test_manual_edit_can_be_undone_and_changed(reviewed):
+    first = _pending(reviewed, reviewed.entry)[0]
+    one = _rewrite(reviewed, first, "Текст первый.")["manual"]
+    refused = _rewrite(reviewed, first, "Поверх старой правки.")
+    assert not refused["ok"] and refused["message"]
+    two = _rewrite(reviewed, one, "Текст второй.")["manual"]
+    assert one != two and _card(reviewed, one)["covered"]
+    _decide(reviewed, reviewed.entry, **{two: "rejected"})
+    assert not _card(reviewed, one)["covered"]
+    _decide(reviewed, reviewed.entry, **{one: "rejected"})
+    _decide(reviewed, reviewed.entry, **{first: "accepted"})
+    back = _decide(reviewed, reviewed.entry, **{one: "accepted"})  # абзац уже другой
+    assert not back["ok"] and back["message"]
+    _call(reviewed, "POST", f"/api/mobile/books/{reviewed.entry}/save", {"pending_action": "reject"})
+    text = _text(reviewed, reviewed.entry)
+    assert "старый фонарь с тусклым" in text and "Текст" not in text
+
+
+@pytest.mark.parametrize(("text", "decision"), [
+    ("На краю поля стоял старый фанарь с тусклым стеклом.", "rejected"),
+    ("На краю поля стоял старый фонарь с тусклым стеклом.", "accepted"),
+])
+def test_unchanged_text_is_just_a_decision(reviewed, text, decision):
+    first = _pending(reviewed, reviewed.entry)[0]
+    total = len(_edits_of(reviewed, reviewed.entry))
+    res = _rewrite(reviewed, first, text)
+    assert res["ok"] and res["manual"] == "" and res["decisions"] == {first: decision}
+    assert _card(reviewed, first)["decision"] == decision and len(_edits_of(reviewed, reviewed.entry)) == total
+
+
+def test_paragraph_cannot_become_empty(reviewed):
+    res = _rewrite(reviewed, _pending(reviewed, reviewed.entry)[0], " \n ")
+    assert not res["ok"] and res["message"]
+
+
+@pytest.mark.parametrize("fmt", ["fb2", "epub"])
+def test_paragraph_of_an_epub_is_rewritten(boot, book, tmp_path, fmt):
+    mod = boot()
+    book.write_text(BOOK.replace("<p>- Каштанка", "<p>- Кто там ? - спросил он.</p><p>- Каштанка"), encoding="utf-8")
+    epub = tmp_path / "books" / "twin.epub"
+    source = _repair(mod, book, "fb2")["id"]
+    _call(mod, "POST", f"/api/library/{source}/export-copy", {"format": "epub", "path": str(epub)})
+    typos = zipfile.ZipFile(epub)
+    with zipfile.ZipFile(epub.with_name("dirty.epub"), "w") as out:
+        for info in typos.infolist():
+            raw = typos.read(info).decode("utf-8") if info.filename.endswith("html") else typos.read(info)
+            out.writestr(info, raw.replace("— ", "- ") if isinstance(raw, str) else raw)
+    typos.close()
+    mod.entry = _repair(mod, epub.with_name("dirty.epub"), fmt)["id"]
+    done = 0
+    for edit in [e for e in _edits_of(mod, mod.entry) if not e["locked"]][:3]:
+        res = _rewrite(mod, edit["id"], f"Written by hand {done}, “with quotes” & signs <b>.")
+        assert res["ok"] and res["manual"], res
+        done += 1
+    assert done
+    assert _call(mod, "POST", f"/api/mobile/books/{mod.entry}/save", {})["ok"]
+    entry = next(e for e in _call(mod, "GET", "/api/library")["library"] if e["id"] == mod.entry)
+    path = Path(entry["output_path"])
+    assert path.suffix == f".{fmt}"
+    if fmt == "fb2":
+        text = path.read_text(encoding="utf-8")
+    else:
+        with zipfile.ZipFile(path) as z:
+            text = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith("html"))
+    assert text.count("“with quotes” &amp; signs &lt;b&gt;.") == done
+    assert not [e for e in _edits_of(mod, mod.entry) if e["kind"] == "manual" and e["locked"]]
+
+
+# -- вычитка, которую ИИ не закончил ------------------------------------------------------
+
+
+@pytest.fixture()
+def unfinished(ai, tmp_path, monkeypatch):
+    """Сервер перестал принимать ключ на середине книги: книга на полке, но проверена не вся."""
+    path = tmp_path / "books" / "long.fb2"
+    path.parent.mkdir(exist_ok=True)
+    lines = "".join(f"<p>Старый дом стоял у реки, и над водой поднимался густой туман номер {i}. "
+                    + "Рыбаки выходили на берег раньше всех и долго смотрели вдаль. " * 4 + "</p>" for i in range(160))
+    typo = ("<p>На краю поля стоял старый фанарь с тусклым стеклом.</p><p>Во дваре тихо падал первый мокрый снег.</p>"
+            "<p>Он вышел из за угла.</p><p>Она вышла из за дома.</p>")
+    path.write_text(BOOK.replace("<p>- Каштанка", typo + lines + "<p>- Каштанка"), encoding="utf-8")
+    _call(ai, "POST", "/api/connection/test", {"provider_id": "custom", "base_url": ai.url, "api_key": KEY})
+    _call(ai, "POST", "/api/books/add-paths", {"paths": [str(path)]})
+    item = _call(ai, "GET", "/api/state")["queue"][0]["id"]
+    answer = FakeAI.do_POST
+
+    def flaky(self):
+        type(self).status = 401 if len(FakeAI.seen) >= 3 else 200
+        answer(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeAI, "do_POST", flaky)
+        done = _run(ai, {"use_ai": True, "ai_proofread": True, "proofread_mode": "full", "ai_concurrency": 1, "item_ids": [item]})[-1]
+    FakeAI.status = 200
+    assert done["ai_outcome"]["state"] == "partial"
+    [entry] = _call(ai, "GET", "/api/library")["library"]
+    assert entry["has_checkpoint"] and entry["status"] == "done"
+    ai.entry = entry["id"]
+    return ai
+
+
+def test_unfinished_book_can_be_saved_after_restart(unfinished, boot):
+    mod = boot(Vault())
+    res = _call(mod, "POST", f"/api/mobile/books/{unfinished.entry}/save", {"pending_action": "accept"})
+    assert res["ok"], res
+    [entry] = _call(mod, "GET", "/api/library")["library"]
+    assert not entry["is_draft"] and not entry["has_checkpoint"]
+
+
+def test_unfinished_book_stays_on_the_shelf_while_ai_is_unavailable(unfinished, boot):
+    mod = boot(Vault())
+    mod._is_cloud_url = lambda url: True
+    dead = {"patch": {"base_url": "http://127.0.0.1:9/v1"}}
+    assert _call(mod, "POST", "/api/providers/custom/config", dead)["ok"]
+    res = _call(mod, "POST", f"/api/mobile/books/{unfinished.entry}/resume", {})
+    assert not res["ok"] and res["reason"], res
+    assert _call(mod, "GET", "/api/state")["queue"] == [] and not mod._service._running
+    assert _edits_of(mod, unfinished.entry)
+    assert _call(mod, "POST", f"/api/mobile/books/{unfinished.entry}/save", {"pending_action": "accept"})["ok"]
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_unfinished_book_is_finished_with_ai(unfinished, boot, restart):
+    """Сменили сценарий, закрыли приложение, вернулись: вычитка идёт с места обрыва, решения на месте."""
+    mod = unfinished
+    his, hers = [e["id"] for e in _edits_of(mod, mod.entry) if e["kind"] == "proofread"]
+    _decide(mod, mod.entry, **{his: "rejected"})
+    assert _rewrite(mod, hers, "Она вышла из-за старого дома.")["manual"]
+    _call(mod, "POST", "/api/settings", {"patch": {"use_ai": False, "proofread_mode": "smart"}})
+    if restart:
+        mod = boot(Vault())
+        mod._is_cloud_url = lambda url: True
+        mod.entry = unfinished.entry
+        _call(mod, "POST", "/api/connection/test", {"provider_id": "custom", "base_url": unfinished.url, "api_key": KEY})
+    before = len(FakeAI.seen)
+    res = _call(mod, "POST", f"/api/mobile/books/{mod.entry}/resume", {})
+    assert res["ok"], res
+    events, deadline = [], time.monotonic() + 60
+    while time.monotonic() < deadline and not any(e["type"] == "run_done" for e in events):
+        events += json.loads(mod.wait_events(1.0))
+    assert events[-1]["ai_outcome"]["state"] == "done"
+    assert len(FakeAI.seen) - before <= 17  # из 18 порций две уже вычитаны
+    [entry] = _call(mod, "GET", "/api/library")["library"]
+    assert entry["id"] == mod.entry and not entry["has_checkpoint"] and entry["is_draft"]
+    manual = next(e for e in _edits_of(mod, mod.entry) if e["kind"] == "manual")
+    assert manual["parts"] == [[0, "Она вышла из-за "], [1, "старого "], [0, "дома."]]
+    assert _call(mod, "POST", f"/api/mobile/books/{mod.entry}/save", {"pending_action": "accept"})["ok"]
+    text = _text(mod, mod.entry)
+    assert "чтобы помочь" in text and "Он вышел из за угла." in text and "Она вышла из-за старого дома." in text
+    assert "фонарь" in text and "Во дворе тихо" in text  # найденное до обрыва не потерялось
