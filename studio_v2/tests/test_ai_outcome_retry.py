@@ -286,6 +286,37 @@ def test_retry_ai_starts_only_incomplete_books_and_keeps_decisions(tmp_path):
     assert "_retry_decisions" not in partial
 
 
+def test_user_edits_return_to_the_text_after_resume(tmp_path):
+    """Продолжение собирает книгу заново: отклонённое снова принято, ручных правок в тексте нет."""
+    svc = _service(tmp_path)
+    old = "Высокий дом стоял у самой реки."
+    texts = ["Он вышел из-за угла.", "Она вышла из-за дома.", "Высокий дом стоял у самой тихой реки.", "Совсем другой абзац."]
+    body = "".join(f"<p>{t}</p>" for t in texts)
+    it = _item("r1", oc.DONE, resumed=True, bin_map={}, editor_xml=(
+        '<?xml version="1.0" encoding="utf-8"?>\n<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+        f"<description/><body><section>{body}</section></body></FictionBook>"))
+    base = {"kind": "proofread", "revertible": True, "confidence": "confident"}
+    hand = {"kind": "manual", "revertible": True, "decision": "accepted"}
+    it["edits"] = [
+        {**base, "id": "e1", "p_idx": 0, "span_before": "из за", "span_after": "из-за", "decision": "rejected"},
+        {**base, "id": "e2", "p_idx": 1, "span_before": "из за", "span_after": "из-за", "decision": "accepted"},
+        {**hand, "id": "e3", "p_idx": 1, "before": texts[1], "after": "Она вышла из старого дома."},
+        # ИИ успел поправить этот абзац сам: важнее текст человека.
+        {**hand, "id": "e4", "p_idx": 2, "before": old, "after": "Высокий дом стоял у реки."},
+        {**hand, "id": "e5", "p_idx": 3, "before": "Исчезнувшая строка", "after": "Исчезнувшая строка!"},
+    ]
+    it["current_full_xml"] = it["editor_xml"]
+    it["_applied_decisions"] = {e["id"]: e["decision"] for e in it["edits"]}
+    svc._items_by_id[it["id"]] = it
+    svc._restore_user_edits_after_resume(it)
+    xml = it["editor_xml"]
+    assert "Он вышел из за угла." in xml and "Она вышла из старого дома." in xml
+    assert "Высокий дом стоял у реки." in xml and "Совсем другой абзац." in xml
+    assert it["edits"][-1]["decision"] == "rejected"  # такого абзаца нет, и карточка это признаёт
+    svc._restore_user_edits_after_resume(it)
+    assert it["editor_xml"] == xml
+
+
 def test_retry_ai_single_book_and_nothing_to_retry(tmp_path):
     svc = _service(tmp_path)
     a, b = _item("a", oc.PARTIAL), _item("b", oc.PARTIAL)

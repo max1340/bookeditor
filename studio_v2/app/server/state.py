@@ -13,6 +13,7 @@ import atexit
 import base64
 import concurrent.futures
 import copy
+import difflib
 import html as _html
 import hashlib
 import inspect
@@ -10113,6 +10114,60 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
             if changed:
                 self._bump_edits_version(item)
 
+    def _restore_user_edits_after_resume(self, item: dict) -> None:
+        """Возвращает в текст решения и ручные правки, сделанные до продолжения с чекпоинта.
+
+        Продолжение собирает книгу заново: все уверенные правки в ней снова приняты, а ручных нет,
+        хотя карточки помнят прежние решения.
+        """
+        if not item.get("resumed"):
+            return
+        with self._edits_lock:
+            cards = [c for c in item.get("edits") or [] if isinstance(c, dict) and c.get("id")]
+            manual = [c for c in cards if c.get("kind") == "manual" and c.get("decision") == "accepted"]
+            applied = {
+                c["id"]: c.get("decision") if c.get("kind") == "manual"
+                else "pending" if c.get("confidence") == "review" else "accepted"
+                for c in cards
+            }
+            item["_applied_decisions"] = applied
+            item["_xml_dirty_decisions"] = any(
+                c.get("revertible") and (c.get("decision") or "accepted") != applied[c["id"]] for c in cards
+            )
+        if not manual or not item.get("editor_xml"):
+            return
+        self._materialize_pending_xml_decisions(item)
+        _, _, root = pv.validate_fb2_xml(pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"]))
+        if root is None:
+            return
+        paras = bc.iter_editable_paragraphs(root)
+        with self._edits_lock:
+            for card in manual:
+                p_el = self._paragraph_of_manual_edit(paras, card)
+                if p_el is None:
+                    # Абзаца больше нет: карточка не должна обещать правку, которой нет в тексте.
+                    card["decision"] = applied[card["id"]] = "rejected"
+                else:
+                    p_el.text = card["after"]
+            self._commit_root_to_item(item, root)
+            self._bump_edits_version(item)
+
+    @classmethod
+    def _paragraph_of_manual_edit(cls, paras: list, card: dict):
+        """Абзац ручной правки. ИИ мог успеть исправить его сам, поэтому точного совпадения может не быть."""
+        before = str(card.get("before") or "")
+        exact = cls._resolve_paragraph_for_card(paras, card, before)
+        if exact is not None:
+            return exact
+        ref, idx = str(card.get("native_ref") or ""), card.get("p_idx")
+        if ref:
+            return next((p for p in paras if p.get("{urn:fb2repair:native}ref") == ref), None)
+        if not isinstance(idx, int) or not 0 <= idx < len(paras):
+            return None
+        text = " ".join("".join(paras[idx].itertext()).split())
+        alike = max(difflib.SequenceMatcher(None, text, side).ratio() for side in (before, str(card.get("after") or "")))
+        return paras[idx] if alike >= 0.6 else None
+
     def retry_ai(self, options: dict | None = None) -> dict:
         """«Повторить с ИИ»: повторно запускает ИИ-вычитку у книг, обработанных не полностью.
 
@@ -11022,6 +11077,7 @@ class WebBridge(LibrarySyncService, LibraryRemovalService, IntegrityService, Rec
                             s for s in (item.get("completed_stages") or []) if s != "proofread"
                         ]
                     self._reapply_retry_decisions(item)
+                    self._restore_user_edits_after_resume(item)
                     if is_draft:
                         # Черновик: текст книги лежит в work/ + sessions/ (%APPDATA%), итогового
                         # файла по новой обработке ещё нет. Прежний финализированный файл (повторная
