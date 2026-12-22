@@ -114,6 +114,42 @@ class TestXsdFixesV26(unittest.TestCase):
         valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
         self.assertTrue(valid, f"XSD errors: {errors}")
 
+    def test_epigraph_after_subtitle_keeps_text_and_order(self):
+        xml = _wrap_fb2(
+            body_inner="<section><title><p>Книга</p></title><subtitle>или</subtitle><empty-line/>"
+                       "<epigraph><p>Мысль.</p><cite><p>Слова.</p><text-author>Кто-то</text-author></cite>"
+                       "<text-author>Автор</text-author></epigraph>"
+                       "<section><title><p>Пролог</p></title><p>Текст.</p></section></section>"
+        )
+        valid, xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+        places = [xml_text.index(word) for word in ("или", "Мысль.", "Слова.", "Кто-то", ">Автор<", "Пролог", "Текст.")]
+        self.assertEqual(places, sorted(places))
+        self.assertIn("<cite>", xml_text)
+        self.assertNotIn("<epigraph>", xml_text)
+
+    def test_epigraph_and_annotation_inside_chapter_text(self):
+        xml = _wrap_fb2(
+            body_inner="<section><title><p>Глава</p></title><epigraph><p>На месте.</p></epigraph><p>Начало.</p>"
+                       "<epigraph><p>Внутри.</p></epigraph><annotation><p>Справка.</p></annotation><p>Конец.</p></section>"
+        )
+        valid, xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid, f"XSD errors: {errors}")
+        self.assertEqual(xml_text.count("<epigraph>"), 1)
+        places = [xml_text.index(word) for word in ("На месте.", "Начало.", "Внутри.", "Справка.", "Конец.")]
+        self.assertEqual(places, sorted(places))
+
+    def test_plain_chapter_gets_no_extra_section_level(self):
+        xml = _wrap_fb2(
+            desc_extra="<publish-info><year>2020 г.</year></publish-info>",
+            body_inner='<section><title><p>Глава</p></title><p>До.</p><image l:href="#img1"/><p>После.</p></section>',
+        )
+        valid, xml_text, errors, fixed, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")
+        self.assertTrue(valid and fixed, f"XSD errors: {errors}")
+        self.assertEqual(xml_text.count("<section>"), 1)
+        self.assertLess(xml_text.index("До."), xml_text.index("<image"))
+        self.assertLess(xml_text.index("<image"), xml_text.index("После."))
+
     def test_publish_info_year_normalized(self):
         xml = _wrap_fb2(desc_extra="<publish-info><year>2020 г.</year></publish-info>")
         valid, _xml_text, errors, _, _ = fbs.validate_or_fix_xml(xml, fallback_title="Книга")

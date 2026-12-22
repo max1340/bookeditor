@@ -1042,6 +1042,21 @@ def _fix_special_blocks(root, actions: list[str]) -> None:
                     container.append(child)
 
 
+def _epigraph_to_cite(block, actions: list[str]) -> None:
+    """Эпиграф или аннотация посреди текста: по схеме им место только в начале секции.
+
+    Переставлять нельзя: эпиграф оказался бы раньше подзаголовков, после которых его поставил автор.
+    Цитата допустима в любом месте и сохраняет и текст, и порядок.
+    """
+    for inner in _children(block, "cite"):  # цитата в цитате по схеме недопустима
+        for author in _children(inner, "text-author"):
+            author.tag = _q("p")
+        _unwrap_element(inner)
+    name = _local_name(block.tag)
+    block.tag = _q("cite")
+    actions.append(f"<{name}> посреди секции оформлен как цитата")
+
+
 def _fix_sections(root, actions: list[str]) -> None:
     for sec in [el for el in root.iter() if _local_name(el.tag) == "section"]:
         _wrap_stray_text(sec, "p", actions)
@@ -1083,6 +1098,8 @@ def _fix_sections(root, actions: list[str]) -> None:
                 preamble.append(child)
             else:
                 in_preamble = False
+                if name in {"epigraph", "annotation"}:
+                    _epigraph_to_cite(child, actions)
                 rest.append(child)
         header_images = [c for c in preamble if _local_name(c.tag) == "image"]
         if len(header_images) > 1:
@@ -1096,6 +1113,13 @@ def _fix_sections(root, actions: list[str]) -> None:
             sec.remove(child)
         for child in preamble:
             sec.append(child)
+        if rest and not any(_local_name(c.tag) == "section" for c in rest):
+            # Обычная глава без вложенных секций: лишний уровень ей не нужен.
+            if _local_name(rest[0].tag) == "image":  # по схеме текст секции не может начинаться с картинки
+                rest.insert(0, etree.Element(_q("p")))
+            for child in rest:
+                sec.append(child)
+            continue
         # Прогоны контента между вложенными секциями оборачиваем в свои секции.
         run: list = []
 
