@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Наружу отдаются только готовые книги; настройки с ключом ИИ сюда не входят. -->
+<paths>
+    <files-path name="books" path="FB2RepairStudio/library_books/" />
+    <cache-path name="copies" path="copies/" />
+</paths>

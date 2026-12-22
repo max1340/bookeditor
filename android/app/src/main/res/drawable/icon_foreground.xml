@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Та же раскрытая книга, что в app_icon.ico. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M31.4,32.8H49.3A3.5,3.5 0 0 1 52.8,36.3V71.3A3.5,3.5 0 0 1 49.3,74.8H31.4A3.5,3.5 0 0 1 27.9,71.3V36.3A3.5,3.5 0 0 1 31.4,32.8Z" />
+    <path android:fillColor="#ECEEF1" android:pathData="M58.7,32.8H76.6A3.5,3.5 0 0 1 80.1,36.3V71.3A3.5,3.5 0 0 1 76.6,74.8H58.7A3.5,3.5 0 0 1 55.2,71.3V36.3A3.5,3.5 0 0 1 58.7,32.8Z" />
+    <path android:strokeColor="#111214" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M33.6,42.9H47.1M33.6,50.3H47.1M33.6,58H47.1M33.6,65.6H47.1" />
+    <path android:strokeColor="#6B7280" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M60.9,42.9H74.4M60.9,50.3H74.4M60.9,58H74.4M60.9,65.6H74.4" />
+</vector>
