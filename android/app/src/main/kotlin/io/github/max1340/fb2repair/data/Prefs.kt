@@ -20,6 +20,22 @@ enum class OutputChoice {
     }
 }
 
+/** Вид текста при чтении. [spacing] и [margins] — 0, 1 или 2: от плотного к просторному. */
+data class Look(
+    val size: Int = 18,
+    val serif: Boolean = true,
+    val spacing: Int = 1,
+    val margins: Int = 1,
+    val justify: Boolean = true,
+    val hyphens: Boolean = true,
+    val scroll: Boolean = false,
+    val volumeKeys: Boolean = true,
+) {
+    companion object {
+        val SIZES = 12..36
+    }
+}
+
 /** Выбор пользователя, о котором движку знать не нужно. */
 class Prefs(private val context: Context) {
 
@@ -27,7 +43,10 @@ class Prefs(private val context: Context) {
     private val themeState = MutableStateFlow(read("theme", ThemeChoice.Light))
     private val outputState = MutableStateFlow(read("output", OutputChoice.Source))
 
+    private val lookState = MutableStateFlow(readLook())
+
     val theme: StateFlow<ThemeChoice> = themeState
+    val look: StateFlow<Look> = lookState
     val output: StateFlow<OutputChoice> = outputState
 
     init {
@@ -43,6 +62,23 @@ class Prefs(private val context: Context) {
     fun setOutput(value: OutputChoice) {
         outputState.value = value
         file.edit().putString("output", value.name).apply()
+    }
+
+    fun setLook(value: Look) {
+        lookState.value = value
+        file.edit().putInt("read_size", value.size).putBoolean("read_serif", value.serif)
+            .putInt("read_spacing", value.spacing).putInt("read_margins", value.margins)
+            .putBoolean("read_justify", value.justify).putBoolean("read_hyphens", value.hyphens)
+            .putBoolean("read_scroll", value.scroll).putBoolean("read_volume", value.volumeKeys).apply()
+    }
+
+    private fun readLook() = Look().let { d ->
+        Look(
+            size = file.getInt("read_size", d.size).coerceIn(Look.SIZES), serif = file.getBoolean("read_serif", d.serif),
+            spacing = file.getInt("read_spacing", d.spacing).coerceIn(0, 2), margins = file.getInt("read_margins", d.margins).coerceIn(0, 2),
+            justify = file.getBoolean("read_justify", d.justify), hyphens = file.getBoolean("read_hyphens", d.hyphens),
+            scroll = file.getBoolean("read_scroll", d.scroll), volumeKeys = file.getBoolean("read_volume", d.volumeKeys),
+        )
     }
 
     /** Экран запуска рисует система, поэтому о выборе темы нужно сказать и ей. */

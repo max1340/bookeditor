@@ -7,7 +7,7 @@ plugins {
 }
 
 // Номер версии меняем здесь. appVersion и abis можно передать при сборке: -PappVersion=0.1.1 -Pabis=arm64-v8a
-val appVersion = providers.gradleProperty("appVersion").getOrElse("0.3.0")
+val appVersion = providers.gradleProperty("appVersion").getOrElse("0.4.0")
 val abis = providers.gradleProperty("abis").getOrElse("arm64-v8a,x86_64").split(",")  // x86_64 — для эмулятора
 
 // Ключ подписи лежит вне репозитория, его создаёт android/tools/release.py --make-key.

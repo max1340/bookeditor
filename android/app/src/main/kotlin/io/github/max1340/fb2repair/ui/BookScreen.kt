@@ -53,6 +53,9 @@ fun SharedTransitionScope.BookScreen(
     saving: Boolean,
     exporting: Boolean,
     canRepair: Boolean,
+    /** Сколько прочитано, в процентах; null — книгу не открывали. */
+    read: Int?,
+    onRead: () -> Unit,
     onSave: (pending: Decision?) -> Unit,
     onEdits: () -> Unit,
     onReview: () -> Unit,
@@ -132,6 +135,10 @@ fun SharedTransitionScope.BookScreen(
                 book.author.ifEmpty { stringResource(R.string.unknown_author) },
                 Modifier.padding(top = 4.dp, bottom = 24.dp), color = c.ink2, textAlign = TextAlign.Center,
             )
+            if (!book.missing) StudioButton(
+                if (read == null) stringResource(R.string.read) else stringResource(R.string.read_on, read),
+                onRead, Modifier.padding(bottom = 20.dp), primary = !book.draft && !book.unsaved,
+            )
             Divider()
             LinkRow(
                 stringResource(R.string.book_edits),
@@ -189,8 +196,7 @@ fun SharedTransitionScope.BookScreen(
                 "share" -> Column(margins, Arrangement.spacedBy(8.dp)) {
                     StudioButton(
                         stringResource(if (exporting) R.string.exporting else R.string.share),
-                        { if (book.formats.size > 1) sheet = "share" else onShare(book.format) },
-                        primary = true, enabled = !exporting,
+                        { if (book.formats.size > 1) sheet = "share" else onShare(book.format) }, enabled = !exporting,
                     )
                     StudioButton(
                         stringResource(R.string.save_to_phone),

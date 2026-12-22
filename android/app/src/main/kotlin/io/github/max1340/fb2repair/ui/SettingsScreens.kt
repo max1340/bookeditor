@@ -134,7 +134,7 @@ fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions,
 }
 
 @Composable
-private fun themeName(theme: ThemeChoice) = stringResource(
+internal fun themeName(theme: ThemeChoice) = stringResource(
     when (theme) {
         ThemeChoice.Light -> R.string.theme_light
         ThemeChoice.Dark -> R.string.theme_dark

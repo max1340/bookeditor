@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -85,6 +86,9 @@ fun SharedTransitionScope.LibraryScreen(
     visibility: AnimatedVisibilityScope,
     onAdd: () -> Unit,
     onOpen: (Book) -> Unit,
+    /** Книга, которую читали последней, и сколько в ней прочитано, в процентах. */
+    current: Pair<Book, Int>?,
+    onRead: (Book) -> Unit,
     onQueue: () -> Unit,
     onRetry: () -> Unit,
     onSaveAll: () -> Unit,
@@ -152,6 +156,12 @@ fun SharedTransitionScope.LibraryScreen(
                                 color = Studio.colors.ink2,
                             )
                         }
+                        if (current != null && shelf == Shelf.All && query.isBlank()) item(key = "current") {
+                            CurrentBook(
+                                current.first, current.second,
+                                Modifier.animateItem(Motion.base(), Motion.slow(), Motion.fast()),
+                            ) { onRead(current.first) }
+                        }
                         val settled = state.books.count { it.canSave && it.pending == 0 }
                         if (shelf == Shelf.Drafts && query.isBlank() && settled > 1) item(key = "saveAll") {
                             StudioButton(
@@ -182,6 +192,28 @@ fun SharedTransitionScope.LibraryScreen(
                 }
             }
         }
+    }
+}
+
+/** Книга, чтение которой можно продолжить одним касанием. */
+@Composable
+private fun CurrentBook(book: Book, percent: Int, modifier: Modifier, onClick: () -> Unit) {
+    val c = Studio.colors
+    Column(modifier.padding(top = 16.dp)) {
+        Text(stringResource(R.string.reading_now), Modifier.semantics { heading() }, style = Type.group, color = c.ink2)
+        Row(
+            Modifier.fillMaxWidth().pressable(onClick = onClick).padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Cover(book.title, book.author, book.cover, 64.dp, 92.dp)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                Text(book.title.ifEmpty { stringResource(R.string.untitled) }, style = Type.heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (book.author.isNotEmpty()) Text(book.author, style = Type.small, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.read_done, percent), Modifier.padding(top = 4.dp), style = Type.small, color = c.ink3)
+                ProgressLine(percent / 100f)
+            }
+        }
+        Divider()
     }
 }
 
@@ -306,7 +338,7 @@ fun ConfirmSheet(
 /** Нижняя панель. close сначала убирает её с экрана, потом выполняет действие. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StudioSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit) {
+fun StudioSheet(onDismiss: () -> Unit, scrim: Color = Studio.colors.scrim, content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit) {
     val c = Studio.colors
     val sheet = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
     val scope = rememberCoroutineScope()
@@ -315,7 +347,7 @@ fun StudioSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.(close: 
         Unit
     }
     ModalBottomSheet(
-        onDismiss, sheetState = sheet, containerColor = c.surface, scrimColor = c.scrim,
+        onDismiss, sheetState = sheet, containerColor = c.surface, scrimColor = scrim,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

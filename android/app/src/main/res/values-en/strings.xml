@@ -297,4 +297,54 @@
         <item quantity="one">%1$d book saved</item>
         <item quantity="other">%1$d books saved</item>
     </plurals>
+
+    <!-- Чтение -->
+    <string name="read">Read</string>
+    <string name="read_on">Continue reading, %1$d%%</string>
+    <string name="read_done">%1$d%% read</string>
+    <string name="reading_now">Reading now</string>
+    <string name="read_opening">Opening the book…</string>
+    <string name="read_failed">Couldn’t open the book</string>
+    <string name="read_menu">Show menu</string>
+    <string name="read_next_page">Next page</string>
+    <string name="read_previous_page">Previous page</string>
+    <string name="read_page">%1$d of %2$d, %3$d%%</string>
+    <string name="read_return">Back to %1$d%%</string>
+    <string name="read_contents">Contents</string>
+    <string name="read_chapters">Chapters</string>
+    <string name="read_bookmarks">Bookmarks</string>
+    <string name="read_notes">Notes</string>
+    <string name="read_no_contents">This book has no table of contents.</string>
+    <string name="read_no_bookmarks">No bookmarks yet. To add one, tap the middle of the page, then the bookmark icon at the top.</string>
+    <string name="read_mark">Add bookmark</string>
+    <string name="read_unmark">Remove bookmark</string>
+    <string name="read_marked">This page is bookmarked</string>
+    <string name="read_search_hint">Word or phrase from the book</string>
+    <string name="read_position">Position in the book</string>
+    <string name="read_note">Note</string>
+    <string name="read_picture">Picture</string>
+    <string name="read_look">Text view</string>
+    <string name="read_size">Text size</string>
+    <string name="read_smaller">Smaller</string>
+    <string name="read_larger">Larger</string>
+    <string name="read_font">Font</string>
+    <string name="read_serif">Serif</string>
+    <string name="read_sans">Sans serif</string>
+    <string name="read_spacing">Line spacing</string>
+    <string name="read_tight">Tight</string>
+    <string name="read_normal">Normal</string>
+    <string name="read_loose">Loose</string>
+    <string name="read_margins">Margins</string>
+    <string name="read_narrow">Narrow</string>
+    <string name="read_medium">Medium</string>
+    <string name="read_wide">Wide</string>
+    <string name="read_mode">Page turning</string>
+    <string name="read_pages">Pages</string>
+    <string name="read_scroll">Scrolling</string>
+    <string name="read_justify">Justified text</string>
+    <string name="read_justify_text">Lines stretch to the full width</string>
+    <string name="read_hyphens">Hyphenation</string>
+    <string name="read_hyphens_text">Long words are split by syllables</string>
+    <string name="read_volume">Volume buttons</string>
+    <string name="read_volume_text">Turn pages while a book is open</string>
 </resources>

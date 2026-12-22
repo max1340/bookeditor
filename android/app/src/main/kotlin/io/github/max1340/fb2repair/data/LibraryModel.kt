@@ -80,6 +80,9 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
 
     val review = ReviewModel(engine, scope, ::refresh) { say(it.ifEmpty { str(R.string.action_failed) }) }
 
+    val reading = ReadingStore(File(app.filesDir, "reading.json"), scope)
+    val reader = ReaderModel(engine, scope, File(app.cacheDir, "reader"), review::afterDecisions)
+
     init {
         start()
         scope.launch { keepEstimate() }
@@ -105,6 +108,7 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
 
     fun setForeground(value: Boolean) {
         foreground.value = value
+        if (!value) reading.flush()
         scope.launch {
             ready.await()
             guarded { engine.setForeground(value) }

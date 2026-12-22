@@ -164,6 +164,9 @@ class ReviewModel(
         }
     }
 
+    /** Выполняет [block], когда записаны все решения: чтение увидит их в тексте книги. */
+    suspend fun <T> afterDecisions(block: suspend () -> T): T = order.withLock { block() }
+
     /** Пользователь ушёл от книги: движок может освободить память. */
     fun close() {
         val book = state.value.book

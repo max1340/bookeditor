@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -63,6 +64,18 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         model.setForeground(false)
         super.onStop()
+    }
+
+    /** Во время чтения кнопки громкости листают страницы. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val forward = when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_DOWN -> true
+            KeyEvent.KEYCODE_VOLUME_UP -> false
+            else -> return super.dispatchKeyEvent(event)
+        }
+        val turn = model.reader.onVolumeKey ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) turn(forward)
+        return true
     }
 
     /** Книги, присланные через «Поделиться» и «Открыть с помощью». */

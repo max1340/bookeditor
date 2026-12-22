@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 object Icons {
     val Search = icon("M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0M16 16L20.5 20.5")
     val Plus = icon("M12 5V19M5 12H19")
+    val Minus = icon("M5 12H19")
     val Book = icon("M5 4H17A2 2 0 0 1 19 6V20H7A2 2 0 0 1 5 18ZM5 18A2 2 0 0 1 7 16H19")
     val Queue = icon("M4 7H20M4 12H20M4 17H13")
     val Back = icon("M19 12H5M11 6L5 12L11 18")
@@ -22,12 +23,17 @@ object Icons {
     val Undo = icon("M8.5 4.5L4 9L8.5 13.5M4 9H14.5A5 5 0 0 1 14.5 19H8")
     val Forward = icon("M9 5L16 12L9 19")
     val Check = icon("M5 12.5L10 17.5L19 7")
+    val Bookmark = icon("M7 4H17V20L12 15.5L7 20Z")
+    val BookmarkSet = icon("M7 4H17V20L12 15.5L7 20Z", filled = true)
+    val Contents = icon("M9 6H20M9 12H20M9 18H20M4 6H4.5M4 12H4.5M4 18H4.5")
+    val Letters = icon("M3 19L8.5 5L14 19M5 14H12M15.5 19V11M21 19V11M15.5 15a2.75 4 0 1 0 5.5 0a2.75 4 0 1 0 -5.5 0")
     val Settings = icon("M4 7H11M17 7H20M11 7a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M4 17H7M13 17H20M7 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0")
 
-    private fun icon(path: String): ImageVector =
+    private fun icon(path: String, filled: Boolean = false): ImageVector =
         ImageVector.Builder(defaultWidth = 22.dp, defaultHeight = 22.dp, viewportWidth = 24f, viewportHeight = 24f)
             .addPath(
                 pathData = addPathNodes(path),
+                fill = if (filled) SolidColor(Color.Black) else null,
                 stroke = SolidColor(Color.Black),
                 strokeLineWidth = 1.6f,
                 strokeLineCap = StrokeCap.Round,

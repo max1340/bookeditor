@@ -306,4 +306,54 @@
         <item quantity="many">Сохранено %1$d книг</item>
         <item quantity="other">Сохранено %1$d книги</item>
     </plurals>
+
+    <!-- Чтение -->
+    <string name="read">Читать</string>
+    <string name="read_on">Читать дальше, %1$d%%</string>
+    <string name="read_done">Прочитано %1$d%%</string>
+    <string name="reading_now">Сейчас читаете</string>
+    <string name="read_opening">Открываем книгу…</string>
+    <string name="read_failed">Не получилось открыть книгу</string>
+    <string name="read_menu">Показать меню</string>
+    <string name="read_next_page">Следующая страница</string>
+    <string name="read_previous_page">Предыдущая страница</string>
+    <string name="read_page">%1$d из %2$d, %3$d%%</string>
+    <string name="read_return">Вернуться на %1$d%%</string>
+    <string name="read_contents">Содержание</string>
+    <string name="read_chapters">Главы</string>
+    <string name="read_bookmarks">Закладки</string>
+    <string name="read_notes">Примечания</string>
+    <string name="read_no_contents">В этой книге нет содержания.</string>
+    <string name="read_no_bookmarks">Закладок пока нет. Чтобы добавить, нажмите на середину страницы и на значок закладки вверху.</string>
+    <string name="read_mark">Добавить закладку</string>
+    <string name="read_unmark">Убрать закладку</string>
+    <string name="read_marked">На странице есть закладка</string>
+    <string name="read_search_hint">Слово или фраза из книги</string>
+    <string name="read_position">Место в книге</string>
+    <string name="read_note">Сноска</string>
+    <string name="read_picture">Картинка</string>
+    <string name="read_look">Вид текста</string>
+    <string name="read_size">Размер текста</string>
+    <string name="read_smaller">Мельче</string>
+    <string name="read_larger">Крупнее</string>
+    <string name="read_font">Шрифт</string>
+    <string name="read_serif">С засечками</string>
+    <string name="read_sans">Без засечек</string>
+    <string name="read_spacing">Расстояние между строками</string>
+    <string name="read_tight">Меньше</string>
+    <string name="read_normal">Обычное</string>
+    <string name="read_loose">Больше</string>
+    <string name="read_margins">Поля</string>
+    <string name="read_narrow">Узкие</string>
+    <string name="read_medium">Средние</string>
+    <string name="read_wide">Широкие</string>
+    <string name="read_mode">Листание</string>
+    <string name="read_pages">Страницы</string>
+    <string name="read_scroll">Прокрутка</string>
+    <string name="read_justify">Ровный правый край</string>
+    <string name="read_justify_text">Строки растягиваются на всю ширину</string>
+    <string name="read_hyphens">Переносы</string>
+    <string name="read_hyphens_text">Длинные слова делятся по слогам</string>
+    <string name="read_volume">Кнопки громкости</string>
+    <string name="read_volume_text">Листают страницы, пока открыта книга</string>
 </resources>

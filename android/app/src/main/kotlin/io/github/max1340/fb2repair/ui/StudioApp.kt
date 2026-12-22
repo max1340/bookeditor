@@ -56,7 +56,10 @@ import io.github.max1340.fb2repair.data.Edit
 import io.github.max1340.fb2repair.data.LibraryModel
 import io.github.max1340.fb2repair.data.Notice
 import io.github.max1340.fb2repair.data.Prefs
+import io.github.max1340.fb2repair.data.Reading
 import io.github.max1340.fb2repair.data.Updater
+import io.github.max1340.fb2repair.ui.reader.ReaderActions
+import io.github.max1340.fb2repair.ui.reader.ReaderScreen
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -73,6 +76,7 @@ private const val BOOK_USAGE = "book/{id}/usage"
 private const val BOOK_DATA = "book/{id}/data"
 private const val EDITS = "book/{id}/edits"
 private const val REVIEW = "book/{id}/review"
+private const val READ = "book/{id}/read"
 private const val PARAGRAPH = "book/{id}/text/{edit}"
 private val TABS = setOf(LIBRARY, QUEUE, SETTINGS)
 
@@ -81,6 +85,7 @@ private val TABS = setOf(LIBRARY, QUEUE, SETTINGS)
 fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (File) -> Unit, onInstall: (File) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val theme by prefs.theme.collectAsStateWithLifecycle()
+    val readings by model.reading.state.collectAsStateWithLifecycle()
     val nav = rememberNavController()
     val route = nav.currentBackStackEntryAsState().value?.destination?.route
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.import(it) }
@@ -102,7 +107,10 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
         }
     }
     // Книга с правками держит в памяти весь свой текст: ушли от книги — отпускаем.
-    LaunchedEffect(route) { if (route in TABS) model.review.close() }
+    LaunchedEffect(route) {
+        if (route in TABS) model.review.close()
+        if (route != null && route != READ) model.reader.close()
+    }
     LaunchedEffect(Unit) { model.imported.collect { nav.openTab(QUEUE) } }
     LaunchedEffect(notice) {
         if (notice != null) {
@@ -123,6 +131,11 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                         LibraryScreen(
                             state, this, onAdd = add,
                             onOpen = { nav.navigate("book/${it.id}") { launchSingleTop = true } },
+                            current = remember(state.books, readings) {
+                                state.books.filter { !it.missing && it.id in readings }.maxByOrNull { readings.getValue(it.id).time }
+                                    ?.let { it to readings.getValue(it.id).percent }
+                            },
+                            onRead = { open("book/${it.id}/read") },
                             onQueue = { nav.openTab(QUEUE) },
                             onRetry = model::start,
                             onSaveAll = model::saveAll,
@@ -201,6 +214,8 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                             BookScreen(
                                 book, this, saving = state.saving, exporting = state.exporting,
                                 canRepair = !state.running && book.sourceKept && book.status == "done",
+                                read = readings[book.id]?.percent,
+                                onRead = { open("book/${book.id}/read") },
                                 onBack = { close() },
                                 onSave = { pending -> model.saveBook(book, pending) },
                                 onEdits = { open("book/${book.id}/edits") },
@@ -224,6 +239,27 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                                 },
                             )
                         }
+                    }
+                    composable(READ) { entry ->
+                        val id = entry.arguments?.getString("id").orEmpty()
+                        val reader by model.reader.state.collectAsStateWithLifecycle()
+                        val look by prefs.look.collectAsStateWithLifecycle()
+                        LaunchedEffect(id) { model.reader.open(id) }
+                        ReaderScreen(
+                            remember { state.books.firstOrNull { it.id == id }?.title }.orEmpty(),
+                            reader, readings[id] ?: Reading(), look, theme,
+                            ReaderActions(
+                                close = { nav.popBackStack(READ, inclusive = true) },
+                                retry = { model.reader.open(id) },
+                                moved = { place, share ->
+                                    model.reading.update(id) { it.copy(place = place, share = share, time = System.currentTimeMillis()) }
+                                },
+                                bookmarks = { marks -> model.reading.update(id) { it.copy(bookmarks = marks) } },
+                                look = prefs::setLook,
+                                theme = prefs::setTheme,
+                                volumeKeys = { model.reader.onVolumeKey = it },
+                            ),
+                        )
                     }
                     composable(BOOK_USAGE) { entry ->
                         val id = entry.arguments?.getString("id").orEmpty()

@@ -40,7 +40,7 @@ _HEAVY = ("library", "preview", "queue", "item")
 # Остановленная книга уже записана в библиотеку, но продолжить её можно только из очереди.
 _UNFINISHED = ("stopped", "paused", "running", "pending")
 # Правки книги для экранов телефона: у движка полный список приходит вместе с текстом всей книги.
-_BOOK_EDITS = re.compile(r"^/api/mobile/books/([^/]+)/(edits|decide|save|close|again|resume|paragraph|rewrite)$")
+_BOOK_EDITS = re.compile(r"^/api/mobile/books/([^/]+)/(edits|decide|save|close|again|resume|paragraph|rewrite|read)$")
 # Черновик и отчёт лежат внутри приложения: на телефоне их не открыть, поэтому про них не пишем.
 _DRAFT_NOTE = re.compile(r"\s*(Черновик и отчёт|A draft and report).*", re.S)
 _MARK = re.compile(r"(<mark[^>]*>.*?</mark>)", re.S)
@@ -398,6 +398,52 @@ def _back_to_shelf(item: dict, shelved: bool) -> None:
             item["_detached_review"] = True
 
 
+# -- чтение -----------------------------------------------------------------------------
+
+
+def _read(entry_id: str, payload: dict) -> dict:
+    """Текст книги для экрана чтения, вместе с ещё не сохранёнными решениями. ``dir`` — папка для картинок."""
+    import reader
+    from app.core.formats import preview as pv
+    from app.core.formats import registry
+
+    folder = Path(payload["dir"])
+    opened, item = _open_edits(entry_id)
+    if item is None:
+        return _read_file(entry_id, folder, opened)
+    try:
+        _service._ensure_item_loaded(item)
+        _service._materialize_pending_xml_decisions(item)
+        if _service._item_pipeline_mode(item) == registry.PIPELINE_NATIVE_EPUB:
+            source = _service._native_baseline_path(item)
+            if source is None:
+                return _read_file(entry_id, folder, {"ok": False, "message": _text("unreadable")})
+            return reader.from_epub(source, folder, item["editor_xml"])
+        _, _, root = pv.validate_fb2_xml(pv.restore_binaries_from_editor(item["editor_xml"], item["bin_map"]))
+        return reader.from_fb2(root, folder)
+    finally:
+        if opened.get("created"):
+            _close_edits(entry_id, {})
+
+
+def _read_file(entry_id: str, folder: Path, refusal: dict) -> dict:
+    """Рабочей копии книги нет: читаем готовый файл, если он на месте."""
+    import reader
+    from app.core.formats import preview as pv
+    from app.core.formats.fb2 import FB2Document
+
+    path = Path(str((_service._library.get_entry(entry_id) or {}).get("output_path") or ""))
+    kind = path.suffix.lower()
+    if kind in (".epub", ".fb2") and path.is_file():
+        try:
+            if kind == ".epub":
+                return reader.from_epub(path, folder)
+            return reader.from_fb2(pv.validate_fb2_xml(FB2Document.load(path).xml_with_encoding()[0])[2], folder)
+        except Exception:  # файл испорчен: остаётся отказ движка
+            pass
+    return {k: refusal[k] for k in ("ok", "message") if k in refusal}
+
+
 # -- ручная правка абзаца ---------------------------------------------------------------
 
 
@@ -513,6 +559,7 @@ def _covered(item: dict) -> set[str]:
 
 
 _TEXTS = {
+    "unreadable": ("Не получилось открыть текст книги.", "Couldn’t open the text of the book."),
     "empty": ("Абзац не может быть пустым.", "The paragraph can’t be empty."),
     "moved": ("Этот абзац уже изменился. Откройте последнюю правку в этом месте.",
               "This paragraph has already changed. Open the latest edit in this place."),
@@ -525,7 +572,7 @@ def _text(key: str) -> str:
 
 _BOOK_ACTIONS = {
     "edits": _edits, "decide": _decide, "save": _save_book, "close": _close_edits, "again": _repair_again,
-    "resume": _resume_ai, "paragraph": _paragraph, "rewrite": _rewrite,
+    "resume": _resume_ai, "paragraph": _paragraph, "rewrite": _rewrite, "read": _read,
 }
 
 
