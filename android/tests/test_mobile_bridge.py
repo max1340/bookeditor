@@ -39,6 +39,9 @@ def boot(tmp_path, monkeypatch):
     yield _boot
     for mod in started:
         mod.flush()
+    from app.core import diagnostics
+
+    diagnostics.remove_file_logging()  # иначе журнал держит временную папку открытой
 
 
 def _call(mod, method, path, body=None):
@@ -176,6 +179,124 @@ def test_processed_book_moves_to_library(boot, book):
     assert [e["title"] for e in again["library"]] == ["Каштанка"]
     assert again["queue"] == []
     assert "- Каштанка , пойдем!" in book.read_text(encoding="utf-8")  # исходник не тронут
+
+
+def test_path_may_carry_a_query(boot, monkeypatch):
+    from app.core.providers import openrouter_endpoints
+
+    asked = []
+    monkeypatch.setattr(openrouter_endpoints, "fetch_openrouter_endpoints",
+                        lambda model, **kw: asked.append(model) or {"endpoints": [{"tag": "deepinfra"}]})
+    res = _call(boot(), "GET", "/api/openrouter/endpoints?model=google%2Fgemini-2.5-flash")
+    assert res["ok"] and res["endpoints"] == [{"tag": "deepinfra"}] and asked == ["google/gemini-2.5-flash"]
+
+
+def test_log_for_reports_has_no_keys(boot, tmp_path):
+    import logging
+
+    mod = boot(Vault())
+    _call(mod, "POST", "/api/providers/openrouter/config", {"patch": {"api_key": KEY}})
+    logging.getLogger("fb2repair").warning("отказ: %s", KEY)
+    log = tmp_path / "FB2RepairStudio" / "logs" / "fb2_repair_studio.log"
+    text = log.read_text(encoding="utf-8")
+    assert "отказ" in text and KEY not in text
+
+
+def test_log_hides_key_from_the_vault(boot, tmp_path):
+    import logging
+
+    from app.core import diagnostics
+
+    vault = Vault()
+    _call(boot(vault), "POST", "/api/providers/custom/config", {"patch": {"api_key": "my-own-server-key"}})
+    diagnostics.forget_secrets()
+    boot(vault)  # новый запуск: ключ берётся из хранилища
+    logging.getLogger("fb2repair").warning("отказ: %s", "my-own-server-key")
+    log = tmp_path / "FB2RepairStudio" / "logs" / "fb2_repair_studio.log"
+    assert "my-own-server-key" not in log.read_text(encoding="utf-8")
+
+
+# -- порядок в библиотеке ---------------------------------------------------------------
+
+
+def _shelf(mod, folder, *books):
+    """Кладёт на полку книги (автор, название) и возвращает записи по названию."""
+    folder.mkdir(exist_ok=True)
+    paths = []
+    for i, (first, last, title) in enumerate(books):
+        path = folder / (f"{title}.fb2" if not last else f"book{i}.fb2")
+        path.write_text(
+            BOOK.replace("Антон</first", f"{first}</first").replace("Чехов</last", f"{last}</last")
+            .replace("<book-title>Каштанка", f"<book-title>{title}").replace("крикнул столяр", f"крикнул столяр {i}"), encoding="utf-8")
+        paths.append(str(path))
+    _call(mod, "POST", "/api/books/add-paths", {"paths": paths})
+    _call(mod, "POST", "/api/processing/start", {"options": {"use_ai": False, "run_all": True}})
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and "run_done" not in [e["type"] for e in json.loads(mod.wait_events(1.0))]:
+        pass
+    return {e["title"]: e for e in _call(mod, "GET", "/api/library")["library"]}
+
+
+def _until_done(ask):
+    deadline = time.monotonic() + 30
+    while (answer := ask())["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not answer["running"]
+    return answer
+
+
+def _authors(mod):
+    return {e["title"]: e["author_display"] for e in _call(mod, "GET", "/api/library")["library"]}
+
+
+def test_same_authors_can_be_merged_and_split(boot, tmp_path):
+    mod = boot()
+    _shelf(mod, tmp_path / "in", ("Антон", "Чехов", "Каштанка"), ("А.", "Чехов", "Степь"))
+    view = _call(mod, "POST", "/api/library/authors/overview", {})
+    assert "library" not in view  # полка с каждым ответом слишком велика
+    pair = view["authors"]["suggestions"][0]
+    assert {pair["source"], pair["into"]} == {"Антон Чехов", "А. Чехов"}
+    merged = _call(mod, "POST", "/api/library/authors/merge", {"sources": ["А. Чехов"], "into": "Антон Чехов"})
+    assert merged["ok"] and merged["authors"]["merged"]
+    assert _authors(mod) == {"Каштанка": "Антон Чехов", "Степь": "Антон Чехов"}
+    assert _call(mod, "POST", "/api/library/authors/unmerge", {"name": "А. Чехов"})["ok"]
+    assert _authors(mod)["Степь"] == "А. Чехов"
+
+
+def test_file_name_in_title_is_fixed_and_can_be_reverted(boot, tmp_path):
+    mod = boot()
+    _call(mod, "POST", "/api/settings", {"patch": {"metadata_web_lookup": False}})
+    book_id = _shelf(mod, tmp_path / "in", ("Иван", "Тургенев", "01. Муму"))["01. Муму"]["id"]
+    _call(mod, "POST", "/api/library/metadata-scan/start", {})
+    scan = _until_done(lambda: _call(mod, "POST", "/api/library/metadata-scan/status", {}))
+    assert [(r["id"], r["title"], r["proposal"]["title"]) for r in scan["results"]] == [(book_id, "01. Муму", "Муму")]
+    assert _call(mod, "POST", "/api/library/metadata-fix/apply", {"ids": [book_id]})["applied_count"] == 1
+    assert _authors(mod) == {"Муму": "Иван Тургенев"}
+    assert _call(mod, "POST", f"/api/library/{book_id}/metadata-fix/revert", {})["ok"]
+    assert _authors(mod) == {"01. Муму": "Иван Тургенев"}
+
+
+def test_leftover_files_are_deleted_and_books_stay(boot, tmp_path):
+    mod = boot()
+    _shelf(mod, tmp_path / "in", ("Антон", "Чехов", "Каштанка"))
+    mod.flush()
+    data = Path(mod.state["settings"]["library_dir"]).parent / "library"
+    leftover = data / "sessions" / "lib_0123456789abcdef.json.gz"
+    leftover.write_bytes(b"x")
+    before = {p for p in data.rglob("*") if p.is_file()} - {leftover}
+
+    def check():
+        _call(mod, "POST", "/api/library/integrity/start", {})
+        return _until_done(lambda: _call(mod, "GET", "/api/library/integrity/status"))
+
+    report = check()
+    assert report["summary"]["ok"] == 1 and [x["code"] for x in report["extras"]] == ["orphan_session"]
+    # Чужой путь не удаляется, даже если его назвать прямо.
+    kept = next(iter(before))
+    removed = _call(mod, "POST", "/api/library/integrity/cleanup", {"paths": [str(leftover), str(kept)]})
+    assert removed["ok"] and removed["errors"] == [] and removed["skipped"] == [str(kept)]
+    assert not leftover.exists() and all(p.exists() for p in before)
+    assert check()["extras"] == []
 
 
 # -- ИИ ---------------------------------------------------------------------------------
@@ -845,6 +966,18 @@ def unfinished(ai, tmp_path, monkeypatch):
     return ai
 
 
+def test_disputed_edits_found_before_the_break_are_not_lost(unfinished, boot):
+    """Раньше их показывали только после конца проверки, и сохранение книги их теряло."""
+    lamp, yard = _pending(unfinished, unfinished.entry)
+    _decide(unfinished, unfinished.entry, **{lamp: "accepted"})
+    unfinished.flush()
+    mod = boot(Vault())
+    assert _pending(mod, unfinished.entry) == [yard]
+    assert _call(mod, "POST", f"/api/mobile/books/{unfinished.entry}/save", {})["code"]  # спросит про оставшуюся
+    assert _call(mod, "POST", f"/api/mobile/books/{unfinished.entry}/save", {"pending_action": "accept"})["ok"]
+    text = _text(mod, unfinished.entry)
+    assert "старый фонарь" in text and "Во дворе" in text
+
 def test_unfinished_book_can_be_saved_after_restart(unfinished, boot):
     mod = boot(Vault())
     res = _call(mod, "POST", f"/api/mobile/books/{unfinished.entry}/save", {"pending_action": "accept"})
@@ -869,8 +1002,9 @@ def test_unfinished_book_stays_on_the_shelf_while_ai_is_unavailable(unfinished, 
 def test_unfinished_book_is_finished_with_ai(unfinished, boot, restart):
     """Сменили сценарий, закрыли приложение, вернулись: вычитка идёт с места обрыва, решения на месте."""
     mod = unfinished
-    his, hers = [e["id"] for e in _edits_of(mod, mod.entry) if e["kind"] == "proofread"]
-    _decide(mod, mod.entry, **{his: "rejected"})
+    his, hers = [e["id"] for e in _edits_of(mod, mod.entry) if e["kind"] == "proofread" and e["decision"] == "accepted"]
+    lamp, yard = _pending(mod, mod.entry)
+    _decide(mod, mod.entry, **{his: "rejected", lamp: "accepted"})
     assert _rewrite(mod, hers, "Она вышла из-за старого дома.")["manual"]
     _call(mod, "POST", "/api/settings", {"patch": {"use_ai": False, "proofread_mode": "smart"}})
     if restart:
@@ -890,6 +1024,8 @@ def test_unfinished_book_is_finished_with_ai(unfinished, boot, restart):
     assert entry["id"] == mod.entry and not entry["has_checkpoint"] and entry["is_draft"]
     manual = next(e for e in _edits_of(mod, mod.entry) if e["kind"] == "manual")
     assert manual["parts"] == [[0, "Она вышла из-за "], [1, "старого "], [0, "дома."]]
+    # Решённое до продолжения второй раз не спрашивают, нерешённое не двоится.
+    assert _pending(mod, mod.entry) == [yard]
     assert _call(mod, "POST", f"/api/mobile/books/{mod.entry}/save", {"pending_action": "accept"})["ok"]
     text = _text(mod, mod.entry)
     assert "чтобы помочь" in text and "Он вышел из за угла." in text and "Она вышла из-за старого дома." in text

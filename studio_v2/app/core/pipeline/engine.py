@@ -1403,6 +1403,10 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
         if not ai_proofread:
             return
         self._proofread_incomplete = True
+        # Спорные правки ждали арбитра в конце книги: без него их решает человек.
+        show_deferred, self._show_deferred_edits = getattr(self, "_show_deferred_edits", None), None
+        if show_deferred is not None:
+            show_deferred()
         ok = int(getattr(self, "_proofread_ok_batches", 0) or 0)
         self._emit_event({
             "type": "stage", "stage_id": "proofread",
@@ -3949,6 +3953,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
             return 0
         mode = "full" if str(proofread_mode or "smart").lower() == "full" else "smart"
         self._proofread_checkpoint_payload = None
+        self._show_deferred_edits = None
         client_base_url = str(getattr(client, "base_url", "") or "").strip() if client is not None else ""
         self._configure_runtime(
             model,
@@ -4546,6 +4551,32 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                     f"(восстановлено правок: {restored_cnt})"
                 )
 
+        def _show_deferred() -> None:
+            """Вычитка оборвалась до арбитра: показывает найденные к этому времени спорные правки."""
+            shown = 0
+            for dp in deferred_pending:
+                cur_para = " ".join((dp["el"].text or "").split()).strip()
+                sp_b, sp_a = dp["span_b"], dp["span_a"]
+                if not sp_b or cur_para.count(sp_b) != 1 or sp_b == sp_a:
+                    continue
+                shown += 1
+                _emit_proofread_card(
+                    el_info=dp["info"],
+                    b_para=cur_para,
+                    a_para=cur_para.replace(sp_b, sp_a, 1),
+                    span_b=sp_b,
+                    span_a=sp_a,
+                    category=dp["category"],
+                    reason=str(dp["reason"] or "Проверьте правку"),
+                    confidence="review",
+                    decision="pending",
+                )
+            if stats is not None and shown:
+                stats["review_pending"] = stats.get("review_pending", 0) + shown
+                self._emit_event({"type": "stats", "stats": dict(stats)})
+
+        self._show_deferred_edits = _show_deferred
+
         b_cursor = completed_batches + 1
         warmed_up = False  # первый реальный батч этапа — последовательно, до запуска пула
         while b_cursor <= total_batches:
@@ -4851,6 +4882,7 @@ class FB2RepairEngineV2(core.FB2RepairEngine):
                 )
             else:
                 decisions = [("review", str(it.get("reason") or "")) for it in deferred_pending]
+            self._show_deferred_edits = None  # дальше спорные правки показывает сам разбор решений
 
             arb_acc = 0
             arb_rej = 0

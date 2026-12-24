@@ -303,7 +303,8 @@ fun PagedText(
                 detectTapGestures(onLongPress = { press ->
                     val y = press.y - edges.top.toPx()
                     val s = shown?.slices?.firstOrNull { y >= it.y && y < it.y + it.height } ?: return@detectTapGestures
-                    (s.piece as SetBlock).placeAt(y - s.y + s.piece.top(s.from))?.let(hold)
+                    val block = s.piece as SetBlock
+                    if (block.picture != null) touch(Touch.Image(block.picture)) else block.placeAt(y - s.y + block.top(s.from))?.let(hold)
                 }) { tap ->
                     val page = shown
                     val x = tap.x - edges.side.toPx()
@@ -316,8 +317,8 @@ fun PagedText(
                         hit is Touch.Link || hit is Touch.Edit -> touch(hit)
                         tap.x < size.width * 0.28f -> turnNow(-1)
                         tap.x > size.width * 0.72f -> turnNow(1)
-                        // Картинка во всю страницу не должна мешать листать.
-                        hit != null -> touch(hit)
+                        // Картинка во всю страницу не должна мешать ни листать, ни открывать меню.
+                        hit != null && page?.slices?.any { (it.piece as SetBlock).fills(size.height) } != true -> touch(hit)
                         else -> menu()
                     }
                 }
@@ -443,13 +444,14 @@ fun ScrolledText(
             detectTapGestures(onLongPress = { press ->
                 val y = press.y + list.layoutInfo.viewportStartOffset
                 val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }
-                item?.let { blocks[it.index] }?.let { it.placeAt(y - item.offset - it.before) }?.let(hold)
+                val block = item?.let { blocks[it.index] } ?: return@detectTapGestures
+                if (block.picture != null) touch(Touch.Image(block.picture)) else block.placeAt(y - item.offset - block.before)?.let(hold)
             }) { tap ->
                 val y = tap.y + list.layoutInfo.viewportStartOffset
                 val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }
                 val block = item?.let { blocks[it.index] }
                 val hit = block?.touch(text.blocks[item.index], tap.x - edges.side.toPx(), y - item.offset - block.before, 14.dp.toPx(), marked)
-                if (hit != null) touch(hit) else menu()
+                if (hit != null && !block.fills(size.height)) touch(hit) else menu()
             }
         },
         list, contentPadding = PaddingValues(start = edges.side, top = edges.top, end = edges.side, bottom = edges.bottom),

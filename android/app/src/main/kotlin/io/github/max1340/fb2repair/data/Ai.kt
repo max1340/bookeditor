@@ -52,6 +52,57 @@ data class AiModel(val id: String, val name: String, val input: Double?, val out
     }
 }
 
+/** Тонкая настройка вычитки и запросов. Ноль — решает движок. */
+@Immutable
+data class Tuning(
+    /** Без долгих рассуждений модели. */
+    val fast: Boolean = true,
+    /** Часть спорных правок модель решает сама. */
+    val arbiter: Boolean = true,
+    val requests: Int = 0,
+    val books: Int = 0,
+    val batch: Int = 0,
+    val chars: Int = 0,
+    val timeout: Int = 120,
+    /** Кто предоставляет модель OpenRouter; пусто — выбирает OpenRouter. */
+    val host: String = "",
+    val hostName: String = "",
+    val fallback: Boolean = false,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("fast_no_think", fast).put("ai_arbiter_enabled", arbiter)
+        .put("ai_concurrency", requests).put("max_parallel_books", books)
+        .put("batch_size", batch).put("batch_char_budget", chars).put("timeout", timeout)
+        .put("openrouter_provider", host).put("openrouter_provider_name", hostName).put("openrouter_allow_fallbacks", fallback)
+
+    companion object {
+        fun from(o: JSONObject) = Tuning(
+            o.optBoolean("fast_no_think", true), o.optBoolean("ai_arbiter_enabled", true),
+            o.optInt("ai_concurrency"), o.optInt("max_parallel_books"),
+            o.optInt("batch_size"), o.optInt("batch_char_budget"), o.optInt("timeout", 120),
+            o.text("openrouter_provider"), o.text("openrouter_provider_name"), o.optBoolean("openrouter_allow_fallbacks"),
+        )
+    }
+}
+
+/** Поставщик модели OpenRouter: у каждого своя цена. */
+@Immutable
+data class Host(val tag: String, val name: String, val precision: String, val input: Double?, val output: Double?) {
+    /** Один поставщик может держать модель в разной точности. */
+    val label get() = if (precision.isEmpty()) name else "$name, $precision"
+
+    companion object {
+        val Auto = Host("", "", "", null, null)
+
+        fun from(o: JSONObject): Host {
+            val price = o.optJSONObject("pricing") ?: JSONObject()
+            return Host(
+                o.text("tag"), o.text("provider_name"), o.text("quantization").takeIf { it != "unknown" }.orEmpty(), price.number("prompt_per_1m"), price.number("completion_per_1m"),
+            )
+        }
+    }
+}
+
 /** Подключение и выбор модели. */
 @Immutable
 data class AiState(
@@ -62,6 +113,9 @@ data class AiState(
     val webLookup: Boolean = true,
     val auditOnAdd: Boolean = true,
     val recheck: Boolean = true,
+    /** Явно одинаковых авторов движок объединяет сам. */
+    val autoMerge: Boolean = false,
+    val tuning: Tuning = Tuning(),
 ) {
     val provider get() = providers.firstOrNull { it.id == active }
     val model get() = provider?.model.orEmpty()
@@ -89,6 +143,8 @@ data class AiState(
                 webLookup = settings.optBoolean("metadata_web_lookup", true),
                 auditOnAdd = settings.optBoolean("auto_audit_queue_metadata", true),
                 recheck = settings.optBoolean("verify_review_edits", true),
+                autoMerge = settings.optBoolean("auto_normalize_authors"),
+                tuning = Tuning.from(settings),
             )
         }
     }

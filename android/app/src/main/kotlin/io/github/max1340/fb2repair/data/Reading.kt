@@ -56,8 +56,15 @@ class ReadingStore(file: File, private val scope: CoroutineScope) {
     val state: StateFlow<Map<String, Reading>> = books
     private var writing: Job? = null
 
-    fun update(book: String, change: (Reading) -> Reading) {
-        books.update { it + (book to change(it[book] ?: Reading())) }
+    fun update(book: String, change: (Reading) -> Reading) = change { it + (book to change(it[book] ?: Reading())) }
+
+    /** Книги больше нет: место в ней хранить незачем. */
+    fun forget(book: String) {
+        if (book in books.value) change { it - book }
+    }
+
+    private fun change(next: (Map<String, Reading>) -> Map<String, Reading>) {
+        books.update(next)
         // Быстро листая, пишем один раз; отложенная запись всегда берёт последнее состояние.
         if (writing?.isActive != true) writing = scope.launch {
             delay(400)

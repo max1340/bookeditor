@@ -72,6 +72,8 @@ private const val MODELS = "models"
 private const val USAGE = "usage"
 private const val DICTIONARY = "dictionary"
 private const val TRASH = "trash"
+private const val ORDER = "order"
+private const val TUNING = "tuning"
 private const val BOOK = "book/{id}"
 private const val BOOK_USAGE = "book/{id}/usage"
 private const val BOOK_DATA = "book/{id}/data"
@@ -87,12 +89,15 @@ private val TABS = setOf(LIBRARY, QUEUE, SETTINGS)
 fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (File) -> Unit, onInstall: (File) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val theme by prefs.theme.collectAsStateWithLifecycle()
+    val shelfLook by prefs.shelf.collectAsStateWithLifecycle()
     val readings by model.reading.state.collectAsStateWithLifecycle()
     val nav = rememberNavController()
     val route = nav.currentBackStackEntryAsState().value?.destination?.route
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.import(it) }
     // Поставщики файлов не знают типа FB2, поэтому фильтр открыт, а формат проверяет движок.
     val add = { picker.launch(arrayOf("*/*")) }
+
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(model::saveShelf) }
 
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Обработка идёт в фоне, поэтому о ходе и итоге сообщает уведомление. Отказ работе не мешает.
@@ -122,6 +127,17 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
         }
     }
 
+    // Большие книги копируются не мгновенно; о быстром импорте говорить незачем.
+    var busy by remember { mutableStateOf<Notice?>(null) }
+    val importing = stringResource(R.string.importing)
+    val noneSaved = stringResource(R.string.shelf_save_none)
+    LaunchedEffect(state.importing) {
+        if (state.importing) {
+            delay(300)
+            busy = Notice(importing)
+        } else busy = null
+    }
+
     Box(Modifier.fillMaxSize().background(Studio.colors.app)) {
         Column {
             SharedTransitionLayout(Modifier.weight(1f)) {
@@ -142,6 +158,7 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                             onQueue = { nav.openTab(QUEUE) },
                             onRetry = model::start,
                             onSaveAll = model::saveAll,
+                            look = shelfLook, onLook = prefs::setShelf,
                         )
                     }
                     composable(QUEUE) {
@@ -166,11 +183,15 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                             usage = { open(USAGE) },
                             dictionary = { open(DICTIONARY) },
                             trash = { open(TRASH) },
-                            recheck = model::setRecheck,
+                            order = { open(ORDER) },
+                            tuning = { open(TUNING) },
                             webLookup = model::setWebLookup,
                             audit = model::setAuditOnAdd,
                             output = model::setOutput,
                             theme = prefs::setTheme,
+                            saveShelf = { folder.launch(null) },
+                            nothingToSave = { notice = Notice(noneSaved) },
+                            report = { model.report(updater.current, onShare) },
                         )) { UpdateRow(updater, state.running, onInstall) }
                     }
                     composable(USAGE) {
@@ -183,6 +204,21 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                         TrashScreen(
                             state.trash, model::openTrash, onBack = { nav.popBackStack(TRASH, inclusive = true) },
                             onRestore = model::restoreFromTrash, onDiscard = model::discardFromTrash,
+                        )
+                    }
+                    composable(TUNING) {
+                        TuningScreen(
+                            state.ai, model::tune, model::setRecheck, model::hosts, onBack = { nav.popBackStack(TUNING, inclusive = true) },
+                        )
+                    }
+                    composable(ORDER) {
+                        val order by model.order.state.collectAsStateWithLifecycle()
+                        OrderScreen(
+                            order, model.order, state.ai.ready, state.ai.autoMerge, model::setAutoMerge,
+                            onBook = { open("book/$it") },
+                            blank = remember(state.books) { state.books.filter { it.title.isBlank() || it.rawAuthor.isBlank() } },
+                            onData = { open("book/$it/data") },
+                            onBack = { nav.popBackStack(ORDER, inclusive = true) },
                         )
                     }
                     composable(CONNECTION) {
@@ -357,7 +393,7 @@ fun StudioApp(model: LibraryModel, prefs: Prefs, updater: Updater, onShare: (Fil
                 BottomBar(route ?: LIBRARY) { nav.openTab(it) }
             }
         }
-        NoticeBar(notice, Modifier.align(Alignment.BottomCenter)) { notice = null }
+        NoticeBar(notice ?: busy, Modifier.align(Alignment.BottomCenter)) { notice = null }
     }
 }
 

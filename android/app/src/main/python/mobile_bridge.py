@@ -12,6 +12,7 @@ Kotlin вызывает ``call(method, path, body)`` с теми же маршр
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import os
@@ -21,6 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 CLOUD_PROVIDERS = ("openrouter", "google", "custom")
 DEFAULT_PROVIDER = "openrouter"
@@ -186,7 +188,13 @@ def start(files_dir: str, lang: str = "ru", vault=None) -> str:
             data = Path(files_dir) / "FB2RepairStudio"
             data.mkdir(parents=True, exist_ok=True)
 
+            from app.core import diagnostics, integrity_cleanup
             from app.server.state import WebBridge
+
+            # Корзины, куда ПК убирает лишние файлы, на телефоне нет: экран об этом предупреждает.
+            integrity_cleanup.cleanup = functools.partial(integrity_cleanup.cleanup, recycle=os.unlink)
+
+            diagnostics.setup_file_logging(data / "logs")  # для «Сообщить о проблеме»; ключи движок из него убирает
 
             settings = data / "settings.json"
             first_run = not settings.exists()
@@ -232,6 +240,7 @@ def call(method: str, path: str, body: str = "") -> str:
     """Выполняет маршрут движка. Ответ — JSON с полем ``http_status``."""
     from app.server import routes
 
+    path, _, query = path.partition("?")
     payload = json.loads(body) if body else {}
     refusal = _refuse(path, payload)
     if refusal is not None:
@@ -241,13 +250,15 @@ def call(method: str, path: str, body: str = "") -> str:
     book = _BOOK_EDITS.match(path)
     if book is not None:
         return _dump({"http_status": 200, **_BOOK_ACTIONS[book[2]](book[1], payload)})
-    status, result = routes.dispatch(_service, method, path, payload)
+    status, result = routes.dispatch(_service, method, path, payload, dict(parse_qsl(query)))
     if path == "/api/processing/start" and result.get("reason") == "source_choices":
         # Одна книга в FB2 и EPUB: на телефоне не спрашиваем, чиним оба файла как отдельные.
         payload["options"]["source_choices"] = {g["id"]: "separate" for g in result["groups"]}
         status, result = routes.dispatch(_service, method, path, payload)
     if path == "/api/books/add-paths" or path == "/api/queue/clear" or _REMOVE_ITEM.match(path):
         _inbox.sync(_service)
+    if path.startswith(("/api/library/authors/", "/api/library/metadata-")):
+        result.pop("library", None)  # ответ запрашивают по два раза в секунду, а полку экраны перечитывают сами
     return _dump({**_for_screens(result), "http_status": status})
 
 

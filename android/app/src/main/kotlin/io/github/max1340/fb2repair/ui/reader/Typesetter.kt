@@ -148,8 +148,13 @@ class Typesetter(private val text: BookText, val sheet: Sheet, resources: Resour
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
         paint.textSize = size * scale
         paint.textLocale = locale
-        val style = (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)
-        paint.typeface = if (mono) Typeface.MONOSPACE else if (style == 0) face else Typeface.create(face, style)
+        val style = when {
+            bold && italic -> Typeface.BOLD_ITALIC
+            bold -> Typeface.BOLD
+            italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        paint.typeface = if (mono) Typeface.MONOSPACE else if (style == Typeface.NORMAL) face else Typeface.create(face, style)
         val x = (left * size).roundToInt()
         val width = (sheet.width - x - (right * size).roundToInt()).coerceAtLeast(1)
         val body = spanned(block, (line * scale).roundToInt(), paint, width)
@@ -285,6 +290,9 @@ private class InlinePicture(private val picture: Picture, density: Float, width:
         bitmap?.let { canvas.drawBitmap(it, null, RectF(x, y - height.toFloat(), x + picture.width * scale, y.toFloat()), paint) }
     }
 }
+
+/** Картинка занимает почти весь экран, как обложка: мимо неё не попасть, поэтому касание остаётся меню. */
+fun SetBlock.fills(screen: Int) = picture != null && height > screen * 0.6f
 
 /** Касание книги: ссылка, сноска, картинка или спорная правка. */
 sealed interface Touch {

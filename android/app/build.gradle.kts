@@ -7,7 +7,7 @@ plugins {
 }
 
 // Номер версии меняем здесь. appVersion и abis можно передать при сборке: -PappVersion=0.1.1 -Pabis=arm64-v8a
-val appVersion = providers.gradleProperty("appVersion").getOrElse("0.5.0")
+val appVersion = providers.gradleProperty("appVersion").getOrElse("0.6.0")
 val abis = providers.gradleProperty("abis").getOrElse("arm64-v8a,x86_64").split(",")  // x86_64 — для эмулятора
 
 // Ключ подписи лежит вне репозитория, его создаёт android/tools/release.py --make-key.
@@ -43,6 +43,11 @@ android {
     }
 
     buildTypes {
+        // Стоит рядом с настоящим приложением: у него другой ключ подписи, и поверх его не поставить.
+        debug {
+            applicationIdSuffix = ".dev"
+            resValue("string", "app_name", "FB2 Repair (dev)")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -51,7 +56,13 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        resValues = true
+    }
+
+    // Язык приложения можно выбрать отдельно от языка телефона: Android 13 и новее показывает его в настройках.
+    androidResources { generateLocaleConfig = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -109,4 +120,6 @@ dependencies {
     implementation("androidx.core:core:1.20.0")
 
     testImplementation("junit:junit:4.13.2")
+    // В android.jar для модульных тестов JSON — заглушка.
+    testImplementation("org.json:json:20240303")
 }

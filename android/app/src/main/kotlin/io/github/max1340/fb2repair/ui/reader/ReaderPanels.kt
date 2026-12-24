@@ -52,8 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -85,6 +85,7 @@ import io.github.max1340.fb2repair.ui.Divider
 import io.github.max1340.fb2repair.ui.IconAction
 import io.github.max1340.fb2repair.ui.Icons
 import io.github.max1340.fb2repair.ui.Motion
+import io.github.max1340.fb2repair.ui.Options
 import io.github.max1340.fb2repair.ui.SearchField
 import io.github.max1340.fb2repair.ui.Studio
 import io.github.max1340.fb2repair.ui.StudioSheet
@@ -287,19 +288,13 @@ fun LookSheet(look: Look, theme: ThemeChoice, editable: Boolean, onLook: (Look) 
         }
     }
 
-@Composable
-private fun <T> Options(title: Int, items: List<Pair<T, Int>>, selected: T, onSelect: (T) -> Unit) {
-    Text(stringResource(title), Modifier.padding(top = 8.dp), style = Type.group, color = Studio.colors.ink2)
-    Tabs(items.map { (value, name) -> value to stringResource(name) }, selected, onSelect)
-}
-
 // -- сноска и картинка --------------------------------------------------------------------
 
 @Composable
 fun NoteSheet(text: BookText, range: IntRange, look: Look, onDismiss: () -> Unit) = StudioSheet(onDismiss) {
     val c = Studio.colors
     val density = LocalDensity.current
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     val half = with(density) { (LocalWindowInfo.current.containerSize.height * 0.6f).toDp() }
     // Номер сноски над её текстом повторял бы то, на что только что нажали.
     val head = range.takeWhile { text.blocks[it].kind == "sub" || text.blocks[it].kind == "h" }

@@ -3,10 +3,16 @@ package io.github.max1340.fb2repair.data
 import android.app.UiModeManager
 import android.content.Context
 import android.os.Build
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 enum class ThemeChoice { Light, Dark, System }
+
+enum class ShelfOrder { Author, Title, New }
+
+/** Как показана полка: порядок книг и вид — список или обложки. */
+data class ShelfLook(val order: ShelfOrder = ShelfOrder.Author, val covers: Boolean = false)
 
 /** В каком формате сохранять готовые книги. */
 enum class OutputChoice {
@@ -48,7 +54,10 @@ class Prefs(private val context: Context) {
     private val lookState = MutableStateFlow(readLook())
     private val tipState = MutableStateFlow(file.getBoolean("read_tip", true))
 
+    private val shelfState = MutableStateFlow(ShelfLook(read("shelf_order", ShelfOrder.Author), file.getBoolean("shelf_covers", false)))
+
     val theme: StateFlow<ThemeChoice> = themeState
+    val shelf: StateFlow<ShelfLook> = shelfState
     val look: StateFlow<Look> = lookState
 
     /** Показывать ли в книге подсказку, как исправить абзац. */
@@ -61,29 +70,36 @@ class Prefs(private val context: Context) {
 
     fun setTheme(value: ThemeChoice) {
         themeState.value = value
-        file.edit().putString("theme", value.name).apply()
+        file.edit { putString("theme", value.name) }
         applyNightMode()
     }
 
     fun setOutput(value: OutputChoice) {
         outputState.value = value
-        file.edit().putString("output", value.name).apply()
+        file.edit { putString("output", value.name) }
+    }
+
+    fun setShelf(value: ShelfLook) {
+        shelfState.value = value
+        file.edit { putString("shelf_order", value.order.name).putBoolean("shelf_covers", value.covers) }
     }
 
     fun setLook(value: Look) {
         lookState.value = value
-        file.edit().putInt("read_size", value.size).putBoolean("read_serif", value.serif)
-            .putInt("read_spacing", value.spacing).putInt("read_margins", value.margins)
-            .putBoolean("read_justify", value.justify).putBoolean("read_hyphens", value.hyphens)
-            .putBoolean("read_scroll", value.scroll).putBoolean("read_volume", value.volumeKeys)
-            .putBoolean("read_clean", value.clean).apply()
+        file.edit {
+            putInt("read_size", value.size).putBoolean("read_serif", value.serif)
+            putInt("read_spacing", value.spacing).putInt("read_margins", value.margins)
+            putBoolean("read_justify", value.justify).putBoolean("read_hyphens", value.hyphens)
+            putBoolean("read_scroll", value.scroll).putBoolean("read_volume", value.volumeKeys)
+            putBoolean("read_clean", value.clean)
+        }
     }
 
     /** Абзац удалось выбрать, значит подсказка своё дело сделала. */
     fun forgetTip() {
         if (!tipState.value) return
         tipState.value = false
-        file.edit().putBoolean("read_tip", false).apply()
+        file.edit { putBoolean("read_tip", false) }
     }
 
     private fun readLook() = Look().let { d ->

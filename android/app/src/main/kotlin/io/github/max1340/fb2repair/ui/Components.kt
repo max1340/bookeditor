@@ -15,6 +15,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -23,12 +24,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
@@ -41,6 +43,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
@@ -62,9 +65,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
@@ -76,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -206,7 +210,7 @@ fun ToggleRow(title: Int, text: Int, on: Boolean, onChange: (Boolean) -> Unit) {
             Text(stringResource(text), style = Type.small, color = c.ink3)
         }
         Box(Modifier.size(44.dp, 26.dp).clip(RoundedCornerShape(13.dp)).background(track)) {
-            Box(Modifier.offset(x = x, y = 3.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(thumb))
+            Box(Modifier.offset { IntOffset(x.roundToPx(), 3.dp.roundToPx()) }.size(20.dp).clip(RoundedCornerShape(10.dp)).background(thumb))
         }
     }
 }
@@ -215,9 +219,12 @@ class Choice<T>(val value: T, val title: String, val text: String = "")
 
 /** Выбор одного варианта на нижней панели. [selected] = null — просто список действий. */
 @Composable
-fun <T> ChoiceSheet(title: String, choices: List<Choice<T>>, selected: T?, onSelect: (T) -> Unit, onDismiss: () -> Unit) =
+fun <T> ChoiceSheet(
+    title: String, choices: List<Choice<T>>, selected: T?, onSelect: (T) -> Unit, onDismiss: () -> Unit, note: String = "",
+) =
     StudioSheet(onDismiss) { close ->
         Text(title, style = Type.heading)
+        if (note.isNotEmpty()) Text(note, color = Studio.colors.ink2)
         Column {
             choices.forEachIndexed { i, choice ->
                 val on = choice.value == selected
@@ -246,11 +253,21 @@ fun <T> Tabs(items: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, m
     val gap = 20.dp
     val index = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val left = items.take(index).fold(0.dp) { sum, (key, _) -> sum + (widths[key] ?: 0.dp) + gap }
+    // На крупном шрифте вкладки не помещаются: они прокручиваются, и выбранная видна целиком.
+    val scroll = rememberScrollState()
+    val room = scroll.maxValue
+    LaunchedEffect(selected, left, room) {
+        if (room == 0 || room == Int.MAX_VALUE) return@LaunchedEffect
+        val from = with(density) { left.roundToPx() }
+        val to = with(density) { (left + (widths[selected] ?: 0.dp)).roundToPx() }
+        if (from < scroll.value || to > scroll.value + scroll.viewportSize)
+            scroll.animateScrollTo((from + to - scroll.viewportSize) / 2, Motion.base())
+    }
 
     Box(
         modifier.fillMaxWidth().drawBehind {
             drawRect(c.line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
-        }
+        }.horizontalScroll(scroll)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             items.forEach { (key, text) ->
@@ -273,9 +290,16 @@ fun <T> Tabs(items: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, m
         if (items.all { it.first in widths }) {
             val x by animateDpAsState(left, Motion.base(), label = "tabX")
             val w by animateDpAsState(widths.getValue(selected), Motion.base(), label = "tabWidth")
-            Box(Modifier.align(Alignment.BottomStart).offset(x = x).width(w).height(2.dp).background(c.ink))
+            Box(Modifier.align(Alignment.BottomStart).offset { IntOffset(x.roundToPx(), 0) }.width(w).height(2.dp).background(c.ink))
         }
     }
+}
+
+/** Подпись и вкладки под ней: выбор одного значения на нижней панели. */
+@Composable
+fun <T> Options(title: Int, items: List<Pair<T, Int>>, selected: T, onSelect: (T) -> Unit) {
+    Text(stringResource(title), Modifier.padding(top = 8.dp), style = Type.group, color = Studio.colors.ink2)
+    Tabs(items.map { (value, name) -> value to stringResource(name) }, selected, onSelect)
 }
 
 @Composable

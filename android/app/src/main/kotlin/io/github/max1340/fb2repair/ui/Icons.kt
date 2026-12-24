@@ -21,6 +21,7 @@ object Icons {
     val Edit = icon("M4 20L5 15.5L16 4.5L19.5 8L8.5 19L4 20M13.5 7L17 10.5")
     val Close = icon("M6 6L18 18M18 6L6 18")
     val Undo = icon("M8.5 4.5L4 9L8.5 13.5M4 9H14.5A5 5 0 0 1 14.5 19H8")
+    val Sort = icon("M4 7H20M7 12H17M10 17H14")
     val Forward = icon("M9 5L16 12L9 19")
     val Check = icon("M5 12.5L10 17.5L19 7")
     val Bookmark = icon("M7 4H17V20L12 15.5L7 20Z")

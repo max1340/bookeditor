@@ -22,7 +22,6 @@ class KeyVault(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "ai-keys.bin"))
 
     /** null — ключей нет или их нельзя расшифровать: тогда ключ придётся ввести заново. */
-    @Suppress("unused")
     fun load(): String? {
         if (!file.baseFile.exists()) return null
         return try {

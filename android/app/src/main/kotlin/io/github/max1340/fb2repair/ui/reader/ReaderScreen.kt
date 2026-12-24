@@ -3,7 +3,6 @@ package io.github.max1340.fb2repair.ui.reader
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -50,11 +49,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -224,7 +225,7 @@ private fun Reader(
                 "n" -> note = text.notes[touch.mark.value]
                 "a" -> text.targets[touch.mark.value]?.let { at.go(Place(it)) }
                 else -> try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(touch.mark.value)))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, touch.mark.value.toUri()))
                 } catch (_: ActivityNotFoundException) {  // открыть ссылку на этом телефоне нечем
                 }
             }
@@ -347,7 +348,7 @@ private fun BoxWithConstraintsScope.edges(look: Look): Edges {
 @Composable
 private fun BoxWithConstraintsScope.setter(text: BookText, look: Look, edges: Edges): Typesetter {
     val density = LocalDensity.current
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     val sheet = with(density) {
         Sheet(
             // От этих двух настроек строки не зависят.

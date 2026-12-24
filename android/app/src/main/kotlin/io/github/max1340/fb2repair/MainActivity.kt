@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -18,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.max1340.fb2repair.data.LibraryModel
 import io.github.max1340.fb2repair.data.ThemeChoice
@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
             }
             StudioTheme(dark) { StudioApp(model, prefs, (application as App).updater, ::share, ::install) }
         }
+        model.setLanguage(getString(R.string.engine_lang))
         // При повороте экрана система присылает тот же Intent ещё раз.
         if (savedInstanceState == null) receive(intent)
     }
@@ -67,16 +68,17 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Во время чтения кнопки громкости листают страницы. */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val forward = when (event.keyCode) {
-            KeyEvent.KEYCODE_VOLUME_DOWN -> true
-            KeyEvent.KEYCODE_VOLUME_UP -> false
-            else -> return super.dispatchKeyEvent(event)
-        }
-        val turn = model.reader.onVolumeKey ?: return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_DOWN) turn(forward)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val turn = pageTurn(keyCode) ?: return super.onKeyDown(keyCode, event)
+        turn(keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         return true
     }
+
+    // Отпускание тоже оставляем себе: иначе система покажет ползунок громкости.
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean = pageTurn(keyCode) != null || super.onKeyUp(keyCode, event)
+
+    private fun pageTurn(keyCode: Int) =
+        model.reader.onVolumeKey.takeIf { keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP }
 
     /** Книги, присланные через «Поделиться» и «Открыть с помощью». */
     private fun receive(intent: Intent) {
@@ -96,17 +98,23 @@ class MainActivity : ComponentActivity() {
     private fun paintWindow(dark: Boolean) {
         val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
         enableEdgeToEdge(bars, bars)
-        window.setBackgroundDrawable(ColorDrawable(Color.parseColor(if (dark) "#121315" else "#F8F8F9")))
+        window.setBackgroundDrawable((if (dark) 0xFF121315 else 0xFFF8F8F9).toInt().toDrawable())
     }
 
     private fun share(file: File) {
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
         val send = Intent(Intent.ACTION_SEND)
-            .setType(if (file.extension == "epub") "application/epub+zip" else "application/octet-stream")
+            .setType(
+                when (file.extension) {
+                    "epub" -> "application/epub+zip"
+                    "txt" -> "text/plain"
+                    else -> "application/octet-stream"
+                }
+            )
             .putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri(file.name, uri)
-        // Отправлять книгу самим себе незачем.
+        // Отправлять файл самим себе незачем.
         val chooser = Intent.createChooser(send, null)
             .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(componentName))
         startActivity(chooser)

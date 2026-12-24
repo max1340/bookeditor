@@ -1,7 +1,11 @@
 package io.github.max1340.fb2repair.ui
 
+import android.app.LocaleManager
+import android.os.Build
+import android.os.LocaleList
 import android.text.format.Formatter
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -13,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,11 +81,15 @@ class SettingsActions(
     val usage: () -> Unit,
     val dictionary: () -> Unit,
     val trash: () -> Unit,
-    val recheck: (Boolean) -> Unit,
+    val order: () -> Unit,
+    val tuning: () -> Unit,
     val webLookup: (Boolean) -> Unit,
     val audit: (Boolean) -> Unit,
     val output: (OutputChoice) -> Unit,
     val theme: (ThemeChoice) -> Unit,
+    val saveShelf: () -> Unit,
+    val nothingToSave: () -> Unit,
+    val report: () -> Unit,
 )
 
 @Composable
@@ -91,10 +100,25 @@ fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions,
     if (sheet == "theme") ChoiceSheet(
         stringResource(R.string.theme), ThemeChoice.entries.map { Choice(it, themeName(it)) }, theme, on.theme, { sheet = "" },
     )
+    val browser = LocalUriHandler.current
+    if (sheet == "report") ConfirmSheet(
+        stringResource(R.string.report), stringResource(R.string.report_text),
+        stringResource(R.string.report_send), onConfirm = on.report, onDismiss = { sheet = "" },
+        second = stringResource(R.string.report_page), onSecond = { openPage(browser, "$REPO_PAGE/issues/new") },
+    )
+    val saved = state.saved.size
+    if (sheet == "shelf") ConfirmSheet(
+        stringResource(R.string.shelf_save), stringResource(R.string.shelf_save_text, saved),
+        stringResource(R.string.shelf_save_pick), onConfirm = on.saveShelf, onDismiss = { sheet = "" },
+    )
     Column(Modifier.fillMaxSize().background(Studio.colors.app).statusBarsPadding()) {
         Header(stringResource(R.string.nav_settings))
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
             LinkRow(stringResource(R.string.theme), themeName(theme)) { sheet = "theme" }
+            if (Build.VERSION.SDK_INT >= 33) {
+                Divider()
+                LanguageRow()
+            }
             Group(R.string.settings_ai)
             LinkRow(
                 stringResource(R.string.ai_connection),
@@ -110,7 +134,7 @@ fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions,
             Divider()
             LinkRow(stringResource(R.string.usage), "", on.usage)
             Divider()
-            ToggleRow(R.string.set_recheck, R.string.set_recheck_text, ai.recheck, on.recheck)
+            LinkRow(stringResource(R.string.tune), "", on.tuning)
             Group(R.string.settings_books)
             LinkRow(stringResource(R.string.output), outputName(state.output)) { sheet = "output" }
             Divider()
@@ -119,7 +143,14 @@ fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions,
                 if (state.dictionary.isEmpty()) "" else state.dictionary.size.toString(), on.dictionary,
             )
             Divider()
+            LinkRow(stringResource(R.string.order), "", on.order)
+            Divider()
             LinkRow(stringResource(R.string.trash), "", on.trash)
+            Divider()
+            LinkRow(
+                stringResource(R.string.shelf_save),
+                state.copying?.let { (done, all) -> stringResource(R.string.position, done, all) }.orEmpty(),
+            ) { if (state.copying == null) if (saved > 0) sheet = "shelf" else on.nothingToSave() }
             Group(R.string.settings_book_data)
             ToggleRow(R.string.set_web_lookup, R.string.set_web_lookup_text, ai.webLookup, on.webLookup)
             Divider()
@@ -127,10 +158,28 @@ fun SettingsScreen(state: LibraryState, theme: ThemeChoice, on: SettingsActions,
             Group(R.string.settings_about)
             update()
             Divider()
-            val browser = LocalUriHandler.current
+            LinkRow(stringResource(R.string.report), "") { sheet = "report" }
+            Divider()
             LinkRow(stringResource(R.string.licenses), "") { openPage(browser, "$REPO_PAGE/blob/main/android/THIRD_PARTY_NOTICES.md") }
         }
     }
+}
+
+/** Языки называются на самих себе: иначе вернуться со случайно выбранного трудно. */
+private val Languages = listOf("ru" to "Русский", "en" to "English")
+
+@RequiresApi(33)
+@Composable
+private fun LanguageRow() {
+    val manager = LocalContext.current.getSystemService(LocaleManager::class.java)
+    val chosen = manager.applicationLocales.get(0)?.language.orEmpty()
+    val system = stringResource(R.string.theme_system)
+    var opened by remember { mutableStateOf(false) }
+    if (opened) ChoiceSheet(
+        stringResource(R.string.language), listOf(Choice("", system)) + Languages.map { (code, name) -> Choice(code, name) }, chosen,
+        { manager.applicationLocales = LocaleList.forLanguageTags(it) }, { opened = false },
+    )
+    LinkRow(stringResource(R.string.language), Languages.firstOrNull { it.first == chosen }?.second ?: system) { opened = true }
 }
 
 @Composable
@@ -243,7 +292,7 @@ private fun UpdateSheet(
 }
 
 @Composable
-private fun Group(title: Int) = Text(
+internal fun Group(title: Int) = Text(
     stringResource(title), Modifier.padding(top = 18.dp, bottom = 4.dp).semantics { heading() },
     style = Type.group, color = Studio.colors.ink2,
 )
@@ -256,15 +305,13 @@ fun LinkRow(title: String, value: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title)
-        AnimatedContent(
-            value, Modifier.weight(1f),
-            transitionSpec = { fadeIn(Motion.base()) togetherWith fadeOut(Motion.fast()) },
-            contentAlignment = Alignment.CenterEnd, label = "value",
-        ) { shown ->
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                Text(shown, style = Type.item, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        // Длинное значение, которое не помещается рядом с названием, переходит под него.
+        FlowRow(Modifier.weight(1f).padding(vertical = 6.dp), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.padding(end = 12.dp))
+            AnimatedContent(
+                value, transitionSpec = { fadeIn(Motion.base()) togetherWith fadeOut(Motion.fast()) using null },
+                contentAlignment = Alignment.CenterEnd, label = "value",
+            ) { shown -> Text(shown, style = Type.item, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
         Icon(Icons.Forward, contentDescription = null, Modifier.size(18.dp), tint = Studio.colors.ink3)
     }
@@ -425,7 +472,7 @@ private fun ModelRow(model: AiModel, on: Boolean, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(model.name, style = Type.item, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(modelPrice(model), style = Type.small, color = Studio.colors.ink3)
+            Text(priceText(model.input, model.output), style = Type.small, color = Studio.colors.ink3)
         }
         AnimatedVisibility(on, enter = fadeIn(Motion.base()), exit = fadeOut(Motion.fast())) {
             Icon(Icons.Check, contentDescription = null, Modifier.padding(start = 12.dp))
@@ -434,12 +481,12 @@ private fun ModelRow(model: AiModel, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun modelPrice(m: AiModel): String = when {
-    m.input == null || m.output == null -> stringResource(R.string.price_unknown)
-    m.input == 0.0 && m.output == 0.0 -> stringResource(R.string.price_free)
+internal fun priceText(input: Double?, output: Double?): String = when {
+    input == null || output == null -> stringResource(R.string.price_unknown)
+    input == 0.0 && output == 0.0 -> stringResource(R.string.price_free)
     // У OpenRouter отрицательная цена значит «зависит от выбранной модели».
-    m.input < 0 || m.output < 0 -> stringResource(R.string.price_varies)
-    else -> stringResource(R.string.price_per_million, usd(m.input), usd(m.output))
+    input < 0 || output < 0 -> stringResource(R.string.price_varies)
+    else -> stringResource(R.string.price_per_million, usd(input), usd(output))
 }
 
 /** $0.004, $0.25, $12: две значащие цифры после нуля, без лишних нулей. */

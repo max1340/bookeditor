@@ -2,12 +2,15 @@ package io.github.max1340.fb2repair.data
 
 import android.net.Uri
 import android.os.SystemClock
+import android.text.format.Formatter
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import io.github.max1340.fb2repair.App
 import io.github.max1340.fb2repair.R
 import io.github.max1340.fb2repair.RepairService
 import io.github.max1340.fb2repair.engine.Engine
+import java.io.File
+import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -25,10 +28,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.util.TimeZone
 
 @Immutable
 data class LibraryState(
@@ -49,12 +51,17 @@ data class LibraryState(
     val saving: Boolean = false,
     /** Готовится копия книги для отправки или сохранения. */
     val exporting: Boolean = false,
+    /** Сколько книг уже скопировано в папку и сколько всего; null — ничего не копируется. */
+    val copying: Pair<Int, Int>? = null,
     val output: OutputChoice = OutputChoice.Source,
     /** Слова, которые правка не трогает. */
     val dictionary: List<String> = emptyList(),
     /** null — корзину ещё не открывали. */
     val trash: List<TrashItem>? = null,
-)
+) {
+    /** Готовые книги, у которых есть файл. */
+    val saved get() = books.filter { !it.draft && it.outputPath.isNotEmpty() }
+}
 
 /** Сообщение внизу экрана; [undo] возвращает удалённую книгу. */
 class Notice(val text: String, val undo: (() -> Unit)? = null)
@@ -66,6 +73,9 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
     private val ready = CompletableDeferred<Unit>()
     private val foreground = MutableStateFlow(false)
     private var startJob: Job? = null
+
+    /** Язык сообщений движка. */
+    private var language = ""
 
     /** Готовые книги, которые пользователь поставил в очередь ещё раз. */
     private val again = mutableSetOf<String>()
@@ -80,6 +90,14 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
 
     val review: ReviewModel = ReviewModel(engine, scope, ::refresh, onText = { reader.refresh() }) { say(it.ifEmpty { str(R.string.action_failed) }) }
 
+    val order = OrderModel(engine, scope, { block -> ready.await(); guarded(block = block) }, ::refresh, ::report, object : OrderNotices {
+        override fun fixed(count: Int, undo: () -> Unit) = tell(app.resources.getQuantityString(R.plurals.order_fixed, count, count), undo)
+        override fun merged(into: String, undo: () -> Unit) = tell(str(R.string.order_merged_done, into), undo)
+        override fun cleaned(bytes: Long, failed: Int) = tell(
+            if (failed > 0) str(R.string.order_cleaned_partly) else str(R.string.order_cleaned, Formatter.formatShortFileSize(app, bytes)),
+        )
+    })
+
     val reading = ReadingStore(File(app.filesDir, "reading.json"), scope)
     val reader: ReaderModel = ReaderModel(engine, scope, File(app.cacheDir, "reader"), review::afterDecisions)
 
@@ -93,12 +111,14 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
         state.update { it.copy(loading = true, error = "") }
         startJob = scope.launch {
             try {
+                language = str(R.string.engine_lang)
                 apply(engine.start())
                 ready.complete(Unit)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "engine start", e)
+                Report.note(app, "engine start", e)
                 state.update { it.copy(loading = false, error = str(R.string.engine_failed)) }
                 return@launch
             }
@@ -258,6 +278,50 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
         command { save(JSONObject().put("verify_review_edits", value)) }
     }
 
+    fun tune(value: Tuning) {
+        state.update { it.copy(ai = it.ai.copy(tuning = value)) }
+        command { save(value.json()) }
+    }
+
+    /** Кто предоставляет выбранную модель OpenRouter; null — список не получен. */
+    suspend fun hosts(quiet: Boolean): List<Host>? {
+        var hosts: List<Host>? = null
+        ready.await()
+        guarded(quiet) {
+            val result = engine.get("/api/openrouter/endpoints?model=" + Uri.encode(state.value.ai.model))
+            if (result.optBoolean("ok")) hosts = result.optJSONArray("endpoints").mapObjects(Host::from)
+            else if (!quiet) say(str(R.string.tune_host_failed))
+        }
+        return hosts
+    }
+
+    /** Экран перешёл на другой язык: сообщения движка тоже переходят. */
+    fun setLanguage(code: String) = command {
+        if (code == language) return@command
+        language = code
+        save(JSONObject().put("ui_lang", code))
+        RepairService.createChannels(app)
+    }
+
+    /** Собирает файл с журналом и отдаёт его [onReady]. */
+    fun report(version: String, onReady: (File) -> Unit) {
+        scope.launch {
+            guarded {
+                val file = importer.placeForCopy("fb2-repair-report.txt")
+                withContext(Dispatchers.IO) { Report.write(app, file, version, state.value.ai) }
+                onReady(file)
+            }
+        }
+    }
+
+    fun setAutoMerge(value: Boolean) {
+        state.update { it.copy(ai = it.ai.copy(autoMerge = value)) }
+        command {
+            save(JSONObject().put("auto_normalize_authors", value))
+            order.openAuthors()
+        }
+    }
+
     /** Проверяет ключ и запоминает его. Пустой [key] — оставить сохранённый. */
     fun connect(provider: Provider, url: String, key: String, onDone: (error: String) -> Unit) {
         if (state.value.connecting) return
@@ -288,6 +352,9 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
 
     fun selectModel(model: AiModel) {
         val provider = state.value.ai.active
+        // Выбранный поставщик может не держать другую модель, тогда все запросы кончались бы отказом.
+        val tuning = state.value.ai.run { if (model.id == this.model) tuning else tuning.copy(host = "", hostName = "") }
+        if (tuning != state.value.ai.tuning) tune(tuning)
         state.update { s ->
             s.copy(
                 estimate = null,
@@ -378,6 +445,27 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
         say(str(R.string.file_saved))
     }
 
+    /** Кладёт копии всех готовых книг в папку, которую выбрал пользователь. */
+    fun saveShelf(folder: Uri) {
+        val books = state.value.saved
+        if (state.value.copying != null || books.isEmpty()) return
+        state.update { it.copy(copying = 0 to books.size) }
+        scope.launch {
+            guarded {
+                val files = books.map { File(it.outputPath).let { file -> file to copyName(it.author, it.title, file) } }
+                val result = importer.writeAll(files, folder) { done -> state.update { it.copy(copying = done to books.size) } }
+                say(
+                    when {
+                        result.failed > 0 -> str(R.string.shelf_saved_partly, result.done, result.failed)
+                        result.done == 0 -> str(R.string.shelf_saved_before)
+                        else -> str(R.string.shelf_saved, result.done)
+                    }
+                )
+            }
+            state.update { it.copy(copying = null) }
+        }
+    }
+
     /** Меняет название, автора и серию; [onDone] получает тексты ошибок по полям, null — всё записано. */
     fun editBook(book: Book, data: BookData, onDone: (errors: Map<String, String>?) -> Unit) {
         if (state.value.saving) return
@@ -451,6 +539,7 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
         if (!report(engine.post("/api/library/${book.id}/remove", body))) return@command
         if (book.draft) {
             importer.forget(book.sourcePath)
+            reading.forget(book.id)
             say(str(R.string.draft_removed))
             return@command
         }
@@ -491,6 +580,7 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "events", e)
+                Report.note(app, "events", e)
                 delay(1000)
             }
         }
@@ -546,6 +636,7 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "command", e)
+            Report.note(app, "command", e)
             if (!quiet) say(str(R.string.action_failed))
         }
     }
@@ -558,6 +649,10 @@ class LibraryModel(private val app: App, private val engine: Engine, private val
     }
 
     private suspend fun say(text: String) = noticeChannel.send(Notice(text))
+
+    private fun tell(text: String, undo: (() -> Unit)? = null) {
+        noticeChannel.trySend(Notice(text, undo))
+    }
 
     private fun str(id: Int, vararg args: Any) = app.getString(id, *args)
 

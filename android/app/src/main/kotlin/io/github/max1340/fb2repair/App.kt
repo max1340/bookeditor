@@ -3,6 +3,7 @@ package io.github.max1340.fb2repair
 import android.app.Application
 import io.github.max1340.fb2repair.data.LibraryModel
 import io.github.max1340.fb2repair.data.Prefs
+import io.github.max1340.fb2repair.data.Report
 import io.github.max1340.fb2repair.data.Updater
 import io.github.max1340.fb2repair.engine.Engine
 
@@ -17,6 +18,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Report.watch(this)
         prefs  // тема нужна системе до первого экрана
         RepairService.createChannels(this)
     }

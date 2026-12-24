@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -209,7 +210,7 @@ internal fun barAt(x: Float, width: Int, count: Int): Int = (x / width * count).
 @Composable
 private fun volume(requests: Int, tokens: Long): String =
     pluralStringResource(R.plurals.usage_requests, requests, requests) + ", " +
-        stringResource(R.string.usage_tokens, CompactDecimalFormat.getInstance(Locale.getDefault(), CompactDecimalFormat.CompactStyle.SHORT).format(tokens))
+        stringResource(R.string.usage_tokens, CompactDecimalFormat.getInstance(LocalConfiguration.current.locales[0], CompactDecimalFormat.CompactStyle.SHORT).format(tokens))
 
 @Composable
 private fun date(ms: Long, step: String): String = when (step) {

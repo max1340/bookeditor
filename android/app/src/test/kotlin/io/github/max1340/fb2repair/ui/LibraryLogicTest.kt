@@ -1,6 +1,7 @@
 package io.github.max1340.fb2repair.ui
 
 import io.github.max1340.fb2repair.data.Book
+import io.github.max1340.fb2repair.data.ShelfOrder
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -36,6 +37,15 @@ class LibraryLogicTest {
     fun searchIgnoresCaseYoAndWordOrder() {
         assertEquals(listOf("Фёдор Достоевский" to listOf("Белые ночи")), titles(Shelf.All, "НОЧИ федор "))
         assertEquals(emptyList<Any>(), titles(Shelf.All, "чехов ночи"))
+    }
+
+    @Test
+    fun shelfCanBeSortedWithoutAuthors() {
+        val dated = books.mapIndexed { i, b -> b.copy(addedAt = i.toLong()) }
+        fun order(by: ShelfOrder) = shelve(dated, Shelf.All, "", by).map { (author, list) -> author to list.map { it.title } }
+        assertEquals(listOf(null to listOf("Белые ночи", "Каштанка", "Степь")), order(ShelfOrder.Title))
+        assertEquals(listOf(null to listOf("Каштанка", "Белые ночи", "Степь")), order(ShelfOrder.New))
+        assertEquals(emptyList<Any>(), shelve(dated, Shelf.All, "нет такой", ShelfOrder.New))
     }
 
     /** Эталон посчитан функциями coverTone и computeBookInitials из frontend/js/utils.js. */

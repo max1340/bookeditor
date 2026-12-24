@@ -33,6 +33,7 @@ data class Book(
     val cost: Double? = null,
     /** ИИ остановился на середине книги, и вычитку можно закончить с этого места. */
     val unfinished: Boolean = false,
+    val addedAt: Long = 0,
 ) {
     /** Есть что записать в готовый файл. */
     val canSave: Boolean get() = (draft || unsaved) && status == "done"
@@ -41,11 +42,16 @@ data class Book(
     val formats: List<String> get() = if (format in CONVERTIBLE) listOf(format) + (CONVERTIBLE - format) else listOf(format)
 
     companion object {
+        /** Так движок называет автора, которого нет. Экран говорит об этом на своём языке. */
+        private const val NO_AUTHOR = "Без автора"
+
+        fun author(name: String) = if (name == NO_AUTHOR) "" else name
+
         fun from(o: JSONObject) = Book(
             id = o.text("id"),
             title = o.text("title"),
-            author = o.text("author_display"),
-            group = o.text("author_group").ifEmpty { o.text("author_display") },
+            author = author(o.text("author_display")),
+            group = author(o.text("author_group").ifEmpty { o.text("author_display") }),
             cover = o.text("cover_url"),
             format = o.text("out_format").ifEmpty { o.text("ext") }.uppercase(),
             language = o.text("language"),
@@ -59,11 +65,13 @@ data class Book(
             outputPath = if (o.optBoolean("output_exists")) o.text("output_path") else "",
             sourceKept = o.optBoolean("source_exists") || o.optBoolean("backup_exists"),
             updatedAt = o.optLong("updated_at"),
-            rawAuthor = o.text("author"),
+            // В файле бывает «Unknown Unknown»: править такое имя незачем, его пишут заново.
+            rawAuthor = if (author(o.text("author_display")).isEmpty()) "" else o.text("author"),
             series = o.text("series"),
             seriesNo = o.text("series_no"),
             cost = o.number("ledger_cost_usd"),
             unfinished = o.text("status") == "done" && o.optBoolean("has_checkpoint"),
+            addedAt = o.optLong("created_at"),
         )
 
         private val CONVERTIBLE = listOf("FB2", "EPUB")
@@ -92,7 +100,7 @@ data class QueueItem(
             id = o.text("id"),
             path = o.text("path"),
             title = o.text("book_title").ifEmpty { o.text("name").substringBeforeLast('.') },
-            author = o.text("book_author_display"),
+            author = Book.author(o.text("book_author_display")),
             cover = o.text("cover_url"),
             format = o.text("ext"),
             status = o.text("status"),
